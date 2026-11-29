@@ -603,19 +603,36 @@ Operator examples: `ck-synapse-opctl lanes pause --minutes 45 --reason measureme
 - **embed.query** {model, text, …constraints} — interactive class, the
   latency path. Full envelope incl. fingerprint/equivalent_to (one-comparison
   hot path).
-- **embed.batch** {model, items[{id, text}], …} — inline under the byte/item
-  budget; over budget → job: {job_id} back immediately. Item ids must be
-  unique, counting the position ids given to bare-string items; a repeated id
-  is channel-level `invalid_request` naming it, before any tokenization.
-  - **embed.result** {job_id, cursor?, max_page_bytes?} — committed pages are
-    readable while the job is still running; `pages_available` on job status
-    is the visible committed-page count. The default page is 512 KiB; page
-    order is job-internal (length-sorted execution) — items carry ids, KEY
-    WRITES BY ID, never by position. Pages survive restart until the result-retention TTL.
-    `request_key` makes resubmission idempotent: the same key and digest attach
-    to or resume the same work; a different digest is `idempotency_conflict`.
-    After a terminal restart failure, a fresh attempt keeps prior committed
-    pages readable and resumes by item id.
+- **embed.batch** {model, items[{id, text}], request_key?, …} — inline under
+  the byte/item budget; over budget → job: {job_id} back immediately. A batch
+  over budget must carry a non-empty `request_key`; without one it is
+  channel-level `invalid_request`. Item ids must be unique, counting the position
+  ids given to bare-string items; a repeated id is channel-level
+  `invalid_request` naming it, before any tokenization.
+  - **embed.result** {job_id, page?} — `page` is a page index from 0 (default 0).
+    There is no cursor, and every other request member is ignored. Every reply
+    carries `state` (`queued`, `running`, `done`, `failed_transient` or
+    `failed_permanent`) and `pages_available`, the number of pages committed so
+    far, which only grows; `page_count` equals it on page replies, and its value
+    is final once `state` is `done`. A committed page also returns its rows and
+    `page`. A page not committed yet returns the job status with no rows (and,
+    for a failed job, its `error`). To read a job, start at index 0: take each
+    page's rows and move to the next index; on a status reply, stop with the
+    error if the job failed, otherwise wait and ask again with the same index;
+    stop when `state` is `done` and the next index equals `page_count`.
+    Re-reading an index returns the same rows, and each row appears on exactly
+    one page. An index at or past `page_count` on a done job is channel-level
+    `invalid_request`. Committed pages are readable while the job is still
+    running. The default page is 512 KiB; page order is job-internal
+    (length-sorted execution) — items carry ids, KEY WRITES BY ID, never by
+    position. A job that has not finished within `jobs.execution_ttl_ms`
+    (default 24 h) ends `failed_transient` with `deadline_exceeded`. Pages
+    survive restart until `jobs.result_retention_ttl_ms` (default 24 h) after
+    the job ends; then `embed.result` is channel-level `invalid_request`
+    (unknown or expired job_id). `request_key` makes resubmission idempotent: the
+    same key and digest attach to or resume the same work; a different digest is
+    `idempotency_conflict`. After a terminal restart failure, a fresh attempt
+    keeps prior committed pages readable and resumes by item id.
 - **rerank.score** {model, query, candidates[], …} — RAW per-candidate
   scores (no server-side ordering opinions); interactive ≤20 candidates,
   bulk beyond. Catalog `qwen3-reranker-0.6b` declares ANE, CUDA and Vulkan lanes,
