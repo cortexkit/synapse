@@ -303,7 +303,7 @@ mod tests {
         tokio::task::yield_now().await;
         assert_eq!(passes.load(Ordering::SeqCst), 2);
         assert!(done_rx.try_recv().is_err());
-        let (digest, generation): (String, u64) = store
+        let (digest, generation): (String, i64) = store
             .sqlite()
             .with_conn(|c| {
                 c.query_row(
@@ -381,7 +381,7 @@ mod tests {
                 .sqlite()
                 .with_conn(|c| {
                     c.query_row("SELECT findings_generation FROM findings_state", [], |r| {
-                        r.get::<_, u64>(0)
+                        crate::sqlite_integer::row_u64(r, 0)
                     })
                 })
                 .unwrap()

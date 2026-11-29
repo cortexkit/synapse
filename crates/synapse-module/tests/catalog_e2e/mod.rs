@@ -332,13 +332,17 @@ impl CatalogHarness {
     }
 
     fn assert_clean(&self) {
-        let conn = Connection::open(expected_store_path(&self.daemon.data_home)).unwrap();
+        let conn = Connection::open_with_flags(
+            expected_store_path(&self.daemon.data_home),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
         for table in [
             "catalog_installs",
             "catalog_install_members",
             "download_acquisitions",
         ] {
-            let count: u64 = conn
+            let count: i64 = conn
                 .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
                 .unwrap();
             assert_eq!(count, 0, "{table}");
@@ -596,6 +600,8 @@ async fn catalog_semantic_refusals_match_golden_and_never_fetch() {
 #[tokio::test]
 async fn catalog_stale_installs_are_visible_but_not_served_or_counted_installed() {
     let mut h = CatalogHarness::start("ok", None).await;
+    // Simulate an outside write to the live store. This fixture bypasses the
+    // module's writer lease and leaves the owner row untouched.
     let conn = Connection::open(expected_store_path(&h.daemon.data_home)).unwrap();
     conn.execute(
         "INSERT INTO catalog_installs VALUES (?1, ?2, 'metal')",
@@ -861,6 +867,8 @@ async fn catalog_ignores_conflicting_knob_assignments_in_its_projections() {
     assert_eq!(done["state"], "committed", "{done}");
     let before = h.call("models.list", serde_json::json!({})).await;
     let admission = h.call("admission.status", serde_json::json!({})).await;
+    // Inject a conflicting row while the module holds the writer lease. The
+    // raw fixture write simulates outside damage without changing the owner row.
     let conn = Connection::open(expected_store_path(&h.daemon.data_home)).unwrap();
     let fingerprint = before["models"][0]["fingerprints"][0].as_str().unwrap();
     let machine = admission["machine_profile_hash"].as_str().unwrap();
@@ -1836,8 +1844,12 @@ async fn catalog_reused_acquisition_survives_other_publishers_cancellation() {
     let b = h.download("qwen3-embedding-0.6b", "b").await;
     let b = b["job_id"].as_str().unwrap().to_owned();
     wait_barrier(&pre_publish, &b).await;
-    let conn = Connection::open(expected_store_path(&h.daemon.data_home)).unwrap();
-    let acquired: u64 = conn
+    let conn = Connection::open_with_flags(
+        expected_store_path(&h.daemon.data_home),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let acquired: i64 = conn
         .query_row(
             "SELECT count(*) FROM download_acquisitions WHERE job_id=?1 AND newly_published=0",
             [&b],
@@ -1866,7 +1878,7 @@ async fn catalog_reused_acquisition_survives_other_publishers_cancellation() {
     std::fs::write(pre_commit.join(format!("{a}.release")), b"release").unwrap();
     let done = h.wait_state(&b, &["committed", "failed"]).await;
     assert_eq!(done["state"], "committed", "{done}");
-    let members: u64 = conn
+    let members: i64 = conn
         .query_row(
             "SELECT count(*) FROM catalog_install_members WHERE catalog_id='qwen3-embedding-0.6b'",
             [],

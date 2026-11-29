@@ -79,9 +79,9 @@ pub fn certification_catalog() -> synapse_certify::Result<synapse_certify::Catal
             .collect(),
     })
 }
-
 #[cfg(all(test, target_os = "macos"))]
 mod catalog_token_identity_tests;
+mod sqlite_integer;
 
 use cortexkit_lease::{FileLeaseStore, LeaseHandle, LeaseKey, LeaseStore};
 use cortexkit_store_types::{sqlite_store_path, Isolation, StorageBackend, StorageDescriptor};
@@ -12444,7 +12444,7 @@ mod tests {
             TEST_STATE_COUNTER.fetch_add(1, Ordering::Relaxed),
         ));
         let descriptor = StorageDescriptor {
-            module_id: "synapse-test".to_string(),
+            module_id: DEFAULT_MODULE_ID.to_string(),
             storage_namespace: "default".to_string(),
             isolation: Isolation::Module,
             backend: StorageBackend::Sqlite {
@@ -18598,7 +18598,7 @@ mod transcribe_self_check {
         let (id, _) = key(state, lane)?;
         let row = state.store.sqlite().with_conn(|conn| {
             conn.query_row("SELECT state, checked_at_ms, reason FROM catalog_self_checks WHERE check_id=?1", [&id],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<u64>>(1)?, r.get::<_, Option<String>>(2)?))).optional()
+                |r| Ok((r.get::<_, String>(0)?, crate::sqlite_integer::row_optional_u64(r, 1)?, r.get::<_, Option<String>>(2)?))).optional()
         }).map_err(catalog_store_error)?;
         let (status, checked, reason) = row.unwrap_or(("pending".into(), None, None));
         Ok(json!({"check_id": id, "state": status, "checked_at_ms": checked, "reason": reason}))
@@ -18630,7 +18630,7 @@ mod transcribe_self_check {
         use rusqlite::OptionalExtension;
         let (id, _) = key(state, lane)?;
         state.store.sqlite().with_conn(|conn| {
-            conn.query_row("SELECT self_check_wall_ms FROM catalog_self_checks WHERE check_id=?1 AND state='passed'", [&id], |r| r.get(0)).optional().map(Option::flatten)
+            conn.query_row("SELECT self_check_wall_ms FROM catalog_self_checks WHERE check_id=?1 AND state='passed'", [&id], |r| crate::sqlite_integer::row_optional_u64(r, 0)).optional().map(Option::flatten)
         }).map_err(catalog_store_error)
     }
 
@@ -18747,7 +18747,7 @@ mod transcribe_self_check {
                 };
                 if let Some(generation) = generation {
                     state.store.sqlite().with_conn_fenced(|tx| {
-                        tx.execute("UPDATE catalog_self_checks SET self_check_wall_ms=?3 WHERE check_id=?1 AND generation=?2 AND state='running'", rusqlite::params![id,generation,elapsed_ms])?;
+                        tx.execute("UPDATE catalog_self_checks SET self_check_wall_ms=?3 WHERE check_id=?1 AND generation=?2 AND state='running'", rusqlite::params![id,crate::sqlite_integer::sql_i64(generation)?,elapsed_ms.map(crate::sqlite_integer::sql_i64).transpose()?])?;
                         Ok(())
                     }).map_err(catalog_store_error)?;
                     if !catalog_complete_check(state, &id, generation, status, mismatch.as_deref())?
@@ -18982,7 +18982,7 @@ mod transcribe_self_check {
                                 conn.query_row(
                                     "SELECT generation FROM catalog_self_checks WHERE check_id=?1",
                                     [&check_id],
-                                    |row| row.get::<_, u64>(0),
+                                    |row| crate::sqlite_integer::row_u64(row, 0),
                                 )
                             })
                             .unwrap()
@@ -19266,7 +19266,7 @@ fn catalog_self_check_projection(
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
-                        r.get::<_, Option<u64>>(1)?,
+                        crate::sqlite_integer::row_optional_u64(r, 1)?,
                         r.get::<_, Option<String>>(2)?,
                     ))
                 },
@@ -19297,8 +19297,8 @@ fn catalog_check_generation(
     invalidate_validated_readiness(&state.runtime);
     let result = state.store.sqlite().with_conn_fenced(|tx| {
         tx.execute("UPDATE self_check_run_seq SET value=value+1 WHERE id=0",[])?;
-        let generation: u64 = tx.query_row("SELECT value FROM self_check_run_seq WHERE id=0",[],|r| r.get(0))?;
-        tx.execute("INSERT INTO catalog_self_checks (check_id,catalog_id,manifest_digest,backend,fingerprint,engine_identity_json,os_build,fixture_revision,state,generation,checked_at_ms,reason) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'running',?9,NULL,NULL) ON CONFLICT(check_id) DO UPDATE SET state='running',generation=excluded.generation,checked_at_ms=NULL,reason=NULL",rusqlite::params![id,key["catalog_id"].as_str(),key["manifest_digest"].as_str(),key["backend"].as_str(),key["fingerprint"].as_str(),key["engine_identity"].to_string(),key["os_build"].as_str(),key["fixture_revision"].as_str(),generation])?;
+        let generation = tx.query_row("SELECT value FROM self_check_run_seq WHERE id=0",[],|r| crate::sqlite_integer::row_u64(r, 0))?;
+        tx.execute("INSERT INTO catalog_self_checks (check_id,catalog_id,manifest_digest,backend,fingerprint,engine_identity_json,os_build,fixture_revision,state,generation,checked_at_ms,reason) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'running',?9,NULL,NULL) ON CONFLICT(check_id) DO UPDATE SET state='running',generation=excluded.generation,checked_at_ms=NULL,reason=NULL",rusqlite::params![id,key["catalog_id"].as_str(),key["manifest_digest"].as_str(),key["backend"].as_str(),key["fingerprint"].as_str(),key["engine_identity"].to_string(),key["os_build"].as_str(),key["fixture_revision"].as_str(),crate::sqlite_integer::sql_i64(generation)?])?;
         Ok(generation)
     }).map_err(catalog_store_error);
     invalidate_validated_readiness(&state.runtime);
@@ -19315,9 +19315,9 @@ fn catalog_complete_check(
     let result = state.store.sqlite().with_conn_fenced(|tx| {
         if status == "pending" {
             tx.execute("UPDATE self_check_run_seq SET value=value+1 WHERE id=0",[])?;
-            Ok(tx.execute("UPDATE catalog_self_checks SET state='pending',generation=(SELECT value FROM self_check_run_seq WHERE id=0),checked_at_ms=NULL,reason=NULL WHERE check_id=?1 AND state='running' AND generation=?2",rusqlite::params![id,generation])? > 0)
+            Ok(tx.execute("UPDATE catalog_self_checks SET state='pending',generation=(SELECT value FROM self_check_run_seq WHERE id=0),checked_at_ms=NULL,reason=NULL WHERE check_id=?1 AND state='running' AND generation=?2",rusqlite::params![id,crate::sqlite_integer::sql_i64(generation)?])? > 0)
         } else {
-            Ok(tx.execute("UPDATE catalog_self_checks SET state=?3,checked_at_ms=?4,reason=?5 WHERE check_id=?1 AND state='running' AND generation=?2",rusqlite::params![id,generation,status,now_ms(),reason])? > 0)
+            Ok(tx.execute("UPDATE catalog_self_checks SET state=?3,checked_at_ms=?4,reason=?5 WHERE check_id=?1 AND state='running' AND generation=?2",rusqlite::params![id,crate::sqlite_integer::sql_i64(generation)?,status,crate::sqlite_integer::sql_i64(now_ms())?,reason])? > 0)
         }
     }).map_err(catalog_store_error);
     invalidate_validated_readiness(&state.runtime);
@@ -19890,7 +19890,7 @@ fn validated_model_readiness(
             .with_conn(|conn| {
                 conn.query_row(
             "SELECT generation FROM catalog_self_checks WHERE check_id=?1 AND state='passed'",
-            [&id], |row| row.get::<_, u64>(0),
+            [&id], |row| crate::sqlite_integer::row_u64(row, 0),
         ).optional()
             })
             .map_err(catalog_store_error)?;

@@ -34,7 +34,7 @@ fn job_object(state: &ModuleState, id: &str) -> String {
         .unwrap()
 }
 
-fn rows(state: &ModuleState, table: &str) -> u64 {
+fn rows(state: &ModuleState, table: &str) -> i64 {
     state
         .store
         .sqlite()

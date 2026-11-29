@@ -4,8 +4,9 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use crate::sqlite_integer::{row_optional_u64, row_u64, sql_i64};
 use cortexkit_store::{open_sqlite, Migration, SqliteStore, StoreError};
-use cortexkit_store_types::{Isolation, StorageBackend, StorageDescriptor};
+use cortexkit_store_types::{StorageBackend, StorageDescriptor};
 use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,6 +17,8 @@ use thiserror::Error;
 #[cfg(test)]
 mod job_tests;
 mod registration_reconciliation;
+#[cfg(test)]
+mod sqlite_upgrade_tests;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -974,6 +977,7 @@ const RESTORE_LIVE_ONLY_TABLES: &[&str] = &[
     "module_meta",
     "self_check_run_seq",
     "cortexkit_fence",
+    "cortexkit_owner",
     "cortexkit_schema_version",
 ];
 
@@ -1321,12 +1325,10 @@ impl SynapseStore {
         }
 
         let capture_descriptor = StorageDescriptor {
-            module_id: "synapse-restore-capture".to_string(),
-            storage_namespace: "restore-import".to_string(),
-            isolation: Isolation::Module,
             backend: StorageBackend::Sqlite {
                 path: capture_path.to_string_lossy().into_owned(),
             },
+            ..live_descriptor.clone()
         };
         let migrated_capture = Self::open(&capture_descriptor)?;
         drop(migrated_capture);
@@ -1566,20 +1568,19 @@ impl SynapseStore {
     }
 
     pub fn next_module_generation(&self) -> Result<u64, SynapseStoreError> {
-        let next = self.store.with_conn_fenced(|tx| {
-            let current: i64 = tx.query_row(
+        Ok(self.store.with_conn_fenced(|tx| {
+            let current = tx.query_row(
                 "SELECT module_generation FROM module_meta WHERE id = 0",
                 [],
-                |row| row.get(0),
+                |row| row_u64(row, 0),
             )?;
             let next = current + 1;
             tx.execute(
                 "UPDATE module_meta SET module_generation = ?1 WHERE id = 0",
-                params![next],
+                params![sql_i64(next)?],
             )?;
-            Ok(next as u64)
-        })?;
-        Ok(next)
+            Ok(next)
+        })?)
     }
 
     pub fn catalog_snapshot(&self) -> Result<CatalogSnapshot, SynapseStoreError> {
@@ -1660,7 +1661,7 @@ impl SynapseStore {
                     &config.task,
                     &config.fingerprint.0,
                     config_json,
-                    now_ms as i64,
+                    sql_i64(now_ms)?,
                 ],
             )?;
             Ok(())
@@ -1772,12 +1773,12 @@ impl SynapseStore {
                 params![
                     &current_snapshot_json,
                     &current_hash,
-                    next_epoch as i64,
+                    sql_i64(next_epoch)?,
                     &old_hash,
                     &reason,
-                    observed_at_ms as i64,
+                    sql_i64(observed_at_ms)?,
                     &old_hash,
-                    old_epoch as i64,
+                    sql_i64(old_epoch)?,
                 ],
             )?;
             if update_count != 1 {
@@ -1819,13 +1820,13 @@ impl SynapseStore {
                     &event_id,
                     &old_hash,
                     &current_hash,
-                    old_epoch as i64,
-                    next_epoch as i64,
+                    sql_i64(old_epoch)?,
+                    sql_i64(next_epoch)?,
                     changed_fields_json,
                     previous_snapshot_json,
                     &current_snapshot_json,
-                    observed_at_ms as i64,
-                    module_generation as i64,
+                    sql_i64(observed_at_ms)?,
+                    sql_i64(module_generation)?,
                 ],
             )?;
             let event = rotation_event_tx(tx, &event_id)?;
@@ -1910,9 +1911,9 @@ impl SynapseStore {
         let state = self.profile_state()?;
         let rotation_event_count = self.store.with_conn(|conn| {
             conn.query_row("SELECT COUNT(*) FROM profile_rotation_events", [], |row| {
-                row.get::<_, i64>(0)
+                row_u64(row, 0)
             })
-        })? as u64;
+        })?;
         Ok(StorageHealthInputs {
             previous_revisioned_machine_profile_hash: state
                 .previous_revisioned_machine_profile_hash,
@@ -1967,8 +1968,8 @@ impl SynapseStore {
         let request_digest = request_digest.to_string();
         let kind = kind.to_string();
         let admission = self.store.with_conn_fenced(|tx| {
-            expire_jobs_tx(tx, now_ms as i64)?;
-            purge_retained_jobs_tx(tx, now_ms as i64)?;
+            expire_jobs_tx(tx, sql_i64(now_ms)?)?;
+            purge_retained_jobs_tx(tx, sql_i64(now_ms)?)?;
             if let Some(existing) = job_by_request_key_tx(tx, &request_key)? {
                 if existing.request_digest != request_digest {
                     return Ok(TxAdmission::Conflict(existing.request_digest));
@@ -2002,11 +2003,11 @@ impl SynapseStore {
                     request_key,
                     request_digest,
                     kind,
-                    module_generation as i64,
+                    sql_i64(module_generation)?,
                     JOB_STATE_QUEUED,
-                    now_ms as i64,
-                    now_ms.saturating_add(execution_ttl_ms) as i64,
-                    result_retention_ttl_ms as i64,
+                    sql_i64(now_ms)?,
+                    sql_i64(now_ms.saturating_add(execution_ttl_ms))?,
+                    sql_i64(result_retention_ttl_ms)?,
                     params_bytes,
                     page_count,
                 ],
@@ -2044,7 +2045,7 @@ impl SynapseStore {
         now_ms: u64,
     ) -> Result<JobAttemptClaim, SynapseStoreError> {
         let claim = self.store.with_conn_fenced(|tx| {
-            expire_jobs_tx(tx, now_ms as i64)?;
+            expire_jobs_tx(tx, sql_i64(now_ms)?)?;
             let active_attempt_id = new_job_id(job_id, module_generation, now_ms);
             // Pages belong to the digest, so an attempt starts after every page
             // another job for the same digest committed since this one was admitted.
@@ -2056,10 +2057,10 @@ impl SynapseStore {
                    AND active_attempt_id IS NULL AND execution_expires_ms > ?2",
                 params![
                     JOB_STATE_RUNNING,
-                    now_ms as i64,
+                    sql_i64(now_ms)?,
                     active_attempt_id,
                     job_id,
-                    module_generation as i64,
+                    sql_i64(module_generation)?,
                     JOB_STATE_QUEUED,
                 ],
             )?;
@@ -2117,7 +2118,8 @@ impl SynapseStore {
         self.store.with_conn_fenced(|tx| {
             // A job past its execution TTL fails here even if no poll or sweep
             // has expired it yet, so a late attempt cannot publish pages.
-            expire_job_tx(tx, job_id, now_ms as i64)?;
+            let now_ms = sql_i64(now_ms)?;
+            expire_job_tx(tx, job_id, now_ms)?;
             let (request_digest, visible_page_count, state, kind): (String, i64, String, String) =
                 tx.query_row(
                     "SELECT request_digest, page_count, state, kind FROM jobs WHERE job_id = ?1",
@@ -2138,7 +2140,7 @@ impl SynapseStore {
                 "INSERT INTO result_pages (
                      request_digest, page_no, page_json, committed_at
                  ) VALUES (?1, ?2, ?3, ?4)",
-                params![request_digest, page_no as i64, page_json, now_ms as i64,],
+                params![request_digest, i64::from(page_no), page_json, now_ms,],
             )?;
             if kind == "embed.batch" {
                 // Page rows carry no unique job id, so enqueue here rather than in a page trigger.
@@ -2154,15 +2156,15 @@ impl SynapseStore {
                         request_digest,
                         item.item_id,
                         item.result,
-                        page_no as i64,
-                        now_ms as i64,
+                        i64::from(page_no),
+                        now_ms,
                     ],
                 )?;
             }
             let changed = tx.execute(
                 "UPDATE jobs SET page_count = page_count + 1, updated_ms = ?1
                  WHERE job_id = ?2 AND page_count = ?3",
-                params![now_ms as i64, job_id, page_no as i64],
+                params![now_ms, job_id, i64::from(page_no)],
             )?;
             if changed != 1 {
                 return Err(rusqlite::Error::ExecuteReturnedResults);
@@ -2183,7 +2185,7 @@ impl SynapseStore {
     ) -> Result<bool, SynapseStoreError> {
         let result_bytes = serde_json::to_vec(result_json)?;
         let finished = self.store.with_conn_fenced(|tx| {
-            expire_job_tx(tx, job_id, now_ms as i64)?;
+            expire_job_tx(tx, job_id, sql_i64(now_ms)?)?;
             let changed = tx.execute(
                 "UPDATE jobs SET state = ?1, updated_ms = ?2, terminal_at_ms = ?2,
                      execution_expires_ms = NULL, active_attempt_id = NULL,
@@ -2191,7 +2193,7 @@ impl SynapseStore {
                  WHERE job_id = ?4 AND state IN (?5, ?6)",
                 params![
                     JOB_STATE_DONE,
-                    now_ms as i64,
+                    sql_i64(now_ms)?,
                     result_bytes,
                     job_id,
                     JOB_STATE_QUEUED,
@@ -2219,7 +2221,7 @@ impl SynapseStore {
             JOB_STATE_FAILED_PERMANENT
         };
         self.store.with_conn_fenced(|tx| {
-            expire_job_tx(tx, job_id, now_ms as i64)?;
+            expire_job_tx(tx, job_id, sql_i64(now_ms)?)?;
             tx.execute(
                 "UPDATE jobs SET state = ?1, updated_ms = ?2, terminal_at_ms = ?2,
                      execution_expires_ms = NULL, active_attempt_id = NULL,
@@ -2227,7 +2229,7 @@ impl SynapseStore {
                  WHERE job_id = ?4 AND state IN (?5, ?6)",
                 params![
                     state,
-                    now_ms as i64,
+                    sql_i64(now_ms)?,
                     error_bytes,
                     job_id,
                     JOB_STATE_QUEUED,
@@ -2254,9 +2256,9 @@ impl SynapseStore {
                  WHERE module_generation < ?4 AND state IN (?5, ?6) AND kind <> ?7",
                 params![
                     JOB_STATE_FAILED_TRANSIENT,
-                    now_ms as i64,
+                    sql_i64(now_ms)?,
                     error_bytes,
-                    current_generation as i64,
+                    sql_i64(current_generation)?,
                     JOB_STATE_QUEUED,
                     JOB_STATE_RUNNING,
                     // Download jobs fail at startup through
@@ -2270,16 +2272,15 @@ impl SynapseStore {
     }
 
     pub fn purge_expired_jobs(&self, now_ms: u64) -> Result<usize, SynapseStoreError> {
-        let purged = self.store.with_conn_fenced(|tx| {
-            expire_jobs_tx(tx, now_ms as i64)?;
-            purge_retained_jobs_tx(tx, now_ms as i64)
-        })?;
-        Ok(purged)
+        Ok(self.store.with_conn_fenced(|tx| {
+            expire_jobs_tx(tx, sql_i64(now_ms)?)?;
+            purge_retained_jobs_tx(tx, sql_i64(now_ms)?)
+        })?)
     }
 
     pub fn get_job(&self, job_id: &str) -> Result<Option<JobRecord>, SynapseStoreError> {
         let record = self.store.with_conn_fenced(|tx| {
-            let now = unix_now_ms() as i64;
+            let now = sql_i64(unix_now_ms())?;
             expire_job_tx(tx, job_id, now)?;
             job_by_id_tx(tx, job_id)
         })?;
@@ -2297,7 +2298,7 @@ impl SynapseStore {
                  FROM jobs j
                  JOIN result_pages p ON p.request_digest = j.request_digest
                  WHERE j.job_id = ?1 AND p.page_no = ?2",
-                params![job_id, page_index as i64],
+                params![job_id, i64::from(page_index)],
                 |row| row.get::<_, Vec<u8>>(0),
             )
             .optional()
@@ -2306,14 +2307,13 @@ impl SynapseStore {
     }
 
     pub fn checkpoint_count(&self, request_digest: &str) -> Result<u64, SynapseStoreError> {
-        let count = self.store.with_conn(|conn| {
+        Ok(self.store.with_conn(|conn| {
             conn.query_row(
                 "SELECT COUNT(1) FROM checkpoints WHERE request_digest = ?1",
                 params![request_digest],
-                |row| row.get::<_, i64>(0),
+                |row| row_u64(row, 0),
             )
-        })?;
-        Ok(count as u64)
+        })?)
     }
 
     pub fn committed_item_ids(
@@ -2340,7 +2340,7 @@ impl SynapseStore {
         now_ms: u64,
     ) -> Result<Option<JobRecord>, SynapseStoreError> {
         let record = self.store.with_conn_fenced(|tx| {
-            expire_job_tx(tx, job_id, now_ms as i64)?;
+            expire_job_tx(tx, job_id, sql_i64(now_ms)?)?;
             job_by_id_tx(tx, job_id)
         })?;
         Ok(record)
@@ -2635,7 +2635,7 @@ impl SynapseStore {
 
         let params_bytes = serde_json::to_vec(request.params_json)?;
         let admission = self.store.with_conn_fenced(|tx| {
-            let now_ms = request.now_ms as i64;
+            let now_ms = sql_i64(request.now_ms)?;
             expire_jobs_tx(tx, now_ms)?;
             purge_retained_jobs_tx(tx, now_ms)?;
             if let Some(binding) = download_key_binding_tx(tx, request.request_key)? {
@@ -2677,10 +2677,10 @@ impl SynapseStore {
                             format!("{DOWNLOAD_JOB_KIND}:{job_id}"),
                             request.request_digest,
                             DOWNLOAD_JOB_KIND,
-                            request.module_generation as i64,
+                            sql_i64(request.module_generation)?,
                             DOWNLOAD_STATE_QUEUED,
                             now_ms,
-                            request.result_retention_ttl_ms as i64,
+                            sql_i64(request.result_retention_ttl_ms)?,
                             &params_bytes,
                         ],
                     )?;
@@ -2732,7 +2732,7 @@ impl SynapseStore {
                     "UPDATE jobs SET state = ?1, updated_ms = ?2
                      WHERE job_id = ?3 AND kind = ?4 AND state IN {DOWNLOAD_NON_TERMINAL_SQL}"
                 ),
-                params![state, now_ms as i64, job_id, DOWNLOAD_JOB_KIND],
+                params![state, sql_i64(now_ms)?, job_id, DOWNLOAD_JOB_KIND],
             )
         })?;
         Ok(changed > 0)
@@ -2835,7 +2835,7 @@ impl SynapseStore {
                 ),
                 params![
                     DOWNLOAD_STATE_COMMITTED,
-                    now_ms as i64,
+                    sql_i64(now_ms)?,
                     job_id,
                     DOWNLOAD_JOB_KIND
                 ],
@@ -2935,7 +2935,7 @@ impl SynapseStore {
             ))?;
             let job_ids = stmt
                 .query_map(
-                    params![DOWNLOAD_JOB_KIND, current_generation as i64],
+                    params![DOWNLOAD_JOB_KIND, sql_i64(current_generation)?],
                     |row| row.get::<_, String>(0),
                 )?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -3234,7 +3234,13 @@ fn end_download_job_tx(
                  error_json = ?3, result_json = NULL
              WHERE job_id = ?4 AND kind = ?5 AND state IN {DOWNLOAD_NON_TERMINAL_SQL}"
         ),
-        params![state, now_ms as i64, error_bytes, job_id, DOWNLOAD_JOB_KIND],
+        params![
+            state,
+            sql_i64(now_ms)?,
+            error_bytes,
+            job_id,
+            DOWNLOAD_JOB_KIND
+        ],
     )?;
     if changed == 0 {
         return Ok(None);
@@ -3632,9 +3638,9 @@ fn knob_assignment_from_row(row: &Row<'_>) -> rusqlite::Result<RawKnobAssignment
         numeric_profile_id: row.get(4)?,
         fingerprint: row.get(5)?,
         engine: row.get(6)?,
-        measured_at_ms: row.get::<_, i64>(7)? as u64,
+        measured_at_ms: row_u64(row, 7)?,
         os_build: row.get(8)?,
-        module_generation: row.get::<_, i64>(9)? as u64,
+        module_generation: row_u64(row, 9)?,
         throughput_tok_s: row.get(10)?,
         single_item_latency_p50_ms: row.get(11)?,
     })
@@ -3711,20 +3717,13 @@ fn profile_state_from_row(row: &Row<'_>) -> rusqlite::Result<ProfileState> {
                 Box::new(error),
             )
         })?;
-    let epoch_value = row.get::<_, Option<i64>>(2)?;
-    let last_rotation_value = row.get::<_, Option<i64>>(5)?;
-    if epoch_value.is_some_and(|value| value < 0)
-        || last_rotation_value.is_some_and(|value| value < 0)
-    {
-        return Err(rusqlite::Error::InvalidQuery);
-    }
     Ok(ProfileState {
         snapshot,
         revisioned_machine_profile_hash: row.get(1)?,
-        profile_activation_epoch: epoch_value.map(|value| value as u64),
+        profile_activation_epoch: row_optional_u64(row, 2)?,
         previous_revisioned_machine_profile_hash: row.get(3)?,
         last_rotation_reason: row.get(4)?,
-        last_rotation_at_ms: last_rotation_value.map(|value| value as u64),
+        last_rotation_at_ms: row_optional_u64(row, 5)?,
     })
 }
 
@@ -3778,14 +3777,14 @@ fn rotation_event_conn(
                     row.get::<_, String>(0)?,
                     row.get::<_, Option<String>>(1)?,
                     row.get::<_, String>(2)?,
-                    row.get::<_, Option<i64>>(3)?,
-                    row.get::<_, i64>(4)?,
+                    row_optional_u64(row, 3)?,
+                    row_u64(row, 4)?,
                     row.get::<_, String>(5)?,
                     row.get::<_, Option<String>>(6)?,
                     row.get::<_, String>(7)?,
-                    row.get::<_, i64>(8)?,
-                    row.get::<_, i64>(9)?,
-                    row.get::<_, i64>(10)?,
+                    row_u64(row, 8)?,
+                    row_u64(row, 9)?,
+                    row_u64(row, 10)?,
                 ))
             },
         )
@@ -3837,14 +3836,14 @@ fn rotation_event_conn(
         event_id,
         old_revisioned_machine_profile_hash: old_hash,
         new_revisioned_machine_profile_hash: new_hash,
-        old_profile_activation_epoch: old_epoch.map(|value| value as u64),
-        new_profile_activation_epoch: new_epoch as u64,
+        old_profile_activation_epoch: old_epoch,
+        new_profile_activation_epoch: new_epoch,
         changed_fields,
         previous_snapshot,
         current_snapshot,
-        observed_at_ms: observed_at_ms as u64,
-        module_generation: module_generation as u64,
-        created_at_ms: created_at_ms as u64,
+        observed_at_ms,
+        module_generation,
+        created_at_ms,
     }))
 }
 
@@ -3865,15 +3864,15 @@ fn row_to_job(row: &Row<'_>) -> rusqlite::Result<JobRecord> {
         request_key: row.get(1)?,
         request_digest: row.get(2)?,
         kind: row.get(3)?,
-        module_generation: row.get::<_, i64>(4)? as u64,
+        module_generation: row_u64(row, 4)?,
         state: row.get(5)?,
-        created_ms: row.get::<_, i64>(6)? as u64,
-        updated_ms: row.get::<_, i64>(7)? as u64,
-        execution_expires_ms: row.get::<_, Option<i64>>(8)?.map(|value| value as u64),
-        result_retention_ttl_ms: row.get::<_, i64>(9)? as u64,
-        terminal_at_ms: row.get::<_, Option<i64>>(10)?.map(|value| value as u64),
+        created_ms: row_u64(row, 6)?,
+        updated_ms: row_u64(row, 7)?,
+        execution_expires_ms: row_optional_u64(row, 8)?,
+        result_retention_ttl_ms: row_u64(row, 9)?,
+        terminal_at_ms: row_optional_u64(row, 10)?,
         active_attempt_id: row.get(11)?,
-        page_count: row.get::<_, i64>(12)? as u32,
+        page_count: row.get(12)?,
         result_json: decode_optional_json(row.get(13)?, 13)?,
         error_json: decode_optional_json(row.get(14)?, 14)?,
         params_json: decode_optional_json(row.get(15)?, 15)?,
@@ -4116,7 +4115,7 @@ mod tests {
     #[test]
     fn remote_removal_migrates_v14_and_preserves_finished_jobs_and_pages() {
         let (root, descriptor) = temp_descriptor("remote-removal-v14");
-        let now = unix_now_ms() as i64;
+        let now = i64::try_from(unix_now_ms()).unwrap();
         {
             let legacy = open_sqlite(&descriptor).unwrap();
             legacy.migrate(NAMESPACE, &MIGRATIONS[..14]).unwrap();
@@ -4171,7 +4170,7 @@ mod tests {
         let finished = store.get_job("finished").unwrap().unwrap();
         assert_eq!(finished.state, JOB_STATE_DONE);
         assert_eq!(finished.request_digest, "digest");
-        assert_eq!(finished.terminal_at_ms, Some(now as u64));
+        assert_eq!(finished.terminal_at_ms, Some(u64::try_from(now).unwrap()));
         assert_eq!(finished.result_retention_ttl_ms, 86_400_000);
         assert_eq!(finished.page_count, 1);
         assert_eq!(finished.result_json, Some(serde_json::json!({})));
@@ -4186,7 +4185,7 @@ mod tests {
         let paused = store.get_job("paused").unwrap().unwrap();
         assert_eq!(paused.state, JOB_STATE_FAILED_PERMANENT);
         assert_eq!(paused.error_json.unwrap()["code"], "invalid_request");
-        assert_eq!(paused.terminal_at_ms, Some(now as u64));
+        assert_eq!(paused.terminal_at_ms, Some(u64::try_from(now).unwrap()));
         store
             .store
             .with_conn(|conn| {
@@ -4530,7 +4529,7 @@ mod tests {
             .unwrap()
     }
 
-    fn table_count(store: &SynapseStore, table: &str) -> i64 {
+    pub(super) fn table_count(store: &SynapseStore, table: &str) -> i64 {
         store
             .store
             .with_conn(|connection| {
@@ -4573,6 +4572,7 @@ mod tests {
              INSERT INTO event_outbox(event_id,subject,body,created_at) VALUES('live-event','event.synapse.findings_changed.v1','{}',1);"
         )).unwrap();
         drop(live);
+        drop(capture);
         SynapseStore::restore_from_capture(
             &live_descriptor,
             &sqlite_path(&capture_descriptor).unwrap(),
@@ -4582,7 +4582,7 @@ mod tests {
         restored
             .store
             .with_conn(|c| {
-                let generation: u64 =
+                let generation: i64 =
                     c.query_row("SELECT findings_generation FROM findings_state", [], |r| {
                         r.get(0)
                     })?;
@@ -4590,12 +4590,12 @@ mod tests {
                 let digest: String =
                     c.query_row("SELECT digest FROM findings_state", [], |r| r.get(0))?;
                 assert_eq!(digest, "live");
-                let captured: u64 = c.query_row(
+                let captured: i64 = c.query_row(
                     "SELECT count(*) FROM event_outbox WHERE event_id='capture-event'",
                     [],
                     |r| r.get(0),
                 )?;
-                let live: u64 = c.query_row(
+                let live: i64 = c.query_row(
                     "SELECT count(*) FROM event_outbox WHERE event_id='live-event'",
                     [],
                     |r| r.get(0),
@@ -4607,7 +4607,7 @@ mod tests {
         restored
             .record_findings_digest("post-restore", "ok", 2)
             .unwrap();
-        let generation: u64 = restored
+        let generation: i64 = restored
             .store
             .with_conn(|c| {
                 c.query_row("SELECT findings_generation FROM findings_state", [], |r| {
@@ -4617,7 +4617,6 @@ mod tests {
             .unwrap();
         assert_eq!(generation, 10);
         drop(restored);
-        drop(capture);
         std::fs::remove_dir_all(live_root).unwrap();
         std::fs::remove_dir_all(capture_root).unwrap();
     }
@@ -4794,6 +4793,7 @@ mod tests {
         drop(restored);
         let migrated_capture = SynapseStore::open(&capture_descriptor).unwrap();
         assert_eq!(table_count(&migrated_capture, "knob_assignments"), 1);
+        drop(migrated_capture);
         let _ = std::fs::remove_dir_all(capture_root);
         let _ = std::fs::remove_dir_all(live_root);
     }
@@ -5967,7 +5967,7 @@ mod tests {
             JOB_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
         let descriptor = StorageDescriptor {
-            module_id: "synapse-test".to_string(),
+            module_id: "synapse".to_string(),
             storage_namespace: "default".to_string(),
             isolation: Isolation::Module,
             backend: StorageBackend::Sqlite {

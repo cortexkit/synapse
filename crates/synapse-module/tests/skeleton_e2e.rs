@@ -20,7 +20,8 @@ use common::{
     raw_route_frame, route_open, route_request, unique_temp_dir, wait_for_catalog, TestRoute,
     MODULE_ID, SETUP_TIMEOUT,
 };
-use rusqlite::Connection;
+use cortexkit_store_types::{Isolation, StorageBackend, StorageDescriptor};
+use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use subc_daemon::{
     daemon_config::StorageConfig, serve_listener, ControlHandler, Registry, Router, ServerAuth,
@@ -455,9 +456,12 @@ async fn event_publisher_attempts_delivery_after_daemon_boot() {
     assert!(warning.contains("lifecycle:"), "{warning}");
     assert!(warning.contains("error="), "{warning}");
 
-    let conn =
-        Connection::open(expected_store_path(&daemon.data_home)).expect("open synapse store");
-    let (events, unpublished): (u64, u64) = conn
+    let conn = Connection::open_with_flags(
+        expected_store_path(&daemon.data_home),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("open synapse store");
+    let (events, unpublished): (i64, i64) = conn
         .query_row(
             "SELECT count(*), count(*) FILTER (WHERE published_at IS NULL) FROM event_outbox \
              WHERE subject = 'event.synapse.job_page.v1' AND json_extract(body, '$.job_id') = ?1",
@@ -492,7 +496,8 @@ async fn models_list_round_trips_and_opens_the_daemon_delivered_store() {
         store_path.display()
     );
 
-    let conn = Connection::open(&store_path).expect("open migrated synapse store");
+    let conn = Connection::open_with_flags(&store_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .expect("open migrated synapse store");
     for table in ["module_meta", "jobs", "catalog_self_checks", "models"] {
         let found: Option<String> = conn
             .query_row(
@@ -1172,14 +1177,22 @@ async fn quiet_knob_restart_keeps_assignment_but_omitted_model_uses_catalog_defa
     .await;
     let hash = status["result"]["machine_profile_hash"].as_str().unwrap();
     let path = expected_store_path(&daemon.data_home);
-    let conn = Connection::open(&path).unwrap();
-    let inserted = conn.execute("INSERT INTO knob_assignments
-        (machine_profile_hash, workload, knob, model_id, numeric_profile_id, fingerprint, engine, measured_at_ms, os_build, module_generation, throughput_tok_s, single_item_latency_p50_ms)
-        SELECT ?1, 'embed', 'quiet', model_id, 'test-profile', fingerprint, engine, 1, 'test-os', 1, 1, 1 FROM models WHERE model_id = 'test-minilm'", [hash]).unwrap();
-    assert_eq!(inserted, 1);
-    drop(conn);
     module.child.start_kill().unwrap();
     assert!(!module.child.wait().await.unwrap().success());
+    let store = cortexkit_store::open_sqlite(&StorageDescriptor {
+        module_id: MODULE_ID.into(),
+        storage_namespace: "default".into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: path.to_string_lossy().into_owned(),
+        },
+    })
+    .unwrap();
+    let inserted = store.with_conn_fenced(|tx| tx.execute("INSERT INTO knob_assignments
+        (machine_profile_hash, workload, knob, model_id, numeric_profile_id, fingerprint, engine, measured_at_ms, os_build, module_generation, throughput_tok_s, single_item_latency_p50_ms)
+        SELECT ?1, 'embed', 'quiet', model_id, 'test-profile', fingerprint, engine, 1, 'test-os', 1, 1, 1 FROM models WHERE model_id = 'test-minilm'", [hash])).unwrap();
+    assert_eq!(inserted, 1);
+    drop(store);
     drop(consumer);
     let restarted = spawn_synapse_module_with_env(
         &daemon.connection_file_path,
@@ -1197,7 +1210,7 @@ async fn quiet_knob_restart_keeps_assignment_but_omitted_model_uses_catalog_defa
     )
     .await;
     assert_eq!(status["result"]["current_knob"], "quiet");
-    let stored: String = Connection::open(path)
+    let stored: String = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .unwrap()
         .query_row(
             "SELECT model_id FROM knob_assignments WHERE workload = 'embed' AND knob = 'quiet'",

@@ -42,7 +42,7 @@ fn sql(store: &SynapseStore, sql: &str) {
         .unwrap();
 }
 
-fn count(store: &SynapseStore, table: &str) -> u64 {
+fn count(store: &SynapseStore, table: &str) -> i64 {
     store
         .sqlite()
         .with_conn(|c| c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)))
@@ -223,7 +223,7 @@ fn findings_event_is_atomic_and_has_contract_body() {
         .record_findings_digest("stale", "error", 1000)
         .is_err());
     assert_eq!(count(&store, "event_outbox"), 0);
-    let generation: u64 = store
+    let generation: i64 = store
         .sqlite()
         .with_conn(|c| {
             c.query_row("SELECT findings_generation FROM findings_state", [], |r| {

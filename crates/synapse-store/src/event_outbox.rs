@@ -1,6 +1,9 @@
 use rusqlite::{params, OptionalExtension};
 
-use crate::{SynapseStore, SynapseStoreError};
+use crate::{
+    sqlite_integer::{row_u64, sql_i64},
+    SynapseStore, SynapseStoreError,
+};
 
 pub(crate) const MIGRATION: &str = include_str!("event_outbox.sql");
 const RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
@@ -10,7 +13,7 @@ pub(crate) fn enqueue_job_page(
     job_id: &str,
     page_seq: u32,
     state: &str,
-    now: u64,
+    now: i64,
 ) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO event_outbox(event_id,subject,body,created_at) \
@@ -53,7 +56,7 @@ impl SynapseStore {
 
     pub fn mark_event_published(&self, id: &str, now: u64) -> Result<(), SynapseStoreError> {
         self.store.with_conn_fenced(|tx| {
-            tx.execute("UPDATE event_outbox SET published_at=?2 WHERE event_id=?1 AND published_at IS NULL", params![id, now])?;
+            tx.execute("UPDATE event_outbox SET published_at=?2 WHERE event_id=?1 AND published_at IS NULL", params![id, sql_i64(now)?])?;
             Ok(())
         })?;
         Ok(())
@@ -62,7 +65,10 @@ impl SynapseStore {
     pub fn prune_events(&self, now: u64) -> Result<(), SynapseStoreError> {
         if let Some(cutoff) = now.checked_sub(RETENTION_MS) {
             self.store.with_conn_fenced(|tx| {
-                tx.execute("DELETE FROM event_outbox WHERE published_at < ?1", [cutoff])?;
+                tx.execute(
+                    "DELETE FROM event_outbox WHERE published_at < ?1",
+                    [sql_i64(cutoff)?],
+                )?;
                 Ok(())
             })?;
         }
@@ -81,7 +87,7 @@ impl SynapseStore {
                  WHERE id=0 AND digest IS NOT ?1", [digest],
             )?;
             if changed == 0 { return Ok(false); }
-            let generation: u64 = tx.query_row("SELECT findings_generation FROM findings_state WHERE id=0", [], |r| r.get(0))?;
+            let generation = tx.query_row("SELECT findings_generation FROM findings_state WHERE id=0", [], |r| row_u64(r, 0))?;
             tx.execute(
                 "INSERT INTO event_outbox(event_id,subject,body,created_at) \
                  SELECT event_id,'event.synapse.findings_changed.v1', \
@@ -90,7 +96,7 @@ impl SynapseStore {
                  lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))),2) || '-' || \
                  substr('89ab',1+(random() & 3),1) || substr(lower(hex(randomblob(2))),2) || '-' || \
                  lower(hex(randomblob(6))) AS event_id) SELECT event_id FROM event)",
-                params![generation,worst_severity,now],
+                params![sql_i64(generation)?,worst_severity,sql_i64(now)?],
             )?;
             Ok(true)
         })?)

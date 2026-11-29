@@ -859,7 +859,7 @@ async fn media_results_mock_worker_observation_pages_are_exact_private_and_expir
         );
     }
     persistence::sweep(&state, now_ms() + RETENTION_MS + 1).unwrap();
-    let pages: u64 = state
+    let pages: i64 = state
         .store
         .sqlite()
         .with_conn(|c| {

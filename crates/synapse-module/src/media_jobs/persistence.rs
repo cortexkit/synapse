@@ -1,4 +1,5 @@
 use super::*;
+use crate::sqlite_integer::{row_optional_u64, row_u64, sql_i64};
 
 fn db<T>(
     state: &ModuleState,
@@ -56,7 +57,7 @@ pub(super) fn capacity(state: &ModuleState, bytes: u64) -> Answer<()> {
         c.query_row(
             "SELECT coalesce(sum(bytes),0) FROM media_objects WHERE state != 'gone'",
             [],
-            |r| r.get(0),
+            |r| row_u64(r, 0),
         )
     })?;
     if reserved.saturating_add(bytes) > STORAGE_MAX {
@@ -75,7 +76,7 @@ struct Object {
     received: u64,
 }
 fn object(state: &ModuleState, owner: &str, id: &str, code: &str) -> Answer<Object> {
-    db(state, |c| c.query_row("SELECT id,mime,bytes,sha256,state,received FROM media_objects WHERE owner=?1 AND id=?2", params![owner,id], |r| Ok(Object {id:r.get(0)?,mime:r.get(1)?,bytes:r.get(2)?,sha256:r.get(3)?,state:r.get(4)?,received:r.get(5)?})).optional())?.ok_or_else(|| fault(code,None))
+    db(state, |c| c.query_row("SELECT id,mime,bytes,sha256,state,received FROM media_objects WHERE owner=?1 AND id=?2", params![owner,id], |r| Ok(Object {id:r.get(0)?,mime:r.get(1)?,bytes:row_u64(r, 2)?,sha256:r.get(3)?,state:r.get(4)?,received:row_u64(r, 5)?})).optional())?.ok_or_else(|| fault(code,None))
 }
 fn usable(o: &Object) -> Answer<()> {
     match o.state.as_str() {
@@ -88,7 +89,7 @@ fn extend(state: &ModuleState, id: &str, now: u64) -> Answer<()> {
     mutate(state, |t| {
         t.execute(
             "UPDATE media_objects SET retained_ms=max(retained_ms,?2) WHERE id=?1",
-            params![id, now.saturating_add(RETENTION_MS)],
+            params![id, sql_i64(now.saturating_add(RETENTION_MS))?],
         )?;
         Ok(())
     })
@@ -109,7 +110,7 @@ pub(super) fn upload_begin(state: &ModuleState, owner: &str, p: Value) -> Answer
     let id = new_id(state)?;
     create(state, &id, &[])?;
     let result = mutate(state, |t| {
-        t.execute("INSERT INTO media_objects(id,owner,mime,bytes,sha256,state,retained_ms) VALUES(?1,?2,?3,?4,?5,'open',?6)",params![id,owner,p.mime,p.bytes,p.sha256,clock_ms(state)+RETENTION_MS])?;
+        t.execute("INSERT INTO media_objects(id,owner,mime,bytes,sha256,state,retained_ms) VALUES(?1,?2,?3,?4,?5,'open',?6)",params![id,owner,p.mime,sql_i64(p.bytes)?,p.sha256,sql_i64(clock_ms(state).saturating_add(RETENTION_MS))?])?;
         Ok(())
     });
     if result.is_err() {
@@ -150,7 +151,11 @@ pub(super) fn upload_append(state: &ModuleState, owner: &str, p: Value) -> Answe
     mutate(state, |t| {
         t.execute(
             "UPDATE media_objects SET received=?2,retained_ms=?3 WHERE id=?1",
-            params![o.id, received, clock_ms(state) + RETENTION_MS],
+            params![
+                o.id,
+                sql_i64(received)?,
+                sql_i64(clock_ms(state).saturating_add(RETENTION_MS))?
+            ],
         )?;
         Ok(())
     })?;
@@ -173,7 +178,7 @@ pub(super) fn upload_commit(state: &ModuleState, owner: &str, p: Value) -> Answe
         mutate(state, |t| {
             t.execute(
                 "UPDATE media_objects SET state='committed',retained_ms=?2 WHERE id=?1",
-                params![o.id, clock_ms(state) + RETENTION_MS],
+                params![o.id, sql_i64(clock_ms(state).saturating_add(RETENTION_MS))?],
             )?;
             Ok(())
         })?;
@@ -205,7 +210,7 @@ pub(super) fn read(state: &ModuleState, owner: &str, p: Value) -> Answer<Value> 
     };
     extend(state, &o.id, clock_ms(state))?;
     mutate(state, |t| {
-        t.execute("UPDATE media_jobs SET retained_ms=max(retained_ms,?2) WHERE expired=0 AND (object_id=?1 OR json_extract(result,'$.output_object.object_id')=?1)",params![o.id,clock_ms(state)+RETENTION_MS])?;
+        t.execute("UPDATE media_jobs SET retained_ms=max(retained_ms,?2) WHERE expired=0 AND (object_id=?1 OR json_extract(result,'$.output_object.object_id')=?1)",params![o.id,sql_i64(clock_ms(state).saturating_add(RETENTION_MS))?])?;
         Ok(())
     })?;
     Ok(json!({"data":base64_encode(&bytes)}))
@@ -282,7 +287,7 @@ pub(super) fn queued_deadline(state: &ModuleState, id: &str) -> Answer<Option<Op
         c.query_row(
             "SELECT state,deadline_ms FROM media_jobs WHERE id=?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, row_optional_u64(r, 1)?)),
         )
         .optional()
     })?;
@@ -333,7 +338,7 @@ pub(super) fn check_lane_capacity(state: &ModuleState, lane: &str) -> Answer<()>
         c.query_row(
             "SELECT count(*) FROM media_jobs WHERE lane=?1 AND state IN ('queued','running')",
             [lane],
-            |r| r.get(0),
+            |r| row_u64(r, 0),
         )
     })?;
     if n >= LANE_MAX {
@@ -366,12 +371,12 @@ pub(super) fn admit(
     let now = clock_ms(state);
     mutate(state, |t| {
         if new_object {
-            t.execute("INSERT INTO media_objects(id,owner,mime,bytes,sha256,state,received,retained_ms) VALUES(?1,?2,?3,?4,?5,'committed',?4,?6)",params![object_id,owner,audio.mime,audio.bytes,audio.sha256,now+RETENTION_MS])?;
+            t.execute("INSERT INTO media_objects(id,owner,mime,bytes,sha256,state,received,retained_ms) VALUES(?1,?2,?3,?4,?5,'committed',?4,?6)",params![object_id,owner,audio.mime,sql_i64(audio.bytes)?,audio.sha256,sql_i64(now.saturating_add(RETENTION_MS))?])?;
         }
-        t.execute("INSERT INTO media_jobs(id,owner,client_id,binding,lane,object_id,state,accepted_ms,deadline_ms,retained_ms) VALUES(?1,?2,?3,?4,?5,?6,'queued',?7,?8,?9)",params![id,owner,request.client_job_id,binding.to_string(),lane,object_id,now,request.deadline_ms.map(|d|now.saturating_add(d)),now+RETENTION_MS])?;
+        t.execute("INSERT INTO media_jobs(id,owner,client_id,binding,lane,object_id,state,accepted_ms,deadline_ms,retained_ms) VALUES(?1,?2,?3,?4,?5,?6,'queued',?7,?8,?9)",params![id,owner,request.client_job_id,binding.to_string(),lane,object_id,sql_i64(now)?,request.deadline_ms.map(|d|sql_i64(now.saturating_add(d))).transpose()?,sql_i64(now.saturating_add(RETENTION_MS))?])?;
         t.execute(
             "UPDATE media_objects SET retained_ms=max(retained_ms,?2) WHERE id=?1",
-            params![object_id, now + RETENTION_MS],
+            params![object_id, sql_i64(now.saturating_add(RETENTION_MS))?],
         )?;
         Ok(())
     })?;
@@ -439,7 +444,7 @@ pub(super) fn finish(state: &ModuleState, id: &str, result: Answer<Value>) -> An
                     .decode(observation[part].as_str().unwrap_or(""))
                     .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
                 for (page, data) in bytes.chunks(PAGE).enumerate() {
-                    t.execute("INSERT INTO media_observation_pages(job_id,part,page,data) VALUES(?1,?2,?3,?4)",params![id,part,page as u64,data])?;
+                    t.execute("INSERT INTO media_observation_pages(job_id,part,page,data) VALUES(?1,?2,?3,?4)",params![id,part,sql_i64(page)?,data])?;
                 }
                 metadata[part] = json!({"bytes":bytes.len(),"sha256":format!("{:x}",Sha256::digest(&bytes)),"pages":bytes.len().div_ceil(PAGE)});
             }
@@ -452,7 +457,7 @@ pub(super) fn finish(state: &ModuleState, id: &str, result: Answer<Value>) -> An
                 let reserved: u64 = t.query_row(
                     "SELECT coalesce(sum(bytes),0) FROM media_objects WHERE state!='gone'",
                     [],
-                    |r| r.get(0),
+                    |r| row_u64(r, 0),
                 )?;
                 if reserved.saturating_add(bytes.len() as u64) > STORAGE_MAX {
                     status = "failed";
@@ -467,7 +472,7 @@ pub(super) fn finish(state: &ModuleState, id: &str, result: Answer<Value>) -> An
                             r.get(0)
                         })?;
                     let sha = format!("{:x}", Sha256::digest(&bytes));
-                    t.execute("INSERT INTO media_objects(id,owner,mime,bytes,sha256,state,received,retained_ms,output) VALUES(?1,?2,'application/json',?3,?4,'committed',?3,?5,?6)",params![object,owner,bytes.len() as u64,sha,now+RETENTION_MS,bytes])?;
+                    t.execute("INSERT INTO media_objects(id,owner,mime,bytes,sha256,state,received,retained_ms,output) VALUES(?1,?2,'application/json',?3,?4,'committed',?3,?5,?6)",params![object,owner,sql_i64(bytes.len())?,sha,sql_i64(now.saturating_add(RETENTION_MS))?,bytes])?;
                     output = Some(
                         json!({"output_object":{"mime":"application/json","bytes":bytes.len(),"sha256":sha,"object_id":object}}),
                     );
@@ -481,20 +486,20 @@ pub(super) fn finish(state: &ModuleState, id: &str, result: Answer<Value>) -> An
                 status,
                 output.map(|v| v.to_string()),
                 error.map(|v| v.to_string()),
-                now + RETENTION_MS,
+                sql_i64(now.saturating_add(RETENTION_MS))?,
                 measurements.map(|v|v.to_string()),
                 fingerprint.and_then(|v|v.as_str().map(str::to_owned))
             ],
         )?;
-        t.execute("UPDATE media_objects SET retained_ms=max(retained_ms,?2) WHERE id=(SELECT object_id FROM media_jobs WHERE id=?1)",params![id,now+RETENTION_MS])?;
+        t.execute("UPDATE media_objects SET retained_ms=max(retained_ms,?2) WHERE id=(SELECT object_id FROM media_jobs WHERE id=?1)",params![id,sql_i64(now.saturating_add(RETENTION_MS))?])?;
         Ok(())
     })
 }
 fn expire_deadlines(state: &ModuleState, now: u64) -> Answer<()> {
     let error = failure(fault("deadline_exceeded", None)).to_string();
     let expired = mutate(state, |t| {
-        t.execute("UPDATE media_objects SET retained_ms=max(retained_ms,?1) WHERE id IN (SELECT object_id FROM media_jobs WHERE state IN ('queued','running') AND deadline_ms <= ?2)",params![now+RETENTION_MS,now])?;
-        t.execute("UPDATE media_jobs SET state='failed',failure=?1,retained_ms=?2 WHERE state IN ('queued','running') AND deadline_ms<=?3",params![error,now+RETENTION_MS,now])
+        t.execute("UPDATE media_objects SET retained_ms=max(retained_ms,?1) WHERE id IN (SELECT object_id FROM media_jobs WHERE state IN ('queued','running') AND deadline_ms <= ?2)",params![sql_i64(now.saturating_add(RETENTION_MS))?,sql_i64(now)?])?;
+        t.execute("UPDATE media_jobs SET state='failed',failure=?1,retained_ms=?2 WHERE state IN ('queued','running') AND deadline_ms<=?3",params![error,sql_i64(now.saturating_add(RETENTION_MS))?,sql_i64(now)?])
     })?;
     if expired > 0 {
         // Queued jobs waiting for their lane re-check their state on this signal.
@@ -519,7 +524,7 @@ pub(super) fn job_answer(
     if method == "media.cancel" {
         if status == "queued" || status == "running" {
             mutate(state, |t| {
-                t.execute("UPDATE media_jobs SET state='cancelled',retained_ms=?2 WHERE id=?1 AND state IN ('queued','running')",params![id,clock_ms(state)+RETENTION_MS])?;
+                t.execute("UPDATE media_jobs SET state='cancelled',retained_ms=?2 WHERE id=?1 AND state IN ('queued','running')",params![id,sql_i64(clock_ms(state).saturating_add(RETENTION_MS))?])?;
                 Ok(())
             })?;
             // A queued job waiting for its lane stops waiting on this signal.
@@ -549,7 +554,7 @@ pub(super) fn job_answer(
     mutate(state, |t| {
         t.execute(
             "UPDATE media_jobs SET retained_ms=?2 WHERE id=?1",
-            params![id, clock_ms(state) + RETENTION_MS],
+            params![id, sql_i64(clock_ms(state).saturating_add(RETENTION_MS))?],
         )?;
         Ok(())
     })?;
@@ -584,7 +589,7 @@ pub(super) fn observation(state: &ModuleState, owner: &str, p: Value) -> Answer<
     let data: Option<Vec<u8>> = db(state, |c| {
         c.query_row(
             "SELECT data FROM media_observation_pages WHERE job_id=?1 AND part=?2 AND page=?3",
-            params![id, part, page],
+            params![id, part, sql_i64(page)?],
             |r| r.get(0),
         )
         .optional()
@@ -597,7 +602,7 @@ pub(super) fn sweep(state: &ModuleState, now: u64) -> Answer<()> {
     expire_deadlines(state, now)?;
     let ids: Vec<String> = db(state, |c| {
         let mut q=c.prepare("SELECT id FROM media_objects WHERE state NOT IN ('gone','rerun') AND retained_ms<=?1 AND NOT EXISTS(SELECT 1 FROM media_jobs WHERE object_id=media_objects.id AND state IN ('queued','running'))")?;
-        let ids = q.query_map([now], |r| r.get(0))?.collect();
+        let ids = q.query_map([sql_i64(now)?], |r| r.get(0))?.collect();
         ids
     })?;
     for id in ids {
@@ -624,19 +629,19 @@ pub(super) fn sweep(state: &ModuleState, now: u64) -> Answer<()> {
     }
     let tombstone_cutoff = now.saturating_sub(TOMBSTONE_MS);
     mutate(state, |t| {
-        t.execute("DELETE FROM media_observation_pages WHERE job_id IN (SELECT id FROM media_jobs WHERE expired=0 AND state NOT IN ('queued','running') AND retained_ms<=?1)",[now])?;
+        t.execute("DELETE FROM media_observation_pages WHERE job_id IN (SELECT id FROM media_jobs WHERE expired=0 AND state NOT IN ('queued','running') AND retained_ms<=?1)",[sql_i64(now)?])?;
         // An expired job keeps only its replay binding and id, so a replay
         // inside the tombstone window still returns the original id.
-        t.execute("UPDATE media_jobs SET result=NULL,failure=NULL,transcribe_measurements=NULL,transcribe_fingerprint=NULL,expired=1 WHERE expired=0 AND state NOT IN ('queued','running') AND retained_ms<=?1",[now])?;
+        t.execute("UPDATE media_jobs SET result=NULL,failure=NULL,transcribe_measurements=NULL,transcribe_fingerprint=NULL,expired=1 WHERE expired=0 AND state NOT IN ('queued','running') AND retained_ms<=?1",[sql_i64(now)?])?;
         // Metadata is bounded by live work plus one tombstone window: after it
         // the client_job_id is free again and a replay starts new work.
         t.execute(
             "DELETE FROM media_jobs WHERE expired=1 AND retained_ms<=?1",
-            [tombstone_cutoff],
+            [sql_i64(tombstone_cutoff)?],
         )?;
         // Gone objects keep their row for the same window, so a lost upload
         // still answers upload_gone rather than unknown_upload until then.
-        t.execute("DELETE FROM media_objects WHERE state='gone' AND retained_ms<=?1 AND NOT EXISTS(SELECT 1 FROM media_jobs WHERE object_id=media_objects.id)",[tombstone_cutoff])?;
+        t.execute("DELETE FROM media_objects WHERE state='gone' AND retained_ms<=?1 AND NOT EXISTS(SELECT 1 FROM media_jobs WHERE object_id=media_objects.id)",[sql_i64(tombstone_cutoff)?])?;
         Ok(())
     })
 }
@@ -645,8 +650,8 @@ pub(super) fn recover(state: &ModuleState) -> Answer<()> {
     let now = clock_ms(state);
     let error = failure(fault("module_restarted", None)).to_string();
     mutate(state, |t| {
-        t.execute("UPDATE media_objects SET retained_ms=max(retained_ms,?1) WHERE id IN (SELECT object_id FROM media_jobs WHERE state IN ('queued','running'))",[now+RETENTION_MS])?;
-        t.execute("UPDATE media_jobs SET state='failed',failure=?1,retained_ms=?2 WHERE state IN ('queued','running')",params![error,now+RETENTION_MS])?;
+        t.execute("UPDATE media_objects SET retained_ms=max(retained_ms,?1) WHERE id IN (SELECT object_id FROM media_jobs WHERE state IN ('queued','running'))",[sql_i64(now.saturating_add(RETENTION_MS))?])?;
+        t.execute("UPDATE media_jobs SET state='failed',failure=?1,retained_ms=?2 WHERE state IN ('queued','running')",params![error,sql_i64(now.saturating_add(RETENTION_MS))?])?;
         t.execute(
             "UPDATE media_objects SET state='gone' WHERE state IN ('open','rerun')",
             [],
@@ -694,7 +699,7 @@ fn completed_certification(
 ) -> Answer<CompletedCertification> {
     let id = string(p, "job_id")?;
     let row = db(state, |c| {
-        c.query_row("SELECT j.state,j.lane,j.transcribe_fingerprint,j.transcribe_measurements,j.object_id,o.sha256 FROM media_jobs j JOIN media_objects o ON o.id=j.object_id WHERE j.owner=?1 AND j.id=?2 AND j.expired=0 AND j.retained_ms>?3", params![owner,id,clock_ms(state)], |r| {
+        c.query_row("SELECT j.state,j.lane,j.transcribe_fingerprint,j.transcribe_measurements,j.object_id,o.sha256 FROM media_jobs j JOIN media_objects o ON o.id=j.object_id WHERE j.owner=?1 AND j.id=?2 AND j.expired=0 AND j.retained_ms>?3", params![owner,id,sql_i64(clock_ms(state))?], |r| {
             Ok((r.get::<_,String>(0)?, CompletedCertification {lane:r.get(1)?,fingerprint:r.get(2)?,measurements:r.get(3)?,object:r.get(4)?,sha256:r.get(5)?}))
         }).optional()
     })?;

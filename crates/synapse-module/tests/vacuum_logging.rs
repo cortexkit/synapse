@@ -23,7 +23,7 @@ fn unique_dir(label: &str) -> PathBuf {
 
 fn test_descriptor(root: &Path) -> StorageDescriptor {
     StorageDescriptor {
-        module_id: "synapse-test".to_string(),
+        module_id: "synapse".to_string(),
         storage_namespace: "default".to_string(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {

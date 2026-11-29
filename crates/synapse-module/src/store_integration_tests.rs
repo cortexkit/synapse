@@ -194,7 +194,7 @@ fn temp_descriptor(label: &str) -> (std::path::PathBuf, StorageDescriptor) {
         JOB_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
     let descriptor = StorageDescriptor {
-        module_id: "synapse-test".to_string(),
+        module_id: crate::DEFAULT_MODULE_ID.to_string(),
         storage_namespace: "default".to_string(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {

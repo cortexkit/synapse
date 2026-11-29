@@ -500,7 +500,7 @@ async fn media_undeclared_model_refuses_before_storing_or_starting_work() {
         assert_eq!(error.0["code"], "unsupported", "{model}");
         assert_eq!(error.0["detail"]["field"], "model", "{model}");
         assert_eq!(error.0["detail"]["class"], "permanent", "{model}");
-        let rows: (u64, u64) = state.store.sqlite().with_conn(|c| {
+        let rows: (i64, i64) = state.store.sqlite().with_conn(|c| {
             c.query_row("SELECT (SELECT count(*) FROM media_jobs), (SELECT count(*) FROM media_objects)", [], |r| Ok((r.get(0)?, r.get(1)?)))
         }).unwrap();
         assert_eq!(rows, (0, 0), "{model}");
@@ -527,7 +527,7 @@ async fn media_undeclared_facts_refuse_before_storing_work() {
         assert_eq!(error.0["code"], "unsupported", "{name}");
         assert_eq!(error.0["detail"]["field"], field, "{name}");
         assert_eq!(error.0["detail"]["class"], "permanent", "{name}");
-        let jobs: u64 = state
+        let jobs: i64 = state
             .store
             .sqlite()
             .with_conn(|c| c.query_row("SELECT count(*) FROM media_jobs", [], |r| r.get(0)))
@@ -550,7 +550,7 @@ async fn media_declared_mime_with_malformed_audio_is_invalid_params() {
         let error = call(&state, "alice", "media.submit", p).await.unwrap_err();
         assert_eq!(error.0["code"], "invalid_params", "{name}");
     }
-    let jobs: u64 = state
+    let jobs: i64 = state
         .store
         .sqlite()
         .with_conn(|c| c.query_row("SELECT count(*) FROM media_jobs", [], |r| r.get(0)))
@@ -1015,7 +1015,7 @@ async fn media_restart_fails_only_nonterminal_work_and_retains_objects_for_one_h
             c.query_row(
                 "SELECT min(retained_ms) FROM media_objects WHERE state='committed'",
                 [],
-                |r| r.get(0),
+                |r| crate::sqlite_integer::row_u64(r, 0),
             )
         })
         .unwrap();
@@ -1110,7 +1110,7 @@ async fn media_quarantine_never_falls_back_and_submit_does_not_store() {
         let retry = e.0["detail"]["retry_after_ms"].as_u64().unwrap();
         assert!((599000..=600000).contains(&retry));
     }
-    let jobs: u64 = state
+    let jobs: i64 = state
         .store
         .sqlite()
         .with_conn(|c| c.query_row("SELECT count(*) FROM media_jobs", [], |r| r.get(0)))
