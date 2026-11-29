@@ -142,6 +142,10 @@ impl Drop for DigestWriter<'_> {
     }
 }
 
+#[cfg(all(test, feature = "test-support"))]
+#[path = "embed_result_samples_tests.rs"]
+mod embed_result_samples_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
