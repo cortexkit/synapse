@@ -40,6 +40,7 @@ fn settings_schema_is_valid_and_matches_manifest() {
         _ => None,
     });
     assert_eq!(schema, Some(checked.normalized()));
+    assert!(checked.normalized()["properties"].get("knob").is_none());
     assert!(declared.project_dirs.is_empty());
     assert!(Path::new(&declared.user_file).ends_with(Path::new("cortexkit").join("synapse.jsonc")));
 }
@@ -132,6 +133,27 @@ fn settings_review_names_each_retired_key() {
         assert_eq!(reply.refusals[0].paths, [format!("/{key}")]);
         assert_eq!(reply.refusals[0].reasons, [reason]);
     }
+}
+
+#[test]
+fn retired_knob_is_refused_by_file_loader_and_managed_review() {
+    let input = r#"{"knob":"balanced"}"#;
+    let reason =
+        "knob was removed; embed and rerank requests without a model use the catalog default";
+    let (root, _) = crate::tests::test_storage_descriptor("retired-knob-config");
+    let path = root.join("synapse.jsonc");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(&path, input).unwrap();
+    let error = load_config_file(&path).expect_err("the former default must also be refused");
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(error.to_string(), format!("config: {reason}"));
+
+    let reply = review(DEFAULT_MODULE_ID, request(Some(input), None));
+    assert!(reply.fields.is_empty());
+    assert_eq!(reply.refusals.len(), 1);
+    assert_eq!(reply.refusals[0].code, "value_invalid");
+    assert_eq!(reply.refusals[0].paths, ["/knob"]);
+    assert_eq!(reply.refusals[0].reasons, [reason]);
 }
 
 #[test]

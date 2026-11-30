@@ -37,7 +37,6 @@ mod rerank_readout_tests;
 #[cfg(all(test, unix))]
 mod store_integration_tests;
 pub use synapse_store as store;
-use synapse_store::PerfKnob;
 #[cfg(test)]
 mod test_binaries;
 pub use store::{
@@ -637,8 +636,6 @@ pub(crate) struct ModuleConfig {
     log: LogConfig,
     #[serde(default)]
     jobs: JobConfig,
-    #[serde(default)]
-    knob: PerfKnob,
     #[serde(default = "default_microllm_max_tokens")]
     microllm_max_tokens: u32,
     #[serde(default = "default_cache_max_bytes")]
@@ -656,7 +653,6 @@ impl Default for ModuleConfig {
             ane_direct: AneDirectConfig::default(),
             log: LogConfig::default(),
             jobs: JobConfig::default(),
-            knob: PerfKnob::default(),
             microllm_max_tokens: default_microllm_max_tokens(),
             cache_max_bytes: default_cache_max_bytes(),
         }
@@ -1009,7 +1005,6 @@ struct RuntimeState {
     jobs: JobConfig,
     worker_load_timeout: Duration,
     log: LogConfig,
-    knob: PerfKnob,
     microllm_max_tokens: u32,
     cache_max_bytes: u64,
     scheduler: Arc<Mutex<InlineScheduler>>,
@@ -1827,7 +1822,6 @@ impl RuntimeState {
         let jobs = config.jobs;
         let worker_load_timeout = Duration::from_millis(config.worker.load_timeout_ms);
         let log = config.log;
-        let knob = config.knob;
         let microllm_max_tokens = config.microllm_max_tokens;
         let cache_max_bytes = config.cache_max_bytes;
         let scheduler = Arc::new(Mutex::new(InlineScheduler { in_flight_bytes: 0 }));
@@ -1888,7 +1882,6 @@ impl RuntimeState {
             jobs,
             worker_load_timeout,
             log,
-            knob,
             microllm_max_tokens,
             cache_max_bytes,
             scheduler,
@@ -3843,46 +3836,29 @@ async fn resolve_model_for_request_inner(
     let model_id = if let Some(requested) = requested {
         requested.to_string()
     } else {
-        match state.store.knob_assignment(
-            &state.machine_profile_hash,
-            task.as_str(),
-            state.runtime.knob,
-        ) {
-            Ok(Some(assignment)) => assignment.model_id,
-            Ok(None) => {
-                let has_known_task = state
-                    .runtime
-                    .catalog
-                    .lock()
-                    .ok()
-                    .map(|catalog| catalog.values().any(|slot| slot.spec.task == task.as_str()))
-                    .unwrap_or(false);
-                if has_known_task {
-                    return Err(WireOperationError::from_stable(
-                        StableError::probe_required(),
-                        format!(
-                            "task '{}' has no {} knob assignment on machine profile {}; specify a model id",
-                            task.as_str(),
-                            state.runtime.knob.as_str(),
-                            state.machine_profile_hash,
-                        ),
-                    ));
-                }
-                let Some(default_model_id) = state.runtime.default_model_id() else {
-                    return Err(WireOperationError::from_stable(
-                        StableError::probe_required(),
-                        "synapse requests require a registered model",
-                    ));
-                };
-                default_model_id
-            }
-            Err(error) => {
-                return Err(WireOperationError::from_stable(
-                    StableError::engine_crashed(Some(100)),
-                    format!("read knob assignment: {error}"),
-                ))
-            }
+        let has_known_task = state
+            .runtime
+            .catalog
+            .lock()
+            .ok()
+            .map(|catalog| catalog.values().any(|slot| slot.spec.task == task.as_str()))
+            .unwrap_or(false);
+        if has_known_task {
+            return Err(WireOperationError::from_stable(
+                StableError::probe_required(),
+                format!(
+                    "task '{}' has no default model; specify a model id",
+                    task.as_str()
+                ),
+            ));
         }
+        let Some(default_model_id) = state.runtime.default_model_id() else {
+            return Err(WireOperationError::from_stable(
+                StableError::probe_required(),
+                "synapse requests require a registered model",
+            ));
+        };
+        default_model_id
     };
     let Some(snapshot) = model_slot_snapshot(&state.runtime, &model_id) else {
         return Err(WireOperationError::from_stable(
@@ -8056,7 +8032,6 @@ async fn admission_status(state: Arc<ModuleState>) -> HandlerOutcome {
     result_outcome(json!({
         "module_generation": state.module_generation,
         "machine_profile_hash": state.machine_profile_hash,
-        "current_knob": state.runtime.knob,
         "inline_in_flight_bytes": scheduler.in_flight_bytes,
         "execution_waiters": execution_waiters,
         "inline_in_flight_executions": execution_in_flight,
@@ -16100,7 +16075,7 @@ mod catalog_runtime_tests {
     }
 
     #[tokio::test]
-    async fn catalog_default_resolution_refuses_before_loading_and_ignores_knobs() {
+    async fn catalog_default_resolution_refuses_before_loading() {
         let (root, state) = isolated_catalog_state("default-resolution", true);
         let not_installed =
             resolve_serving_model(state.clone(), None, ModelTask::Embed, None, None, None)

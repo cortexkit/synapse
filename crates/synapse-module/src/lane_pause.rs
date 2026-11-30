@@ -195,13 +195,6 @@ pub(super) fn admit_request(
             return admit(runtime, &catalog::lane_id(&entry.id, &backend.backend));
         }
     }
-    if let Ok(Some(assignment)) =
-        state
-            .store
-            .knob_assignment(&state.machine_profile_hash, task.as_str(), runtime.knob)
-    {
-        return admit(runtime, &assignment.model_id);
-    }
     Ok(None)
 }
 

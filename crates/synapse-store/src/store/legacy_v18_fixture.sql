@@ -45,9 +45,6 @@ INSERT INTO serving_sessions (session_id, catalog_fingerprint, approval_generati
 VALUES ('session', 'catalog-fp', 1, 'active', 1, 1);
 INSERT INTO serving_retained_states (state_id, catalog_fingerprint, valid, created_at_ms, updated_at_ms)
 VALUES ('state', 'catalog-fp', 1, 1, 1);
-INSERT INTO knob_assignments VALUES
-    ('machine', 'embed', 'balanced', 'kept-metal', 'numeric', 'keep-fp', 'owned-metal', 1, 'os', 1, 3.0, 5.0),
-    ('machine', 'generate', 'balanced', 'qwen-decode', 'numeric', 'decode', 'owned-metal-decode', 1, 'os', 1, 3.0, 5.0);
 INSERT INTO catalog_self_checks (check_id, catalog_id, manifest_digest, backend, fingerprint,
     engine_identity_json, os_build, fixture_revision, state, generation)
 VALUES ('check', 'kept-metal', 'manifest', 'metal', 'keep-fp', '{}', 'os', '1', 'passed', 1);

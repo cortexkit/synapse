@@ -855,34 +855,6 @@ async fn catalog_shared_blob_survives_removal_of_one_entry() {
 }
 
 #[tokio::test]
-async fn catalog_ignores_conflicting_knob_assignments_in_its_projections() {
-    let mut h = CatalogHarness::start("ok", None).await;
-    let accepted = h.download("gte-modernbert-base", "first").await;
-    let done = h
-        .wait_state(
-            accepted["job_id"].as_str().unwrap(),
-            &["committed", "failed"],
-        )
-        .await;
-    assert_eq!(done["state"], "committed", "{done}");
-    let before = h.call("models.list", serde_json::json!({})).await;
-    let admission = h.call("admission.status", serde_json::json!({})).await;
-    // Inject a conflicting row while the module holds the writer lease. The
-    // raw fixture write simulates outside damage without changing the owner row.
-    let conn = Connection::open(expected_store_path(&h.daemon.data_home)).unwrap();
-    let fingerprint = before["models"][0]["fingerprints"][0].as_str().unwrap();
-    let machine = admission["machine_profile_hash"].as_str().unwrap();
-    conn.execute("INSERT INTO knob_assignments VALUES (?2,'embed','balanced','gte-modernbert-base-metal','conflict',?1,'ort',1,'other-os',1,1,1)", params![fingerprint, machine]).unwrap();
-    let after = h.call("models.list", serde_json::json!({})).await;
-    assert_eq!(before["models"], after["models"]);
-    let after_admission = h.call("admission.status", serde_json::json!({})).await;
-    for field in ["catalog_lanes", "certified_lanes"] {
-        assert_eq!(admission[field], after_admission[field], "{field}");
-    }
-    assert_eq!(after["models"][0]["self_check"]["state"], "pending");
-}
-
-#[tokio::test]
 async fn catalog_pre_commit_cancel_has_one_terminal_winner() {
     let root = unique_temp_dir("catalog-commit-barrier");
     let mut h = CatalogHarness::start(

@@ -781,8 +781,7 @@ There is no CPU fallback.
 A catalog id selects the first runnable backend in catalog order; a declared
 lane id or fingerprint pins a backend. The selected lane never falls back to
 another backend when loading, failed or uninstalled. Serving uses cached local
-files only, lazily loads and runs self-check, never network I/O. Catalog lanes
-never read stored model assignments for a performance knob. The self-check key is
+files only, lazily loads and runs self-check, never network I/O. The self-check key is
 catalog id, manifest digest, backend, fingerprint, engine identity, OS build and
 fixture revision. Key changes reset it to pending; persisted numerical failure
 refuses without rerunning. Remove and redownload also permits a new check.
@@ -807,8 +806,8 @@ direct-ANE compile-blocked deadline waits retain `shape_compiling`.
 
 - ORT and MiniLM product/catalog lanes are removed: use a catalog id and explicitly
   download it. ORT remains only as a bench reference, not a portable CPU floor.
-- Omitted-model local embed/rerank knob routing is removed: specify a model or
-  use the task's `default_for_task` entry (the two GTE entries).
+- An omitted embed or rerank model uses the task's `default_for_task` catalog
+  entry (the two GTE entries).
 - Unregistered embed/rerank ids no longer return `model_loading`: use the
   `unknown_model` correction flow. Uninstalled catalog ids/lanes return
   `model_not_installed`; call `models.download` rather than polling a load.
@@ -827,11 +826,13 @@ direct-ANE compile-blocked deadline waits retain `shape_compiling`.
 
 Schema 19 deletes retired Core ML, free-form embed/rerank, and owned-decode
 registrations, and drops the tables that held their aliases, manual probe
-certifications, generation approvals and serving sessions. Back up the SQLite store before
-upgrading. Older binaries refuse newer schemas; to roll back, stop Synapse and
+certifications, generation approvals and serving sessions. Schema 20 drops the
+obsolete `knob_assignments` table. Back up the SQLite store before upgrading.
+Older binaries refuse newer schemas; to roll back, stop Synapse and
 restore the pre-upgrade store backup before restarting the older binary.
-- **admission.status** — advisory snapshot: queue depths, current knob,
-   registered lane counts, and job outcome counters.
+
+- **admission.status** — advisory snapshot: queue depths, registered lane
+   counts, and job outcome counters.
   Job counters are per-process since start:
   - `jobs_minted`: jobs admitted in this process;
   - `jobs_completed`: minted jobs that reached a successful terminal state;

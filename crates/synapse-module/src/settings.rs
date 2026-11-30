@@ -95,8 +95,6 @@ fn preload_schema() -> Value {
 pub(super) fn schema() -> &'static Schema {
     static SCHEMA: OnceLock<Schema> = OnceLock::new();
     SCHEMA.get_or_init(|| {
-        let mut knob = field("string", "Performance policy", "Machine-wide performance policy.", PerfKnob::default().as_str());
-        knob["enum"] = json!(["performance", "balanced", "quiet"]);
         let raw = json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "title": "Synapse",
@@ -105,7 +103,6 @@ pub(super) fn schema() -> &'static Schema {
                 "hf_endpoint": field("string", "Model download address", "Base URL for Hugging Face model downloads.", default_hf_endpoint()),
                 "cache_max_bytes": unsigned("Model cache size", "Model cache size budget in bytes.", DEFAULT_CACHE_MAX_BYTES),
                 "microllm_max_tokens": u32_field("Generation token limit", "Maximum tokens for MicroLLM generation.", DEFAULT_MICROLLM_MAX_TOKENS),
-                "knob": knob,
                 "inline": section("Direct requests", "Limits for synchronous model requests.", json!({
                     "max_items": unsigned("Items per request", "Maximum items in one inline request.", DEFAULT_INLINE_MAX_ITEMS),
                     "max_tokens": unsigned("Tokens per request", "Maximum input tokens in one inline request.", DEFAULT_INLINE_MAX_TOKENS),
@@ -190,6 +187,13 @@ pub(super) fn parse_module_config_json(
 }
 
 fn retired_setting(value: &Value) -> Option<(String, String)> {
+    if value.get("knob").is_some() {
+        return Some((
+            "/knob".into(),
+            "knob was removed; embed and rerank requests without a model use the catalog default"
+                .into(),
+        ));
+    }
     if value.get("remote_providers").is_some() {
         return Some((
             "/remote_providers".into(),

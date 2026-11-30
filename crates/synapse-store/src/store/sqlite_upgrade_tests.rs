@@ -2,7 +2,7 @@ use rusqlite::{params, Connection};
 use serde_json::json;
 
 use super::{
-    newest_schema_version, sqlite_path,
+    sqlite_path,
     tests::{table_count, temp_descriptor},
     JobAdmission, StoreError, SynapseStore, SynapseStoreError, MIGRATIONS, NAMESPACE,
 };
@@ -41,7 +41,6 @@ fn create_ownerless_store(descriptor: &cortexkit_store_types::StorageDescriptor)
 }
 
 fn assert_owner_and_legacy_ledger(store: &SynapseStore) {
-    assert_eq!(newest_schema_version(), LEGACY_SCHEMA);
     store
         .store
         .with_conn(|conn| {
@@ -60,7 +59,10 @@ fn assert_owner_and_legacy_ledger(store: &SynapseStore) {
             let expected = (1..=LEGACY_SCHEMA)
                 .map(|version| (NAMESPACE.to_owned(), version, LEGACY_APPLIED_AT))
                 .collect::<Vec<_>>();
-            assert_eq!(ledger, expected);
+            let ((namespace, version, _), legacy) = ledger.split_last().unwrap();
+            assert_eq!(legacy, expected);
+            assert_eq!(namespace, NAMESPACE);
+            assert_eq!(*version, 20);
             Ok(())
         })
         .unwrap();
@@ -157,14 +159,7 @@ fn ownerless_v19_store_keeps_migrations_and_jobs_across_upgrade_and_reopen() {
 #[test]
 fn restore_import_claims_an_ownerless_legacy_capture() {
     let (capture_root, capture_descriptor) = temp_descriptor("sqlite-restore-legacy");
-    let capture = create_ownerless_store(&capture_descriptor);
-    capture
-        .execute_batch(
-            "INSERT INTO knob_assignments VALUES ('machine', 'generate', 'balanced',
-             'llama', 'numeric', 'fp', 'llama', 1, 'os', 1, 3.0, 5.0)",
-        )
-        .unwrap();
-    drop(capture);
+    drop(create_ownerless_store(&capture_descriptor));
 
     let (live_root, live_descriptor) = temp_descriptor("sqlite-restore-live");
     let report = SynapseStore::restore_from_capture(
@@ -172,10 +167,7 @@ fn restore_import_claims_an_ownerless_legacy_capture() {
         &sqlite_path(&capture_descriptor).unwrap(),
     )
     .unwrap();
-    assert_eq!(report.imported_rows["knob_assignments"], 1);
-    let live = SynapseStore::open(&live_descriptor).unwrap();
-    assert_eq!(table_count(&live, "knob_assignments"), 1);
-    drop(live);
+    assert!(report.imported_rows.is_empty());
     let capture = SynapseStore::open(&capture_descriptor).unwrap();
     assert_owner_and_legacy_ledger(&capture);
     drop(capture);

@@ -20,7 +20,6 @@ use common::{
     raw_route_frame, route_open, route_request, unique_temp_dir, wait_for_catalog, TestRoute,
     MODULE_ID, SETUP_TIMEOUT,
 };
-use cortexkit_store_types::{Isolation, StorageBackend, StorageDescriptor};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use subc_daemon::{
@@ -525,7 +524,7 @@ async fn spawned_module_ignores_operator_config() {
     std::fs::create_dir_all(&operator_config_dir).unwrap();
     std::fs::write(
         operator_config_dir.join("synapse.jsonc"),
-        r#"{"knob":"quiet"}"#,
+        r#"{"inline":{"max_concurrent_workers":"not an integer"}}"#,
     )
     .unwrap();
     let operator_home = operator_home.to_string_lossy().into_owned();
@@ -547,7 +546,7 @@ async fn spawned_module_ignores_operator_config() {
     )
     .await;
 
-    assert_eq!(report["result"]["current_knob"], "balanced");
+    assert!(report["result"].get("current_knob").is_none());
     assert_eq!(report["result"]["lanes"], Value::Array(Vec::new()));
 }
 
@@ -1164,61 +1163,17 @@ async fn admission_status_reports_execution_waiters_during_concurrent_batches() 
 }
 
 #[tokio::test]
-async fn quiet_knob_restart_keeps_assignment_but_omitted_model_uses_catalog_default() {
-    let preloads: Value = serde_json::from_str(&deterministic_preload_config()).unwrap();
-    let config = module_config_with_preloads(preloads.clone(), "balanced");
-    let (daemon, mut module, mut consumer, route) = open_route_with_config(&config).await;
-    let status = route_request(
-        &mut consumer,
-        route,
-        121,
-        serde_json::json!({"method":"admission.status"}),
-    )
-    .await;
-    let hash = status["result"]["machine_profile_hash"].as_str().unwrap();
-    let path = expected_store_path(&daemon.data_home);
-    module.child.start_kill().unwrap();
-    assert!(!module.child.wait().await.unwrap().success());
-    let store = cortexkit_store::open_sqlite(&StorageDescriptor {
-        module_id: MODULE_ID.into(),
-        storage_namespace: "default".into(),
-        isolation: Isolation::Module,
-        backend: StorageBackend::Sqlite {
-            path: path.to_string_lossy().into_owned(),
-        },
-    })
-    .unwrap();
-    let inserted = store.with_conn_fenced(|tx| tx.execute("INSERT INTO knob_assignments
-        (machine_profile_hash, workload, knob, model_id, numeric_profile_id, fingerprint, engine, measured_at_ms, os_build, module_generation, throughput_tok_s, single_item_latency_p50_ms)
-        SELECT ?1, 'embed', 'quiet', model_id, 'test-profile', fingerprint, engine, 1, 'test-os', 1, 1, 1 FROM models WHERE model_id = 'test-minilm'", [hash])).unwrap();
-    assert_eq!(inserted, 1);
-    drop(store);
-    drop(consumer);
-    let restarted = spawn_synapse_module_with_env(
+async fn omitted_embed_model_uses_catalog_default_instead_of_preload() {
+    let preloads = deterministic_preload_config();
+    let daemon = start_daemon().await;
+    let module = spawn_synapse_module_with_env(
         &daemon.connection_file_path,
+        Some(&preloads),
         None,
-        Some(&module_config_with_preloads(preloads, "quiet")),
         &[("SYNAPSE_TEST_RUNNABLE_BACKENDS", "metal")],
     );
     let (_daemon, _module, mut consumer, route) =
-        open_route_for_started_module(daemon, restarted).await;
-    let status = route_request(
-        &mut consumer,
-        route,
-        122,
-        serde_json::json!({"method":"admission.status"}),
-    )
-    .await;
-    assert_eq!(status["result"]["current_knob"], "quiet");
-    let stored: String = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .unwrap()
-        .query_row(
-            "SELECT model_id FROM knob_assignments WHERE workload = 'embed' AND knob = 'quiet'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(stored, "test-minilm");
+        open_route_for_started_module(daemon, module).await;
     let omitted = route_request(
         &mut consumer,
         route,
@@ -1235,7 +1190,7 @@ async fn quiet_knob_restart_keeps_assignment_but_omitted_model_uses_catalog_defa
         &mut consumer,
         route,
         124,
-        serde_json::json!({"method":"embed.query", "params":{"model":stored,"text":"hello world"}}),
+        serde_json::json!({"method":"embed.query", "params":{"model":"test-minilm","text":"hello world"}}),
     )
     .await;
     assert_eq!(explicit["result"]["dims"], 384);
@@ -1429,14 +1384,6 @@ async fn poll_embed_result(
             other => panic!("unexpected embed.result state {other:?}: {body:?}"),
         }
     }
-}
-
-fn module_config_with_preloads(preloads: Value, knob: &str) -> String {
-    serde_json::json!({
-        "preload_models": preloads,
-        "knob": knob,
-    })
-    .to_string()
 }
 
 fn assert_vectors_close(actual: &Value, expected: &Value) {

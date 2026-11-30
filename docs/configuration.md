@@ -36,7 +36,6 @@ fields into the existing user file, rather than overwriting it:
 
 ```json
 {
-  "knob": "balanced",
   "microllm_max_tokens": 512,
   "cache_max_bytes": 34359738368,
   "worker": { "load_timeout_ms": 900000 },
@@ -63,6 +62,8 @@ for the release certification runner.
 Remove the retired keys `alias_admin_enabled` (also `dev_alias_admin` and
 `enable_alias_admin`), `grammar_enabled`, `sidecar_spec`, `decode_chain_k`, and
 `remote_providers`. They are invalid even at their former default values.
+Remove the `knob` configuration key as well: embed and rerank requests without
+a model use the catalog default.
 Modules that need remote providers should call those providers directly.
 
 ## Verify the behavior, not only the file syntax

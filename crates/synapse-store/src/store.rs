@@ -20,34 +20,6 @@ mod registration_reconciliation;
 #[cfg(test)]
 mod sqlite_upgrade_tests;
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PerfKnob {
-    Performance,
-    #[default]
-    Balanced,
-    Quiet,
-}
-
-impl PerfKnob {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Performance => "performance",
-            Self::Balanced => "balanced",
-            Self::Quiet => "quiet",
-        }
-    }
-
-    pub fn parse(value: &str) -> Result<Self, String> {
-        match value {
-            "performance" => Ok(Self::Performance),
-            "balanced" => Ok(Self::Balanced),
-            "quiet" => Ok(Self::Quiet),
-            other => Err(format!("unknown performance knob '{other}'")),
-        }
-    }
-}
-
 const NAMESPACE: &str = "synapse_module";
 pub const JOB_STATE_QUEUED: &str = "queued";
 pub const JOB_STATE_RUNNING: &str = "running";
@@ -76,8 +48,8 @@ pub const RECLAIM_FREELIST_PAGE_RATIO_DIVISOR: u64 = 2;
 
 #[cfg(test)]
 thread_local! {
-    /// Lets a test interrupt a restore import right after the named table is
-    /// copied, to prove the import rolls back as one transaction. Release
+    /// Lets a test interrupt a restore right after the named table is
+    /// cleared, to prove the reset rolls back as one transaction. Release
     /// builds have no such hook.
     static FAIL_RESTORE_AFTER_TABLE: std::cell::Cell<Option<&'static str>> =
         const { std::cell::Cell::new(None) };
@@ -909,11 +881,15 @@ const MIGRATIONS: &[Migration] = &[
         version: 19,
         statements: include_str!("store/retire_legacy_lanes.sql"),
     },
+    Migration {
+        version: 20,
+        statements: "DROP TABLE knob_assignments;",
+    },
 ];
 
 static JOB_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-// This independent inventory makes omission from the delete/import policy a
+// This independent inventory makes omission from the reset policy a
 // refusal instead of silently narrowing the restore contract.
 const RESTORE_APPLICATION_TABLES: &[&str] = &[
     "catalog_file_verifications",
@@ -926,15 +902,12 @@ const RESTORE_APPLICATION_TABLES: &[&str] = &[
     "media_jobs",
     "media_objects",
     "media_observation_pages",
-    "knob_assignments",
     "models",
     "profile_rotation_events",
     "profile_state",
     "checkpoints",
     "result_pages",
 ];
-
-const RESTORE_KEEP_TABLES: &[&str] = &["knob_assignments"];
 
 // All jobs, including terminal rows, are discarded so restored request keys
 // cannot point at result pages or checkpoints from an older execution world.
@@ -961,7 +934,6 @@ const RESTORE_CLEAR_TABLES: &[&str] = &[
     "profile_rotation_events",
     "profile_state",
     "models",
-    "knob_assignments",
 ];
 
 // `self_check_run_seq` stays with the live store for the same reason as
@@ -1134,22 +1106,6 @@ pub struct StorageHealthInputs {
     pub last_rotation_at_ms: Option<u64>,
     pub last_rotation_reason: Option<String>,
     pub rotation_event_count: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct KnobAssignmentRow {
-    pub machine_profile_hash: String,
-    pub workload: String,
-    pub knob: PerfKnob,
-    pub model_id: String,
-    pub numeric_profile_id: NumericProfileId,
-    pub fingerprint: Fingerprint,
-    pub engine: String,
-    pub measured_at_ms: u64,
-    pub os_build: String,
-    pub module_generation: u64,
-    pub throughput_tok_s: f64,
-    pub single_item_latency_p50_ms: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -1373,17 +1329,6 @@ impl SynapseStore {
 
                 for table in RESTORE_CLEAR_TABLES {
                     transaction.execute(&format!("DELETE FROM \"{table}\""), [])?;
-                }
-
-                let mut imported_rows = BTreeMap::new();
-                for table in RESTORE_KEEP_TABLES {
-                    let rows = transaction.execute(
-                        &format!(
-                            "INSERT INTO main.\"{table}\" SELECT * FROM restore_capture.\"{table}\""
-                        ),
-                        [],
-                    )?;
-                    imported_rows.insert((*table).to_string(), rows as u64);
                     #[cfg(test)]
                     if FAIL_RESTORE_AFTER_TABLE.with(std::cell::Cell::get) == Some(*table) {
                         return Err(rusqlite::Error::InvalidParameterName(format!(
@@ -1393,7 +1338,9 @@ impl SynapseStore {
                 }
 
                 transaction.commit()?;
-                Ok(RestoreImportReport { imported_rows })
+                Ok(RestoreImportReport {
+                    imported_rows: BTreeMap::new(),
+                })
             })();
 
             let detach = connection.execute_batch("DETACH DATABASE restore_capture");
@@ -1923,27 +1870,6 @@ impl SynapseStore {
             last_rotation_reason: state.last_rotation_reason,
             rotation_event_count,
         })
-    }
-
-    pub fn knob_assignment(
-        &self,
-        machine_profile_hash: &str,
-        workload: &str,
-        knob: PerfKnob,
-    ) -> Result<Option<KnobAssignmentRow>, SynapseStoreError> {
-        let raw = self.store.with_conn(|conn| {
-            conn.query_row(
-                "SELECT machine_profile_hash, workload, knob, model_id, numeric_profile_id,
-                        fingerprint, engine, measured_at_ms, os_build, module_generation,
-                        throughput_tok_s, single_item_latency_p50_ms
-                 FROM knob_assignments
-                 WHERE machine_profile_hash = ?1 AND workload = ?2 AND knob = ?3",
-                params![machine_profile_hash, workload, knob.as_str()],
-                knob_assignment_from_row,
-            )
-            .optional()
-        })?;
-        raw.map(decode_knob_assignment_row).transpose()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3614,62 +3540,11 @@ fn unix_now_ms() -> u64 {
         .as_millis() as u64
 }
 
-struct RawKnobAssignmentRow {
-    machine_profile_hash: String,
-    workload: String,
-    knob: String,
-    model_id: String,
-    numeric_profile_id: String,
-    fingerprint: String,
-    engine: String,
-    measured_at_ms: u64,
-    os_build: String,
-    module_generation: u64,
-    throughput_tok_s: f64,
-    single_item_latency_p50_ms: f64,
-}
-
-fn knob_assignment_from_row(row: &Row<'_>) -> rusqlite::Result<RawKnobAssignmentRow> {
-    Ok(RawKnobAssignmentRow {
-        machine_profile_hash: row.get(0)?,
-        workload: row.get(1)?,
-        knob: row.get(2)?,
-        model_id: row.get(3)?,
-        numeric_profile_id: row.get(4)?,
-        fingerprint: row.get(5)?,
-        engine: row.get(6)?,
-        measured_at_ms: row_u64(row, 7)?,
-        os_build: row.get(8)?,
-        module_generation: row_u64(row, 9)?,
-        throughput_tok_s: row.get(10)?,
-        single_item_latency_p50_ms: row.get(11)?,
-    })
-}
-
 #[allow(dead_code)]
 fn is_digest(value: &str) -> bool {
     value.len() == 64
         && value.bytes().all(|byte| byte.is_ascii_hexdigit())
         && value.bytes().all(|byte| !byte.is_ascii_uppercase())
-}
-
-fn decode_knob_assignment_row(
-    row: RawKnobAssignmentRow,
-) -> Result<KnobAssignmentRow, SynapseStoreError> {
-    Ok(KnobAssignmentRow {
-        machine_profile_hash: row.machine_profile_hash,
-        workload: row.workload,
-        knob: PerfKnob::parse(&row.knob).map_err(SynapseStoreError::Decode)?,
-        model_id: row.model_id,
-        numeric_profile_id: NumericProfileId(row.numeric_profile_id),
-        fingerprint: Fingerprint(row.fingerprint),
-        engine: row.engine,
-        measured_at_ms: row.measured_at_ms,
-        os_build: row.os_build,
-        module_generation: row.module_generation,
-        throughput_tok_s: row.throughput_tok_s,
-        single_item_latency_p50_ms: row.single_item_latency_p50_ms,
-    })
 }
 
 fn validate_profile_state(state: &ProfileState) -> Result<(), SynapseStoreError> {
@@ -4166,7 +4041,7 @@ mod tests {
                 .unwrap();
         }
         let store = SynapseStore::open(&descriptor).unwrap();
-        assert_eq!(newest_schema_version(), 19);
+        assert_eq!(newest_schema_version(), 20);
         let finished = store.get_job("finished").unwrap().unwrap();
         assert_eq!(finished.state, JOB_STATE_DONE);
         assert_eq!(finished.request_digest, "digest");
@@ -4465,12 +4340,6 @@ mod tests {
                     INSERT INTO models (
                         model_id, engine, task, fingerprint, config_json, created_ms, updated_ms
                     ) VALUES ('model-{seed}', 'llama', 'generate', 'fingerprint-{seed}', X'7B7D', 1, 2);
-                    INSERT INTO knob_assignments (
-                        machine_profile_hash, workload, knob, model_id, numeric_profile_id,
-                        fingerprint, engine, measured_at_ms, os_build, module_generation,
-                        throughput_tok_s, single_item_latency_p50_ms
-                    ) VALUES ('machine-{seed}', 'embed.batch', 'balanced', 'model-{seed}',
-                              'numeric-{seed}', 'knob-{seed}', 'engine', 1, 'os', 1, 3.0, 5.0);
                     UPDATE profile_state
                     SET snapshot_json = '{{}}', revisioned_machine_profile_hash = 'profile-{seed}',
                         profile_activation_epoch = 1
@@ -4550,9 +4419,7 @@ mod tests {
             .iter()
             .copied()
             .collect::<BTreeSet<_>>();
-        let kept = RESTORE_KEEP_TABLES.iter().copied().collect::<BTreeSet<_>>();
         assert_eq!(cleared, application);
-        assert!(kept.is_subset(&cleared));
     }
 
     #[test]
@@ -4622,14 +4489,10 @@ mod tests {
     }
 
     #[test]
-    fn restore_import_preserves_knob_assignments_and_clears_rebuildable_state() {
+    fn restore_clears_rebuildable_state_and_preserves_live_only_tables() {
         let (capture_root, capture_descriptor) = temp_descriptor("restore-capture-all");
         let capture = SynapseStore::open(&capture_descriptor).unwrap();
         populate_every_restore_table(&capture, "capture");
-        let keep_rows = RESTORE_KEEP_TABLES
-            .iter()
-            .map(|table| (*table, table_rows(&capture, table)))
-            .collect::<BTreeMap<_, _>>();
         for table in restore_application_tables() {
             assert!(
                 table_count(&capture, table) > 0,
@@ -4654,21 +4517,13 @@ mod tests {
 
         let report = SynapseStore::restore_from_capture(&live_descriptor, &capture_path).unwrap();
         let restored = SynapseStore::open(&live_descriptor).unwrap();
-        for table in RESTORE_KEEP_TABLES {
-            assert_eq!(
-                report.imported_rows.get(*table).copied(),
-                Some(keep_rows[*table].len() as u64)
-            );
-            assert_eq!(table_rows(&restored, table), keep_rows[*table]);
-        }
+        assert!(report.imported_rows.is_empty());
         for table in restore_application_tables() {
-            if !RESTORE_KEEP_TABLES.contains(&table) {
-                assert_eq!(
-                    table_count(&restored, table),
-                    0,
-                    "restore resurrected table {table}"
-                );
-            }
+            assert_eq!(
+                table_count(&restored, table),
+                0,
+                "restore kept table {table}"
+            );
         }
         for (table, rows) in live_only_before {
             assert_eq!(
@@ -4683,7 +4538,7 @@ mod tests {
     }
 
     #[test]
-    fn restore_import_rolls_back_the_whole_trust_set_after_mid_import_failure() {
+    fn restore_rolls_back_all_tables_after_mid_reset_failure() {
         let (capture_root, capture_descriptor) = temp_descriptor("restore-capture-rollback");
         let capture = SynapseStore::open(&capture_descriptor).unwrap();
         populate_every_restore_table(&capture, "capture");
@@ -4701,7 +4556,7 @@ mod tests {
             .map(|table| (*table, table_rows(&live, table)))
             .collect::<BTreeMap<_, _>>();
 
-        FAIL_RESTORE_AFTER_TABLE.with(|table| table.set(Some("knob_assignments")));
+        FAIL_RESTORE_AFTER_TABLE.with(|table| table.set(Some("jobs")));
         let error = live.import_migrated_capture(&capture_path).unwrap_err();
         FAIL_RESTORE_AFTER_TABLE.with(|table| table.set(None));
         assert!(error.to_string().contains("simulated restore interruption"));
@@ -4709,7 +4564,7 @@ mod tests {
             assert_eq!(
                 table_rows(&live, table),
                 rows,
-                "mid-import failure split the trust set at table {table}"
+                "failed reset changed table {table}"
             );
         }
         drop(live);
@@ -4728,13 +4583,13 @@ mod tests {
         let (live_root, live_descriptor) = temp_descriptor("restore-live-lease");
         let live = SynapseStore::open(&live_descriptor).unwrap();
         populate_every_restore_table(&live, "live");
-        let before = table_rows(&live, "knob_assignments");
+        let before = table_rows(&live, "jobs");
         let error =
             SynapseStore::restore_from_capture(&live_descriptor, &capture_path).unwrap_err();
         let rendered = error.to_string();
         assert!(rendered.contains("target store lease"), "{rendered}");
         assert!(rendered.contains("store.db"), "{rendered}");
-        assert_eq!(table_rows(&live, "knob_assignments"), before);
+        assert_eq!(table_rows(&live, "jobs"), before);
         drop(live);
         let _ = std::fs::remove_dir_all(capture_root);
         let _ = std::fs::remove_dir_all(live_root);
@@ -4770,30 +4625,32 @@ mod tests {
     }
 
     #[test]
-    fn restore_import_migrates_a_behind_capture_before_copying_trust() {
+    fn restore_import_migrates_a_v19_capture_and_drops_knob_schema() {
         let (capture_root, capture_descriptor) = temp_descriptor("restore-capture-behind");
         let capture_store = open_sqlite(&capture_descriptor).unwrap();
-        capture_store.migrate(NAMESPACE, &MIGRATIONS[..18]).unwrap();
-        capture_store
-            .with_conn(|connection| {
-                connection.execute(
-                    "INSERT INTO knob_assignments VALUES ('machine', 'generate', 'balanced', 'llama', 'numeric', 'fp', 'llama', 1, 'os', 1, 3.0, 5.0)",
-                    [],
-                )?;
-                Ok(())
-            })
-            .unwrap();
+        capture_store.migrate(NAMESPACE, &MIGRATIONS[..19]).unwrap();
         drop(capture_store);
 
         let (live_root, live_descriptor) = temp_descriptor("restore-live-behind");
         let capture_path = sqlite_path(&capture_descriptor).unwrap();
+        let count_knob_objects = |path: &Path| {
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap()
+                .query_row(
+                    "SELECT count(*) FROM sqlite_schema WHERE tbl_name = 'knob_assignments'",
+                    [],
+                    |row| row.get::<_, u32>(0),
+                )
+                .unwrap()
+        };
+        // Version 19 still has the table, its primary-key autoindex and the lookup index.
+        assert_eq!(count_knob_objects(&capture_path), 3);
         SynapseStore::restore_from_capture(&live_descriptor, &capture_path).unwrap();
-        let restored = SynapseStore::open(&live_descriptor).unwrap();
-        assert_eq!(table_count(&restored, "knob_assignments"), 1);
-        drop(restored);
-        let migrated_capture = SynapseStore::open(&capture_descriptor).unwrap();
-        assert_eq!(table_count(&migrated_capture, "knob_assignments"), 1);
-        drop(migrated_capture);
+        assert_eq!(count_knob_objects(&capture_path), 0);
+        assert_eq!(
+            count_knob_objects(&sqlite_path(&live_descriptor).unwrap()),
+            0
+        );
         let _ = std::fs::remove_dir_all(capture_root);
         let _ = std::fs::remove_dir_all(live_root);
     }

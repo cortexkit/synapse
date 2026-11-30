@@ -1,5 +1,38 @@
 use super::*;
 
+#[tokio::test]
+async fn omitted_generation_model_with_registered_lane_refuses_with_probe_required() {
+    let (root, descriptor) = test_storage_descriptor("omitted-generation-model");
+    let store = Arc::new(SynapseStore::open(&descriptor).unwrap());
+    let profile = test_machine_profile("test-os");
+    store.observe_profile(&profile, 10, 1).unwrap();
+    let state = test_module_state(store, profile);
+    state
+        .runtime
+        .catalog
+        .lock()
+        .unwrap()
+        .get_mut("stuck-model")
+        .unwrap()
+        .spec
+        .task = "generate".into();
+
+    let result = response_result(
+        microllm_oneshot(state, json!({"prompt":"hello","max_tokens":1})).await,
+        "microllm.oneshot",
+    );
+    assert_eq!(
+        result["error"],
+        json!({
+            "code": "probe_required",
+            "class": "permanent",
+            "safe_to_retry_same_request": false,
+            "message": "task 'generate' has no default model; specify a model id"
+        })
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn populated_v18_store_migrates_and_registers_only_kept_models() {
     let (root, descriptor) = test_storage_descriptor("retired-lanes-v18");
@@ -45,18 +78,6 @@ fn populated_v18_store_migrates_and_registers_only_kept_models() {
     let runtime = RuntimeState::from_catalog(config, startup).unwrap();
     assert_eq!(runtime.catalog.lock().unwrap().len(), 2);
     assert_eq!(store.profile_state().unwrap().snapshot, Some(profile));
-    assert_eq!(
-        store
-            .knob_assignment("machine", "embed", PerfKnob::Balanced)
-            .unwrap()
-            .unwrap()
-            .model_id,
-        "kept-metal"
-    );
-    assert!(store
-        .knob_assignment("machine", "generate", PerfKnob::Balanced)
-        .unwrap()
-        .is_none());
     store.pub_connection_for_test(|conn| {
         for retired in [
             "alias_rows", "approvals", "approval_digest_corruption_events", "approval_migration_markers",
