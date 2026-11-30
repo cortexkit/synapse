@@ -174,7 +174,11 @@ pub(crate) fn run_probe(command: &mut Command, timeout: Duration) -> ProbeResult
 #[cfg(any(not(target_os = "macos"), test))]
 pub(crate) fn version_result(output: ProbeOutput, backend: &str) -> Result<(), &'static str> {
     if !output.status.success() {
-        return Err("probe_failed");
+        return Err(if loader_missing_library(&output) {
+            "runtime_missing"
+        } else {
+            "probe_failed"
+        });
     }
     let text = std::str::from_utf8(&output.stdout).map_err(|_| "probe_failed")?;
     let features = text.split_once("features=").ok_or("probe_failed")?.1;
@@ -195,6 +199,19 @@ pub(crate) fn version_result(output: ProbeOutput, backend: &str) -> Result<(), &
     } else {
         Err("probe_failed")
     }
+}
+
+/// The CUDA worker links cuBLAS and the CUDA runtime normally on Linux, so on a
+/// machine without NVIDIA's libraries the dynamic loader refuses to start it
+/// (exit 127, "error while loading shared libraries") before the worker can
+/// answer. That is a definite missing runtime, not a probe worth retrying.
+/// Windows delay-loads these libraries and reports `cuda_runtime_missing` itself.
+#[cfg(any(not(target_os = "macos"), test))]
+fn loader_missing_library(output: &ProbeOutput) -> bool {
+    output.status.code() == Some(127)
+        && output
+            .stderr
+            .contains("error while loading shared libraries")
 }
 
 pub(crate) fn floor_result(output: ProbeOutput) -> Result<Value, &'static str> {
@@ -240,5 +257,40 @@ fn refusal_reason(code: &str) -> &'static str {
         | "cuda_driver_too_old"
         | "cuda_compute_capability_too_low" => "device_below_floor",
         _ => "probe_failed",
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::process::ExitStatusExt;
+
+    use super::*;
+
+    fn exited(code: i32, stderr: &str) -> ProbeOutput {
+        ProbeOutput {
+            // A wait status carries the exit code in its second byte.
+            status: ExitStatus::from_raw(code << 8),
+            stdout: Vec::new(),
+            stderr: stderr.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_worker_the_loader_cannot_start_reports_a_missing_runtime() {
+        let missing = exited(
+            127,
+            "ck-synapse-worker-cuda: error while loading shared libraries: libcublasLt.so.13: \
+             cannot open shared object file: No such file or directory\n",
+        );
+        assert_eq!(version_result(missing, "cuda"), Err("runtime_missing"));
+        // Any other failure still asks for a later retry.
+        assert_eq!(
+            version_result(exited(127, "something else\n"), "cuda"),
+            Err("probe_failed")
+        );
+        assert_eq!(
+            version_result(exited(1, "error while loading shared libraries\n"), "cuda"),
+            Err("probe_failed")
+        );
     }
 }

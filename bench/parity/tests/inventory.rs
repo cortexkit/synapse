@@ -82,7 +82,10 @@ fn the_registry_names_each_rows_machine() {
     let registry = registry();
     check_machine_registry(&registry, &parity_dir()).unwrap();
     assert_eq!(registry.rows["metal-m5"].machine, "m5-max-macbook-pro");
-    assert_eq!(registry.rows["vulkan-linux-amd"].machine, "rog-ally-x");
+    assert_eq!(
+        registry.rows["vulkan-linux-amd"].machine,
+        "degima-linux-amd"
+    );
     assert_eq!(registry.rows["vulkan-windows-amd"].machine, "rog-ally-x");
     assert_eq!(
         registry.rows["cuda-linux-nvidia"].machine,

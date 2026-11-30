@@ -1,5 +1,13 @@
 {
   "machines": {
+    "degima-linux-amd": {
+      "description": "AMD GPU certification fixture for Linux",
+      "gpu": "AMD Radeon",
+      "os_arch": [
+        "linux-x64"
+      ],
+      "rented": true
+    },
     "m5-max-macbook-pro": {
       "description": "Apple Silicon macOS certification fixture",
       "gpu": "Apple M5 Max",
@@ -10,10 +18,9 @@
       "rented": false
     },
     "rog-ally-x": {
-      "description": "AMD GPU certification fixture for Linux and Windows",
+      "description": "AMD GPU certification fixture for Windows",
       "gpu": "AMD Radeon 780M",
       "os_arch": [
-        "linux-x64",
         "windows-x64"
       ],
       "rented": false
@@ -68,7 +75,7 @@
     "vulkan-linux-amd": {
       "floor_probe": true,
       "lane": "owned-vulkan",
-      "machine": "rog-ally-x",
+      "machine": "degima-linux-amd",
       "module_config": "rows/vulkan-linux-amd.json",
       "os_arch": "linux-x64"
     },
