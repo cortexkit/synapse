@@ -15,6 +15,10 @@ use std::process::Command;
 
 /// Runs the module binary in an isolated home so it can never touch the
 /// operator's live logs, lease or store, and returns its combined output.
+/// It launches the way the daemon does, `--subc <connection-file>`, because
+/// any other arguments are refused before startup begins. The connection file
+/// does not exist, so an unsupervised run ends at the connection step, after
+/// the logger, the catalog write and the singleton lock.
 fn launch(home: &Path, vars: &[(&str, &str)]) -> String {
     launch_command(home, vars, |_| {})
 }
@@ -26,6 +30,8 @@ fn launch_command(home: &Path, vars: &[(&str, &str)], finish: impl FnOnce(&mut C
         synapse_core::dev_binary::ckdev_binary(env!("CARGO_BIN_EXE_ck-synapse"), home).unwrap(),
     );
     command
+        .arg("--subc")
+        .arg(home.join(ABSENT_CONNECTION_FILE))
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", home)
@@ -46,6 +52,8 @@ fn launch_command(home: &Path, vars: &[(&str, &str)], finish: impl FnOnce(&mut C
     )
 }
 
+const ABSENT_CONNECTION_FILE: &str = "absent-subc-connection.json";
+
 /// Uses the shared helper so the directory lands under the one test root the
 /// harness sweeps by age, rather than loose in the temp dir.
 fn isolated_home(label: &str) -> PathBuf {
@@ -60,11 +68,11 @@ fn unsupervised_launch_gets_past_the_logger() {
     let output = launch(&home, &[]);
 
     // The run must fail on the NEXT precondition (the connection file), which is
-    // what an unsupervised launch without arguments is supposed to hit. Reaching
+    // what an unsupervised launch with no daemon is supposed to hit. Reaching
     // it proves the logger initialized under the fallback id.
     assert!(
-        output.contains("missing required --subc connection file path"),
-        "an unsupervised launch must reach the connection-file check; got: {output}"
+        output.contains(ABSENT_CONNECTION_FILE),
+        "an unsupervised launch must reach the connection step; got: {output}"
     );
     assert!(
         !output.contains("initialize fleet logger"),
@@ -111,8 +119,8 @@ fn catalog_write_failure_warns_once_and_does_not_block_startup() {
         "catalog failure is reported by one warning; got: {logged}"
     );
     assert!(
-        output.contains("missing required --subc connection file path"),
-        "startup must continue to the next precondition; got: {output}"
+        output.contains(ABSENT_CONNECTION_FILE),
+        "startup must continue to the connection step; got: {output}"
     );
 }
 

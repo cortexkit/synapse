@@ -3,6 +3,7 @@
 use std::{ffi::OsString, path::PathBuf};
 
 const RESTORE_USAGE: &str = "usage: ck-synapse restore-import <scratch-db> [--into <store-dir>]";
+const SERVE_USAGE: &str = "usage: ck-synapse --subc <connection-file> | --version | --manifest | --check-backend [--json] | certify ... | restore-import ...";
 
 fn main() {
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
@@ -86,6 +87,15 @@ async fn run_module_command(arguments: Vec<OsString>) {
             }
         }
         Ok(None) => {
+            // Serving starts logging, writes the backup catalog and takes the
+            // machine-wide singleton lock, so it runs only for the exact launch
+            // the daemon makes. Any other argument (a probe such as `ck --help`
+            // trying `--ck-domain` on every `ck-*` binary) is refused here,
+            // before any of those side effects.
+            if !is_serve_launch(&arguments) {
+                eprintln!("{SERVE_USAGE}");
+                std::process::exit(2);
+            }
             if let Err(error) = synapse_module::run_from_env().await {
                 if matches!(error, synapse_module::ModuleError::SingletonHeld(_)) {
                     std::process::exit(1);
@@ -98,6 +108,12 @@ async fn run_module_command(arguments: Vec<OsString>) {
             std::process::exit(2);
         }
     }
+}
+
+/// The daemon starts the module as `ck-synapse --subc <connection-file>`, and
+/// nothing else serves.
+fn is_serve_launch(arguments: &[OsString]) -> bool {
+    matches!(arguments, [flag, path] if flag == "--subc" && !path.to_string_lossy().starts_with('-'))
 }
 
 fn parse_restore_import(
@@ -157,6 +173,25 @@ mod tests {
             assert_eq!(parse_restore_import(&arguments).unwrap(), None);
         }
         assert!(synapse_certify::command::parse(&["certify".into()]).is_err());
+    }
+
+    #[test]
+    fn only_the_daemon_launch_shape_starts_the_module() {
+        assert!(is_serve_launch(&["--subc".into(), "/run/conn.json".into()]));
+        for arguments in [
+            vec![],
+            vec!["--ck-domain".into()],
+            vec!["--help".into()],
+            vec!["--subc".into()],
+            vec!["--subc".into(), "--ck-domain".into()],
+            vec![
+                "--subc".into(),
+                "/run/conn.json".into(),
+                "--ck-domain".into(),
+            ],
+        ] {
+            assert!(!is_serve_launch(&arguments), "{arguments:?}");
+        }
     }
 
     #[test]
