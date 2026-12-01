@@ -20,6 +20,7 @@ mod runner;
 
 #[cfg(target_os = "macos")]
 fn main() -> anyhow::Result<()> {
+    synapse_core::thread_guard::protect_current_thread_or_abort();
     if version_probe() {
         return Ok(());
     }
@@ -31,6 +32,7 @@ mod runner;
 
 #[cfg(all(not(target_os = "macos"), unix))]
 fn main() -> anyhow::Result<()> {
+    synapse_core::thread_guard::protect_current_thread_or_abort();
     if version_probe() {
         return Ok(());
     }
@@ -42,6 +44,7 @@ mod runner;
 
 #[cfg(windows)]
 fn main() -> anyhow::Result<()> {
+    synapse_core::thread_guard::protect_current_thread_or_abort();
     if version_probe() {
         return Ok(());
     }

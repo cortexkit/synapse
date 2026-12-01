@@ -118,11 +118,12 @@ subc-control = "=0.41.0"
 subc-daemon = "=0.49.0"
 subc-protocol = "=0.37.2"
 subc-transport = "=0.18.0"
-# Test-only: subc-os carries the daemon's half of the launch-nonce handoff
-# (the pipe it places on descriptor 3 of a spawned module), which the tests use
-# to launch the module exactly as the daemon does. Pinned to the copy the SDK
-# already resolves, so the lock keeps one version of it.
-subc-os = "=0.1.39"
+# subc-os carries the daemon's half of the launch-nonce handoff (the pipe it
+# places on descriptor 3 of a spawned module), which the tests use to launch the
+# module exactly as the daemon does, and `protect_current_thread`, which every
+# thread Synapse starts calls so other same-user programs on Windows cannot
+# suspend or tamper with it. Pinned exactly so the lock keeps one version of it.
+subc-os = "=0.1.60"
 # The commons crates are published on crates.io too.
 cortexkit-lease = "0.1.2"
 cortexkit-store = "0.5.1"

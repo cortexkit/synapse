@@ -6,6 +6,7 @@ const RESTORE_USAGE: &str = "usage: ck-synapse restore-import <scratch-db> [--in
 const SERVE_USAGE: &str = "usage: ck-synapse --subc <connection-file> | --version | --manifest | --check-backend [--json] | certify ... | restore-import ...";
 
 fn main() {
+    synapse_core::thread_guard::protect_current_thread_or_abort();
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
 
     // Standalone probes do not start the runtime or parse supervised arguments.
@@ -40,8 +41,13 @@ fn main() {
     run_module_command(arguments);
 }
 
-#[tokio::main]
-async fn run_module_command(arguments: Vec<OsString>) {
+fn run_module_command(arguments: Vec<OsString>) {
+    let runtime = synapse_core::thread_guard::protected_multi_thread_runtime()
+        .expect("failed building the Tokio runtime");
+    runtime.block_on(run_module_command_async(arguments));
+}
+
+async fn run_module_command_async(arguments: Vec<OsString>) {
     match synapse_certify::command::parse(&arguments) {
         Ok(Some(command)) => {
             let source = synapse_certify::command::source_stamp(

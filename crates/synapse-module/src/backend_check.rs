@@ -170,8 +170,14 @@ pub(super) fn detect_gpu_backends(
     vulkan: Option<PathBuf>,
 ) -> BackendDetection {
     let outcomes = std::thread::scope(|scope| {
-        let cuda = scope.spawn(|| detect_worker_backend("cuda", cuda.as_deref()));
-        let vulkan = scope.spawn(|| detect_worker_backend("vulkan", vulkan.as_deref()));
+        let cuda = scope.spawn(|| {
+            synapse_core::thread_guard::protect_current_thread_or_abort();
+            detect_worker_backend("cuda", cuda.as_deref())
+        });
+        let vulkan = scope.spawn(|| {
+            synapse_core::thread_guard::protect_current_thread_or_abort();
+            detect_worker_backend("vulkan", vulkan.as_deref())
+        });
         [
             ("cuda", cuda.join().expect("CUDA detection thread")),
             ("vulkan", vulkan.join().expect("Vulkan detection thread")),

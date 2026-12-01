@@ -105,6 +105,7 @@ pub(crate) fn run_probe(command: &mut Command, timeout: Duration) -> ProbeResult
     let stdout = child.stdout.take().expect("piped stdout");
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
+        synapse_core::thread_guard::protect_current_thread_or_abort();
         let mut bytes = Vec::new();
         let result = stdout
             .take(STDOUT_LIMIT + 1)
@@ -115,6 +116,7 @@ pub(crate) fn run_probe(command: &mut Command, timeout: Duration) -> ProbeResult
     let mut stderr = child.stderr.take().expect("piped stderr");
     let (stderr_tx, stderr_rx) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
+        synapse_core::thread_guard::protect_current_thread_or_abort();
         let mut tail = Vec::new();
         let mut chunk = [0_u8; 4096];
         while let Ok(count) = stderr.read(&mut chunk) {

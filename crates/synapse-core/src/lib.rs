@@ -14,6 +14,7 @@ pub mod owned_decode_envelope;
 pub mod roots;
 pub mod scheduler;
 pub mod sidecar_spec;
+pub mod thread_guard;
 pub mod tokenizer;
 pub mod worker_engine_names;
 pub mod worker_framing;

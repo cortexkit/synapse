@@ -24,6 +24,7 @@ struct Args {
 }
 
 fn main() -> Result<()> {
+    synapse_core::thread_guard::protect_current_thread_or_abort();
     if std::env::args().skip(1).any(|a| a == "--version") {
         println!(
             "ck-synapse-worker-vulkan {} features={} manifest_digest={} kernel_revision={}",

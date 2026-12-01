@@ -16,6 +16,10 @@ use subc_client_rs::{discover, CallError, CallOptions, ConsumerOptions, SubcCons
 use subc_protocol::{BindIdentity, RouteTarget};
 
 mod model_download;
+// Shared with synapse-core, which this binary does not link: the policy for
+// protecting the threads we start lives in that one file.
+#[path = "../../synapse-core/src/thread_guard.rs"]
+mod thread_guard;
 
 const MODULE_ID: &str = "synapse";
 const DEFAULT_COMPONENTS: usize = 8;
@@ -215,9 +219,16 @@ struct SubmittedItem {
     text: String,
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    match run(Cli::parse()).await {
+fn main() -> ExitCode {
+    thread_guard::protect_current_thread_or_abort();
+    let runtime = match thread_guard::protected_multi_thread_runtime() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("error: build Tokio runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(run(Cli::parse())) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error:#}");

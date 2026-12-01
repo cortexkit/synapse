@@ -1058,7 +1058,7 @@ pub struct WorkerEngine {
 
 impl WorkerEngine {
     pub fn new(config: WorkerHostConfig) -> Result<Self, WorkerHostError> {
-        let runtime = Runtime::new()
+        let runtime = synapse_core::thread_guard::protected_multi_thread_runtime()
             .map_err(|error| WorkerHostError::Protocol(format!("create tokio runtime: {error}")))?;
         Ok(Self {
             runtime: Some(runtime),
@@ -1270,6 +1270,7 @@ impl Drop for WorkerEngine {
             } else {
                 let _ = finished_tx.send(());
                 std::thread::spawn(move || {
+                    synapse_core::thread_guard::protect_current_thread_or_abort();
                     for reaper in pending {
                         let _ = runtime.block_on(reaper);
                     }
@@ -1282,7 +1283,10 @@ impl Drop for WorkerEngine {
             // state teardown): block_on here — or even dropping the engine
             // runtime — panics, and a panic in Drop aborts the rest of the
             // state teardown. Hand the blocking kill to a dedicated thread.
-            std::thread::spawn(teardown);
+            std::thread::spawn(move || {
+                synapse_core::thread_guard::protect_current_thread_or_abort();
+                teardown()
+            });
             // Then WAIT for that thread, bounded. Spawning without waiting made
             // shutdown depend on the process outliving a thread nothing joins:
             // on an orderly exit the kill raced `main` returning, and the child
@@ -3656,8 +3660,12 @@ pub mod ane_residency {
                     let started = std::thread::Builder::new()
                         .name("ane-compile-scheduler".into())
                         .spawn(move || {
+                            synapse_core::thread_guard::protect_current_thread_or_abort();
                             match tokio::runtime::Builder::new_current_thread()
                                 .enable_all()
+                                .on_thread_start(
+                                    synapse_core::thread_guard::protect_current_thread_or_abort,
+                                )
                                 .build()
                             {
                                 Ok(runtime) => runtime.block_on(task.run()),
@@ -5971,6 +5979,7 @@ pub mod ane_residency {
                 tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(1)
                     .enable_all()
+                    .on_thread_start(synapse_core::thread_guard::protect_current_thread_or_abort)
                     .build()
                     .map_err(AneResidencyError::Io)?,
             );
@@ -6084,6 +6093,7 @@ pub mod ane_residency {
             let (done, wait) = std::sync::mpsc::sync_channel(1);
             // Runtime teardown and child reaping cannot block a Tokio executor.
             std::thread::spawn(move || {
+                synapse_core::thread_guard::protect_current_thread_or_abort();
                 serving.channel.begin_retirement();
                 if let Err(error) = runtime.block_on(serving.retire()) {
                     tracing::error!(target: "worker", %error, "direct-ANE teardown could not confirm exit");
