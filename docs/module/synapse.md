@@ -1,0 +1,638 @@
+# Local AI Engine
+
+## Intro
+
+The Local AI Engine (module id `synapse`) runs AI models on your own computer's GPU (Metal, CUDA or Vulkan). Other CortexKit modules send it text to embed or rerank, or audio to transcribe, and get results back without the data leaving the computer. It downloads a model only when you ask for one, checks every downloaded file against a pinned checksum, and tests each model on your hardware before it serves results. The program is called `ck-synapse`, and its operator tool is `ck-synapse-opctl`.
+
+## What it does
+
+The Local AI Engine does three jobs:
+
+- **Embedding.** It turns text into vectors, so other modules can search by meaning rather than by exact words.
+- **Reranking.** It scores how well each passage in a list answers a query, so search results can be put in a better order.
+- **Speech-to-text.** It transcribes recorded audio into text with word timestamps.
+
+Which modules use it:
+
+- **Magic Context** (the Context and Memory Manager) uses embedding and reranking for search.
+- **AFT** (the Agent Foundational Toolkit) uses embedding and reranking for search.
+- Speech-to-text serves the **media role**: modules that need a recording transcribed ask for it through that role, and the Local AI Engine answers.
+
+It has no CPU fallback. A computer without a supported GPU gets no models from it, and `ck-synapse --check-backend` explains why (see [Commands](#commands)).
+
+### Models
+
+The engine serves a fixed catalog of five models:
+
+| Catalog id | Job | Notes | Download size |
+| --- | --- | --- | --- |
+| `gte-modernbert-base` | Embedding | English, 768-dimension vectors. Default for embedding. | about 300 MB |
+| `gte-reranker-modernbert-base` | Reranking | Built on ModernBERT. Default for reranking. | about 600 MB |
+| `qwen3-embedding-0.6b` | Embedding | Multilingual, 1024-dimension vectors. | about 1.2 GB |
+| `qwen3-reranker-0.6b` | Reranking | Multilingual. | about 1.2 GB |
+| `parakeet-tdt-0.6b-v3` | Speech-to-text | 25 European languages, word timestamps. Default for speech. | about 2.5 GB |
+
+The download sizes are the sums of the file sizes the catalog pins for each model. The exact number depends on which backends your computer can run.
+
+Parakeet TDT 0.6B v3 understands Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish and Ukrainian.
+
+When a caller asks for embedding or reranking without naming a model, the engine uses the default model for that job.
+
+## How to use it
+
+### Check that your computer is supported
+
+Run the support check from the folder that holds `ck-synapse` and its worker programs:
+
+- Linux and macOS: `./ck-synapse --check-backend`
+- Windows (PowerShell): `.\ck-synapse.exe --check-backend`
+
+It prints one usable backend per line (`metal`, `ane`, `cuda` or `vulkan`). If none is usable, it prints why for each backend. The check starts nothing, downloads nothing and writes no data. See [Commands](#commands) for its exit codes.
+
+### Install a model
+
+Nothing downloads automatically. A model is installed only when someone asks for it:
+
+- When you enable the Local AI Engine in `ck setup`, setup offers to download the models other modules use for search.
+- At any time, run `ck-synapse-opctl models download <catalog-id>`, for example `ck-synapse-opctl models download gte-modernbert-base`.
+
+The download command shows progress and finishes with a line such as `gte-modernbert-base is installed; lanes: gte-modernbert-base-metal`. Every file is checked against the size and SHA-256 checksum pinned in the catalog. A file that does not match is refused and is not used. If you press Ctrl-C, the command stops watching, but the download carries on in the background.
+
+A model loads the first time it is used and tests itself on your hardware before it serves its first result.
+
+### See what is installed
+
+Run `ck-synapse-opctl models list`. It shows the catalog and the state of each installed model.
+
+### Remove a model
+
+Run `ck-synapse-opctl models remove <catalog-id>`. A model that is still in use (loaded, or held by a running job) is not removed; the reply names what holds it. Wait for that work to finish and try again.
+
+### Pause the Neural Engine
+
+On a Mac with Apple silicon, some models run on the Neural Engine. If you need the Neural Engine free for other heavy local work, pause it:
+
+```sh
+ck-synapse-opctl lanes pause --minutes 45 --reason "local measurement"
+```
+
+- The pause lasts 1 to 120 minutes and ends by itself. `ck-synapse-opctl lanes resume` ends it early.
+- Work already running finishes first. Then the engine unloads its Neural Engine models and lets go of the Neural Engine.
+- Run `ck-synapse-opctl lanes status` and wait for `"phase": "paused"` with `"hardware_free": true` before you start your own work.
+- While paused, Neural Engine requests are refused with `lane_paused`. Models on the GPU keep serving.
+- The pause is not saved. Restarting the engine ends it.
+
+### Choose a backend and keep it
+
+Each model can run on more than one backend, and each backend gives slightly different numbers. Every backend of a model has its own fingerprint, and vectors from two different fingerprints must not be mixed. A caller picks one backend (one "lane", named `<catalog-id>-<backend>`, such as `qwen3-embedding-0.6b-cuda`) and keeps using it. Switching to another backend means embedding the stored text again.
+
+A request that names only the catalog id uses the first backend in catalog order that can run on the computer: Metal, then Neural Engine, then CUDA, then Vulkan. The engine never switches a request to another backend on its own, even when the chosen one is loading, failed or not installed.
+
+## Features
+
+### Backends per platform
+
+| Platform | Backends |
+| --- | --- |
+| macOS on Apple silicon | Metal (GPU) and the Apple Neural Engine |
+| Linux (x64) | NVIDIA CUDA and Vulkan |
+| Windows (x64) | NVIDIA CUDA and Vulkan |
+
+Releases are built for Apple-silicon Macs and for x64 Linux and Windows. Arm Linux and Arm Windows have no GPU support yet.
+
+CUDA needs an NVIDIA GPU with compute capability 7.5 or newer and a driver that supports CUDA 13.2 (driver API 13020) or newer. Vulkan needs a hardware GPU from a supported vendor; software renderers are refused. The speech model's CUDA and Vulkan lanes have their own, separate minimum device requirements.
+
+### Models per backend
+
+| Model | Metal | Neural Engine | CUDA | Vulkan |
+| --- | --- | --- | --- | --- |
+| `gte-modernbert-base` | yes | yes | yes | yes |
+| `gte-reranker-modernbert-base` | yes | no | yes | yes |
+| `qwen3-embedding-0.6b` | yes | yes | yes | yes |
+| `qwen3-reranker-0.6b` | no | yes | yes | yes |
+| `parakeet-tdt-0.6b-v3` | yes | yes | yes | yes |
+
+### Text limits
+
+Embedding and reranking accept up to 8,192 tokens per text. Longer text is refused with `sequence_too_long`. It is never cut short silently. Split long text before sending it.
+
+### Speech limits
+
+Speech-to-text takes WAV files (16-bit PCM or 32-bit float) at 8 to 192 kHz with 1 to 8 channels, up to 256 MiB per file. The longest recording each backend accepts:
+
+| Backend | Longest recording |
+| --- | --- |
+| Metal | 10 minutes (600,000 ms) |
+| Neural Engine | 81.85 seconds (81,850 ms) |
+| CUDA | 10 minutes (600,000 ms) |
+| Vulkan | 10 minutes (600,000 ms) |
+
+The Neural Engine limit is shorter because it is the longest length tested on that hardware. Longer audio is refused before any work starts; it is not cut or split. Each speech lane runs one recording at a time and queues at most 16 jobs. Stored speech uploads are limited to 1 GiB in total. There is no live (streaming) transcription.
+
+### Self-checks
+
+Before a model serves its first result on a computer, it runs a numerical self-check against reference results that ship with the catalog. A model that fails is not used. After an operating-system update, each installed model checks itself again: models that had passed before re-check when the engine starts, and the others on their next load.
+
+### Neural Engine compiling
+
+On the Neural Engine, each new input size is compiled the first time it is used. This can take from seconds to minutes, and the engine compiles one size at a time. Requests wait for it as long as their own deadline allows.
+
+## Security
+
+### What it can reach
+
+- **Your GPU and, on Apple silicon, the Neural Engine.** Models run there and nowhere else.
+- **The network, only for model downloads.** The engine connects to the internet only when someone asks it to download a model. It then fetches files from the model download address (`https://huggingface.co` unless you change the `/hf_endpoint` setting). Serving a request never uses the network: a model that is not installed is refused, not fetched.
+- **Other CortexKit modules, through the local CortexKit daemon.** It accepts requests only through the daemon on the same computer.
+
+### What it stores, and where
+
+| What | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| Store (job records, results, install records, self-check results) | `~/.local/share/cortexkit/synapse/store.db` | `~/.local/share/cortexkit/synapse/store.db` | `%LOCALAPPDATA%\cortexkit\synapse\store.db` |
+| Downloaded models | `~/.local/share/cortexkit/models` | `~/.local/share/cortexkit/models` | `%LOCALAPPDATA%\cortexkit\models` |
+| Logs | `~/.local/share/cortexkit/synapse/logs` | `~/.local/share/cortexkit/synapse/logs` | `%LOCALAPPDATA%\cortexkit\synapse\logs` |
+| Speech uploads | `~/.local/share/cortexkit/synapse/media-audio` | `~/.local/share/cortexkit/synapse/media-audio` | `%LOCALAPPDATA%\cortexkit\synapse\media-audio` |
+
+If `XDG_DATA_HOME` is set, it replaces `~/.local/share` on Linux, and on macOS for everything except downloaded models.
+
+- **The store** is included in CortexKit backups. It holds job and result records, not recordings.
+- **Logs** are left out of backups.
+- **Speech uploads** hold the audio you send for transcription. The folder is owner-only: mode 0700 with 0600 files on Linux and macOS, and your user's private application-data permissions on Windows. Audio is kept only briefly. An unfinished upload is deleted an hour after its last data arrives. A finished upload is deleted about an hour after it was sent, or after its job ends or its result is last read, whichever is later. Speech uploads are never included in backups.
+
+### What it asks approval for
+
+Nothing. The engine asks for no approvals and needs no operating-system permissions. Downloading a model needs no approval either: it happens only when you run the download yourself or accept setup's offer. Changes to its [settings](#settings) go through CortexKit's normal settings review.
+
+### Protections
+
+- **Automated flows can only read its health.** An automated flow may call only the engine's diagnostics and events, and only when the flow is authorized by its owner. Every other operation, including all model work, is refused for flows.
+- **Child processes never inherit the launch secret.** The engine starts worker processes for some backends. It removes the secret the CortexKit daemon gave it at launch from each worker's environment before starting it.
+- **Threads are protected on Windows.** Each thread the engine starts denies other programs running as the same user the right to suspend it, read or change its state, or change its permissions. If that protection cannot be applied, the engine stops rather than run unprotected.
+- **Only one copy runs per computer.** The engine holds a computer-wide lock while it runs. A second copy exits at startup.
+- **Downloads are checked.** Every model file must match the size and SHA-256 checksum pinned in the catalog.
+
+### Known limits
+
+- Any local CortexKit module may call the engine. There is no per-module permission for embedding, reranking or speech-to-text.
+
+## Settings
+
+Settings are per-user and take effect after the Local AI Engine restarts. There are no project settings. You can change them on the module's settings page in the CortexKit app, or in the user settings file: `~/.config/cortexkit/synapse.jsonc` on Linux and macOS, `%APPDATA%\cortexkit\synapse.jsonc` on Windows. An absolute `XDG_CONFIG_HOME` replaces `~/.config` (or `%APPDATA%`) on all three platforms. A change made in the file goes through CortexKit's settings review before it applies; editing the file alone does not change a running engine.
+
+The defaults suit most computers. Most people never need to change a setting here.
+
+### `/hf_endpoint`
+
+Model download address. The base address the engine downloads model files from.
+
+- Type: text (an `http://` or `https://` address with no path, query or user name)
+- Default: `https://huggingface.co`
+
+Change it only to use a Hugging Face mirror. Downloaded files are still checked against the pinned checksums, so a mirror must serve exactly the same files.
+
+### `/cache_max_bytes`
+
+Model cache size. A size budget, in bytes, for the downloaded-model cache. A cache clean-up removes eligible files until the cache fits under it.
+
+- Type: whole number, 0 or more
+- Default: `34359738368` (32 GiB)
+
+Lower it if disk space is tight.
+
+### `/microllm_max_tokens`
+
+Generation token limit. The most tokens a text-generation request may ask for. Requests asking for more are refused, not shortened. This applies only to text-generation models set up under the `/preload_models` setting; the catalog has none.
+
+- Type: whole number, 0 to 4,294,967,295
+- Default: `512`
+
+### `/inline`
+
+Direct requests. Limits for requests that are answered straight away, rather than as a background job. The fields are below.
+
+### `/inline/max_items`
+
+Items per request. The most texts in one direct request. A larger embedding request becomes a background job instead. A rerank request with more candidates is refused.
+
+- Type: whole number, 0 or more
+- Default: `64`
+
+### `/inline/max_tokens`
+
+Tokens per request. The most input tokens, summed over all texts, in one direct request. A larger embedding request becomes a background job. A larger rerank request is refused with `queue_full`. This is not the per-text limit of 8,192 tokens, which comes from the model.
+
+- Type: whole number, 0 or more
+- Default: `8192`
+
+### `/inline/byte_budget`
+
+In-flight byte budget. The most bytes of direct requests the engine holds in progress at once. A new direct request is admitted only while it fits within this budget.
+
+- Type: whole number (bytes), 0 or more
+- Default: `67108864` (64 MiB)
+
+### `/inline/max_queue_ms`
+
+Queue wait limit (ms). How long a direct request may wait in the queue, when the caller does not set its own limit.
+
+- Type: whole number (milliseconds), 0 or more
+- Default: `5000`
+
+### `/inline/deadline_ms`
+
+Request deadline (ms). The deadline for a direct request, when the caller does not set its own.
+
+- Type: whole number (milliseconds), 0 or more
+- Default: `30000`
+
+### `/inline/estimated_execution_ms`
+
+Estimated run time (ms). How long the engine assumes a direct request takes to run, when it decides whether a new request can still start in time.
+
+- Type: whole number (milliseconds), 0 or more
+- Default: `25`
+
+### `/inline/max_concurrent_workers`
+
+Concurrent workers. How many model runs may go on at the same time. A value of `0` counts as `1`.
+
+- Type: whole number, 0 or more
+- Default: `2`
+
+Lower it to `1` to reduce GPU memory use.
+
+### `/jobs`
+
+Background jobs. Limits and retention for work that runs as a background job, such as large embedding batches. The fields are below.
+
+### `/jobs/execution_ttl_ms`
+
+Run time limit (ms). How long a background job may run.
+
+- Type: whole number (milliseconds), 0 or more
+- Default: `86400000` (24 hours)
+
+### `/jobs/result_retention_ttl_ms`
+
+Result retention (ms). How long the results of a finished job are kept for the caller to read. Finished model-download records are kept for the same time.
+
+- Type: whole number (milliseconds), 0 or more
+- Default: `86400000` (24 hours)
+
+### `/jobs/result_page_bytes`
+
+Result page size. The target size, in bytes, of one page of job results.
+
+- Type: whole number (bytes), 0 or more
+- Default: `524288` (512 KiB)
+
+### `/jobs/bulk_quantum_tokens`
+
+Bulk scheduling quantum. How many tokens of a background embedding job the engine schedules in one step. A value of `0` counts as `1`.
+
+- Type: whole number, 0 or more
+- Default: `3072`
+
+### `/worker`
+
+Workers. Settings for the worker processes that run models on some backends. The field is below.
+
+### `/worker/load_timeout_ms`
+
+Model load timeout (ms). How long a worker may take to load a model.
+
+- Type: whole number (milliseconds), 0 or more
+- Default: `900000` (15 minutes)
+
+Raise it only if large models time out while loading on a slow disk.
+
+### `/log`
+
+Logging. Performance and worker logging settings. The fields are below.
+
+### `/log/perf_interval_secs`
+
+Performance summary interval (s). How often, in seconds, the engine writes a performance summary to its log.
+
+- Type: whole number (seconds), 0 or more
+- Default: `0` (off)
+
+Turn it on while investigating slow requests.
+
+### `/log/worker_forward_lines_per_sec`
+
+Worker log lines per second. The most log lines per second the engine copies from one worker process into its own log.
+
+- Type: whole number, 0 to 4,294,967,295
+- Default: `50`
+
+### `/ane_direct`
+
+Apple Neural Engine. Settings for serving on the Apple Neural Engine. The field is below.
+
+### `/ane_direct/tight_packing`
+
+Tight packing. Packs inputs more tightly when serving on the Neural Engine. It affects only `qwen3-embedding-0.6b` on the Neural Engine, and does not change its fingerprint.
+
+- Type: true or false
+- Default: `false`
+
+It has no effect on computers without a Neural Engine.
+
+### `/certify_observation`
+
+Certification observations. Makes the engine report extra details about each model run, for the release certification tools only.
+
+- Type: true or false
+- Default: `false`
+
+Leave it off. Callers must not rely on the extra details.
+
+### `/preload_models`
+
+Startup models. A list of models to register when the engine starts. Each entry is one model, loaded from files on disk rather than from the catalog. Catalog models do not need an entry here.
+
+- Type: list of entries
+- Default: empty
+
+This is an advanced setting. An embedding or reranking entry must name a `profile`. The list is replaced as a whole when it changes. Each entry's fields follow.
+
+### `/preload_models/engine`
+
+Engine. The engine that serves the model, such as `owned-metal`, `owned-cuda`, `owned-vulkan`, `ane-direct-worker` or `llama`.
+
+- Type: text, required
+
+### `/preload_models/model_path`
+
+Model path. The path to the model file.
+
+- Type: text, required
+
+### `/preload_models/tokenizer_path`
+
+Tokenizer path. The path to the model's tokenizer file.
+
+- Type: text, required
+
+### `/preload_models/model_id`
+
+Model ID. The name callers use for this model. If left out, it is made from the engine name and the entry's position in the list.
+
+- Type: text, optional
+
+### `/preload_models/profile`
+
+Profile. The model profile to use. Required for embedding and reranking entries.
+
+- Type: text, optional
+
+### `/preload_models/prompt_template`
+
+Prompt template. The prompt template for the model.
+
+- Type: text, optional
+
+### `/preload_models/task`
+
+Task. The model's job: `embed`, `rerank` or `generate`. If left out, it is worked out from the engine.
+
+- Type: text, optional
+
+### `/preload_models/artifact_digest`
+
+Artifact digest. The expected checksum of the model file.
+
+- Type: text, optional
+
+### `/preload_models/format`
+
+Format. The model file's format.
+
+- Type: text, optional
+
+### `/preload_models/pooling`
+
+Pooling. How an embedding model turns its output into one vector, such as `cls` or `last`.
+
+- Type: text, optional
+
+### `/preload_models/normalize`
+
+Normalize vectors. Whether embedding vectors are scaled to unit length.
+
+- Type: true or false, optional
+
+### `/preload_models/max_tokens`
+
+Context limit. The model's context limit in tokens.
+
+- Type: whole number, 0 or more, optional
+
+### `/preload_models/quant`
+
+Quantization. A label for the model's quantization.
+
+- Type: text, optional
+
+### `/preload_models/backend`
+
+Backend. The backend name for the model.
+
+- Type: text, optional
+
+### `/preload_models/family`
+
+Architecture family. The model's architecture family.
+
+- Type: text, optional
+
+### `/preload_models/dtype`
+
+Data type. The numerical data type, such as `f16` or `f32`.
+
+- Type: text, optional
+
+### `/preload_models/kernel_revision`
+
+Kernel revision. The kernel revision for the model.
+
+- Type: text, optional
+
+### `/preload_models/ptx_virtual_arch`
+
+CUDA PTX architecture. The CUDA PTX virtual architecture.
+
+- Type: text, optional
+
+### `/preload_models/minimum_device_cc`
+
+Minimum CUDA compute capability. The lowest CUDA compute capability the model needs.
+
+- Type: number, optional
+
+### `/preload_models/minimum_cuda_driver_api`
+
+Minimum CUDA driver. The lowest CUDA driver API version the model needs.
+
+- Type: whole number, 0 to 4,294,967,295, optional
+
+### `/preload_models/execution`
+
+Execution mode. The execution mode for the model.
+
+- Type: text, optional
+
+### `/preload_models/attention_units`
+
+Attention units. The attention unit count for the model.
+
+- Type: whole number, 0 or more, optional
+
+### `/preload_models/worker_bin`
+
+Worker executable. The path to the worker program that runs the model.
+
+- Type: text, optional
+
+### `/preload_models/worker_runtime_dir`
+
+Worker runtime folder. The path to the worker's runtime folder.
+
+- Type: text, optional
+
+## Commands
+
+The Local AI Engine has no `ck` subcommands of its own. It has two programs you can run yourself: `ck-synapse` and the operator tool `ck-synapse-opctl`.
+
+### `ck-synapse --check-backend`
+
+Checks whether this computer can run any backend, without starting the engine. It does not contact the CortexKit daemon, read settings, write data, or download or load a model. Run it from the folder that holds `ck-synapse` and its worker programs, because it looks for the workers there.
+
+- With a usable backend, it prints one backend name per line: `metal`, `ane`, `cuda` or `vulkan`.
+- With none, it prints one `backend_unavailable: <backend>: <reason>` line per backend.
+- Add `--json` for a machine-readable answer: a `usable` true/false value and a `backends` list with `backend`, `runnable` and `reason` for every backend.
+- `ck-synapse --check-backend --help` shows the command's help.
+
+Exit codes:
+
+| Code | Meaning |
+| --- | --- |
+| `0` | At least one backend can run. |
+| `1` | No backend can run, and at least one check could not finish (`probe_failed`). Support is uncertain. |
+| `2` | No backend can run, and every reason is definite. |
+| `3` | The check could not run at all. The error is printed on standard error. |
+
+The reasons it can give:
+
+| Reason | Meaning |
+| --- | --- |
+| `not_supported_on_platform` | This backend does not exist on this operating system (CUDA and Vulkan on macOS; Metal and the Neural Engine elsewhere). |
+| `device_missing` | No Metal GPU was found. |
+| `worker_missing` | The backend's worker program is not next to `ck-synapse`. |
+| `backend_not_built` | The worker program was built without this backend. |
+| `driver_missing` | No NVIDIA driver, or no Vulkan device, was found. |
+| `runtime_missing` | The CUDA runtime is missing. |
+| `software_device` | The only Vulkan device is a software renderer. |
+| `device_unsupported` | The Vulkan device is from an unsupported vendor. |
+| `device_below_floor` | The GPU or its driver is older than the backend needs. |
+| `probe_failed` | The check could not get a clear answer from the worker. |
+
+### `ck-synapse --version`
+
+Prints the program name and its version.
+
+### `ck-synapse-opctl`
+
+The operator tool talks to the running engine through the CortexKit daemon. Two options work with every command:
+
+- `--json` prints compact JSON instead of the readable view.
+- `--subc <path>` uses a specific daemon connection file instead of finding it automatically.
+
+On failure it prints `error:` and the reason on standard error, and exits with a non-zero code.
+
+#### `ck-synapse-opctl models list`
+
+Shows the catalog and the current state of each model: installed lanes, their fingerprints, load state and self-check state.
+
+#### `ck-synapse-opctl models download <catalog-id>`
+
+Downloads a catalog model and waits until it is installed. Progress goes to standard error. When it finishes, it prints the model's lanes that can run on this computer. With `--json`, it prints no progress, only the final result. Ctrl-C stops watching; the download keeps going in the background, and running the command again picks it up.
+
+#### `ck-synapse-opctl models remove <catalog-id>`
+
+Removes an installed model and prints what was removed and how much space was freed. A model still in use is not removed; the reply lists what holds it.
+
+#### `ck-synapse-opctl lanes pause --minutes <1-120> --reason <text>`
+
+Pauses every Neural Engine lane for the given number of minutes. Both options are required. See [Pause the Neural Engine](#pause-the-neural-engine).
+
+#### `ck-synapse-opctl lanes resume`
+
+Ends a Neural Engine pause early. It does nothing if no pause is active.
+
+#### `ck-synapse-opctl lanes status`
+
+Shows whether the Neural Engine is paused. `"phase": "paused"` with `"hardware_free": true` means the Neural Engine is free for other work. `"phase": "running"` means no pause is active.
+
+#### `ck-synapse-opctl admission status`
+
+Shows, for each loaded model, how many requests are running and waiting, typical wait times, and whether new requests can still start in time. It also counts refused requests and background jobs since the engine started. The figures are advisory.
+
+## Troubleshooting
+
+### What `ck health` and `ck doctor` show
+
+`ck health` shows the engine's status, and `ck doctor` lists any findings below.
+
+**Health.** While the engine is running, it reports itself as healthy, with these details:
+
+- how many models are loaded, and each loaded lane with its fingerprint and worker state;
+- a fingerprint of the computer's hardware and operating system, and when and why it last changed. For example, `os_build` means the operating system was updated, and the models will re-run their self-checks.
+
+While the engine is still starting, or waiting for its settings, it reports healthy without details, and requests to it are refused with `module_warming`. Wait a moment and try again.
+
+**Findings.** The engine reports these problems. Checking them never loads a model or changes anything.
+
+- `catalog_self_check_failed` (warning). One or more installed models failed their self-check on this computer, so they will not serve. The finding names the affected lanes. A failed check does not run again by itself until something it depends on changes, such as an operating-system update. To retry it, remove the model and download it again: `ck-synapse-opctl models remove <catalog-id>`, then `ck-synapse-opctl models download <catalog-id>`. If it fails again, use another backend of the same model.
+- `worker_quarantined` (warning). A lane's worker process crashed or stopped responding twice in a row, so the lane is resting for a 10-minute cool-down. The finding names the affected lanes. The cool-down lifts by itself; restarting the engine also clears it. If it keeps coming back, check the GPU driver and the engine's logs.
+
+### Common problems
+
+#### `model_not_installed`
+
+The model is not downloaded for the backend that was asked for. Download it with `ck-synapse-opctl models download <catalog-id>`. The engine never downloads a model on its own.
+
+#### `backend_unavailable`
+
+This computer has no supported GPU for the model, or the backend that was asked for cannot run here. Run `ck-synapse --check-backend` to see the reason for each backend (see [Commands](#commands)). There is no CPU fallback. On Linux and Windows, installing or updating the NVIDIA or Vulkan driver may help. Some models do not exist on every backend; see [Features](#features).
+
+#### `model_loading` or `shape_compiling`
+
+The model is still loading and running its self-check (`model_loading`), or the Neural Engine is compiling a new input size (`shape_compiling`). Both are temporary. Wait for the time the reply suggests and try again. A first compile on the Neural Engine can take from seconds to minutes; it carries on even after the request gives up.
+
+#### `lane_paused`
+
+Someone paused the Neural Engine with `ck-synapse-opctl lanes pause`. The reply says when the pause ends. Wait for it, or end it early with `ck-synapse-opctl lanes resume`. Models on the GPU are not affected.
+
+#### `engine_crashed`
+
+A model failed while loading or running. Retry after a short wait. If its worker fails twice in a row, the lane goes into a 10-minute cool-down: requests are refused with `engine_crashed` and the time left, and the cool-down lifts by itself. Restarting the engine clears it at once. The engine never switches the request to another backend.
+
+#### `sequence_too_long`
+
+A text is longer than the model's 8,192-token limit. The engine refuses it rather than cutting it short. Split or shorten the text and send it again.
+
+#### `input_too_large` (speech)
+
+The recording is longer than the chosen backend allows, or the file is larger than 256 MiB. On the Neural Engine the limit is 81.85 seconds; on Metal, CUDA and Vulkan it is 10 minutes. Split the recording, or use a GPU lane for long recordings.
+
+#### Download failures
+
+- `download_failed`: the network failed, the server returned an error, or the disk is full. Fix the cause and run the download again; files that already arrived are reused.
+- `artifact_invalid`: a file did not match its pinned checksum. The bad file is set aside. Run the download again to replace it.
+
+#### After an operating-system update
+
+Each installed model re-runs its self-check after an operating-system update. Models that passed before are checked again when the engine starts; the others are checked on their next load. Requests may take longer, or answer `model_loading`, until that check finishes. Nothing needs to be downloaded again.
