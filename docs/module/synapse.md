@@ -163,7 +163,7 @@ If `XDG_DATA_HOME` is set, it replaces `~/.local/share` on Linux, and on macOS f
 
 ### What it asks approval for
 
-Nothing. The engine asks for no approvals and needs no operating-system permissions. Downloading a model needs no approval either: it happens only when you run the download yourself or accept setup's offer. Changes to its [settings](#settings) go through CortexKit's normal settings review.
+Nothing. The engine asks for no approvals and needs no operating-system permissions. Downloading a model needs no approval either: it happens only when you run the download yourself. Changes to its [settings](#settings) go through CortexKit's normal settings review.
 
 ### Protections
 
