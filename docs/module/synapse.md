@@ -1,7 +1,5 @@
 # Local AI Engine
 
-## Intro
-
 The Local AI Engine (module id `synapse`) runs AI models on your own computer's GPU (Metal, CUDA or Vulkan). Other CortexKit modules send it text to embed or rerank, or audio to transcribe, and get results back without the data leaving the computer. It downloads a model only when you ask for one, checks every downloaded file against a pinned checksum, and tests each model on your hardware before it serves results. The program is called `ck-synapse`, and its operator tool is `ck-synapse-opctl`.
 
 ## What it does
@@ -51,10 +49,13 @@ It prints one usable backend per line (`metal`, `ane`, `cuda` or `vulkan`). If n
 
 ### Install a model
 
-Nothing downloads automatically. A model is installed only when someone asks for it:
+Nothing downloads automatically. A model is installed only when you run the download yourself:
 
-- When you enable the Local AI Engine in `ck setup`, setup offers to download the models other modules use for search.
-- At any time, run `ck-synapse-opctl models download <catalog-id>`, for example `ck-synapse-opctl models download gte-modernbert-base`.
+```sh
+ck-synapse-opctl models download <catalog-id>
+```
+
+To get the embedding model that other modules, such as the Context and Memory Manager, use for search, run `ck-synapse-opctl models download qwen3-embedding-0.6b`.
 
 The download command shows progress and finishes with a line such as `gte-modernbert-base is installed; lanes: gte-modernbert-base-metal`. Every file is checked against the size and SHA-256 checksum pinned in the catalog. A file that does not match is refused and is not used. If you press Ctrl-C, the command stops watching, but the download carries on in the background.
 
@@ -584,7 +585,7 @@ Shows, for each loaded model, how many requests are running and waiting, typical
 
 ### What `ck health` and `ck doctor` show
 
-`ck health` shows the engine's status, and `ck doctor` lists any findings below.
+`ck health synapse` shows the engine's status. `ck doctor` checks that its program is installed and that it runs healthy. The engine also reports the problems below as findings.
 
 **Health.** While the engine is running, it reports itself as healthy, with these details:
 
