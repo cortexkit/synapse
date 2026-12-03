@@ -7,6 +7,7 @@ const SERVE_USAGE: &str = "usage: ck-synapse --subc <connection-file> | --versio
 
 fn main() {
     synapse_core::thread_guard::protect_current_thread_or_abort();
+    synapse_core::tls::install_default_crypto_provider();
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
 
     // Standalone probes do not start the runtime or parse supervised arguments.

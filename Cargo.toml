@@ -101,7 +101,8 @@ clap = { version = "4", features = ["derive"] }
 # on Windows. esaxx only accelerates the unigram TRAINER — Synapse never
 # trains tokenizers, so the pure-Rust fallback path is not even exercised.
 tokenizers = { version = "0.21", default-features = false, features = ["progressbar", "onig"] }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-webpki-roots-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum"] }
 url = "2"
 hex = "0.4"
 rusqlite = { version = "0.43", features = ["bundled"] }

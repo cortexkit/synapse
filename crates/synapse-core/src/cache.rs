@@ -542,7 +542,11 @@ impl ModelCache {
             })?;
             copy_and_hash(&mut input, &mut output, &mut hasher, temp_path)?;
         } else if source_url.starts_with("http://") || source_url.starts_with("https://") {
-            let mut response = reqwest::blocking::get(source_url)
+            crate::tls::install_default_crypto_provider();
+            let mut response = reqwest::blocking::Client::builder()
+                .use_rustls_tls()
+                .build()
+                .and_then(|client| client.get(source_url).send())
                 .map_err(|error| ModelCacheError::Download {
                     url: source_url.to_string(),
                     message: error.to_string(),

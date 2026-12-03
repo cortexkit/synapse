@@ -46,6 +46,21 @@ fn settings_schema_is_valid_and_matches_manifest() {
 }
 
 #[test]
+fn settings_documentation_covers_schema() {
+    let page = include_str!("../../../../docs/module/synapse.md");
+    let coverage = subc_config::settings_coverage(schema().normalized(), page)
+        .expect("settings coverage requires an object schema");
+    assert!(coverage.section_found, "missing ## Settings section");
+    assert!(
+        coverage.missing.is_empty() && coverage.unknown.is_empty() && coverage.duplicate.is_empty(),
+        "settings headings: missing {:?}, unknown {:?}, duplicate {:?}",
+        coverage.missing,
+        coverage.unknown,
+        coverage.duplicate,
+    );
+}
+
+#[test]
 fn every_declared_setting_has_a_title() {
     // The desktop labels each field with its title and shows the raw key
     // when one is missing, so walk every property, nested and array items too.

@@ -114,6 +114,7 @@ pub fn engine_identity() -> synapse_core::EngineIdentity {
 
 fn main() -> Result<()> {
     synapse_core::thread_guard::protect_current_thread_or_abort();
+    synapse_core::tls::install_default_crypto_provider();
     if version_probe() {
         return Ok(());
     }

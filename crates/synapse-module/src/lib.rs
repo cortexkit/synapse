@@ -17702,9 +17702,7 @@ async fn fetch_catalog_download(
     let Some((entry, manifest, targets, files, staging)) = planned else {
         return Ok(());
     };
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::limited(10))
-        .build()
+    let client = catalog::download_client::build()
         .map_err(|e| download_error("", "network", None, e.to_string()))?;
     for file in &files {
         let reuse_state = state.clone();
