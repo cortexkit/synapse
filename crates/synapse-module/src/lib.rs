@@ -8509,6 +8509,8 @@ fn management_operations() -> Vec<ManagementOperation> {
     ]
 }
 
+const DISPLAY_NAME: &str = "Local AI Engine";
+
 fn manifest(module_id: &str) -> ModuleManifest {
     // ModuleManifest went #[non_exhaustive] in subc-protocol 0.15 so additive
     // wire fields stop breaking every constructor; the builder is the one
@@ -8522,6 +8524,9 @@ fn manifest(module_id: &str) -> ModuleManifest {
         .map(|runtime| media_jobs::declaration(&runtime))
         .unwrap_or_else(|_| json!({"groups":["jobs"],"jobs_survive_restart":false,"engines":[]}));
     ModuleManifest::builder(module_id, env!("CARGO_PKG_VERSION"))
+        // The plain name people see in the apps and in `ck`, instead of the id.
+        .display_name(Some(DISPLAY_NAME.to_string()))
+        .expect("the display name is valid manifest text")
         .role_declarations(BTreeMap::from([(
             "media-provider/v1".into(),
             media.as_object().expect("media declaration").clone(),
