@@ -4,6 +4,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=CUDA_HOME");
     println!("cargo:rerun-if-env-changed=CUDA_PATH");
     println!("cargo:rerun-if-env-changed=PROFILE");
+    println!("cargo:rerun-if-env-changed=SYNAPSE_CUDA_STATIC_LIBSTDCXX");
 
     for source in [
         "src/port/cuda_family_common.cuh",
@@ -73,6 +74,17 @@ fn main() {
     }
     if std::env::var("PROFILE").as_deref() == Ok("release") {
         build.flag("-lineinfo");
+    }
+    if target_os == "linux" {
+        if let Some(dir) = std::env::var_os("SYNAPSE_CUDA_STATIC_LIBSTDCXX") {
+            // Use the archive from the same GCC as nvcc's host objects, not
+            // whatever libstdc++ is installed on the deployment machine.
+            println!(
+                "cargo:rustc-link-search=native={}",
+                std::path::Path::new(&dir).display()
+            );
+            build.cpp_link_stdlib_static(true);
+        }
     }
     build.compile("synapse_owned_cuda");
 

@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -112,7 +113,8 @@ class ReleaseTargetsTests(unittest.TestCase):
     def test_release_build_selects_only_shipped_rust_binaries(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/release-candidate.yml").read_text())
         job = workflow["jobs"]["build"]
-        build = next(s for s in job["steps"] if s.get("name") == "Build every release asset once")
+        build = next(s for s in job["steps"] if s.get("name") == "Build release assets with Cargo")
+        build_cuda = next(s for s in job["steps"] if s.get("name") == "Build the Linux CUDA worker on glibc 2.28")
         inventory = json.loads((ROOT / "bench/parity/release-assets.json").read_text())["assets"]
         llama = "ck-synapse-worker-llama"
         for matrix in job["strategy"]["matrix"]["include"]:
@@ -130,7 +132,8 @@ class ReleaseTargetsTests(unittest.TestCase):
                 for key in ("packages", "features", "binaries", "llama_features"):
                     script = script.replace("${{ matrix." + key + " }}", matrix.get(key, ""))
                 runner_os = {"linux-x64": "Linux", "windows-x64": "Windows", "darwin-arm64": "macOS"}[platform]
-                env = dict(os.environ, PATH=f"{root}{os.pathsep}{os.environ['PATH']}", RUNNER_OS=runner_os)
+                env = dict(os.environ, PATH=f"{root}{os.pathsep}{os.environ['PATH']}", RUNNER_OS=runner_os,
+                           RUST_TARGET=matrix.get("rust_target", ""))
                 if runner_os == "Windows":
                     cygpath = root / "cygpath"
                     cygpath.write_text("#!/bin/bash\n[[ $1 == -u ]] || exit 1\nprintf '%s\\n' \"$2\"\n")
@@ -147,6 +150,18 @@ class ReleaseTargetsTests(unittest.TestCase):
                 owned_args, llama_args = owned[0], llama_call[0]
                 selected = [args[i + 1] for args in (owned_args, llama_args)
                             for i, arg in enumerate(args) if arg == "--bin"]
+                if runner_os == "Linux":
+                    self.assertNotIn("ck-synapse-worker-cuda", selected)
+                    self.assertEqual(build_cuda["if"], "runner.os == 'Linux'")
+                    self.assertRegex(matrix["cuda_build_image"], r"-rockylinux8@sha256:[a-f0-9]{64}$")
+                    cuda_script = "scripts/build-linux-cuda-release.sh"
+                    self.assertIn(f'"$CUDA_BUILD_IMAGE" {cuda_script}', build_cuda["run"])
+                    cuda_builds = [shlex.split(line) for line in (ROOT / cuda_script).read_text()
+                                   .replace("\\\n", "").splitlines() if line.startswith("cargo build ")]
+                    self.assertEqual(cuda_builds, [["cargo", "build", "--release", "--locked", "--target", "$RUST_TARGET",
+                                                    "-p", "synapse-worker-cuda", "--features", "cuda", "--bin",
+                                                    "ck-synapse-worker-cuda"]])
+                    selected.append(cuda_builds[0][-1])
                 self.assertIn("ck-synapse", selected)
                 self.assertCountEqual(selected, matrix["binaries"].split())
                 self.assertCountEqual(selected, [entry["binary"].removesuffix(".exe") for entry in inventory
@@ -154,14 +169,20 @@ class ReleaseTargetsTests(unittest.TestCase):
                 self.assertTrue(all(name.startswith("ck-") for name in selected))
                 self.assertTrue(set(selected).isdisjoint({"inline_embed_throughput", "subc_call",
                                                           "synapse-worker-timeout-mock"}))
+                build_args = ["build", "--release", "--locked"]
+                if runner_os == "Linux":
+                    build_args = ["zigbuild", "--release", "--locked", "--target", f"{matrix['rust_target']}.2.28"]
                 for args in (owned_args, llama_args):
-                    self.assertEqual(args[:3], ["build", "--release", "--locked"])
+                    self.assertEqual(args[:len(build_args)], build_args)
                 self.assertNotIn("synapse-worker-llama", owned_args)
-                expected = ["build", "--release", "--locked", "-p", "synapse-worker-llama"]
+                expected = build_args + ["-p", "synapse-worker-llama"]
                 if runner_os != "macOS":
                     expected += ["--no-default-features", "--features", "vulkan"]
+                    owned_features = ["synapse-worker-vulkan/vulkan"]
+                    if runner_os == "Windows":
+                        owned_features.insert(0, "synapse-worker-cuda/cuda")
                     self.assertEqual([owned_args[i + 1] for i, arg in enumerate(owned_args) if arg == "--features"],
-                                     ["synapse-worker-cuda/cuda", "synapse-worker-vulkan/vulkan"])
+                                     owned_features)
                 self.assertEqual(llama_args, expected + ["--bin", llama])
                 self.assertEqual(owned[1:], [None, None])
                 self.assertEqual(llama_call[1:], ["Ninja", "D:/t"] if runner_os == "Windows" else [None, None])
