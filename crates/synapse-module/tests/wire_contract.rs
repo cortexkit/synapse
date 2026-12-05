@@ -10,6 +10,7 @@ fn stable_name(code: StableErrorCode) -> &'static str {
     use StableErrorCode::*;
     match code {
         QueueFull => "queue_full",
+        RequestTooLarge => "request_too_large",
         SequenceTooLong => "sequence_too_long",
         DeadlineExceeded => "deadline_exceeded",
         ModelLoading => "model_loading",

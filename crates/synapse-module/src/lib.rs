@@ -32,6 +32,7 @@ use catalog_migration::migrate_compiled_catalog_digests;
 mod detection_tests;
 #[cfg(test)]
 mod embed_request_tests;
+mod inline_budget;
 #[cfg(test)]
 mod rerank_readout_tests;
 #[cfg(all(test, unix))]
@@ -5564,17 +5565,7 @@ async fn rerank_score(state: Arc<ModuleState>, params: Value) -> HandlerOutcome 
     // The fixed candidate limit needs no tokenization, so it refuses before
     // the catalog preflight composes and tokenizes every query/document pair.
     if params.candidates.len() > state.runtime.inline.max_items {
-        return result_outcome(error_payload(
-            &state,
-            WireOperationError::from_stable(
-                StableError::queue_full(Some(state.runtime.inline.max_queue_ms)),
-                format!(
-                    "rerank.score candidate count {} exceeds inline budget {}",
-                    params.candidates.len(),
-                    state.runtime.inline.max_items
-                ),
-            ),
-        ));
+        return inline_budget::refuse_rerank(&state, params.candidates.len(), None);
     }
     let catalog_pairs = match preflight_catalog_sequences(
         &state,
@@ -5679,16 +5670,11 @@ async fn rerank_score(state: Arc<ModuleState>, params: Value) -> HandlerOutcome 
             .sum::<u64>()
     };
     if candidate_token_counts > state.runtime.inline.max_tokens {
-        return result_outcome(error_payload(
+        return inline_budget::refuse_rerank(
             &state,
-            WireOperationError::from_stable(
-                StableError::queue_full(Some(state.runtime.inline.max_queue_ms)),
-                format!(
-                    "rerank.score token budget {candidate_token_counts} exceeds inline budget {}",
-                    state.runtime.inline.max_tokens
-                ),
-            ),
-        ));
+            params.candidates.len(),
+            Some(candidate_token_counts),
+        );
     }
     let queue_class = if params.candidates.len() <= 20 {
         QueueClass::Interactive
@@ -5884,16 +5870,7 @@ async fn microllm_oneshot(state: Arc<ModuleState>, params: Value) -> HandlerOutc
         .unwrap_or_default() as u64;
     let total_tokens = prompt_tokens.saturating_add(u64::from(params.max_tokens));
     if total_tokens > state.runtime.inline.max_tokens {
-        return result_outcome(error_payload(
-            &state,
-            WireOperationError::from_stable(
-                StableError::queue_full(Some(state.runtime.inline.max_queue_ms)),
-                format!(
-                    "microllm.oneshot token budget {total_tokens} exceeds inline budget {}",
-                    state.runtime.inline.max_tokens
-                ),
-            ),
-        ));
+        return inline_budget::refuse_microllm(&state, total_tokens);
     }
     let job_id = state
         .runtime
@@ -8257,7 +8234,7 @@ fn cache_error_to_wire(error: ModelCacheError) -> WireOperationError {
     WireOperationError::from_stable(StableError::artifact_invalid(), error.to_string())
 }
 
-fn module_catalog_entries(state: &ModuleState) -> Vec<ModelCatalogEntry> {
+fn module_catalog_rows(state: &ModuleState) -> Vec<Value> {
     let slots = state
         .runtime
         .catalog
@@ -8325,13 +8302,13 @@ fn module_catalog_entries(state: &ModuleState) -> Vec<ModelCatalogEntry> {
             let dtype = dtype_for_slot(&spec, exec_info.dtype);
             let device_class = device_class_for_engine(&spec.engine);
 
-            let certified = matches!(spec.task.as_str(), "embed" | "rerank").then_some(false);
+            let has_inline_budget = matches!(spec.task.as_str(), "embed" | "rerank");
 
             let warm_load_cost_hint_ms = last_cold_load_ms;
 
             let recommended_batch = recommended_batch_for_model(&spec, max_tokens);
 
-            ModelCatalogEntry {
+            let entry = ModelCatalogEntry {
                 model_id: spec.model_id,
                 state: model_runtime_state_name(&runtime_state).to_string(),
                 fingerprints: vec![spec.fingerprint],
@@ -8342,9 +8319,17 @@ fn module_catalog_entries(state: &ModuleState) -> Vec<ModelCatalogEntry> {
                 dims,
                 dtype,
                 device_class,
-                certified,
+                certified: has_inline_budget.then_some(false),
                 warm_load_cost_hint_ms,
+            };
+            let mut row = serde_json::to_value(entry).expect("catalog entry serializes");
+            if has_inline_budget {
+                row["inline_budget"] = json!({
+                    "max_items": state.runtime.inline.max_items,
+                    "max_tokens": state.runtime.inline.max_tokens,
+                });
             }
+            row
         })
         .collect()
 }
@@ -8355,11 +8340,8 @@ fn models_list_payload(state: &ModuleState) -> Value {
     if let Err(error) = sync_installed_catalog_slots(state) {
         return error_payload(state, error);
     }
-    let rows = module_catalog_entries(state)
-        .into_iter()
-        .map(|entry| serde_json::to_value(entry).expect("catalog entry serializes"));
     let mut models = Vec::new();
-    for mut row in rows {
+    for mut row in module_catalog_rows(state) {
         if let Some((entry, backend)) =
             resolved_catalog_lane(&state.runtime, row["model_id"].as_str().unwrap_or(""))
         {

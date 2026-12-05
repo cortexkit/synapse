@@ -12,6 +12,7 @@ pub enum ErrorClass {
 #[serde(rename_all = "snake_case")]
 pub enum StableErrorCode {
     QueueFull,
+    RequestTooLarge,
     SequenceTooLong,
     DeadlineExceeded,
     ModelLoading,
@@ -36,8 +37,9 @@ pub enum StableErrorCode {
 
 impl StableErrorCode {
     /// Every stable error code in declaration order.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::QueueFull,
+        Self::RequestTooLarge,
         Self::SequenceTooLong,
         Self::DeadlineExceeded,
         Self::ModelLoading,
@@ -120,6 +122,15 @@ impl StableError {
             ErrorClass::Transient,
             retry_after_ms,
             true,
+        )
+    }
+
+    pub const fn request_too_large() -> Self {
+        Self::new(
+            StableErrorCode::RequestTooLarge,
+            ErrorClass::Permanent,
+            None,
+            false,
         )
     }
 
@@ -298,13 +309,14 @@ mod tests {
 
     #[test]
     fn stable_error_code_all_covers_every_variant() {
-        const VARIANT_COUNT: usize = 21;
+        const VARIANT_COUNT: usize = 22;
 
         // This match is intentionally exhaustive so enum additions update the
         // enumeration and its expected cardinality together.
         fn assert_exhaustive(error_code: StableErrorCode) {
             match error_code {
                 StableErrorCode::QueueFull
+                | StableErrorCode::RequestTooLarge
                 | StableErrorCode::SequenceTooLong
                 | StableErrorCode::DeadlineExceeded
                 | StableErrorCode::ModelLoading
@@ -373,6 +385,13 @@ mod tests {
     fn new_stable_error_codes_round_trip_with_their_frozen_wire_shape() {
         // (constructor output, wire code, class, retry_after_ms, safe to retry)
         let cases = [
+            (
+                StableError::request_too_large(),
+                "request_too_large",
+                "permanent",
+                None,
+                false,
+            ),
             (
                 StableError::model_not_installed(),
                 "model_not_installed",

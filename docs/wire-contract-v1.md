@@ -67,6 +67,13 @@ result envelope below. In particular, undeclared engines use `unsupported`
   `{tokens, max_tokens, item_id?}`; `item_id` identifies the submitted item when
   available. No truncation disclosure or job id is emitted. **Consumer
   disposition:** split or trim the input before resubmitting.
+- `request_too_large` — class `permanent`, no `retry_after_ms`, not safe to
+  retry the same request. The request exceeds a configured inline limit, not a
+  temporary queue limit. `rerank.score` details: `{candidates, max_candidates,
+  max_tokens, tokens?}`; `tokens` is omitted if the candidate limit is exceeded
+  before tokenization. `microllm.oneshot` details: `{tokens, max_tokens}`.
+  **Consumer disposition:** split or trim rerank inputs, or shorten the prompt
+  or reduce the generation limit, before resubmitting.
 - `owned_cuda_unsupported` — class `permanent`. Emitted before an owned-CUDA
   worker is created when capability gating finds no usable CUDA capability
   evidence, a driver API below 13020 (CUDA 13.2), or compute capability below 7.5.
@@ -603,8 +610,9 @@ Operator examples: `ck-synapse-opctl lanes pause --minutes 45 --reason measureme
 - **embed.query** {model, text, …constraints} — interactive class, the
   latency path. Full envelope incl. fingerprint/equivalent_to (one-comparison
   hot path).
-- **embed.batch** {model, items[{id, text}], request_key?, …} — inline under
-  the byte/item budget; over budget → job: {job_id} back immediately. A batch
+- **embed.batch** {model, items[{id, text}], request_key?, …} — inline when
+  within both `inline_budget` limits (`max_items` and total `max_tokens`, from
+  `models.list`); over either limit → job: {job_id} back immediately. A batch
   over budget must carry a non-empty `request_key`; without one it is
   channel-level `invalid_request`. Item ids must be unique, counting the position
   ids given to bare-string items; a repeated id is channel-level
@@ -635,11 +643,18 @@ Operator examples: `ck-synapse-opctl lanes pause --minutes 45 --reason measureme
     keeps prior committed pages readable and resumes by item id.
 - **rerank.score** {model, query, candidates[], …} — RAW per-candidate
   scores (no server-side ordering opinions); interactive ≤20 candidates,
-  bulk beyond. Catalog `qwen3-reranker-0.6b` declares ANE, CUDA and Vulkan lanes,
-  but no Metal lane.
+  bulk beyond. Requests exceeding either `inline_budget` limit from `models.list`
+  (defaults: 64 candidates, 8192 total tokens) are refused with `request_too_large`.
+  The total sums the token count of each composed (query, candidate) pair,
+  including the template, on catalog lanes. On other lanes, the total sums
+  query tokens + candidate tokens + 3 for each candidate.
+  Catalog `qwen3-reranker-0.6b` declares ANE, CUDA and Vulkan lanes, but no Metal lane.
 - **microllm.oneshot** {model, prompt, max_tokens, grammar?, …} — greedy llama.cpp generation.
   `max_tokens` is capped by module config `microllm_max_tokens` (default 512);
   requests above the ceiling are rejected with both numbers in the error.
+  If the tokenized prompt plus the requested `max_tokens` exceeds the
+  configured inline token budget (default 8192), the request is refused with
+  `request_too_large`.
   Omit `grammar` or pass an empty string for free-text generation. Nonempty
   grammar is refused with `grammar_disabled` before worker dispatch.
 - **`models.catalog`** (query) `{query?, task?, runnable_here?, installed?}` →
@@ -708,10 +723,14 @@ Operator examples: `ck-synapse-opctl lanes pause --minutes 45 --reason measureme
 - **models.list** — catalog and per-model state and fingerprints. The top-level
   compatibility fields are `table_epoch: 2` and `alias_rows: []`; per-model
   `table_epoch` remains null where exposed.
-  recommended_batch, per-row token ceiling (`max_tokens`), ceiling source
+  `inline_budget`, `recommended_batch`, per-row token ceiling (`max_tokens`), ceiling source
   (`max_tokens_source`), bucket/shape ladder (`bucket_ladder`), output dimensions
   (`dims`), dtype/precision (`dtype`), device class (`device_class`), serving
   certification flag (`certified`), and warm-load cost hint (`warm_load_cost_hint_ms`).
+  - `inline_budget` (`{max_items, max_tokens}`) — the runtime's configured
+    item and aggregate token limits, present on embed and rerank rows. An
+    `embed.batch` over either limit becomes a job; `rerank.score` is refused.
+    `inline_budget.max_tokens` applies to the whole request, not to an individual input.
   - `recommended_batch` (ADVISORY batch sizing per model; admission remains the
     enforcement — consumers should not carry their own batch knobs). When present,
     `recommended_batch` is `{ "rows": positive_integer, "token_budget": positive_integer }`;

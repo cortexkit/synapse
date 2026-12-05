@@ -35,9 +35,92 @@ async fn catalog_rerank_candidate_limit_refuses_before_composing_pairs() {
         .await,
         "rerank.score",
     );
+    let status = response_result(admission_status(state.clone()).await, "admission.status");
     drop(state);
     fs::remove_dir_all(dir).unwrap();
-    assert_eq!(result["error"]["code"], "queue_full", "{result}");
+    let error = &result["error"];
+    assert_eq!(error["code"], "request_too_large", "{result}");
+    assert_eq!(error["class"], "permanent");
+    assert_eq!(error["safe_to_retry_same_request"], false);
+    assert!(error.get("retry_after_ms").is_none());
+    assert_eq!(
+        error["details"],
+        json!({"candidates": 65, "max_candidates": 64, "max_tokens": 8192})
+    );
+    assert_eq!(status["refusals"]["request_too_large"]["count"], 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rerank_total_token_limit_returns_permanent_refusal_with_details() {
+    use super::tests::{catalog_test_state, response_result, test_storage_descriptor};
+    let (dir, descriptor) = test_storage_descriptor("rerank-total-tokens");
+    let mut state = catalog_test_state(&dir, &descriptor, "qwen3-reranker-0.6b.owned-vulkan");
+    let inner = Arc::get_mut(&mut state).unwrap();
+    let runtime = Arc::get_mut(&mut inner.runtime).unwrap();
+    runtime.inline.max_tokens = 13;
+    let model_id = "catalog-sequence-test";
+    {
+        let mut catalog = runtime.catalog.lock().unwrap();
+        let slot = catalog.get_mut(model_id).unwrap();
+        // Keep the loaded tokenizer but test a lane without a catalog profile so
+        // the total includes the query and three extra tokens for each candidate.
+        slot.spec.engine_identity.build_flags.remove("profile");
+        let model = Arc::get_mut(slot.loaded.as_mut().unwrap()).unwrap();
+        model.engine_identity.build_flags.remove("profile");
+    }
+
+    let result = response_result(
+        rerank_score(
+            state.clone(),
+            json!({"model": model_id, "query": "a a", "candidates": ["a", "a a a"]}),
+        )
+        .await,
+        "rerank.score",
+    );
+    let status = response_result(admission_status(state.clone()).await, "admission.status");
+    drop(state);
+    fs::remove_dir_all(dir).unwrap();
+
+    let error = &result["error"];
+    assert_eq!(error["code"], "request_too_large", "{result}");
+    assert_eq!(error["class"], "permanent");
+    assert_eq!(error["safe_to_retry_same_request"], false);
+    assert!(error.get("retry_after_ms").is_none());
+    assert_eq!(
+        error["details"],
+        json!({"tokens": 14, "max_tokens": 13, "candidates": 2, "max_candidates": 64})
+    );
+    assert_eq!(status["refusals"]["request_too_large"]["count"], 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn models_list_publishes_configured_inline_budget_on_embed_and_rerank_rows() {
+    use super::tests::{catalog_test_state, test_storage_descriptor};
+    let (dir, descriptor) = test_storage_descriptor("models-list-inline-budget");
+    let mut state = catalog_test_state(&dir, &descriptor, "qwen3-reranker-0.6b.owned-vulkan");
+    let inner = Arc::get_mut(&mut state).unwrap();
+    let runtime = Arc::get_mut(&mut inner.runtime).unwrap();
+    runtime.inline.max_items = 7;
+    runtime.inline.max_tokens = 1234;
+
+    let payload = models_list_payload(&state);
+    drop(state);
+    fs::remove_dir_all(dir).unwrap();
+
+    let models = payload["models"].as_array().expect("models list rows");
+    for model_id in ["stuck-model", "catalog-sequence-test"] {
+        let row = models
+            .iter()
+            .find(|row| row["model_id"] == model_id)
+            .unwrap_or_else(|| panic!("missing row for {model_id}"));
+        assert_eq!(
+            row["inline_budget"],
+            json!({"max_items": 7, "max_tokens": 1234}),
+            "{model_id}"
+        );
+    }
 }
 
 /// A worker error while the profile self-check runs its reference inputs
