@@ -3464,8 +3464,15 @@ impl ModuleHandler for SynapseHandler {
         let request_span = tracing::debug_span!("synapse_request", request_id = ctx.corr(),
             method = %envelope.method);
         let outcome = dispatch_request(state, envelope)
-            .instrument(request_span)
+            .instrument(request_span.clone())
             .await;
+        if let HandlerOutcome::Error { code, .. } = &outcome {
+            // A request refused before admission (bad params, unknown op) leaves
+            // no job line, so log its code here. The message is left out because
+            // it can echo request content.
+            let _span = request_span.enter();
+            tracing::info!(target: "admission", code = code.as_str(), "request refused");
+        }
         if profiled {
             ane_lane_timing("handle_total", "embed.batch", None, handle_started);
         }
