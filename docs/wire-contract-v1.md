@@ -81,7 +81,8 @@ result envelope below. In particular, undeclared engines use `unsupported`
   non-CUDA lane or provide a compatible driver and device before retrying.
 - `model_not_installed` — class `permanent`, no `retry_after_ms`, not safe to
   retry the same request. Emitted when a catalog model is requested on a backend
-  that has no install record for the entry's current manifest. `details`:
+  that has no install record for the entry's current manifest, or when an
+  omitted, unpinned model has no installed, runnable lane for its task. `details`:
   `{catalog_id, lane_id | null, download_op: "models.download",
   download_job_id | null}`; `download_job_id` names the non-terminal download
   job for the entry's current manifest, if one is running. **Consumer
@@ -727,6 +728,10 @@ Operator examples: `ck-synapse-opctl lanes pause --minutes 45 --reason measureme
   (`max_tokens_source`), bucket/shape ladder (`bucket_ladder`), output dimensions
   (`dims`), dtype/precision (`dtype`), device class (`device_class`), serving
   certification flag (`certified`), and warm-load cost hint (`warm_load_cost_hint_ms`).
+  - `default_for_task` (`"embed"` | `"rerank"`) — present only on the lane selected
+    for that task when the request omits both the model and fingerprint constraints.
+    At most one row per task carries the field; none does for a task with no
+    currently installed, runnable lane.
   - `inline_budget` (`{max_items, max_tokens}`) — the runtime's configured
     item and aggregate token limits, present on embed and rerank rows. An
     `embed.batch` over either limit becomes a job; `rerank.score` is refused.
@@ -791,10 +796,13 @@ revision `f7481e6055501a30fb19d090657df9ec1f79ab2c`), `qwen3-embedding-0.6b`
 `qwen3-reranker-0.6b` (rerank, `Qwen/Qwen3-Reranker-0.6B`, revision
 `e61197ed45024b0ed8a2d74b80b4d909f1255473`), and `parakeet-tdt-0.6b-v3`
 (transcribe, `nvidia/parakeet-tdt-0.6b-v3`, revision
-`541d1f99c6b0c3cd0b11a95167540bb8edefd82b`). Transcribe backend platforms are
-listed in the engine table above. `models.catalog` retains non-runnable backend
-rows with a reason such as `not_supported_on_platform`; `runnable_here: true`
-filters to entries with a backend runnable on the current machine.
+`541d1f99c6b0c3cd0b11a95167540bb8edefd82b`). The frozen `default_for_task`
+entries are `qwen3-embedding-0.6b` for embed, `gte-reranker-modernbert-base`
+for rerank, and `parakeet-tdt-0.6b-v3` for transcribe. Transcribe backend platforms
+are listed in the engine table above. `models.catalog` retains non-runnable
+backend rows with a reason such as `not_supported_on_platform`;
+`runnable_here: true` filters to entries with a backend runnable on the current
+machine.
 There is no CPU fallback.
 
 A catalog id selects the first runnable backend in catalog order; a declared
@@ -825,8 +833,14 @@ direct-ANE compile-blocked deadline waits retain `shape_compiling`.
 
 - ORT and MiniLM product/catalog lanes are removed: use a catalog id and explicitly
   download it. ORT remains only as a bench reference, not a portable CPU floor.
-- An omitted embed or rerank model uses the task's `default_for_task` catalog
-  entry (the two GTE entries).
+- An omitted embed or rerank model selects among the task's catalog entries
+  with a current install on a runnable backend. It prefers the `default_for_task`
+  entry if eligible, otherwise the first eligible entry in catalog order, and
+  uses that entry's first runnable backend with a current install. With no
+  eligible lane, `model_not_installed` names the task's catalog default and
+  points to `models.download`. If the request supplies a fingerprint constraint
+  instead, it selects only an exact match among the task's installed, runnable
+  lanes or returns `substitution_rejected`.
 - Unregistered embed/rerank ids no longer return `model_loading`: use the
   `unknown_model` correction flow. Uninstalled catalog ids/lanes return
   `model_not_installed`; call `models.download` rather than polling a load.

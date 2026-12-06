@@ -578,7 +578,7 @@ async fn embed_query_default_catalog_returns_typed_model_not_installed_error() {
     assert_eq!(body["result"]["error"]["code"], "model_not_installed");
     assert_eq!(
         body["result"]["error"]["details"]["catalog_id"],
-        "gte-modernbert-base"
+        "qwen3-embedding-0.6b"
     );
     assert_eq!(
         body["result"]["error"]["details"]["download_op"],
@@ -1184,7 +1184,7 @@ async fn omitted_embed_model_uses_catalog_default_instead_of_preload() {
     assert_eq!(omitted["result"]["error"]["code"], "model_not_installed");
     assert_eq!(
         omitted["result"]["error"]["details"]["catalog_id"],
-        "gte-modernbert-base"
+        "qwen3-embedding-0.6b"
     );
     let explicit = route_request(
         &mut consumer,

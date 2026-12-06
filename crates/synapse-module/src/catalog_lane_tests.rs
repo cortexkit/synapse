@@ -4,7 +4,7 @@ use tests::response_result;
 
 const SPEECH: &str = "parakeet-tdt-0.6b-v3";
 
-fn install_record(state: &ModuleState, entry: &catalog::CatalogEntry, backend: &str) {
+pub(super) fn install_record(state: &ModuleState, entry: &catalog::CatalogEntry, backend: &str) {
     state
         .store
         .sqlite()

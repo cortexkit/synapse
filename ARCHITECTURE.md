@@ -141,10 +141,10 @@ rerank quality scoring.
 
 1. A consumer calls an operation on the `synapse` route. `dispatch_request` in
    `crates/synapse-module/src/lib.rs` matches the method name.
-2. The module resolves the model (an omitted embed or rerank model uses the
-   task's catalog default), tokenizes the input with the sanitized tokenizer, and
-   refuses rows over a catalog lane's 8,192-token limit with `sequence_too_long`
-   before admission.
+2. The module resolves the model (omitted, unpinned embed or rerank requests
+   prefer the task's catalog default among installed, runnable lanes), tokenizes
+   the input with the sanitized tokenizer, and refuses rows over a catalog
+   lane's 8,192-token limit with `sequence_too_long` before admission.
 3. Admission: the request enters the scheduler under a `QueueClass` (interactive,
    decode, bulk, control). Batches over the inline budget become a durable job in the
    store and the caller gets a `job_id` back; a `request_key` makes resubmission

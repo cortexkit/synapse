@@ -15,6 +15,7 @@ use std::{
 };
 mod backend_check;
 mod catalog;
+mod catalog_default;
 mod catalog_migration;
 mod catalog_probe;
 mod diagnostics_findings;
@@ -8374,6 +8375,9 @@ fn models_list_payload(state: &ModuleState) -> Value {
         lane_pause::project(&state.runtime, &mut row);
         models.push(row);
     }
+    if let Err(error) = catalog_default::mark_list_defaults(state, &mut models) {
+        return error_payload(state, error);
+    }
     models.sort_by(|left, right| left["model_id"].as_str().cmp(&right["model_id"].as_str()));
     json!({
         "module_generation": state.module_generation,
@@ -16079,7 +16083,7 @@ mod catalog_runtime_tests {
         assert_eq!(not_installed.code, "model_not_installed");
         assert_eq!(
             not_installed.details.unwrap()["catalog_id"],
-            "gte-modernbert-base"
+            "qwen3-embedding-0.6b"
         );
         let mismatch = resolve_serving_model(
             state.clone(),
@@ -19409,32 +19413,20 @@ fn resolved_catalog_lane<'a>(
     let (entry, backend) = runtime.release_catalog.resolve_reserved(id)?;
     Some((entry, entry.backend(backend?)?))
 }
-fn select_catalog_lane(
-    state: &ModuleState,
-    requested: Option<&str>,
+fn select_named_catalog_lane<'a>(
+    state: &'a ModuleState,
+    requested: &str,
     task: ModelTask,
     required: Option<&str>,
     target: Option<&str>,
-) -> Result<(catalog::CatalogEntry, catalog::CatalogBackend), WireOperationError> {
-    let requested = requested
-        .map(str::to_string)
-        .or_else(|| {
-            state
-                .runtime
-                .release_catalog
-                .models
-                .iter()
-                .find(|e| e.task == task.as_str() && e.default_for_task)
-                .map(|e| e.id.clone())
-        })
-        .ok_or_else(|| catalog_unknown(task.as_str()))?;
+) -> Result<(&'a catalog::CatalogEntry, &'a catalog::CatalogBackend), WireOperationError> {
     let (entry, pinned) = state
         .runtime
         .release_catalog
-        .resolve_reserved(&requested)
-        .ok_or_else(|| catalog_unknown(&requested))?;
+        .resolve_reserved(requested)
+        .ok_or_else(|| catalog_unknown(requested))?;
     let pinned_backend = pinned
-        .map(|b| entry.backend(b).ok_or_else(|| catalog_unknown(&requested)))
+        .map(|b| entry.backend(b).ok_or_else(|| catalog_unknown(requested)))
         .transpose()?;
     if entry.task != task.as_str() {
         return Err(catalog_wire_error(
@@ -19471,6 +19463,20 @@ fn select_catalog_lane(
     {
         return Err(catalog_backend_unavailable(state, entry, Some(backend)));
     }
+    Ok((entry, backend))
+}
+fn select_catalog_lane(
+    state: &ModuleState,
+    requested: Option<&str>,
+    task: ModelTask,
+    required: Option<&str>,
+    target: Option<&str>,
+) -> Result<(catalog::CatalogEntry, catalog::CatalogBackend), WireOperationError> {
+    let (entry, backend) = match requested {
+        Some(id) => select_named_catalog_lane(state, id, task, required, target)?,
+        None => catalog_default::select(state, task, required, target)?
+            .ok_or_else(|| catalog_default::missing_default(state, task))?,
+    };
     let lane = catalog::lane_id(&entry.id, &backend.backend);
     let ready_model = model_slot_snapshot(&state.runtime, &lane)
         .filter(|slot| matches!(slot.state, ModelRuntimeState::Ready))
@@ -19503,14 +19509,10 @@ fn select_catalog_lane(
         }
     }
     if current_catalog_install(state, entry, &backend.backend)?.is_none() {
-        let job = state
-            .store
-            .active_download_job(&catalog_request_digest(entry))
-            .map_err(catalog_store_error)?;
-        return Err(catalog_wire_error(
-            "model_not_installed",
-            json!({"catalog_id":entry.id,"lane_id":catalog::lane_id(&entry.id,&backend.backend),"download_op":"models.download","download_job_id":job.map(|j| j.job_id)}),
-            "install this model with models.download",
+        return Err(catalog_default::missing_install(
+            state,
+            entry,
+            Some(backend),
         ));
     }
     if ready_passed {

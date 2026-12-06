@@ -6,7 +6,7 @@
       "task": "embed",
       "name": "GTE ModernBERT Base",
       "description": "General-purpose English text embedding model with an 8192-token context and 768-dimension vectors.",
-      "default_for_task": true,
+      "default_for_task": false,
       "upstream": {
         "hf_repo": "Alibaba-NLP/gte-modernbert-base",
         "revision": "e7f32e3c00f91d699e8c43b53106206bcc72bb22"
@@ -212,7 +212,7 @@
       "task": "embed",
       "name": "Qwen3 Embedding 0.6B",
       "description": "Multilingual text embedding model with an 8192-token context and 1024-dimension vectors.",
-      "default_for_task": false,
+      "default_for_task": true,
       "upstream": {
         "hf_repo": "Qwen/Qwen3-Embedding-0.6B",
         "revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"

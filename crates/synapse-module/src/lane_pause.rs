@@ -162,22 +162,16 @@ pub(super) fn admit_request(
     target: Option<&str>,
 ) -> Result<Option<OwnedRwLockReadGuard<()>>, WireOperationError> {
     let runtime = &state.runtime;
-    if let Some(id) = requested {
-        if !runtime.release_catalog.is_reserved_id(id) {
-            return admit(runtime, id);
+    let Some(id) = requested else {
+        if let Some((entry, backend)) = catalog_default::select(state, task, required, target)? {
+            return admit(runtime, &catalog::lane_id(&entry.id, &backend.backend));
         }
+        return Ok(None);
+    };
+    if !runtime.release_catalog.is_reserved_id(id) {
+        return admit(runtime, id);
     }
-    let reserved = requested
-        .and_then(|id| runtime.release_catalog.resolve_reserved(id))
-        .or_else(|| {
-            runtime
-                .release_catalog
-                .models
-                .iter()
-                .find(|e| e.task == task.as_str() && e.default_for_task)
-                .map(|e| (e, None))
-        });
-    if let Some((entry, pinned)) = reserved {
+    if let Some((entry, pinned)) = runtime.release_catalog.resolve_reserved(id) {
         let backend = pinned
             .and_then(|b| entry.backend(b))
             .or_else(|| {

@@ -1103,7 +1103,6 @@ async fn catalog_multi_backend_resolver_refuses_substitution_before_load() {
         file["backends"] = serde_json::json!(["ane"]);
     }
     entry["files"].as_array_mut().unwrap().extend(ane_files);
-    catalog["models"][0]["default_for_task"] = false.into();
     catalog["models"].as_array_mut().unwrap().push(entry);
     let mut h =
         CatalogHarness::start_catalog("ok", None, catalog, BTreeMap::new(), "metal,ane", None)

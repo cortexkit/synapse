@@ -1072,7 +1072,7 @@ const FROZEN_ENTRIES: [FrozenEntry; 5] = [
         id: "gte-modernbert-base",
         hf_repo: "Alibaba-NLP/gte-modernbert-base",
         revision: "e7f32e3c00f91d699e8c43b53106206bcc72bb22",
-        default_for_task: true,
+        default_for_task: false,
         backends: &[
             FrozenBackend {
                 backend: "metal",
@@ -1250,7 +1250,7 @@ const FROZEN_ENTRIES: [FrozenEntry; 5] = [
         id: "qwen3-embedding-0.6b",
         hf_repo: "Qwen/Qwen3-Embedding-0.6B",
         revision: "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
-        default_for_task: false,
+        default_for_task: true,
         backends: &[
             FrozenBackend {
                 backend: "metal",
@@ -2422,7 +2422,10 @@ mod tests {
     #[test]
     fn release_rejects_id_sets_other_than_the_frozen_five() {
         let missing = release_error(|doc| {
-            doc["models"].as_array_mut().unwrap().remove(2);
+            // Remove an entry that is no task's default, so the general schema's
+            // one-default-per-task check passes and the frozen id set is tested.
+            let index = compiled_entry_index("qwen3-reranker-0.6b");
+            doc["models"].as_array_mut().unwrap().remove(index);
         });
         assert!(
             matches!(missing, CatalogError::FrozenIdSet { .. }),
@@ -2690,16 +2693,19 @@ mod tests {
 
     #[test]
     fn release_rejects_changed_defaults() {
-        let index = compiled_entry_index("gte-reranker-modernbert-base");
-        let qwen = compiled_entry_index("qwen3-reranker-0.6b");
-        let default = release_error(|doc| {
-            doc["models"][index]["default_for_task"] = json!(false);
-            doc["models"][qwen]["default_for_task"] = json!(true);
-        });
-        assert!(
-            matches!(&default, CatalogError::FrozenMismatch { field, .. } if field == "default_for_task"),
-            "{default}"
-        );
+        for (preferred, alternate) in [
+            ("qwen3-embedding-0.6b", "gte-modernbert-base"),
+            ("gte-reranker-modernbert-base", "qwen3-reranker-0.6b"),
+        ] {
+            let default = release_error(|doc| {
+                doc["models"][compiled_entry_index(preferred)]["default_for_task"] = json!(false);
+                doc["models"][compiled_entry_index(alternate)]["default_for_task"] = json!(true);
+            });
+            assert!(
+                matches!(&default, CatalogError::FrozenMismatch { field, .. } if field == "default_for_task"),
+                "{preferred}: {default}"
+            );
+        }
     }
 
     #[test]
