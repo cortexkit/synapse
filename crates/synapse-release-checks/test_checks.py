@@ -350,6 +350,11 @@ class ReleaseChecks(unittest.TestCase):
         first.unlink()
         self.rejects(check.extract, download, self.root / 'out', entries)
 
+    def test_inventory_has_no_separate_cli_asset(self):
+        entries, _records, _assets, _download = self.fixture_inventory()
+        for entry in entries:
+            self.assertNotEqual(entry.get('binary', '').removesuffix('.exe'), 'ck-synapse-opctl')
+
     def test_exempt_lane_binary_and_zip_digest_fail(self):
         entries, records, assets, download = self.fixture_inventory()
         bad = copy.deepcopy(entries)
@@ -508,8 +513,21 @@ class ReleaseChecks(unittest.TestCase):
             run.return_value.stdout = ''
             run.return_value.stderr = 'cuda_no_driver'
             self.rejects(smoke.run, binary, '--probe-floor', 2, 'cuda_no_driver')
-        with patch.object(smoke.sys, 'platform', 'linux'), patch.object(smoke, 'run', return_value='ck-synapse-worker-cuda features=none manifest_digest=' + 'a' * 64):
+        with patch.object(smoke.sys, 'platform', 'linux'), patch.object(smoke, 'check_domain'), patch.object(smoke, 'run', return_value='ck-synapse-worker-cuda features=none manifest_digest=' + 'a' * 64):
             self.rejects(smoke.main, self.root)
+
+    def test_domain_smoke_requires_only_the_headline_on_stdout(self):
+        binary = self.root / 'ck-synapse'
+        headline = 'Local AI Engine: models, Neural Engine pause and status\n'
+        with patch.object(smoke.subprocess, 'run') as run:
+            run.return_value = subprocess.CompletedProcess([], 0, headline, '')
+            smoke.check_domain(binary)
+            run.assert_called_once_with([str(binary), '--ck-domain'], capture_output=True, text=True, timeout=2)
+            for code, stdout, stderr in [(2, headline, ''), (0, '', headline),
+                                         (0, headline + '\n', ''), (0, headline, 'warning')]:
+                with self.subTest(code=code, stdout=stdout, stderr=stderr):
+                    run.return_value = subprocess.CompletedProcess([], code, stdout, stderr)
+                    self.rejects(smoke.check_domain, binary)
 
     def test_promote_verifies_bytes_and_prunes_stale_assets(self):
         entries, _, _, download = self.fixture_inventory()

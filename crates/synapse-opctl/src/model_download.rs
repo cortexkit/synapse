@@ -67,7 +67,7 @@ pub(super) async fn run(
         signal = tokio::signal::ctrl_c() => {
             signal.context("listen for Ctrl-C")?;
             bail!("stopped watching {catalog_id}. An accepted download continues in the background. \
-                   Run `ck-synapse-opctl models download {catalog_id}` again to resume watching.");
+                   Run `ck synapse models download {catalog_id}` again to resume watching.");
         }
         result = download => result,
     }

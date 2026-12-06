@@ -4,7 +4,6 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::PathBuf,
-    process::ExitCode,
     time::Duration,
 };
 
@@ -16,24 +15,20 @@ use subc_client_rs::{discover, CallError, CallOptions, ConsumerOptions, SubcCons
 use subc_protocol::{BindIdentity, RouteTarget};
 
 mod model_download;
-// Shared with synapse-core, which this binary does not link: the policy for
-// protecting the threads we start lives in that one file.
-#[path = "../../synapse-core/src/thread_guard.rs"]
-mod thread_guard;
 
 const MODULE_ID: &str = "synapse";
 const DEFAULT_COMPONENTS: usize = 8;
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "ck-synapse-opctl",
-    version,
+    name = "ck synapse",
+    bin_name = "ck synapse",
     about = "Drive Synapse operations through the fleet subc daemon"
 )]
-struct Cli {
+pub struct Cli {
     /// Explicit subc connection file. Otherwise use SUBC_CONNECTION_FILE or daemon discovery.
     #[arg(long, global = true)]
-    subc: Option<PathBuf>,
+    connection: Option<PathBuf>,
 
     /// Print unformatted response JSON instead of the operator view.
     #[arg(long, global = true)]
@@ -45,7 +40,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Temporarily lend Neural Engine lanes to a private measurement daemon.
+    /// Pause and resume Neural Engine serving so a separate daemon can run measurements.
     Lanes {
         #[command(subcommand)]
         command: LanesCommand,
@@ -219,26 +214,9 @@ struct SubmittedItem {
     text: String,
 }
 
-fn main() -> ExitCode {
-    thread_guard::protect_current_thread_or_abort();
-    let runtime = match thread_guard::protected_multi_thread_runtime() {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("error: build Tokio runtime: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    match runtime.block_on(run(Cli::parse())) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("error: {error:#}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-async fn run(cli: Cli) -> Result<()> {
-    let subc = discover(cli.subc.as_deref())
+/// Send the command to the selected daemon and print its response.
+pub async fn run(cli: Cli) -> Result<()> {
+    let subc = discover(cli.connection.as_deref())
         .context("discover subc daemon connection file")?
         .path;
     let consumer = SubcConsumer::connect(&subc, ConsumerOptions::default())
@@ -608,7 +586,7 @@ fn verify_embedding_response(response: &Value, submitted: &[SubmittedItem]) -> R
         .pointer("/result/vectors")
         .and_then(Value::as_array)
     else {
-        // A job-tier response has no vectors yet; `job pages` retrieves and displays them.
+        // A job response has no vectors yet; `job pages` retrieves and displays them.
         return Ok(());
     };
     let fingerprint = response
@@ -737,6 +715,23 @@ fn verify_content_echo(text: &str, echoed: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_models_list_with_json_before_or_after_subcommands() {
+        for args in [
+            ["ck-synapse", "--json", "models", "list"],
+            ["ck-synapse", "models", "list", "--json"],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert!(cli.json);
+            assert!(matches!(
+                cli.command,
+                Command::Models {
+                    command: ModelsCommand::List
+                }
+            ));
+        }
+    }
 
     #[test]
     fn parses_models_download_with_global_json_flag() {

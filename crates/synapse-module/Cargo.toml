@@ -44,11 +44,13 @@ e2e = ["test-support"]
 
 [dependencies]
 anyhow = { workspace = true }
+clap = { workspace = true }
 synapse-core = { path = "../synapse-core" }
 synapse-store = { path = "../synapse-store" }
 synapse-worker-host = { path = "../synapse-worker-host" }
 synapse-speech = { path = "../synapse-speech" }
 synapse-certify = { path = "../synapse-certify" }
+synapse-opctl = { path = "../synapse-opctl" }
 synapse-parity = { path = "../../bench/parity" }
 synapse-engine-owned = { path = "../synapse-engine-owned" }
 serde = { workspace = true }

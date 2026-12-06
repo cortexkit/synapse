@@ -1,5 +1,6 @@
 // Logger tests and daemon tests that install a global subscriber stay in
 // separate executables so their tracing configuration cannot leak here.
+mod cli;
 #[path = "../common/mod.rs"]
 mod common;
 mod common_tests;

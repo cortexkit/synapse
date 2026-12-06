@@ -1,0 +1,66 @@
+use std::process::{Command, Output};
+
+use super::common;
+
+fn invoke(args: &[&str]) -> Output {
+    let home = common::unique_temp_dir("cli");
+    std::fs::create_dir_all(&home).expect("create isolated home");
+    let binary = synapse_core::dev_binary::ckdev_binary(env!("CARGO_BIN_EXE_ck-synapse"), &home)
+        .expect("prepare ck-synapse");
+    let output = Command::new(binary)
+        .args(args)
+        .env("HOME", &home)
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_RUNTIME_DIR", home.join("run"))
+        .env("LOCALAPPDATA", home.join("data"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .output()
+        .expect("run ck-synapse");
+    assert!(std::fs::read_dir(&home).unwrap().next().is_none());
+    output
+}
+
+#[test]
+fn domain_probe_prints_only_the_discovery_headline() {
+    let output = invoke(&["--ck-domain"]);
+    assert!(output.status.success());
+    assert_eq!(
+        output.stdout,
+        b"Local AI Engine: models, Neural Engine pause and status\n"
+    );
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn help_and_usage_include_serving_and_cli_commands() {
+    fn assert_combined(text: &[u8]) {
+        let text = std::str::from_utf8(text).unwrap();
+        assert!(text.contains("ck-synapse --subc <connection-file>"));
+        for verb in ["models", "lanes", "admission", "embed", "job"] {
+            assert!(text.contains(verb), "missing {verb}: {text}");
+        }
+    }
+
+    for args in [["--help"], ["-h"], ["help"]] {
+        let output = invoke(&args);
+        assert!(output.status.success(), "{args:?}");
+        assert!(output.stderr.is_empty(), "{args:?}");
+        assert_combined(&output.stdout);
+    }
+    for args in [&[][..], &["unknown-command"][..]] {
+        let output = invoke(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert_combined(&output.stderr);
+    }
+}
+
+#[test]
+fn cli_verb_prevents_a_later_version_flag_from_taking_over() {
+    let output = invoke(&["models", "list", "--version"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unexpected argument '--version'"));
+    assert!(stderr.contains("ck synapse models list"));
+}

@@ -91,9 +91,9 @@ development binary that is never shipped, because it links the subc daemon.
 `crates/synapse-release-checks` holds the Python gates the tag workflow runs over
 prebuilt release assets.
 
-**`synapse-opctl`** (`crates/synapse-opctl`, binary `ck-synapse-opctl`). Operator CLI
-over the module's operations: lanes (pause, resume, status), models,
-admission stats, batch submission and paged results.
+**`ck synapse`** runs the `ck-synapse` binary, whose `synapse-opctl` library
+defines the commands and calls the running module: lanes (pause, resume, status),
+models, admission stats, batch submission and paged results.
 `crates/synapse-module/src/bin/subc_call.rs` sends one raw method call to any module.
 
 **Bench tree** (`bench/`). `bench/parity` (`synapse-parity`, its own workspace) holds

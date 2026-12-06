@@ -15,9 +15,6 @@
 //! aborts the process instead of returning an error the caller could ignore.
 //! Tokio's `on_thread_start` hook cannot return an error either, which is the
 //! other reason the policy is an abort.
-//!
-//! `ck-synapse-opctl` does not link synapse-core, so it compiles this file
-//! directly; keep it free of other synapse-core imports.
 
 /// Protects the calling thread, or aborts the process if that fails.
 ///

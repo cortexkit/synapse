@@ -135,9 +135,11 @@ class ParallelCiTests(unittest.TestCase):
                     "synapse-worker-cuda", "synapse-worker-vulkan"]
         expected_crates = list(itertools.chain.from_iterable(("-p", p) for p in packages))
         self.assertEqual(PORTABLE["env"]["SYNAPSE_TEST_CRATES"].split(), expected_crates)
-        # Clippy still covers the macOS-only decode worker, which has no tests off macOS.
+        # Only nextest selects the command library separately. Clippy also
+        # selects the macOS-only decode worker, which has no tests off macOS.
+        clippy_packages = ["synapse-worker-decode" if p == "synapse-opctl" else p for p in packages]
         self.assertEqual(PORTABLE["env"]["SYNAPSE_CRATES"].split(),
-                          expected_crates[:22] + ["-p", "synapse-worker-decode"] + expected_crates[22:])
+                          list(itertools.chain.from_iterable(("-p", p) for p in clippy_packages)))
         for platform, partition in (("linux", "2/4"), ("windows", "1/1")):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)

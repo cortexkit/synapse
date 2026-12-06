@@ -33,7 +33,7 @@ matrix determine supported backends and published assets.
 | `synapse-owned-decode` | Owned-decode contracts, sidecar normalization, routing, grammar scheduling and pure certification. |
 | `synapse-store` | SQLite persistence, migrations, durable jobs, certification and event-outbox rows. |
 | `synapse-worker-host` | Supervised worker processes, transcription exchange and ANE residency. |
-| `synapse-opctl` | Operator client; `ck-synapse-opctl`. |
+| `synapse-opctl` | Command tree and client for `ck synapse`. |
 | `synapse-worker-llama` | Supervised GGUF worker. |
 | `synapse-worker-ane-direct` | Direct Neural Engine compilation, admission and inference worker. |
 | `synapse-worker-decode` | Parked owned Metal generation worker, built in CI but not shipped. |
@@ -42,12 +42,12 @@ matrix determine supported backends and published assets.
 
 ## Manage local models
 
-With Synapse running, use `ck-synapse-opctl` on Linux, macOS, or Windows:
+With Synapse running, use `ck synapse` on Linux, macOS, or Windows:
 
 ```sh
-ck-synapse-opctl models list
-ck-synapse-opctl models download CATALOG_ID
-ck-synapse-opctl models remove CATALOG_ID
+ck synapse models list
+ck synapse models download CATALOG_ID
+ck synapse models remove CATALOG_ID
 ```
 
 `models list` shows the registered model lanes and their states. Use a catalog
@@ -69,7 +69,7 @@ Xcode, not only Command Line Tools; verify `xcrun --find metal` on macOS.
 From the repository root:
 
 ```sh
-cargo build --locked -p synapse-module -p synapse-opctl
+cargo build --locked -p synapse-module
 cargo build --locked --no-default-features -p synapse-worker-cuda -p synapse-worker-vulkan
 cargo check --locked -p synapse-module --features test-support
 cargo test --locked -p synapse-module --features test-support,e2e --lib --test it --test skeleton_e2e --test wire_contract

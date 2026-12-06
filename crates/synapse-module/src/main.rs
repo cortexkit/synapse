@@ -1,14 +1,30 @@
 #![forbid(unsafe_code)]
 
-use std::{ffi::OsString, path::PathBuf};
+use std::{
+    ffi::{OsStr, OsString},
+    path::PathBuf,
+};
+
+use clap::{CommandFactory, FromArgMatches};
+use synapse_opctl::Cli;
 
 const RESTORE_USAGE: &str = "usage: ck-synapse restore-import <scratch-db> [--into <store-dir>]";
 const SERVE_USAGE: &str = "usage: ck-synapse --subc <connection-file> | --version | --manifest | --check-backend [--json] | certify ... | restore-import ...";
+const CK_DOMAIN: &str = "Local AI Engine: models, Neural Engine pause and status";
 
 fn main() {
     synapse_core::thread_guard::protect_current_thread_or_abort();
-    synapse_core::tls::install_default_crypto_provider();
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if matches!(arguments.as_slice(), [flag] if flag == "--ck-domain") {
+        println!("{CK_DOMAIN}");
+        return;
+    }
+
+    synapse_core::tls::install_default_crypto_provider();
+    if arguments.first().is_some_and(|first| is_cli_verb(first)) {
+        run_cli(arguments);
+        return;
+    }
 
     // Standalone probes do not start the runtime or parse supervised arguments.
     if arguments.iter().any(|argument| argument == "--version") {
@@ -39,7 +55,45 @@ fn main() {
         }
     }
 
-    run_module_command(arguments);
+    // Let the standalone checks claim their flags first: --json also works
+    // before --check-backend.
+    if arguments.first().is_some_and(|first| is_cli_option(first)) {
+        run_cli(arguments);
+    } else {
+        run_module_command(arguments);
+    }
+}
+
+fn is_cli_verb(first: &OsStr) -> bool {
+    first.to_str().is_some_and(|first| match first {
+        "help" | "--help" | "-h" => true,
+        _ if first.starts_with('-') => false,
+        _ => Cli::command().find_subcommand(first).is_some(),
+    })
+}
+
+fn is_cli_option(first: &OsStr) -> bool {
+    first == "--json"
+        || first == "--connection"
+        || first.as_encoded_bytes().starts_with(b"--connection=")
+}
+
+fn cli_command() -> clap::Command {
+    Cli::command().before_help(SERVE_USAGE).no_binary_name(true)
+}
+
+fn run_cli(arguments: Vec<OsString>) {
+    let matches = cli_command().get_matches_from(arguments);
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    let runtime =
+        synapse_core::thread_guard::protected_multi_thread_runtime().unwrap_or_else(|error| {
+            eprintln!("error: build Tokio runtime: {error}");
+            std::process::exit(1);
+        });
+    if let Err(error) = runtime.block_on(synapse_opctl::run(cli)) {
+        eprintln!("error: {error:#}");
+        std::process::exit(1);
+    }
 }
 
 fn run_module_command(arguments: Vec<OsString>) {
@@ -96,11 +150,10 @@ async fn run_module_command_async(arguments: Vec<OsString>) {
         Ok(None) => {
             // Serving starts logging, writes the backup catalog and takes the
             // machine-wide singleton lock, so it runs only for the exact launch
-            // the daemon makes. Any other argument (a probe such as `ck --help`
-            // trying `--ck-domain` on every `ck-*` binary) is refused here,
-            // before any of those side effects.
+            // the daemon makes. Other invocations are refused before any of
+            // those side effects.
             if !is_serve_launch(&arguments) {
-                eprintln!("{SERVE_USAGE}");
+                eprint!("{}", cli_command().render_help());
                 std::process::exit(2);
             }
             if let Err(error) = synapse_module::run_from_env().await {

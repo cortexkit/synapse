@@ -25,7 +25,7 @@ crates/                     production Rust crates
   synapse-engine-owned/     Metal embedding engine, Metal decode kernels, owned-decode supervisor (macOS)
   synapse-module/           the subc module (ck-synapse): ops, catalog, media jobs, outbox publisher
   synapse-native-probe/     safe wrappers for the Windows calls the machine profile reads
-  synapse-opctl/            operator CLI (ck-synapse-opctl)
+  synapse-opctl/            library for the ck synapse subcommands
   synapse-owned-decode/     owned-decode contracts, sidecar, routing, grammar scheduler, pure certification
   synapse-release-checks/   Python gates the tag workflow runs over prebuilt release assets
   synapse-speech/           WAV/log-mel front end, Token-and-Duration Transducer (TDT) loop, word timing
@@ -90,7 +90,7 @@ backend for an existing model is a new lane; it must not change any live fingerp
 **New wire operation.** Add the handler in `crates/synapse-module/src/lib.rs`, add a
 match arm in `dispatch_request`, and register the name and kind (query or mutate) in
 `management_operations`. Document it in `docs/wire-contract-v1.md`. If operators need
-it, add a subcommand in `crates/synapse-opctl/src/main.rs`.
+it, add a subcommand in `crates/synapse-opctl/src/lib.rs`.
 
 **New benchmark lane.** Add `bench/lanes/<lane>/`. A Rust lane is a workspace crate
 (add it to `Cargo.toml` members, not default members) that depends on `bench/harness`

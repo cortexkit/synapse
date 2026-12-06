@@ -1,4 +1,4 @@
-"""Exercise packaged workers, including refusal exit codes (not loader aborts)."""
+"""Exercise the packaged module and workers, including refusal exit codes."""
 import os
 from pathlib import Path
 import re
@@ -16,12 +16,19 @@ def run(binary, arg, code, token, env=None):
     return output
 
 
+def check_domain(binary):
+    p = subprocess.run([str(binary), '--ck-domain'], capture_output=True, text=True, timeout=2)
+    headline = 'Local AI Engine: models, Neural Engine pause and status'
+    if p.returncode != 0 or p.stdout.splitlines() != [headline] or p.stderr:
+        raise ValueError(f'{binary.name}: invalid --ck-domain response: {p.returncode}/{p.stdout!r}/{p.stderr!r}')
+    print(p.stdout, end='')
+
+
 def main(root):
     windows = sys.platform == 'win32'
     suffix = '.exe' if windows else ''
+    check_domain(root / ('ck-synapse' + suffix))
     if sys.platform == 'darwin':
-        if not (root / 'ck-synapse').is_file():
-            raise ValueError('ANE worker must resolve beside ck-synapse')
         run(root / 'ck-synapse-worker-ane-direct', '--version', 0, 'ane')
         return
     for feature in ('cuda', 'vulkan'):

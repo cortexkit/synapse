@@ -9,7 +9,8 @@ engine or a supervised worker. Modules needing hosted inference call providers d
 
 `crates/synapse-module/src/lib.rs` registers and dispatches management operations.
 Shared types, tokenization, fingerprints, scheduling and IPC live in
-`crates/synapse-core`. `synapse-opctl` is the operator client. The root
+`crates/synapse-core`. `ck-synapse` uses the `synapse-opctl` library to run
+`ck synapse` commands. The root
 [code map](../STRUCTURE.md) lists implementation locations; the
 [wire contract](wire-contract-v1.md) is the consumer-facing API.
 

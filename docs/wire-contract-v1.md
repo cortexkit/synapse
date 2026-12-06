@@ -587,8 +587,8 @@ request (same `request_key` and content) after the pause clears to start a fresh
 attempt and reuse retained checkpoints. Checkpoint reuse is bounded by job result retention.
 Pause/resume are mutate operations and therefore refused on flow-scoped routes.
 
-Operator examples: `ck-synapse-opctl lanes pause --minutes 45 --reason measurement`,
-`ck-synapse-opctl --json lanes status`, `ck-synapse-opctl lanes resume`.
+Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
+`ck synapse lanes status --json`, `ck synapse lanes resume`.
 
 - **certify.observations** {} — query, certification-only surface. Consumers
   must not use this operation or depend on its output. It refuses with the typed

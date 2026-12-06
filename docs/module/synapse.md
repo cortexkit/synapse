@@ -1,6 +1,6 @@
 # Local AI Engine
 
-The Local AI Engine (module id `synapse`) runs AI models on your own computer's GPU (Metal, CUDA or Vulkan). Other CortexKit modules send it text to embed or rerank, or audio to transcribe, and get results back without the data leaving the computer. It downloads a model only when you ask for one, checks every downloaded file against a pinned checksum, and tests each model on your hardware before it serves results. The program is called `ck-synapse`, and its operator tool is `ck-synapse-opctl`.
+The Local AI Engine (module id `synapse`) runs AI models on your own computer's GPU (Metal, CUDA or Vulkan). Other CortexKit modules send it text to embed or rerank, or audio to transcribe, and get results back without the data leaving the computer. It downloads a model only when you ask for one, checks every downloaded file against a pinned checksum, and tests each model on your hardware before it serves results. The program is called `ck-synapse`. To manage the engine, use `ck synapse`.
 
 ## What it does
 
@@ -52,10 +52,10 @@ It prints one usable backend per line (`metal`, `ane`, `cuda` or `vulkan`). If n
 Nothing downloads automatically. A model is installed only when you run the download yourself:
 
 ```sh
-ck-synapse-opctl models download <catalog-id>
+ck synapse models download <catalog-id>
 ```
 
-To get the embedding model that other modules, such as the Context and Memory Manager, use for search, run `ck-synapse-opctl models download qwen3-embedding-0.6b`.
+To get the embedding model that other modules, such as the Context and Memory Manager, use for search, run `ck synapse models download qwen3-embedding-0.6b`.
 
 The download command shows progress and finishes with a line such as `gte-modernbert-base is installed; lanes: gte-modernbert-base-metal`. Every file is checked against the size and SHA-256 checksum pinned in the catalog. A file that does not match is refused and is not used. If you press Ctrl-C, the command stops watching, but the download carries on in the background.
 
@@ -63,23 +63,23 @@ A model loads the first time it is used and tests itself on your hardware before
 
 ### See what is installed
 
-Run `ck-synapse-opctl models list`. It shows the catalog and the state of each installed model.
+Run `ck synapse models list`. It shows the catalog and the state of each installed model.
 
 ### Remove a model
 
-Run `ck-synapse-opctl models remove <catalog-id>`. A model that is still in use (loaded, or held by a running job) is not removed; the reply names what holds it. Wait for that work to finish and try again.
+Run `ck synapse models remove <catalog-id>`. A model that is still in use (loaded, or held by a running job) is not removed; the reply names what holds it. Wait for that work to finish and try again.
 
 ### Pause the Neural Engine
 
 On a Mac with Apple silicon, some models run on the Neural Engine. If you need the Neural Engine free for other heavy local work, pause it:
 
 ```sh
-ck-synapse-opctl lanes pause --minutes 45 --reason "local measurement"
+ck synapse lanes pause --minutes 45 --reason "local measurement"
 ```
 
-- The pause lasts 1 to 120 minutes and ends by itself. `ck-synapse-opctl lanes resume` ends it early.
+- The pause lasts 1 to 120 minutes and ends by itself. `ck synapse lanes resume` ends it early.
 - Work already running finishes first. Then the engine unloads its Neural Engine models and lets go of the Neural Engine.
-- Run `ck-synapse-opctl lanes status` and wait for `"phase": "paused"` with `"hardware_free": true` before you start your own work.
+- Run `ck synapse lanes status` and wait for `"phase": "paused"` with `"hardware_free": true` before you start your own work.
 - While paused, Neural Engine requests are refused with `lane_paused`. Models on the GPU keep serving.
 - The pause is not saved. Restarting the engine ends it.
 
@@ -505,16 +505,16 @@ Worker runtime folder. The path to the worker's runtime folder.
 
 ## Commands
 
-The Local AI Engine has no `ck` subcommands of its own. It has two programs you can run yourself: `ck-synapse` and the operator tool `ck-synapse-opctl`.
+Run `ck synapse --help` to see the available commands.
 
-### `ck-synapse --check-backend`
+### `ck synapse --check-backend`
 
-Checks whether this computer can run any backend, without starting the engine. It does not contact the CortexKit daemon, read settings, write data, or download or load a model. Run it from the folder that holds `ck-synapse` and its worker programs, because it looks for the workers there.
+Checks whether this computer can run any backend, without starting the engine. It does not contact the CortexKit daemon, read settings, write data, or download or load a model. It looks for the worker programs in the same folder as `ck-synapse`.
 
 - With a usable backend, it prints one backend name per line: `metal`, `ane`, `cuda` or `vulkan`.
 - With none, it prints one `backend_unavailable: <backend>: <reason>` line per backend.
 - Add `--json` for a machine-readable answer: a `usable` true/false value and a `backends` list with `backend`, `runnable` and `reason` for every backend.
-- `ck-synapse --check-backend --help` shows the command's help.
+- `ck synapse --check-backend --help` shows the command's help.
 
 Exit codes:
 
@@ -540,44 +540,44 @@ The reasons it can give:
 | `device_below_floor` | The GPU or its driver is older than the backend needs. |
 | `probe_failed` | The check could not get a clear answer from the worker. |
 
-### `ck-synapse --version`
+### `ck synapse --version`
 
 Prints the program name and its version.
 
-### `ck-synapse-opctl`
+### `ck synapse`
 
-The operator tool talks to the running engine through the CortexKit daemon. Two options work with every command:
+The management commands talk to the running engine through the CortexKit daemon. Two options work with every command:
 
-- `--json` prints compact JSON instead of the readable view.
-- `--subc <path>` uses a specific daemon connection file instead of finding it automatically.
+- `--json` prints compact JSON instead of the readable view. For example, run `ck synapse models list --json`.
+- `--connection <path>` uses a specific daemon connection file instead of using `SUBC_CONNECTION_FILE` or finding it automatically.
 
 On failure it prints `error:` and the reason on standard error, and exits with a non-zero code.
 
-#### `ck-synapse-opctl models list`
+#### `ck synapse models list`
 
 Shows the catalog and the current state of each model: installed lanes, their fingerprints, load state and self-check state.
 
-#### `ck-synapse-opctl models download <catalog-id>`
+#### `ck synapse models download <catalog-id>`
 
 Downloads a catalog model and waits until it is installed. Progress goes to standard error. When it finishes, it prints the model's lanes that can run on this computer. With `--json`, it prints no progress, only the final result. Ctrl-C stops watching; the download keeps going in the background, and running the command again picks it up.
 
-#### `ck-synapse-opctl models remove <catalog-id>`
+#### `ck synapse models remove <catalog-id>`
 
 Removes an installed model and prints what was removed and how much space was freed. A model still in use is not removed; the reply lists what holds it.
 
-#### `ck-synapse-opctl lanes pause --minutes <1-120> --reason <text>`
+#### `ck synapse lanes pause --minutes <1-120> --reason <text>`
 
 Pauses every Neural Engine lane for the given number of minutes. Both options are required. See [Pause the Neural Engine](#pause-the-neural-engine).
 
-#### `ck-synapse-opctl lanes resume`
+#### `ck synapse lanes resume`
 
 Ends a Neural Engine pause early. It does nothing if no pause is active.
 
-#### `ck-synapse-opctl lanes status`
+#### `ck synapse lanes status`
 
 Shows whether the Neural Engine is paused. `"phase": "paused"` with `"hardware_free": true` means the Neural Engine is free for other work. `"phase": "running"` means no pause is active.
 
-#### `ck-synapse-opctl admission status`
+#### `ck synapse admission status`
 
 Shows, for each loaded model, how many requests are running and waiting, typical wait times, and whether new requests can still start in time. It also counts refused requests and background jobs since the engine started. The figures are advisory.
 
@@ -596,14 +596,14 @@ While the engine is still starting, or waiting for its settings, it reports heal
 
 **Findings.** The engine reports these problems. Checking them never loads a model or changes anything.
 
-- `catalog_self_check_failed` (warning). One or more installed models failed their self-check on this computer, so they will not serve. The finding names the affected lanes. A failed check does not run again by itself until something it depends on changes, such as an operating-system update. To retry it, remove the model and download it again: `ck-synapse-opctl models remove <catalog-id>`, then `ck-synapse-opctl models download <catalog-id>`. If it fails again, use another backend of the same model.
+- `catalog_self_check_failed` (warning). One or more installed models failed their self-check on this computer, so they will not serve. The finding names the affected lanes. A failed check does not run again by itself until something it depends on changes, such as an operating-system update. To retry it, remove the model and download it again: `ck synapse models remove <catalog-id>`, then `ck synapse models download <catalog-id>`. If it fails again, use another backend of the same model.
 - `worker_quarantined` (warning). A lane's worker process crashed or stopped responding twice in a row, so the lane is resting for a 10-minute cool-down. The finding names the affected lanes. The cool-down lifts by itself; restarting the engine also clears it. If it keeps coming back, check the GPU driver and the engine's logs.
 
 ### Common problems
 
 #### `model_not_installed`
 
-The model is not downloaded for the backend that was asked for. Download it with `ck-synapse-opctl models download <catalog-id>`. The engine never downloads a model on its own.
+The model is not downloaded for the backend that was asked for. Download it with `ck synapse models download <catalog-id>`. The engine never downloads a model on its own.
 
 #### `backend_unavailable`
 
@@ -615,7 +615,7 @@ The model is still loading and running its self-check (`model_loading`), or the 
 
 #### `lane_paused`
 
-Someone paused the Neural Engine with `ck-synapse-opctl lanes pause`. The reply says when the pause ends. Wait for it, or end it early with `ck-synapse-opctl lanes resume`. Models on the GPU are not affected.
+Someone paused the Neural Engine with `ck synapse lanes pause`. The reply says when the pause ends. Wait for it, or end it early with `ck synapse lanes resume`. Models on the GPU are not affected.
 
 #### `engine_crashed`
 

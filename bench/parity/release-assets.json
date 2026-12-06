@@ -20,13 +20,6 @@
       ]
     },
     {
-      "asset": "ck-synapse-opctl-darwin-arm64.zip",
-      "binary": "ck-synapse-opctl",
-      "binding": "exempt",
-      "os_arch": "darwin-arm64",
-      "reason": "operator CLI; no certification lane executes it"
-    },
-    {
       "asset": "ck-synapse-worker-llama-darwin-arm64.zip",
       "binary": "ck-synapse-worker-llama",
       "binding": "exempt",
@@ -62,13 +55,6 @@
         "vulkan-linux-amd",
         "vulkan-linux-nvidia"
       ]
-    },
-    {
-      "asset": "ck-synapse-opctl-linux-x64.zip",
-      "binary": "ck-synapse-opctl",
-      "binding": "exempt",
-      "os_arch": "linux-x64",
-      "reason": "operator CLI; no certification lane executes it"
     },
     {
       "asset": "ck-synapse-worker-llama-linux-x64.zip",
@@ -107,13 +93,6 @@
         "vulkan-windows-amd",
         "vulkan-windows-nvidia"
       ]
-    },
-    {
-      "asset": "ck-synapse-opctl-windows-x64.zip",
-      "binary": "ck-synapse-opctl.exe",
-      "binding": "exempt",
-      "os_arch": "windows-x64",
-      "reason": "operator CLI; no certification lane executes it"
     },
     {
       "asset": "ck-synapse-worker-llama-windows-x64.zip",
