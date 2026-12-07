@@ -63,7 +63,7 @@ A model loads the first time it is used and tests itself on your hardware before
 
 ### See what is installed
 
-Run `ck synapse models list`. It shows the catalog and the state of each installed model.
+Run `ck synapse models list`. It prints one row per catalog model with its id, task, download size, install state and the lanes that can run here, marking the default lane with `(default)`.
 
 ### Remove a model
 
@@ -555,7 +555,7 @@ On failure it prints `error:` and the reason on standard error, and exits with a
 
 #### `ck synapse models list`
 
-Shows the catalog and the current state of each model: installed lanes, their fingerprints, load state and self-check state.
+Prints one row per catalog model with columns `id`, `task`, `size` (for example `1.2 GB`), `state` (`installed`, `not installed` or `stale`) and `lanes` (the lanes that can run here, with the lane `models.list` marks with `default_for_task` shown as `<lane> (default)`). With `--json` it prints the raw `models.list` reply instead.
 
 #### `ck synapse models download <catalog-id>`
 
@@ -563,7 +563,7 @@ Downloads a catalog model and waits until it is installed. Progress goes to stan
 
 #### `ck synapse models remove <catalog-id>`
 
-Removes an installed model and prints what was removed and how much space was freed. A model still in use is not removed; the reply lists what holds it.
+Removes an installed model and prints one line such as `gte-modernbert-base removed; freed 301.6 MB`. With `--json` it prints the raw `models.remove` reply instead. A model still in use is not removed; the reply lists what holds it.
 
 #### `ck synapse lanes pause --minutes <1-120> --reason <text>`
 

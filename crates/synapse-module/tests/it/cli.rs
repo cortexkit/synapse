@@ -32,26 +32,32 @@ fn domain_probe_prints_only_the_discovery_headline() {
 }
 
 #[test]
-fn help_and_usage_include_serving_and_cli_commands() {
-    fn assert_combined(text: &[u8]) {
-        let text = std::str::from_utf8(text).unwrap();
-        assert!(text.contains("ck-synapse --subc <connection-file>"));
-        for verb in ["models", "lanes", "admission", "embed", "job"] {
-            assert!(text.contains(verb), "missing {verb}: {text}");
-        }
-    }
-
+fn help_leads_with_commands_while_errors_keep_the_serve_line() {
     for args in [["--help"], ["-h"], ["help"]] {
         let output = invoke(&args);
         assert!(output.status.success(), "{args:?}");
         assert!(output.stderr.is_empty(), "{args:?}");
-        assert_combined(&output.stdout);
+        let text = std::str::from_utf8(&output.stdout).unwrap();
+        for verb in ["models", "lanes", "admission", "embed", "job"] {
+            assert!(text.contains(verb), "missing {verb}: {text}");
+        }
+        assert!(
+            !text.contains("ck-synapse --subc <connection-file>"),
+            "help must not lead with the server launch line: {text}"
+        );
     }
     for args in [&[][..], &["unknown-command"][..]] {
         let output = invoke(args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
-        assert_combined(&output.stderr);
+        let text = std::str::from_utf8(&output.stderr).unwrap();
+        assert!(
+            text.contains("ck-synapse --subc <connection-file>"),
+            "launch errors keep the serving line: {text}"
+        );
+        for verb in ["models", "lanes", "admission", "embed", "job"] {
+            assert!(text.contains(verb), "missing {verb}: {text}");
+        }
     }
 }
 

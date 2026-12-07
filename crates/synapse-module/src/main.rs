@@ -79,6 +79,10 @@ fn is_cli_option(first: &OsStr) -> bool {
 }
 
 fn cli_command() -> clap::Command {
+    Cli::command().no_binary_name(true)
+}
+
+fn serve_usage_command() -> clap::Command {
     Cli::command().before_help(SERVE_USAGE).no_binary_name(true)
 }
 
@@ -153,7 +157,7 @@ async fn run_module_command_async(arguments: Vec<OsString>) {
             // the daemon makes. Other invocations are refused before any of
             // those side effects.
             if !is_serve_launch(&arguments) {
-                eprint!("{}", cli_command().render_help());
+                eprint!("{}", serve_usage_command().render_help());
                 std::process::exit(2);
             }
             if let Err(error) = synapse_module::run_from_env().await {

@@ -241,9 +241,15 @@ async fn execute(
             call(consumer, identity, method, params).await
         }
         Command::Models { command } => match command {
+            ModelsCommand::List if !raw_json => {
+                return models_list_view(consumer, identity).await;
+            }
             ModelsCommand::List => call(consumer, identity, "models.list", json!({})).await,
             ModelsCommand::Download { catalog_id } => {
                 return model_download::run(consumer, identity, catalog_id, raw_json).await;
+            }
+            ModelsCommand::Remove { catalog_id } if !raw_json => {
+                return models_remove_view(consumer, identity, catalog_id).await;
             }
             ModelsCommand::Remove { catalog_id } => {
                 call(
@@ -427,6 +433,181 @@ fn emit_output(output: &CommandOutput, raw_json: bool) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&output.json_value())?);
     }
     Ok(())
+}
+
+/// Size in decimal units (1 KB = 1000 bytes), so catalog download totals match
+/// the documented MB/GB figures. Keeps one decimal for KB and above.
+fn human_bytes(bytes: u64) -> String {
+    const KB: f64 = 1000.0;
+    const MB: f64 = 1_000_000.0;
+    const GB: f64 = 1_000_000_000.0;
+    const TB: f64 = 1_000_000_000_000.0;
+    let size = bytes as f64;
+    if size >= TB {
+        format!("{:.1} TB", size / TB)
+    } else if size >= GB {
+        format!("{:.1} GB", size / GB)
+    } else if size >= MB {
+        format!("{:.1} MB", size / MB)
+    } else if size >= KB {
+        format!("{:.1} KB", size / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// One row per catalog model. Lanes are the backends runnable here; the lane
+/// that `models.list` marks with `default_for_task` gets a `(default)` tag.
+fn render_models_list(catalog: &Value, list: &Value) -> String {
+    let mut defaults = HashSet::new();
+    if let Some(models) = list.pointer("/result/models").and_then(Value::as_array) {
+        for row in models {
+            if row
+                .get("default_for_task")
+                .and_then(Value::as_str)
+                .is_some()
+            {
+                if let Some(lane) = row.get("model_id").and_then(Value::as_str) {
+                    defaults.insert(lane.to_string());
+                }
+            }
+        }
+    }
+    struct TableRow {
+        id: String,
+        task: String,
+        size: String,
+        state: String,
+        lanes: String,
+    }
+    let mut rows = Vec::new();
+    if let Some(models) = catalog.pointer("/result/models").and_then(Value::as_array) {
+        for model in models {
+            let id = model
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("<missing>")
+                .to_string();
+            let task = model
+                .get("task")
+                .and_then(Value::as_str)
+                .unwrap_or("<missing>")
+                .to_string();
+            let size = model
+                .get("download_bytes")
+                .and_then(Value::as_u64)
+                .map(human_bytes)
+                .unwrap_or_else(|| "<missing>".to_string());
+            let state = match model.get("install_state").and_then(Value::as_str) {
+                Some("installed") => "installed".to_string(),
+                Some("not_installed") => "not installed".to_string(),
+                Some("stale") => "stale".to_string(),
+                Some(other) => other.to_string(),
+                None => "<missing>".to_string(),
+            };
+            let mut lanes = Vec::new();
+            if let Some(backends) = model.get("backends").and_then(Value::as_array) {
+                for backend in backends {
+                    if backend.get("runnable").and_then(Value::as_bool) != Some(true) {
+                        continue;
+                    }
+                    if let Some(lane) = backend.get("lane_id").and_then(Value::as_str) {
+                        if defaults.contains(lane) {
+                            lanes.push(format!("{lane} (default)"));
+                        } else {
+                            lanes.push(lane.to_string());
+                        }
+                    }
+                }
+            }
+            let lanes = if lanes.is_empty() {
+                "-".to_string()
+            } else {
+                lanes.join(", ")
+            };
+            rows.push(TableRow {
+                id,
+                task,
+                size,
+                state,
+                lanes,
+            });
+        }
+    }
+    rows.sort_by(|left, right| left.id.cmp(&right.id));
+    let mut id_width = "id".len();
+    let mut task_width = "task".len();
+    let mut size_width = "size".len();
+    let mut state_width = "state".len();
+    for row in &rows {
+        id_width = id_width.max(row.id.len());
+        task_width = task_width.max(row.task.len());
+        size_width = size_width.max(row.size.len());
+        state_width = state_width.max(row.state.len());
+    }
+    let mut lines = Vec::with_capacity(rows.len() + 1);
+    lines.push(format!(
+        "{:id_width$}  {:task_width$}  {:size_width$}  {:state_width$}  lanes",
+        "id", "task", "size", "state",
+    ));
+    for row in &rows {
+        lines.push(format!(
+            "{:id_width$}  {:task_width$}  {:size_width$}  {:state_width$}  {}",
+            row.id, row.task, row.size, row.state, row.lanes,
+        ));
+    }
+    lines.join("\n")
+}
+
+/// Short confirmation for a removed model, e.g. `gte-modernbert-base removed;
+/// freed 301.6 MB`. Error responses never reach here; the caller prints them
+/// as pretty JSON instead.
+fn render_models_remove(response: &Value) -> String {
+    let result = response.get("result").unwrap_or(response);
+    match (
+        result.get("catalog_id").and_then(Value::as_str),
+        result.get("freed_bytes").and_then(Value::as_u64),
+    ) {
+        (Some(id), Some(freed)) => format!("{id} removed; freed {}", human_bytes(freed)),
+        (Some(id), None) => format!("{id} removed"),
+        _ => serde_json::to_string_pretty(response).unwrap_or_else(|_| response.to_string()),
+    }
+}
+
+async fn models_list_view(consumer: &SubcConsumer, identity: &BindIdentity) -> Result<()> {
+    let catalog = call(consumer, identity, "models.catalog", json!({})).await?;
+    if response_error(catalog.primary()).is_some() {
+        println!("{}", serde_json::to_string_pretty(&catalog.json_value())?);
+        return ensure_no_error_envelope(&catalog);
+    }
+    let list = call(consumer, identity, "models.list", json!({})).await?;
+    if response_error(list.primary()).is_some() {
+        println!("{}", serde_json::to_string_pretty(&list.json_value())?);
+        return ensure_no_error_envelope(&list);
+    }
+    println!("{}", render_models_list(catalog.primary(), list.primary()));
+    ensure_no_error_envelope(&catalog)?;
+    ensure_no_error_envelope(&list)
+}
+
+async fn models_remove_view(
+    consumer: &SubcConsumer,
+    identity: &BindIdentity,
+    catalog_id: &str,
+) -> Result<()> {
+    let output = call(
+        consumer,
+        identity,
+        "models.remove",
+        json!({ "catalog_id": catalog_id }),
+    )
+    .await?;
+    if response_error(output.primary()).is_some() {
+        println!("{}", serde_json::to_string_pretty(&output.json_value())?);
+    } else {
+        println!("{}", render_models_remove(output.primary()));
+    }
+    ensure_no_error_envelope(&output)
 }
 
 fn print_embedding_view(response: &Value, components: usize) {
@@ -886,5 +1067,64 @@ mod tests {
         assert!(message.contains("content_sha256 mismatch"));
         assert!(message.contains("submitted="));
         assert!(message.contains("echoed="));
+    }
+
+    #[test]
+    fn models_list_table_renders_human_sizes_states_and_default_lane() {
+        let sample: Value = serde_json::from_str(include_str!(
+            "../../synapse-module/tests/samples/models-list-default-v1/both-tasks-marked.json"
+        ))
+        .expect("list sample is JSON");
+        let list = &sample["response"];
+        let catalog = json!({
+            "result": {
+                "catalog_revision": 2,
+                "models": [
+                    {
+                        "id": "gte-reranker-modernbert-base",
+                        "task": "rerank",
+                        "download_bytes": 602021540u64,
+                        "install_state": "not_installed",
+                        "backends": [
+                            {"backend": "metal", "lane_id": "gte-reranker-modernbert-base-metal", "runnable": true},
+                            {"backend": "cuda", "lane_id": "gte-reranker-modernbert-base-cuda", "runnable": false}
+                        ]
+                    },
+                    {
+                        "id": "qwen3-embedding-0.6b",
+                        "task": "embed",
+                        "download_bytes": 1203010121u64,
+                        "install_state": "installed",
+                        "backends": [
+                            {"backend": "metal", "lane_id": "qwen3-embedding-0.6b-metal", "runnable": true},
+                            {"backend": "cuda", "lane_id": "qwen3-embedding-0.6b-cuda", "runnable": true}
+                        ]
+                    }
+                ]
+            }
+        });
+        let table = render_models_list(&catalog, list);
+        let header = table.lines().next().expect("table has a header");
+        assert!(header.contains("id"));
+        assert!(header.contains("lanes"));
+        assert!(table.contains("1.2 GB"), "qwen size renders in GB: {table}");
+        assert!(
+            table.contains("not installed"),
+            "not_installed renders with a space: {table}"
+        );
+        assert!(
+            table.contains("qwen3-embedding-0.6b-metal (default)"),
+            "default lane is marked: {table}"
+        );
+        assert!(
+            !table.contains("download_bytes"),
+            "table replaces raw JSON: {table}"
+        );
+        assert_eq!(human_bytes(0), "0 B");
+        assert_eq!(human_bytes(1203010121), "1.2 GB");
+        let removed = render_models_remove(&json!({
+            "result": {"catalog_id": "gte-modernbert-base", "freed_bytes": 301624796u64}
+        }));
+        assert_eq!(removed, "gte-modernbert-base removed; freed 301.6 MB");
     }
 }
