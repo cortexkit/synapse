@@ -339,7 +339,7 @@ Tight packing. Packs inputs more tightly when serving on the Neural Engine. It a
 - Type: true or false
 - Default: `false`
 
-It has no effect on computers without a Neural Engine.
+It has no effect on computers without a Neural Engine. The CortexKit apps show this group on macOS only.
 
 ### `/certify_observation`
 
@@ -348,7 +348,7 @@ Certification observations. Makes the engine report extra details about each mod
 - Type: true or false
 - Default: `false`
 
-Leave it off. Callers must not rely on the extra details.
+Leave it off. Callers must not rely on the extra details. The CortexKit apps don't show this setting.
 
 ### `/preload_models`
 

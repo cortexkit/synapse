@@ -46,6 +46,16 @@ fn settings_schema_is_valid_and_matches_manifest() {
 }
 
 #[test]
+fn platform_only_settings_carry_their_marks() {
+    let properties = &schema().normalized()["properties"];
+    assert_eq!(properties["ane_direct"]["x-ck-platforms"], json!(["macos"]));
+    assert_eq!(
+        properties["certify_observation"]["x-ck-hidden"],
+        json!(true)
+    );
+}
+
+#[test]
 fn settings_documentation_covers_schema() {
     let page = include_str!("../../../../docs/module/synapse.md");
     let coverage = subc_config::settings_coverage(schema().normalized(), page)

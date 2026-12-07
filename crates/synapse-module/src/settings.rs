@@ -45,6 +45,15 @@ fn section(title: &str, description: &str, properties: Value) -> Value {
     schema
 }
 
+// Settings that only matter on some systems carry `x-ck-platforms`, so the
+// desktop's settings page leaves them off elsewhere. The value is still
+// accepted everywhere; the mark only shapes the page. subc-config refuses the
+// mark inside list entries, so the CUDA fields of a startup model stay unmarked.
+fn on_platforms(mut schema: Value, platforms: &[&str]) -> Value {
+    schema["x-ck-platforms"] = json!(platforms);
+    schema
+}
+
 fn preload_schema() -> Value {
     // Defaults on item properties are annotations only: the gate replaces the
     // whole array without merging item defaults. Omitted options stay omitted.
@@ -92,6 +101,11 @@ fn preload_schema() -> Value {
     schema
 }
 
+fn hidden(mut schema: Value) -> Value {
+    schema["x-ck-hidden"] = json!(true);
+    schema
+}
+
 pub(super) fn schema() -> &'static Schema {
     static SCHEMA: OnceLock<Schema> = OnceLock::new();
     SCHEMA.get_or_init(|| {
@@ -125,10 +139,12 @@ pub(super) fn schema() -> &'static Schema {
                     "perf_interval_secs": unsigned("Performance summary interval (s)", "Interval for performance summaries in seconds; zero disables them.", 0),
                     "worker_forward_lines_per_sec": u32_field("Worker log lines per second", "Maximum forwarded log lines per second from a worker.", DEFAULT_WORKER_FORWARD_LINES_PER_SEC)
                 })),
-                "ane_direct": section("Apple Neural Engine", "Direct Apple Neural Engine serving settings.", json!({
+                "ane_direct": on_platforms(section("Apple Neural Engine", "Direct Apple Neural Engine serving settings.", json!({
                     "tight_packing": field("boolean", "Tight packing", "Enable tight packing on the direct ANE lane.", false)
-                })),
-                "certify_observation": field("boolean", "Certification observations", "Disclose engine-bound observations for the release certification runner only.", false),
+                })), &["macos"]),
+                // Only the release certification runner sets this, in its own
+                // isolated daemon, so the settings page never shows it.
+                "certify_observation": hidden(field("boolean", "Certification observations", "Disclose engine-bound observations for the release certification runner only.", false)),
                 "preload_models": preload_schema()
             }
         });

@@ -8541,10 +8541,14 @@ fn manifest(module_id: &str) -> ModuleManifest {
         }])
         // Unattended flows may read diagnoses, never infer or change serving state.
         // Bind handling uses the principal and daemon-stamped scope, not project identity.
+        // `local-embed-rerank/v1` tells other modules' settings (via `x-ck-requires`)
+        // that this computer runs the local engine for embedding and reranking.
+        // Whether a model is installed is a runtime fact: read `models.list`.
         .capabilities(Some(subc_protocol::manifest::CapabilityDeclarations {
             provides: vec![
                 "flow-scopes/v1".to_string(),
                 "media-provider/v1".to_string(),
+                "local-embed-rerank/v1".to_string(),
                 subc_protocol::scope::BIND_NO_PROJECT_CAPABILITY.to_string(),
             ],
             requires: Vec::new(),
@@ -11894,7 +11898,12 @@ mod tests {
         );
         assert_eq!(
             manifest.capabilities.as_ref().unwrap().provides,
-            vec!["flow-scopes/v1", "media-provider/v1", "bind-no-project/v1"]
+            vec![
+                "flow-scopes/v1",
+                "media-provider/v1",
+                "local-embed-rerank/v1",
+                "bind-no-project/v1"
+            ]
         );
         manifest.validate_flow_operations().unwrap();
         assert!(operations.iter().any(
