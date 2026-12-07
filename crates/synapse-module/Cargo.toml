@@ -71,9 +71,9 @@ url = { workspace = true }
 cortexkit-lease = { workspace = true }
 cortexkit-log = { workspace = true }
 # Exact releases keep the bus client and its naming/transport types version-aligned.
-cortexkit-bus-client = "=0.1.10"
-cortexkit-bus-naming = "=0.5.1"
-cortexkit-bus-nats = "=0.5.5"
+cortexkit-bus-client = "=0.5.2"
+cortexkit-bus-naming = "=0.5.12"
+cortexkit-bus-nats = "=0.5.10"
 cortexkit-bus-trait = "=0.3.1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 cortexkit-role-media = "=0.1.11"
@@ -87,7 +87,8 @@ async-trait = "0.1"
 tokio = { workspace = true, features = ["test-util"] }
 syn = { version = "2", features = ["full", "visit"] }
 rusqlite = { workspace = true }
-subc-config = "=0.1.23"
+subc-config = "=0.1.24"
+subc-control = { workspace = true }
 subc-daemon = { workspace = true }
 subc-os = { workspace = true }
 subc-transport = { workspace = true }

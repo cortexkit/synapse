@@ -109,25 +109,26 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 sha2 = "0.10"
 thiserror = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "process"] }
-# The subc crates are published on crates.io and pinned exactly. subc-daemon in
+# The wire crates are published on crates.io and pinned exactly. subc-daemon in
 # particular must not float: a caret there can resolve a daemon built on a newer
 # subc-protocol minor, leaving the lock with two copies of subc-protocol and
 # subc-control while this workspace's own code talks the older one. The wire
 # crates move together, as one block, so the graph keeps a single copy of each.
-subc-client-rs = "=0.41.0"
-subc-control = "=0.41.0"
-subc-daemon = "=0.49.0"
-subc-protocol = "=0.37.2"
-subc-transport = "=0.18.0"
+# The client allows compatible patches within its 0.48 release line.
+subc-client-rs = "^0.48.3"
+subc-control = "=0.48.1"
+subc-daemon = "=0.58.3"
+subc-protocol = "=0.39.8"
+subc-transport = "=0.19.1"
 # subc-os carries the daemon's half of the launch-nonce handoff (the pipe it
 # places on descriptor 3 of a spawned module), which the tests use to launch the
 # module exactly as the daemon does, and `protect_current_thread`, which every
 # thread Synapse starts calls so other same-user programs on Windows cannot
 # suspend or tamper with it. Pinned exactly so the lock keeps one version of it.
-subc-os = "=0.1.60"
+subc-os = "=0.1.63"
 # The commons crates are published on crates.io too.
 cortexkit-lease = "0.1.2"
-cortexkit-store = "0.5.1"
+cortexkit-store = "0.5.5"
 cortexkit-store-types = "0.2.3"
 cortexkit-log = "0.3.5"
 tracing = "0.1"

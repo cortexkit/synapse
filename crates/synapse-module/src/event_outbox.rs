@@ -102,8 +102,11 @@ impl EventBus for FleetBus {
                 .consumer(&self.connection_file, Default::default())
                 .await
                 .map_err(|e| e.to_string())?;
-            let options = cortexkit_bus_client::BusClientOptions::new(&self.module_id)
+            let mut options = cortexkit_bus_client::BusClientOptions::new(&self.module_id)
                 .map_err(|e| e.to_string())?;
+            // The outbox already backs off failed connection attempts. Don't
+            // retry inside the bus client's startup grace before that backoff.
+            options.startup_grace = Duration::ZERO;
             self.client = Some(
                 cortexkit_bus_client::BusClient::connect(consumer, options)
                     .await

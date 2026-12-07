@@ -11,6 +11,7 @@ use std::{
 };
 
 use serde_json::Value;
+use subc_control::ClientControlRequest;
 use subc_protocol::Frame;
 use subc_protocol::{BindIdentity, Flags, FrameType, Priority, RouteTarget};
 use subc_transport::{authenticate_client, connection_file};
@@ -344,23 +345,52 @@ pub async fn raw_route_frame(
     }
 }
 
+fn catalog_lists_running_module(catalog: &Value, module_id: &str) -> bool {
+    catalog["modules"].as_array().is_some_and(|modules| {
+        modules.iter().any(|module| {
+            // New daemons also list installed modules that haven't started.
+            // Older daemons only list live registrations and omit `state`.
+            module["module_id"] == module_id
+                && module.get("state").is_none_or(|state| state == "running")
+        })
+    })
+}
+
+#[test]
+fn catalog_wait_requires_a_running_module_when_state_is_present() {
+    use serde_json::json;
+
+    assert!(!catalog_lists_running_module(
+        &json!({"modules": [
+            {"module_id": MODULE_ID, "state": "stopped"},
+            {"module_id": "other", "state": "running"}
+        ]}),
+        MODULE_ID
+    ));
+    assert!(catalog_lists_running_module(
+        &json!({"modules": [{"module_id": MODULE_ID, "state": "running"}]}),
+        MODULE_ID
+    ));
+    assert!(catalog_lists_running_module(
+        &json!({"modules": [{"module_id": MODULE_ID}]}),
+        MODULE_ID
+    ));
+}
+
 pub async fn wait_for_catalog(stream: &mut TcpStream, module_id: &str, wait: Duration) {
     let deadline = Instant::now() + wait;
+    let request = serde_json::json!(ClientControlRequest::CatalogList { module_id: None });
     let mut corr = 1000;
     loop {
-        let frame = control_rpc(stream, corr, serde_json::json!({ "op": "catalog.list" })).await;
+        let frame = control_rpc(stream, corr, request.clone()).await;
         assert_eq!(frame.header.ty, FrameType::Response);
         let value: Value = serde_json::from_slice(&frame.body).unwrap();
-        let modules = value["modules"].as_array().cloned().unwrap_or_default();
-        if modules
-            .iter()
-            .any(|module| module["module_id"] == module_id)
-        {
+        if catalog_lists_running_module(&value, module_id) {
             return;
         }
         assert!(
             Instant::now() < deadline,
-            "module {module_id} did not appear in catalog within {wait:?}"
+            "module {module_id} was not running in catalog within {wait:?}"
         );
         corr += 1;
         tokio::time::sleep(Duration::from_millis(50)).await;

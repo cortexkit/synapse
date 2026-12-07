@@ -687,6 +687,7 @@ fn ack(storage: Option<Value>) -> ModuleHelloAckBody {
         subc_capabilities: vec![],
         storage,
         machine_id: None,
+        resume_token: None,
     }
 }
 

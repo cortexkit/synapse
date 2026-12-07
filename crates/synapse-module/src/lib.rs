@@ -3387,6 +3387,7 @@ impl ModuleHandler for SynapseHandler {
             status: subc_client_rs::HealthStatus::Ok,
             detail: Some("ok".to_string()),
             metrics: Some(serde_json::to_value(&health).expect("module health should serialize")),
+            summary: None,
         }
     }
 
@@ -8520,6 +8521,8 @@ fn manifest(module_id: &str) -> ModuleManifest {
         // The plain name people see in the apps and in `ck`, instead of the id.
         .display_name(Some(DISPLAY_NAME.to_string()))
         .expect("the display name is valid manifest text")
+        .module_name(Some("Synapse".into()))
+        .expect("the module name is valid manifest text")
         .role_declarations(BTreeMap::from([(
             "media-provider/v1".into(),
             media.as_object().expect("media declaration").clone(),

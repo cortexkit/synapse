@@ -376,18 +376,17 @@ jobs:
           set -euo pipefail
           protocol=$(awk '/^name = "subc-protocol"$/{getline; gsub(/[\"]/,""); print $3}' Cargo.lock)
           # Synapse reads no project identity from routes and declares bind-no-project/v1.
-          # SUBC confirmed the requires_core floor 0.21.6 for subc-protocol
-          # 0.37.x: its daemon 0.45.3 first supplied registration channels.
-          # Client 0.41.0 uses protocol 0.37.x with the test daemon 0.49.0.
+          # CortexKit core 0.24.99 ships daemon 0.58.3 and subc-protocol 0.39.x.
+          # Keep the release floor aligned with that protocol series.
           case "$protocol" in
-            0.37.*) ;;
+            0.39.*) ;;
             *)
-              echo "subc-protocol is $protocol, not 0.37.x: recheck the ck-subc floor with subconscious before releasing" >&2
+              echo "subc-protocol is $protocol, not 0.39.x: recheck the CortexKit core floor before releasing" >&2
               exit 1
               ;;
           esac
-          printf '{\n  "requires_core": "0.21.6"\n}\n' > dist/release-manifest.json
-          python3 -c "import json;d=json.load(open('dist/release-manifest.json'));assert d['requires_core']=='0.21.6',d"
+          printf '{\n  "requires_core": "0.24.99"\n}\n' > dist/release-manifest.json
+          python3 -c "import json;d=json.load(open('dist/release-manifest.json'));assert d['requires_core']=='0.24.99',d"
           # The tag gate verifies every inventory entry against a sidecar.
           (cd dist && sha256sum release-manifest.json > release-manifest.json.sha256)
       - name: Upload assets to candidate draft
