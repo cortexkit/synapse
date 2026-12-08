@@ -10664,7 +10664,12 @@ pub mod ane_residency {
             drop(lease);
         }
 
-        #[tokio::test]
+        // The 20 ms admission wait runs on tokio's paused clock: the mock worker
+        // answers over an in-process duplex, so the first compile finishes at
+        // virtual time zero and only the leased-budget wait reaches the bound.
+        // On the wall clock a loaded CI runner can miss 20 ms for the first
+        // compile and refuse it with shape_compiling.
+        #[tokio::test(start_paused = true)]
         async fn admission_wait_deadline_is_transient_and_cleans_queue() {
             let ledger = Arc::new(Mutex::new(Ledger::default()));
             let worker: Arc<dyn AneShapeWorker> = mock_channel("worker", &ledger).await;
