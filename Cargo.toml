@@ -130,6 +130,6 @@ subc-os = "=0.1.63"
 cortexkit-lease = "0.1.2"
 cortexkit-store = "0.5.5"
 cortexkit-store-types = "0.2.3"
-cortexkit-log = "0.3.5"
+cortexkit-log = "0.3.8"
 tracing = "0.1"
 

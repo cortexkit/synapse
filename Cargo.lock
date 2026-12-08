@@ -1662,9 +1662,9 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-bus-client"
-version = "0.5.2"
+version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e5fbce74e7a87d6bea4dcc7aee5dd4388bf1cf60035de3e47bd2a6d1599f93c"
+checksum = "71739732269971fd98bd11ac887ddf7324ed91a62ac61fa9a946862d3410ca62"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -1728,9 +1728,9 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-log"
-version = "0.3.5"
+version = "0.3.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c237e3dbd3b9bc5b7bd77e4899c660d8f5773192a0b98a35bab9f68307feffe"
+checksum = "dccb23b728ee6fa4e59d88f866884f0d87b57dc0d4cdcda4e203f7c5e4406a98"
 dependencies = [
  "chrono",
  "cortexkit-lease",
