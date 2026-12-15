@@ -58,7 +58,7 @@ fn function(source: &str, name: &str) -> Block {
 #[test]
 fn lease_root_uses_process_resolver_without_environment_reads() {
     let block = function(
-        include_str!("../../synapse-module/src/lib.rs"),
+        include_str!("../../synapse-module/src/startup.rs"),
         "synapse_lease_root",
     );
     assert_eq!(
@@ -97,7 +97,7 @@ fn model_cache_root_uses_process_resolver_without_environment_reads() {
 #[test]
 fn store_root_uses_injected_resolver_without_environment_reads() {
     let block = function(
-        include_str!("../../synapse-module/src/lib.rs"),
+        include_str!("../../synapse-module/src/startup.rs"),
         "default_storage_descriptor_with_environment",
     );
     assert_eq!(

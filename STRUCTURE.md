@@ -75,8 +75,8 @@ reference fixtures (see `docs/reference-generation.md`), then add the entry or b
 to `crates/synapse-module/src/catalog/models.json` with its pinned fingerprint. A new
 backend for an existing model is a new lane; it must not change any live fingerprint.
 
-**New wire operation.** Add the handler in `crates/synapse-module/src/lib.rs`, add a
-match arm in `dispatch_request`, and register the name and kind (query or mutate) in
+**New wire operation.** Add the handler in its area, add a match arm in
+`crates/synapse-module/src/dispatch.rs`, and register the name and kind (query or mutate) in
 `management_operations`. Document it in `docs/wire-contract-v1.md`. If operators need
 it, add a subcommand in `crates/synapse-opctl/src/lib.rs`.
 

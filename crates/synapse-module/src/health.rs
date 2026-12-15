@@ -11,6 +11,11 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use synapse_worker_host::worker_host::{WorkerEngine, WorkerHostHealth};
 
+use super::{
+    worker_host, EmbedBackend, EmbeddingModel, Fingerprint, ModuleState, StorageHealthInputs,
+};
+use serde::Serialize;
+
 type SharedEngine = Arc<Mutex<WorkerEngine>>;
 type Snapshots = HashMap<usize, (Weak<Mutex<WorkerEngine>>, WorkerHostHealth)>;
 
@@ -39,6 +44,81 @@ pub(crate) fn worker_health(engine: &SharedEngine) -> Option<WorkerHostHealth> {
             Some(health)
         }
         None => cache.get(&key).map(|(_, health)| health.clone()),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct ModuleHealth {
+    status: String,
+    module_generation: u64,
+    loaded_models: usize,
+    machine_profile_hash: String,
+    lanes: Vec<LaneHealth>,
+    previous_revisioned_machine_profile_hash: Option<String>,
+    current_revisioned_machine_profile_hash: String,
+    profile_activation_epoch: u64,
+    last_rotation_at_ms: Option<u64>,
+    last_rotation_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct LaneHealth {
+    model_id: String,
+    fingerprint: Fingerprint,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    worker: Option<worker_host::WorkerHostHealth>,
+}
+
+fn worker_health_for_model(model: &EmbeddingModel) -> Option<worker_host::WorkerHostHealth> {
+    match &model.backend {
+        EmbedBackend::Worker(engine) => worker_health(engine),
+        #[cfg(unix)]
+        EmbedBackend::DirectAne(_) => None,
+        #[cfg(feature = "test-support")]
+        EmbedBackend::TestDeterministic(_) => None,
+        EmbedBackend::Owned(_) => None,
+    }
+}
+
+pub(crate) fn module_health(state: &ModuleState) -> ModuleHealth {
+    let lanes = state
+        .runtime
+        .loaded_models()
+        .into_iter()
+        .map(|model| LaneHealth {
+            model_id: model.model_id.clone(),
+            fingerprint: model.fingerprint.clone(),
+            worker: worker_health_for_model(&model),
+        })
+        .collect::<Vec<_>>();
+    let storage = state.store.storage_health_inputs().unwrap_or_else(|error| {
+        tracing::warn!(target: "cert", error = %error, "failed to read profile health state");
+        StorageHealthInputs {
+            previous_revisioned_machine_profile_hash: None,
+            current_revisioned_machine_profile_hash: Some(
+                state.revisioned_machine_profile_hash.clone(),
+            ),
+            profile_activation_epoch: Some(state.profile_activation_epoch),
+            last_rotation_at_ms: None,
+            last_rotation_reason: Some("unknown_previous_snapshot".to_string()),
+            rotation_event_count: 0,
+        }
+    });
+    ModuleHealth {
+        status: "ok".to_string(),
+        module_generation: state.module_generation,
+        loaded_models: state.runtime.loaded_model_count(),
+        machine_profile_hash: state.legacy_machine_profile_hash.clone(),
+        lanes,
+        previous_revisioned_machine_profile_hash: storage.previous_revisioned_machine_profile_hash,
+        current_revisioned_machine_profile_hash: storage
+            .current_revisioned_machine_profile_hash
+            .unwrap_or_else(|| state.revisioned_machine_profile_hash.clone()),
+        profile_activation_epoch: storage
+            .profile_activation_epoch
+            .unwrap_or(state.profile_activation_epoch),
+        last_rotation_at_ms: storage.last_rotation_at_ms,
+        last_rotation_reason: storage.last_rotation_reason,
     }
 }
 

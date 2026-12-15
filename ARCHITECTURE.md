@@ -107,7 +107,7 @@ rerank quality scoring.
 
 | Area | Path | What is there |
 | --- | --- | --- |
-| Module entry and ops | `crates/synapse-module/src/lib.rs` | `dispatch_request`, `management_operations`, handlers, config |
+| Module entry and ops | `crates/synapse-module/src/startup.rs`, `dispatch.rs`, `module_config.rs` | `dispatch_request`, `management_operations`, handlers, config |
 | Model catalog | `crates/synapse-module/src/catalog/` | `models.json` pins, backend declarations, manifest digests |
 | Batch transcription | `crates/synapse-module/src/media_jobs.rs`, `transcribe_host.rs` | local media jobs, audio retention, catalog transcribe hosts and observation paging |
 | Store | `crates/synapse-store/` | SQLite schema, migrations, engine allow-list, jobs, and event-outbox persistence; publisher stays in the module |
@@ -136,7 +136,7 @@ rerank quality scoring.
 ## Request flow
 
 1. A consumer calls an operation on the `synapse` route. `dispatch_request` in
-   `crates/synapse-module/src/lib.rs` matches the method name.
+   `crates/synapse-module/src/dispatch.rs` matches the method name.
 2. The module resolves the model (omitted, unpinned embed or rerank requests
    prefer the task's catalog default among installed, runnable lanes), tokenizes
    the input with the sanitized tokenizer, and refuses rows over a catalog

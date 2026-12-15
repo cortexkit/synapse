@@ -69,7 +69,7 @@ fn initialize_migrates_digests_after_cache_root_and_before_catalog_reconciliatio
         assert_ne!(calls(block), EXPECTED_ORDER);
     }
 
-    let file = syn::parse_file(include_str!("../src/lib.rs")).unwrap();
+    let file = syn::parse_file(include_str!("../src/startup.rs")).unwrap();
     let blocks = file
         .items
         .into_iter()

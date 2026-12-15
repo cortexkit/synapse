@@ -130,7 +130,9 @@ fn models_list_publishes_configured_inline_budget_on_embed_and_rerank_rows() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_worker_error_during_the_profile_self_check_leaves_it_retryable() {
-    use super::tests::{finish_ane_lane_fixture, packing_lane_fixture, PACKING_TEST_LANE};
+    use super::tests::ane_readiness_tests::{
+        finish_ane_lane_fixture, packing_lane_fixture, PACKING_TEST_LANE,
+    };
     let (fixture, peer) = packing_lane_fixture(ModuleConfig::default(), false).await;
     let state = fixture.state.clone();
     *state.runtime.profile_check_passes_for_test.lock().unwrap() = true;

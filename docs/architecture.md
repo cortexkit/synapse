@@ -7,7 +7,7 @@ engine or a supervised worker. Modules needing hosted inference call providers d
 
 ## Module boundary
 
-`crates/synapse-module/src/lib.rs` registers and dispatches management operations.
+`crates/synapse-module/src/dispatch.rs` registers and dispatches management operations.
 Shared types, tokenization, fingerprints, scheduling and IPC live in
 `crates/synapse-core`. `ck-synapse` uses the `synapse-opctl` library to run
 `ck synapse` commands. The root

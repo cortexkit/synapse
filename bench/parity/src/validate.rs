@@ -652,7 +652,7 @@ pub fn validate_inventory(parity_dir: &Path) -> Result<()> {
 
     let registry: MachineRegistry = load_json(&parity_dir.join("machines.json"))?;
     check_machine_registry(&registry, parity_dir)?;
-    let lib_rs_path = crate::repo_root().join("crates/synapse-module/src/lib.rs");
+    let lib_rs_path = crate::repo_root().join("crates/synapse-module/src/module_config.rs");
     let lib_rs = std::fs::read_to_string(&lib_rs_path)
         .map_err(|error| perr!("read {}: {error}", lib_rs_path.display()))?;
     let defaults = module_defaults(&lib_rs)?;

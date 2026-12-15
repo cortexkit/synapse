@@ -1,0 +1,711 @@
+use super::*;
+
+impl EmbeddingModel {
+    pub(crate) fn execution_info(&self) -> ExecutionModelInfo {
+        match &self.backend {
+            EmbedBackend::Owned(engine) => {
+                if let Ok(engine) = engine.lock() {
+                    if let Some(info) = engine.model_info(&self.loaded_model) {
+                        return ExecutionModelInfo {
+                            dims: Some(info.dims),
+                            buckets: Some(info.buckets),
+                            dtype: Some(info.dtype.as_str().to_string()),
+                        };
+                    }
+                }
+                ExecutionModelInfo::default()
+            }
+            EmbedBackend::Worker(engine) => {
+                if let Ok(engine) = engine.lock() {
+                    if let Some(info) = engine.model_info(&self.loaded_model) {
+                        return ExecutionModelInfo {
+                            dims: Some(info.dims),
+                            buckets: info.buckets,
+                            dtype: None,
+                        };
+                    }
+                }
+                ExecutionModelInfo::default()
+            }
+            #[cfg(unix)]
+            EmbedBackend::DirectAne(engine) => ExecutionModelInfo {
+                dims: Some(engine.serving.metadata.dims),
+                buckets: Some(engine.serving.metadata.buckets.clone()),
+                dtype: None,
+            },
+            #[cfg(feature = "test-support")]
+            EmbedBackend::TestDeterministic(_) => ExecutionModelInfo {
+                dims: Some(test_deterministic::dims()),
+                ..Default::default()
+            },
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ModelStatusParams {
+    #[serde(default)]
+    job_id: Option<String>,
+    #[serde(default)]
+    model_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModelUnloadParams {
+    model_id: String,
+}
+
+impl RuntimeState {
+    pub(crate) fn default_model_id(&self) -> Option<String> {
+        self.catalog
+            .lock()
+            .ok()
+            .and_then(|catalog| catalog.keys().next().cloned())
+    }
+
+    pub(crate) fn loaded_models(&self) -> Vec<Arc<EmbeddingModel>> {
+        self.catalog
+            .lock()
+            .map(|catalog| {
+                catalog
+                    .values()
+                    .filter_map(|slot| slot.loaded.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn loaded_model_count(&self) -> usize {
+        self.catalog
+            .lock()
+            .map(|catalog| {
+                catalog
+                    .values()
+                    .filter(|slot| slot.loaded.is_some())
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+}
+
+pub(crate) fn model_runtime_state_name(state: &ModelRuntimeState) -> &'static str {
+    match state {
+        ModelRuntimeState::Unloaded => "unloaded",
+        ModelRuntimeState::Validating => "validating",
+        ModelRuntimeState::Loading => "loading",
+        ModelRuntimeState::Ready => "ready",
+        ModelRuntimeState::Failed(_) => "failed",
+    }
+}
+
+pub(crate) fn model_slot_snapshot(
+    runtime: &RuntimeState,
+    model_id: &str,
+) -> Option<ModelSlotSnapshot> {
+    runtime
+        .catalog
+        .lock()
+        .ok()?
+        .get(model_id)
+        .map(|slot| ModelSlotSnapshot {
+            spec: slot.spec.clone(),
+            loaded: slot.loaded.clone(),
+            state: slot.state.clone(),
+            notify: Arc::clone(&slot.notify),
+        })
+}
+
+pub(crate) fn set_model_slot_state(
+    runtime: &RuntimeState,
+    model_id: &str,
+    state: ModelRuntimeState,
+) {
+    if let Ok(mut catalog) = runtime.catalog.lock() {
+        if let Some(slot) = catalog.get_mut(model_id) {
+            let clear_loaded = !matches!(state, ModelRuntimeState::Ready);
+            if diagnostics_findings::cached_quarantine(&slot.state)
+                != diagnostics_findings::cached_quarantine(&state)
+            {
+                runtime.findings_changed.notify_one();
+            }
+            slot.state = state;
+            if clear_loaded {
+                slot.loaded = None;
+            }
+            slot.notify.notify_waiters();
+        }
+    }
+}
+
+pub(crate) fn set_model_slot_ready(
+    runtime: &RuntimeState,
+    model_id: &str,
+    model: Arc<EmbeddingModel>,
+    cold_load_ms: f64,
+) {
+    if let Ok(mut catalog) = runtime.catalog.lock() {
+        if let Some(slot) = catalog.get_mut(model_id) {
+            if diagnostics_findings::cached_quarantine(&slot.state) {
+                runtime.findings_changed.notify_one();
+            }
+            slot.loaded = Some(model);
+            slot.state = ModelRuntimeState::Ready;
+            slot.last_cold_load_ms = Some(cold_load_ms);
+            slot.notify.notify_waiters();
+        }
+    }
+}
+
+pub(crate) fn register_runtime_catalog_model(
+    runtime: &RuntimeState,
+    spec: StoredModelConfig,
+) -> Result<(), WireOperationError> {
+    let mut catalog = runtime.catalog.lock().map_err(|_| {
+        WireOperationError::from_stable(
+            StableError::model_loading(Some(100)),
+            "model catalog state is unavailable",
+        )
+    })?;
+    match catalog.get_mut(&spec.model_id) {
+        Some(slot) if slot.spec.fingerprint != spec.fingerprint => {
+            Err(WireOperationError::from_stable(
+                StableError::artifact_invalid(),
+                format!(
+                    "model_id '{}' already refers to fingerprint {}",
+                    spec.model_id, slot.spec.fingerprint.0
+                ),
+            ))
+        }
+        Some(slot) => {
+            slot.spec = spec;
+            if slot.loaded.is_none() {
+                if diagnostics_findings::cached_quarantine(&slot.state) {
+                    runtime.findings_changed.notify_one();
+                }
+                slot.state = ModelRuntimeState::Unloaded;
+            }
+            slot.notify.notify_waiters();
+            Ok(())
+        }
+        None => {
+            catalog.insert(
+                spec.model_id.clone(),
+                ModelSlot {
+                    spec,
+                    loaded: None,
+                    state: ModelRuntimeState::Unloaded,
+                    notify: Arc::new(Notify::new()),
+                    last_cold_load_ms: None,
+                },
+            );
+            Ok(())
+        }
+    }
+}
+
+fn model_status_payload(module_generation: u64, slot: &ModelSlotSnapshot) -> Value {
+    let mut payload = json!({
+        "module_generation": module_generation,
+        "model_id": slot.spec.model_id,
+        "fingerprint": slot.spec.fingerprint,
+        "state": model_runtime_state_name(&slot.state),
+        "engine": slot.spec.engine,
+        "task": slot.spec.task,
+    });
+    if let ModelRuntimeState::Failed(error) = &slot.state {
+        payload["error"] = serde_json::to_value(error).expect("model error serializes");
+    }
+    payload
+}
+
+pub(crate) async fn model_status(state: Arc<ModuleState>, params: Value) -> HandlerOutcome {
+    let params: ModelStatusParams = match serde_json::from_value(params) {
+        Ok(params) => params,
+        Err(error) => {
+            return channel_error(
+                "invalid_request",
+                format!("invalid model.status params: {error}"),
+            )
+        }
+    };
+    match (params.job_id, params.model_id) {
+        (Some(job_id), None) => match state.store.get_job(&job_id) {
+            Ok(Some(record)) if record.kind == store::DOWNLOAD_JOB_KIND => {
+                result_outcome(download_status_payload(&state, &record, true))
+            }
+            Ok(Some(_)) => channel_error(
+                "invalid_request",
+                "job_id does not refer to a models.download job",
+            ),
+            Ok(None) => channel_error("invalid_request", "unknown or expired job_id"),
+            Err(error) => channel_error("store_failure", error.to_string()),
+        },
+        (None, Some(model_id)) => match model_slot_snapshot(&state.runtime, &model_id) {
+            Some(slot) => result_outcome(model_status_payload(state.module_generation, &slot)),
+            None => result_outcome(error_payload(&state, catalog_unknown(&model_id))),
+        },
+        _ => channel_error(
+            "invalid_request",
+            "model.status requires exactly one of job_id or model_id",
+        ),
+    }
+}
+
+pub(crate) async fn model_unload(state: Arc<ModuleState>, params: Value) -> HandlerOutcome {
+    let params: ModelUnloadParams = match serde_json::from_value(params) {
+        Ok(params) => params,
+        Err(error) => {
+            return channel_error(
+                "invalid_request",
+                format!("invalid model.unload params: {error}"),
+            )
+        }
+    };
+    if let Some(entry) = state.runtime.release_catalog.entry(&params.model_id) {
+        return result_outcome(error_payload(
+            &state,
+            catalog_wire_error(
+                "invalid_request",
+                json!({"catalog_id":entry.id,"lane_ids":entry.backends.iter().map(|b| b.lane_id(&entry.id)).collect::<Vec<_>>()}),
+                "model.unload requires a lane id",
+            ),
+        ));
+    }
+    if model_slot_snapshot(&state.runtime, &params.model_id).is_some_and(|slot| {
+        matches!(
+            slot.state,
+            ModelRuntimeState::Loading | ModelRuntimeState::Validating
+        )
+    }) {
+        return result_outcome(error_payload(
+            &state,
+            WireOperationError::from_stable(
+                StableError::model_loading(Some(250)),
+                "model is still loading",
+            ),
+        ));
+    }
+    let lane_lock = catalog_lane_lock(&state.runtime, &params.model_id);
+    let catalog_lane = resolved_catalog_lane(&state.runtime, &params.model_id).is_some();
+    // Unload never waits: an in-flight inference (including one whose caller
+    // has gone but whose reply is still draining) holds the serving gate.
+    let catalog_guards = if catalog_lane {
+        match lane_lock.try_lock_owned().ok().and_then(|guard| {
+            lane_serving_gate(&state.runtime, &params.model_id)
+                .try_write_owned()
+                .ok()
+                .map(|gate| (guard, gate))
+        }) {
+            Some(guards) => Some(guards),
+            None => {
+                return result_outcome(error_payload(
+                    &state,
+                    catalog_wire_error(
+                        "model_in_use",
+                        json!({"catalog_id":state.runtime.release_catalog.resolve_reserved(&params.model_id).map(|(e,_)| &e.id),"holders":state.runtime.self_check_holders.lock().expect("self-check holders").get(&params.model_id).map(|id| vec![json!({"kind":"self_check","check_id":id})]).unwrap_or_else(|| vec![json!({"kind":"request","lease_id":params.model_id})])}),
+                        "catalog engine invocation is still in flight",
+                    ),
+                ))
+            }
+        }
+    } else {
+        None
+    };
+    if state
+        .runtime
+        .release_catalog
+        .resolve_reserved(&params.model_id)
+        .is_some_and(|(entry, _)| entry.task == "transcribe")
+    {
+        // The unload keeps this call's lane guards until the host has retired,
+        // even if the caller stops waiting.
+        return match media_jobs::unload(
+            &state.runtime,
+            Some(&params.model_id),
+            false,
+            catalog_guards,
+        )
+        .await
+        {
+            Ok(()) => result_outcome(json!({"model_id":params.model_id,"state":"unloaded"})),
+            Err(error) => result_outcome(error_payload(&state, error)),
+        };
+    }
+    let Some(snapshot) = model_slot_snapshot(&state.runtime, &params.model_id) else {
+        return result_outcome(error_payload(&state, catalog_unknown(&params.model_id)));
+    };
+    if matches!(
+        snapshot.state,
+        ModelRuntimeState::Validating | ModelRuntimeState::Loading
+    ) {
+        return result_outcome(error_payload(
+            &state,
+            WireOperationError::from_stable(
+                StableError::model_loading(Some(250)),
+                format!("model '{}' is still loading", params.model_id),
+            ),
+        ));
+    }
+    if let Some(loaded) = snapshot.loaded {
+        if resolved_catalog_lane(&state.runtime, &params.model_id).is_some()
+            && Arc::strong_count(&loaded) > 2
+        {
+            return result_outcome(error_payload(
+                &state,
+                catalog_wire_error(
+                    "model_in_use",
+                    json!({"catalog_id":state.runtime.release_catalog.resolve_reserved(&params.model_id).map(|(e,_)| &e.id),"holders":[{"kind":"request","lease_id":params.model_id}]}),
+                    "catalog lane holds a live request",
+                ),
+            ));
+        }
+        if catalog_lane {
+            set_model_slot_state(
+                &state.runtime,
+                &params.model_id,
+                ModelRuntimeState::Unloaded,
+            );
+        }
+        let invocation_guards = catalog_guards;
+        let unload = tokio::task::spawn_blocking(move || {
+            let _invocation_guards = invocation_guards;
+            unload_embedding_model_blocking(loaded)
+        })
+        .await
+        .map_err(|error| {
+            WireOperationError::from_stable(
+                StableError::engine_crashed(Some(100)),
+                format!("model unload join failed: {error}"),
+            )
+        });
+        match unload {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) | Err(error) => {
+                return result_outcome(error_payload(&state, error));
+            }
+        }
+    }
+    if !catalog_lane {
+        set_model_slot_state(
+            &state.runtime,
+            &params.model_id,
+            ModelRuntimeState::Unloaded,
+        );
+    }
+    let slot = model_slot_snapshot(&state.runtime, &params.model_id)
+        .expect("unloaded model remains registered");
+    result_outcome(model_status_payload(state.module_generation, &slot))
+}
+
+pub(crate) async fn resolve_model_for_request(
+    state: Arc<ModuleState>,
+    requested: Option<&str>,
+    task: ModelTask,
+) -> Result<Arc<EmbeddingModel>, WireOperationError> {
+    let resolution = resolve_model_for_request_inner(Arc::clone(&state), requested, task).await;
+    if let Err(error) = &resolution {
+        record_admission_refusal(
+            &state.runtime,
+            requested.unwrap_or("default"),
+            None,
+            &error.code,
+        );
+    }
+    resolution
+}
+
+async fn resolve_model_for_request_inner(
+    state: Arc<ModuleState>,
+    requested: Option<&str>,
+    task: ModelTask,
+) -> Result<Arc<EmbeddingModel>, WireOperationError> {
+    let model_id = if let Some(requested) = requested {
+        requested.to_string()
+    } else {
+        let has_known_task = state
+            .runtime
+            .catalog
+            .lock()
+            .ok()
+            .map(|catalog| catalog.values().any(|slot| slot.spec.task == task.as_str()))
+            .unwrap_or(false);
+        if has_known_task {
+            return Err(WireOperationError::from_stable(
+                StableError::probe_required(),
+                format!(
+                    "task '{}' has no default model; specify a model id",
+                    task.as_str()
+                ),
+            ));
+        }
+        let Some(default_model_id) = state.runtime.default_model_id() else {
+            return Err(WireOperationError::from_stable(
+                StableError::probe_required(),
+                "synapse requests require a registered model",
+            ));
+        };
+        default_model_id
+    };
+    let Some(snapshot) = model_slot_snapshot(&state.runtime, &model_id) else {
+        return Err(WireOperationError::from_stable(
+            StableError::new(
+                synapse_core::StableErrorCode::UnknownModel,
+                ErrorClass::Permanent,
+                None,
+                false,
+            )
+            .with_details(
+                serde_json::from_value(json!({"model_id":model_id})).expect("details object"),
+            ),
+            format!("model '{model_id}' is not registered"),
+        ));
+    };
+    match (&snapshot.state, snapshot.loaded) {
+        (ModelRuntimeState::Ready, Some(model)) => Ok(model),
+        (ModelRuntimeState::Failed(error), _) if error.class == ErrorClass::Permanent => {
+            Err(error.clone())
+        }
+        (ModelRuntimeState::Validating | ModelRuntimeState::Loading, _) => {
+            Err(WireOperationError::from_stable(
+                StableError::model_loading(Some(250)),
+                format!("model '{model_id}' is loading"),
+            ))
+        }
+        _ => {
+            begin_background_catalog_load(Arc::clone(&state), model_id.clone());
+            Err(WireOperationError::from_stable(
+                StableError::model_loading(Some(250)),
+                format!("model '{model_id}' is loading"),
+            ))
+        }
+    }
+}
+
+fn begin_background_catalog_load(state: Arc<ModuleState>, model_id: String) {
+    let should_spawn = {
+        let Ok(mut catalog) = state.runtime.catalog.lock() else {
+            return;
+        };
+        let Some(slot) = catalog.get_mut(&model_id) else {
+            return;
+        };
+        if slot.loaded.is_some()
+            || matches!(
+                slot.state,
+                ModelRuntimeState::Validating
+                    | ModelRuntimeState::Loading
+                    | ModelRuntimeState::Ready
+            )
+        {
+            false
+        } else {
+            if diagnostics_findings::cached_quarantine(&slot.state) {
+                state.runtime.findings_changed.notify_one();
+            }
+            slot.state = ModelRuntimeState::Loading;
+            slot.notify.notify_waiters();
+            true
+        }
+    };
+    if should_spawn {
+        tokio::spawn(async move {
+            let _ = load_catalog_model_task(state, model_id).await;
+        });
+    }
+}
+
+pub(crate) async fn ensure_model_loaded_until(
+    state: Arc<ModuleState>,
+    model_id: &str,
+    deadline: tokio::time::Instant,
+    timeout_ms: u64,
+) -> Result<Arc<EmbeddingModel>, WireOperationError> {
+    let Some(snapshot) = model_slot_snapshot(&state.runtime, model_id) else {
+        return Err(WireOperationError::from_stable(
+            StableError::artifact_invalid(),
+            format!("unknown model_id '{model_id}'"),
+        ));
+    };
+    match (&snapshot.state, snapshot.loaded.clone()) {
+        (ModelRuntimeState::Ready, Some(model)) => Ok(model),
+        (ModelRuntimeState::Failed(error), _) => Err(error.clone()),
+        _ => {
+            begin_background_catalog_load(Arc::clone(&state), model_id.to_string());
+            wait_for_model_loaded(&state.runtime, model_id, deadline, timeout_ms).await
+        }
+    }
+}
+
+pub(crate) async fn wait_for_model_loaded(
+    runtime: &RuntimeState,
+    model_id: &str,
+    deadline: tokio::time::Instant,
+    timeout_ms: u64,
+) -> Result<Arc<EmbeddingModel>, WireOperationError> {
+    loop {
+        drop(lane_pause::admit(runtime, model_id)?);
+        let Some(snapshot) = model_slot_snapshot(runtime, model_id) else {
+            return Err(WireOperationError::from_stable(
+                StableError::artifact_invalid(),
+                format!("unknown model_id '{model_id}'"),
+            ));
+        };
+        // Read the slot again only after subscribing to its wake-up.
+        let read = || match model_slot_snapshot(runtime, model_id) {
+            None => slot_wait::SlotCheck::Settled(Err(WireOperationError::from_stable(
+                StableError::artifact_invalid(),
+                format!("unknown model_id '{model_id}'"),
+            ))),
+            Some(slot) if !Arc::ptr_eq(&slot.notify, &snapshot.notify) => {
+                slot_wait::SlotCheck::Changed
+            }
+            Some(slot) => match (&slot.state, slot.loaded.clone()) {
+                (ModelRuntimeState::Ready, Some(model)) => slot_wait::SlotCheck::Settled(Ok(model)),
+                (ModelRuntimeState::Failed(error), _) => {
+                    slot_wait::SlotCheck::Settled(Err(error.clone()))
+                }
+                _ => slot_wait::SlotCheck::Pending,
+            },
+        };
+        match slot_wait::check_then_wait(&snapshot.notify, deadline, read).await {
+            Ok(settled) => return settled,
+            Err(slot_wait::SlotWait::Recheck) => {}
+            Err(slot_wait::SlotWait::TimedOut) => {
+                return Err(model_load_timeout_error(model_id, timeout_ms))
+            }
+        }
+    }
+}
+
+fn model_load_timeout_error(model_id: &str, timeout_ms: u64) -> WireOperationError {
+    WireOperationError::from_stable(
+        StableError::model_loading(Some(timeout_ms)),
+        format!("timed out waiting for model '{model_id}' to load after {timeout_ms}ms"),
+    )
+}
+
+pub(crate) async fn load_catalog_model_task(
+    state: Arc<ModuleState>,
+    model_id: String,
+) -> Result<Arc<EmbeddingModel>, WireOperationError> {
+    #[cfg(test)]
+    state
+        .runtime
+        .model_load_tasks
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let _permit = state
+        .runtime
+        .control_loads
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| {
+            WireOperationError::from_stable(
+                StableError::model_loading(Some(100)),
+                "control load queue is closed",
+            )
+        })?;
+    let _pause_guard = match lane_pause::admit(&state.runtime, &model_id) {
+        Ok(guard) => guard,
+        Err(error) => {
+            set_model_slot_state(&state.runtime, &model_id, ModelRuntimeState::Unloaded);
+            return Err(error);
+        }
+    };
+    set_model_slot_state(&state.runtime, &model_id, ModelRuntimeState::Loading);
+    let Some(snapshot) = model_slot_snapshot(&state.runtime, &model_id) else {
+        return Err(WireOperationError::from_stable(
+            StableError::artifact_invalid(),
+            format!("unknown model_id '{model_id}'"),
+        ));
+    };
+    let spec = snapshot.spec.clone();
+    let model_cache = Arc::clone(&state.model_cache);
+    let load_started = std::time::Instant::now();
+    let microllm_max_tokens = state.runtime.microllm_max_tokens;
+    let worker_load_timeout = state.runtime.worker_load_timeout;
+    let worker_forward_lines_per_sec = state.runtime.log.worker_forward_lines_per_sec;
+    let worker_load_context = WorkerLoadContext {
+        findings_changed: Some(state.runtime.findings_changed.clone()),
+        ..WorkerLoadContext::new(worker_load_timeout, worker_forward_lines_per_sec)
+    };
+    let ane_supervisor = direct_ane_supervisor(&state.runtime, &spec.engine);
+    let is_catalog = state.runtime.release_catalog.is_reserved_id(&model_id);
+    let fault_lane = model_id.clone();
+    let loaded = tokio::task::spawn_blocking(move || {
+        if is_catalog {
+            catalog_call_fault(&fault_lane, "load")?;
+        }
+        load_catalog_model_blocking(
+            CatalogAwareModelSpec {
+                stored: spec,
+                catalog_lane: is_catalog.then_some(fault_lane),
+                worker_load_context,
+            },
+            model_cache,
+            microllm_max_tokens,
+            ane_supervisor?,
+        )
+    })
+    .await
+    .unwrap_or_else(|error| {
+        Err(WireOperationError::from_stable(
+            StableError::engine_crashed(Some(100)),
+            format!("model load join failed: {error}"),
+        ))
+    });
+    match loaded {
+        Ok(model) => {
+            let cold_load_ms = load_started.elapsed().as_secs_f64() * 1_000.0;
+            let model = Arc::new(model);
+            set_model_slot_ready(&state.runtime, &model_id, Arc::clone(&model), cold_load_ms);
+            start_work_for_already_checked_lane(&state, &model);
+            Ok(model)
+        }
+        Err(error) => {
+            let error = if is_catalog {
+                WireOperationError::from_stable(
+                    StableError::engine_crashed(Some(250)),
+                    error.message,
+                )
+            } else {
+                error
+            };
+            set_model_slot_state(
+                &state.runtime,
+                &model_id,
+                ModelRuntimeState::Failed(error.clone()),
+            );
+            Err(error)
+        }
+    }
+}
+
+pub(crate) fn registered_model_slots(state: &ModuleState) -> Vec<ModelSlotSnapshot> {
+    state
+        .runtime
+        .catalog
+        .lock()
+        .map(|catalog| {
+            catalog
+                .values()
+                .map(|slot| ModelSlotSnapshot {
+                    spec: slot.spec.clone(),
+                    loaded: slot.loaded.clone(),
+                    state: slot.state.clone(),
+                    notify: Arc::clone(&slot.notify),
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|slot| {
+            resolved_catalog_lane(&state.runtime, &slot.spec.model_id).is_none_or(|(e, b)| {
+                current_catalog_install(state, e, &b.backend)
+                    .ok()
+                    .flatten()
+                    .is_some()
+            })
+        })
+        .collect()
+}

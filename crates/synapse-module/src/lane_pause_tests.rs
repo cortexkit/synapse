@@ -1,4 +1,8 @@
+#![cfg(test)]
+
+use super::ane_readiness_tests::*;
 use super::*;
+use super::{catalog_request_tests::catalog_boundary_worker, dispatch_tests::refusal_code};
 use worker_host::ane_residency::AneDirectLaneLock;
 
 async fn call(state: &Arc<ModuleState>, method: &str, params: Value) -> Value {
@@ -198,7 +202,12 @@ fn add_unaffected_metal(fixture: &AneLaneFixture, rerank: bool) -> String {
         .lock()
         .unwrap()
         .attach_mock_worker_for_test(catalog_boundary_worker);
-    *fixture.state.runtime.profile_check_passes_for_test.lock().unwrap() = true;
+    *fixture
+        .state
+        .runtime
+        .profile_check_passes_for_test
+        .lock()
+        .unwrap() = true;
     let id = spec.model_id.clone();
     fixture.state.runtime.catalog.lock().unwrap().insert(
         id.clone(),
@@ -329,8 +338,7 @@ async fn pause_releases_fresh_open_global_lock_and_resume_holds_it_again() {
 #[tokio::test]
 async fn pause_auto_expires_with_tokio_time_without_resume() {
     const CHILD: &str = "SYNAPSE_LANE_PAUSE_LOCK_TEST_CHILD";
-    const TEST: &str =
-        "tests::lane_pause_tests::pause_auto_expires_with_tokio_time_without_resume";
+    const TEST: &str = "tests::lane_pause_tests::pause_auto_expires_with_tokio_time_without_resume";
     if std::env::var_os(CHILD).is_none() {
         // Another test can fork a child while we hold the lane lock; the child
         // keeps the inherited lock held until exec.
@@ -614,7 +622,6 @@ async fn pause_reacquire_contention_keeps_refusing_instead_of_serving() {
     finish_ane_lane_fixture(fixture).await;
 }
 
-
 #[tokio::test]
 async fn queued_catalog_batch_gets_retryable_pause_without_loading() {
     let fixture = installed_ready_ane_fixture().await;
@@ -623,7 +630,17 @@ async fn queued_catalog_batch_gets_retryable_pause_without_loading() {
     let digest = "queued-pause-digest";
     let record = fixture
         .state
-        .store.admit_job("queued-pause", digest, "embed.batch", 1, &params, now_ms(), 60_000, 60_000)
+        .store
+        .admit_job(
+            "queued-pause",
+            digest,
+            "embed.batch",
+            1,
+            &params,
+            now_ms(),
+            60_000,
+            60_000,
+        )
         .unwrap()
         .record()
         .clone();
@@ -659,7 +676,17 @@ async fn queued_catalog_batch_gets_retryable_pause_without_loading() {
     end_pause(&fixture.state).await;
     let replay = fixture
         .state
-        .store.admit_job("queued-pause", digest, "embed.batch", 1, &json!({"model":ANE_TEST_LANE,"texts":["a"],"request_key":"queued-pause"}), now_ms(), 60_000, 60_000)
+        .store
+        .admit_job(
+            "queued-pause",
+            digest,
+            "embed.batch",
+            1,
+            &json!({"model":ANE_TEST_LANE,"texts":["a"],"request_key":"queued-pause"}),
+            now_ms(),
+            60_000,
+            60_000,
+        )
         .unwrap();
     assert!(matches!(replay, JobAdmission::Admitted(_)));
     assert_ne!(replay.record().job_id, record.job_id);

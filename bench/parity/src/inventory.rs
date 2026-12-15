@@ -144,7 +144,7 @@ pub fn check_machine_registry(registry: &MachineRegistry, parity_dir: &Path) -> 
 // Module defaults, read from the module's own source.
 
 /// The `inline` and `jobs` defaults of `ck-synapse`'s module config, read from
-/// `crates/synapse-module/src/lib.rs`: each field's `#[serde(default = "f")]`
+/// `crates/synapse-module/src/module_config.rs`: each field's `#[serde(default = "f")]`
 /// function, the constant `f` returns, and that constant's value. Reading the
 /// source keeps the row fixtures tied to the defaults actually compiled into
 /// the module, not to a copy that could drift.
@@ -178,7 +178,7 @@ fn struct_defaults(source: &str, name: &str) -> Result<BTreeMap<String, u64>> {
                 .take()
                 .ok_or_else(|| perr!("`{name}.{field}` has no serde default function"))?;
             fields.insert(
-                field.trim().to_string(),
+                field.trim().trim_start_matches("pub(crate) ").to_string(),
                 function_constant(source, &function)?,
             );
         }

@@ -14,7 +14,8 @@ use synapse_parity::{parity_dir, repo_root};
 
 fn defaults() -> std::collections::BTreeMap<String, std::collections::BTreeMap<String, u64>> {
     module_defaults(
-        &std::fs::read_to_string(repo_root().join("crates/synapse-module/src/lib.rs")).unwrap(),
+        &std::fs::read_to_string(repo_root().join("crates/synapse-module/src/module_config.rs"))
+            .unwrap(),
     )
     .unwrap()
 }
@@ -44,7 +45,7 @@ fn committed_inventory_validates() {
 #[test]
 fn module_defaults_are_read_from_the_module_source() {
     let defaults = defaults();
-    // Spot values written out by hand from crates/synapse-module/src/lib.rs.
+    // Spot values written out by hand from crates/synapse-module/src/module_config.rs.
     assert_eq!(defaults["inline"]["max_items"], 64);
     assert_eq!(defaults["inline"]["max_tokens"], 8192);
     assert_eq!(defaults["inline"]["byte_budget"], 64 * 1024 * 1024);

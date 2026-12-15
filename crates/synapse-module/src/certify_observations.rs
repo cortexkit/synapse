@@ -7,6 +7,12 @@ use std::{collections::BTreeMap, sync::Arc};
 use subc_client_rs::HandlerOutcome;
 use synapse_core::EmbedEngine;
 
+pub(crate) fn attach_certify_observation(response: &mut Value, observation: Option<Value>) {
+    if let Some(observation) = observation {
+        response["observation"] = observation;
+    }
+}
+
 pub(super) async fn handle(state: Arc<ModuleState>) -> HandlerOutcome {
     if !state.runtime.certify_observation {
         return channel_error(
