@@ -7,6 +7,7 @@ fn main() {
         "src/mpsgraph_runtime.m",
         "src/mpsgraph_runtime.h",
         "src/qwen3_asr/driver.m",
+        "src/qwen3_asr/encoder.m",
         "src/qwen3_asr/decoder.metal",
     ] {
         println!("cargo:rerun-if-changed={source}");
@@ -48,6 +49,7 @@ fn build_qwen3_asr() {
     println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
     cc::Build::new()
         .file("src/qwen3_asr/driver.m")
+        .file("src/qwen3_asr/encoder.m")
         .flag("-fobjc-arc")
         .flag("-fobjc-exceptions")
         .flag("-fobjc-arc-exceptions")

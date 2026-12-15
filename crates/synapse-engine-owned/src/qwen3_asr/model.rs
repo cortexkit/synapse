@@ -47,6 +47,7 @@ struct ModelConfig {
 #[derive(Deserialize)]
 struct ThinkerConfig {
     audio_token_id: u32,
+    audio_config: serde_json::Value,
     text_config: TextConfig,
 }
 
@@ -96,8 +97,22 @@ impl Config {
         let generation: GenerationConfig = serde_json::from_slice(generation)?;
         let ThinkerConfig {
             audio_token_id,
+            audio_config,
             text_config,
         } = thinker_config;
+        ensure!(
+            audio_config["d_model"] == 1024
+                && audio_config["num_mel_bins"] == 128
+                && audio_config["encoder_layers"] == 24
+                && audio_config["n_window"] == 50
+                && audio_config["n_window_infer"] == 800
+                && audio_config["downsample_hidden_size"] == 480
+                && audio_config["encoder_attention_heads"] == 16
+                && audio_config["encoder_ffn_dim"] == 4096
+                && audio_config["output_dim"] == 2048
+                && audio_config["activation_function"] == "gelu",
+            "unsupported ASR audio configuration"
+        );
         let dims = text_config.dims;
         ensure!(
             !generation.do_sample
@@ -144,7 +159,7 @@ struct HalfTensor {
     data_offsets: [u64; 2],
 }
 
-struct HalfPackage {
+pub(super) struct HalfPackage {
     file: File,
     data_start: u64,
     len: u64,
@@ -152,7 +167,7 @@ struct HalfPackage {
 }
 
 impl HalfPackage {
-    fn open(path: &Path) -> Result<Self> {
+    pub(super) fn open(path: &Path) -> Result<Self> {
         let mut file = File::open(path)?;
         let len = file.metadata()?.len();
         let mut size = [0; 8];
@@ -193,6 +208,14 @@ impl HalfPackage {
             "invalid ASR f16 tensor {name}"
         );
         Ok((self.data_start + start, size))
+    }
+
+    pub(super) fn read(&mut self, name: &str, shape: &[u32], bytes: &mut Vec<u8>) -> Result<()> {
+        let (start, size) = self.range(name, shape)?;
+        bytes.resize(usize::try_from(size)?, 0);
+        self.file.seek(SeekFrom::Start(start))?;
+        self.file.read_exact(bytes)?;
+        Ok(())
     }
 }
 

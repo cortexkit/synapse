@@ -18,6 +18,35 @@ pub enum ObservationMode {
     Certification,
 }
 
+/// In-process Qwen3-ASR lane. The serving layer renders prompts and uses
+/// Parakeet for word timings and speech detection; the direct engine runs
+/// without either step for certification.
+#[cfg(target_os = "macos")]
+pub struct MetalAsrTranscribeHost {
+    engine: synapse_engine_owned::qwen3_asr::MetalAsrEngine,
+}
+
+#[cfg(target_os = "macos")]
+impl MetalAsrTranscribeHost {
+    pub fn load(
+        checkpoint: &std::path::Path,
+        artifact_cache: &std::path::Path,
+    ) -> Result<Self, synapse_core::AsrEngineError> {
+        let engine =
+            synapse_engine_owned::qwen3_asr::MetalAsrEngine::load(checkpoint, artifact_cache)?;
+        Ok(Self { engine })
+    }
+
+    pub fn transcribe_prepared(
+        &mut self,
+        request: synapse_core::AsrTranscribeRequest<'_>,
+        mut progress: impl FnMut(synapse_core::AsrProgress) -> Result<(), synapse_core::AsrEngineError>,
+    ) -> Result<synapse_core::AsrTranscribeOutput, synapse_core::AsrEngineError> {
+        use synapse_core::AsrTranscribeEngine;
+        self.engine.transcribe_asr(request, &mut progress)
+    }
+}
+
 #[cfg(test)]
 use synapse_core::EngineError;
 pub use synapse_worker_host::exchange::{

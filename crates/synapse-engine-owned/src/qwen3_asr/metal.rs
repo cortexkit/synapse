@@ -26,7 +26,7 @@ pub struct MetalDecoder {
 }
 
 /// Before/after samples measure process-wide resident set size (RSS) and Metal's
-/// device allocation counter; weight bytes account for only this decoder's tensors.
+/// device allocation counter; weight bytes count only this model's Metal tensors.
 /// On unified memory the host and Metal metrics can overlap; do not add them.
 #[derive(Clone, Copy, Debug)]
 pub struct LoadMemory {
@@ -94,17 +94,11 @@ impl MetalDecoder {
     pub fn decode(
         &mut self,
         input: DecodeInput<'_>,
-        mut progress: impl FnMut(DecodeProgress),
+        mut progress: impl FnMut(DecodeProgress) -> Result<()>,
     ) -> Result<Vec<DecodePosition>> {
         let hidden = self.config.dims.hidden as usize;
         let vocab = self.config.dims.vocab as usize;
-        let plan = DecodePlan::new(
-            input,
-            hidden,
-            vocab,
-            self.config.audio_id,
-            self.config.max_positions,
-        )?;
+        let plan = self.plan(input)?;
         let batch_capacity = plan
             .input
             .prompt_ids
@@ -131,7 +125,7 @@ impl MetalDecoder {
             first = request.forward(chunk, last)?;
             progress(DecodeProgress::Prefill {
                 positions: request.position,
-            });
+            })?;
         }
         continuation(
             first.context("ASR prompt produced no prediction")?,
@@ -145,6 +139,33 @@ impl MetalDecoder {
             },
             &mut progress,
         )
+    }
+
+    fn plan<'a>(&self, input: DecodeInput<'a>) -> Result<DecodePlan<'a>> {
+        DecodePlan::new(
+            input,
+            self.config.dims.hidden as usize,
+            self.config.dims.vocab as usize,
+            self.config.audio_id,
+            self.config.max_positions,
+        )
+    }
+
+    pub(super) fn validate_prompt(
+        &self,
+        input: &synapse_core::AsrTranscribeRequest<'_>,
+        span: std::ops::Range<usize>,
+    ) -> Result<()> {
+        super::validate_prompt(
+            input.prompt_ids,
+            span,
+            input.max_new_tokens,
+            input.forced_ids,
+            self.config.dims.vocab as usize,
+            self.config.audio_id,
+            self.config.max_positions,
+        )?;
+        Ok(())
     }
 }
 
@@ -212,14 +233,14 @@ impl Request<'_> {
     }
 }
 
-struct Handle(NonNull<c_void>);
+pub(super) struct Handle(NonNull<c_void>);
 
 impl Handle {
-    fn new(raw: *mut c_void) -> Result<Self> {
+    pub(super) fn new(raw: *mut c_void) -> Result<Self> {
         NonNull::new(raw).map(Self).ok_or_else(last_error)
     }
 
-    fn ptr(&self) -> *mut c_void {
+    pub(super) fn ptr(&self) -> *mut c_void {
         self.0.as_ptr()
     }
 }
@@ -234,7 +255,7 @@ impl Drop for Handle {
     }
 }
 
-fn rss() -> Result<u64> {
+pub(super) fn rss() -> Result<u64> {
     let bytes = unsafe { synapse_qwen3_asr_rss() };
     ensure!(bytes != u64::MAX, "could not sample Qwen3-ASR host RSS");
     Ok(bytes)

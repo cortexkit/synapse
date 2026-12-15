@@ -122,6 +122,67 @@ pub struct TranscribeObservation {
     pub decode_trace: Vec<crate::DecodeTraceRecord>,
 }
 
+/// Prepared Qwen3-ASR input. Mel rows have 128 bins; only the valid prefix is
+/// encoded. The audio placeholder span refers to positions in `prompt_ids`.
+#[derive(Clone, Copy, Debug)]
+pub struct AsrTranscribeRequest<'a> {
+    pub mel: &'a [f32],
+    pub mel_frames: usize,
+    pub valid_mel_frames: usize,
+    pub prompt_ids: &'a [u32],
+    pub span: crate::AsrAudioSpan,
+    pub max_new_tokens: usize,
+    pub observe: bool,
+    /// Certification only: feed these teacher ids after prefill and return the
+    /// prediction after prefill and after every teacher id, even after a stop.
+    pub forced_ids: Option<&'a [u32]>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct AsrTranscribeOutput {
+    /// Greedy ids (including the stop), or the highest-ranked ids in forced mode.
+    pub tokens: crate::AsrTokenFrame,
+    /// Observation only: row-major encoder output after the final projection,
+    /// with 2,048 values per audio token.
+    pub encoder_output: Option<Vec<f32>>,
+}
+
+/// Completed work, in cumulative units within the indicated phase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AsrProgress {
+    Encoder { layers: usize },
+    Prefill { positions: usize },
+    Decode { positions: usize },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AsrEngineError {
+    #[error("invalid ASR input: {0}")]
+    InvalidInput(String),
+    #[error("decode_limit_reached")]
+    DecodeLimitReached,
+    #[error("artifact_poisoned")]
+    ArtifactPoisoned,
+    #[error("ASR engine load failed: {0}")]
+    Load(String),
+    #[error("ASR inference failed: {0}")]
+    Inference(String),
+    #[error("ASR progress delivery failed: {0}")]
+    Progress(String),
+}
+
+/// Direct execution on one loaded Qwen3-ASR model, either in process or inside
+/// a worker. Tokenization, transport and serving's Parakeet pass for word
+/// timings and speech detection are outside this call.
+/// A callback error aborts the request without returning any observations.
+pub trait AsrTranscribeEngine {
+    fn transcribe_asr(
+        &mut self,
+        request: AsrTranscribeRequest<'_>,
+        progress: &mut dyn FnMut(AsrProgress) -> Result<(), AsrEngineError>,
+    ) -> Result<AsrTranscribeOutput, AsrEngineError>;
+}
+
 pub trait EmbedEngine {
     fn identity(&self) -> EngineIdentity;
     fn load(

@@ -1,9 +1,14 @@
-//! Qwen3-ASR causal decoder. The speech host supplies rendered ids and the
-//! encoder's output; neither text nor audio containers reach the decoder.
+//! Qwen3-ASR over prepared mel features and rendered token ids.
 
 use std::ops::Range;
 
 use anyhow::{ensure, Context, Result};
+use synapse_core::{AsrEngineError, AsrProgress, AsrTranscribeRequest, ASR_MEL_BINS};
+
+#[cfg(target_os = "macos")]
+mod encoder;
+#[cfg(target_os = "macos")]
+mod engine;
 
 #[cfg(target_os = "macos")]
 mod metal;
@@ -11,12 +16,18 @@ mod metal;
 mod model;
 
 #[cfg(target_os = "macos")]
+pub use engine::{MetalAsrEngine, MetalAsrStageTiming};
+#[cfg(target_os = "macos")]
 pub use metal::{LoadMemory, MetalDecoder};
 
 // Match ASR_BATCH in the native driver. The existing projection kernels share
 // weight reads across at most 16 positions, below the 512-position prefill limit.
 const PREFILL_CHUNK: usize = 16;
 const KV_ALIGNMENT: usize = 1024;
+const MAX_MEL_FRAMES: usize = 60_000;
+const ENCODER_GROUP_LAYERS: usize = 4;
+const ENCODER_LAYERS: usize = 24;
+const DECODE_GROUP_TOKENS: usize = 16;
 
 /// A rendered prompt and the row-major output of the encoder's final projection
 /// (`proj2`) for its audio span.
@@ -47,6 +58,51 @@ pub enum DecodeProgress {
 #[error("decode_limit_reached")]
 pub struct DecodeLimitReached;
 
+fn validate_mel(request: &AsrTranscribeRequest<'_>) -> Result<Range<usize>, AsrEngineError> {
+    let invalid = |message: &str| AsrEngineError::InvalidInput(message.into());
+    if !(1..=MAX_MEL_FRAMES).contains(&request.valid_mel_frames)
+        || request.valid_mel_frames > request.mel_frames
+        || request.mel_frames.checked_mul(ASR_MEL_BINS) != Some(request.mel.len())
+    {
+        return Err(invalid("invalid mel frame envelope"));
+    }
+    if request.forced_ids.is_some() && !request.observe {
+        return Err(invalid("teacher forcing requires observation"));
+    }
+    let expected = synapse_speech::qwen::audio_tokens(request.valid_mel_frames as u64) as usize;
+    let end = request
+        .span
+        .start
+        .checked_add(request.span.len)
+        .filter(|&end| end <= request.prompt_ids.len() && request.span.len == expected)
+        .ok_or_else(|| invalid("audio span differs from valid mel frame count"))?;
+    if !request.mel[..request.valid_mel_frames * ASR_MEL_BINS]
+        .iter()
+        .all(|value| value.is_finite() && value.abs() <= 65504.0)
+    {
+        return Err(invalid("non-finite mel in f16"));
+    }
+    Ok(request.span.start..end)
+}
+
+fn report_decode_progress(
+    event: DecodeProgress,
+    progress: &mut dyn FnMut(AsrProgress) -> Result<(), AsrEngineError>,
+) -> Result<()> {
+    match event {
+        DecodeProgress::Prefill { positions } => progress(AsrProgress::Prefill { positions })?,
+        DecodeProgress::Decode { positions } if positions.is_multiple_of(DECODE_GROUP_TOKENS) => {
+            progress(AsrProgress::Decode { positions })?;
+        }
+        DecodeProgress::Decode { .. } => {}
+    }
+    Ok(())
+}
+
+fn encoder_group_complete(layers: usize) -> bool {
+    layers.is_multiple_of(ENCODER_GROUP_LAYERS)
+}
+
 struct DecodePlan<'a> {
     input: DecodeInput<'a>,
     capacity: usize,
@@ -74,36 +130,15 @@ impl<'a> DecodePlan<'a> {
             span.len().checked_mul(hidden) == Some(input.encoder_vectors.len()),
             "ASR encoder output does not match the audio span"
         );
-        ensure!(
-            input
-                .prompt_ids
-                .iter()
-                .enumerate()
-                .all(|(i, &id)| { (id as usize) < vocab && (id == audio_id) == span.contains(&i) }),
-            "ASR prompt has an invalid token or audio placeholder"
-        );
-        ensure!(input.max_new_tokens > 0, "ASR token budget is empty");
-        if let Some(forced) = input.forced_ids {
-            ensure!(
-                forced.len() < input.max_new_tokens
-                    && forced.iter().all(|&id| (id as usize) < vocab),
-                "ASR teacher ids exceed the vocabulary or generation budget"
-            );
-        }
-        // The rendered prompt already contains one placeholder per audio row,
-        // the template tokens, and the name hints that survived prompt trimming.
-        let total = input
-            .prompt_ids
-            .len()
-            .checked_add(input.max_new_tokens)
-            .context("ASR KV length overflow")?;
-        ensure!(
-            total <= max_positions,
-            "ASR KV length exceeds model context"
-        );
-        let capacity = total
-            .checked_next_multiple_of(KV_ALIGNMENT)
-            .context("ASR KV capacity overflow")?;
+        let capacity = validate_prompt(
+            input.prompt_ids,
+            span.clone(),
+            input.max_new_tokens,
+            input.forced_ids,
+            vocab,
+            audio_id,
+            max_positions,
+        )?;
         Ok(Self { input, capacity })
     }
 
@@ -137,22 +172,59 @@ impl<'a> DecodePlan<'a> {
     }
 }
 
+fn validate_prompt(
+    prompt: &[u32],
+    span: Range<usize>,
+    cap: usize,
+    forced_ids: Option<&[u32]>,
+    vocab: usize,
+    audio_id: u32,
+    max_positions: usize,
+) -> Result<usize> {
+    ensure!(
+        prompt
+            .iter()
+            .enumerate()
+            .all(|(i, &id)| (id as usize) < vocab && (id == audio_id) == span.contains(&i)),
+        "ASR prompt has an invalid token or audio placeholder"
+    );
+    ensure!(cap > 0, "ASR token budget is empty");
+    if let Some(forced) = forced_ids {
+        ensure!(
+            forced.len() < cap && forced.iter().all(|&id| (id as usize) < vocab),
+            "ASR teacher ids exceed the vocabulary or generation budget"
+        );
+    }
+    // The rendered prompt includes the template, audio slots and retained hints.
+    let total = prompt
+        .len()
+        .checked_add(cap)
+        .context("ASR KV length overflow")?;
+    ensure!(
+        total <= max_positions,
+        "ASR KV length exceeds model context"
+    );
+    total
+        .checked_next_multiple_of(KV_ALIGNMENT)
+        .context("ASR KV capacity overflow")
+}
+
 fn continuation(
     first: DecodePosition,
     forced_ids: Option<&[u32]>,
     max_new_tokens: usize,
     stop_ids: &[u32],
     mut step: impl FnMut(usize, u32) -> Result<DecodePosition>,
-    progress: &mut impl FnMut(DecodeProgress),
+    progress: &mut impl FnMut(DecodeProgress) -> Result<()>,
 ) -> Result<Vec<DecodePosition>> {
     let mut trace = vec![first];
-    progress(DecodeProgress::Decode { positions: 1 });
+    progress(DecodeProgress::Decode { positions: 1 })?;
     if let Some(ids) = forced_ids {
         for (i, &id) in ids.iter().enumerate() {
             trace.push(step(i, id)?);
             progress(DecodeProgress::Decode {
                 positions: trace.len(),
-            });
+            })?;
         }
         return Ok(trace);
     }
@@ -165,7 +237,7 @@ fn continuation(
         trace.push(prediction);
         progress(DecodeProgress::Decode {
             positions: trace.len(),
-        });
+        })?;
     }
     Ok(trace)
 }

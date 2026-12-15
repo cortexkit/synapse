@@ -122,7 +122,7 @@ fn qwen3_asr_greedy_keeps_both_stops_including_on_the_limit() {
             1,
             &stops,
             |_, _| unreachable!(),
-            &mut |_| {}
+            &mut |_| Ok(())
         )
         .unwrap(),
         [prediction(4)]
@@ -136,7 +136,7 @@ fn qwen3_asr_greedy_keeps_both_stops_including_on_the_limit() {
             assert_eq!((i, id), (0, 1));
             Ok(prediction(5))
         },
-        &mut |_| {},
+        &mut |_| Ok(()),
     )
     .unwrap();
     assert_eq!(r, [prediction(1), prediction(5)]);
@@ -146,7 +146,7 @@ fn qwen3_asr_greedy_keeps_both_stops_including_on_the_limit() {
         2,
         &stops,
         |_, _| Ok(prediction(1)),
-        &mut |_| {},
+        &mut |_| Ok(()),
     )
     .unwrap_err();
     assert!(err.is::<DecodeLimitReached>());
@@ -163,7 +163,7 @@ fn qwen3_asr_forced_trace_reads_n_predictions_but_feeds_n_minus_one_teacher_ids(
             4,
             &stops,
             |_, _| unreachable!(),
-            &mut |_| {},
+            &mut |_| Ok(()),
         )
         .unwrap();
         assert_eq!(empty, [first]);
@@ -179,7 +179,10 @@ fn qwen3_asr_forced_trace_reads_n_predictions_but_feeds_n_minus_one_teacher_ids(
             steps.push((i, id));
             Ok(prediction(20 + i as u32))
         },
-        &mut |event| events.push(event),
+        &mut |event| {
+            events.push(event);
+            Ok(())
+        },
     )
     .unwrap();
     assert_eq!(steps, [(0, 8), (1, 9)]);
@@ -207,4 +210,129 @@ fn qwen3_asr_top_two_is_stable_on_ties_and_rejects_nonfinite_logits() {
         }
     );
     assert!(top_two(&[10.0, f32::NAN]).is_err());
+}
+
+#[test]
+fn qwen3_asr_prepared_request_checks_valid_mel_and_forced_mode() {
+    let mut mel = [0.0; 11 * ASR_MEL_BINS];
+    mel[9 * ASR_MEL_BINS] = f32::NAN; // Engine padding is not part of the audio.
+    let request = AsrTranscribeRequest {
+        mel: &mel,
+        mel_frames: 11,
+        valid_mel_frames: 9,
+        prompt_ids: &[2, AUDIO, AUDIO, 3],
+        span: synapse_core::AsrAudioSpan { start: 1, len: 2 },
+        max_new_tokens: 4,
+        observe: true,
+        forced_ids: Some(&[]),
+    };
+    assert_eq!(validate_mel(&request).unwrap(), 1..3);
+    for bad in [
+        AsrTranscribeRequest {
+            observe: false,
+            ..request
+        },
+        AsrTranscribeRequest {
+            valid_mel_frames: 10,
+            ..request
+        },
+        AsrTranscribeRequest {
+            valid_mel_frames: 0,
+            ..request
+        },
+        AsrTranscribeRequest {
+            mel_frames: usize::MAX,
+            ..request
+        },
+        AsrTranscribeRequest {
+            span: synapse_core::AsrAudioSpan {
+                start: usize::MAX,
+                len: 2,
+            },
+            ..request
+        },
+    ] {
+        assert!(matches!(
+            validate_mel(&bad),
+            Err(AsrEngineError::InvalidInput(_))
+        ));
+    }
+}
+
+#[test]
+fn qwen3_asr_progress_reports_only_complete_groups_and_stops_on_callback_error() {
+    assert_eq!(
+        (1..=ENCODER_LAYERS)
+            .filter(|&n| encoder_group_complete(n))
+            .collect::<Vec<_>>(),
+        [4, 8, 12, 16, 20, 24]
+    );
+    let mut events = Vec::new();
+    let mut callback = |event| {
+        events.push(event);
+        if matches!(event, AsrProgress::Decode { positions: 32 }) {
+            Err(AsrEngineError::Progress("closed stream".into()))
+        } else {
+            Ok(())
+        }
+    };
+    report_decode_progress(DecodeProgress::Prefill { positions: 3 }, &mut callback).unwrap();
+    let mut calls = 0;
+    let error = continuation(
+        prediction(1),
+        Some(&[1; 40]),
+        41,
+        &[4, 5],
+        |_, _| {
+            calls += 1;
+            Ok(prediction(1))
+        },
+        &mut |event| report_decode_progress(event, &mut callback),
+    )
+    .unwrap_err();
+    assert_eq!(calls, 31);
+    assert!(matches!(
+        error.downcast_ref::<AsrEngineError>(),
+        Some(AsrEngineError::Progress(_))
+    ));
+    assert_eq!(
+        events,
+        [
+            AsrProgress::Prefill { positions: 3 },
+            AsrProgress::Decode { positions: 16 },
+            AsrProgress::Decode { positions: 32 }
+        ]
+    );
+}
+
+#[test]
+fn qwen3_asr_forcing_recovers_the_later_high_margin_prediction_after_free_divergence() {
+    let first = DecodePosition {
+        top_id: 1,
+        margin: 0.02,
+    };
+    let step = |i, id| {
+        Ok(match (i, id) {
+            (0, 2) => DecodePosition {
+                top_id: 4,
+                margin: 12.0,
+            },
+            (0, 1) => DecodePosition {
+                top_id: 5,
+                margin: 10.0,
+            },
+            _ => unreachable!(),
+        })
+    };
+    let greedy = continuation(first, None, 2, &[4, 5], step, &mut |_| Ok(())).unwrap();
+    let forced = continuation(first, Some(&[2]), 2, &[4, 5], step, &mut |_| Ok(())).unwrap();
+    assert_eq!(
+        greedy.iter().map(|pos| pos.top_id).collect::<Vec<_>>(),
+        [1, 5]
+    );
+    assert_eq!(
+        forced.iter().map(|pos| pos.top_id).collect::<Vec<_>>(),
+        [1, 4]
+    );
+    assert!(forced[0].margin < 0.1 && forced[1].margin > 0.1);
 }
