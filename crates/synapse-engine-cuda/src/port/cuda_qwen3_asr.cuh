@@ -1,0 +1,107 @@
+#include "cuda_qwen3_asr_ops.cuh"
+#include "cuda_qwen3_asr_encoder.cuh"
+#include "cuda_qwen3_asr_decoder.cuh"
+
+namespace synapse_cuda_asr {
+struct Model {
+    Gpu gpu;
+    AudioWeights audio;
+    DecodeWeights text;
+};
+
+struct Request {
+    Model &model;
+    int mel_frames, prompt, capacity;
+    std::unique_ptr<Encoder> encoder;
+    std::unique_ptr<Decoder> decoder;
+    DeviceAllocation<half> audio;
+
+    Request(Model &m, int frames, int tokens, int prompt_len, int cap)
+        : model(m), mel_frames(frames), prompt(prompt_len), capacity(cap), encoder(new Encoder(tokens)),
+          audio(tokens * hidden) {}
+};
+
+thread_local std::string error;
+
+template <class F>
+int checked(F f) {
+    try { f(); return 0; }
+    catch (const std::exception &e) { error = e.what(); return 1; }
+    catch (...) { error = "unknown CUDA ASR error"; return 1; }
+}
+} // namespace synapse_cuda_asr
+
+extern "C" {
+const char *synapse_cuda_asr_error() { return synapse_cuda_asr::error.c_str(); }
+
+int synapse_cuda_asr_load(const synapse_cuda_asr::HostTensor *q8, size_t q8_count,
+                          const synapse_cuda_asr::HostTensor *f16, size_t f16_count,
+                          synapse_cuda_asr::Model **out) {
+    using namespace synapse_cuda_asr;
+    return checked([&] {
+        std::unique_ptr<Model> m(new Model);
+        Upload halves(m->gpu, f16, f16_count), blocks(m->gpu, q8, q8_count);
+        m->audio.load(halves);
+        m->text.load(blocks, halves);
+        halves.finish();
+        blocks.finish();
+        *out = m.release();
+    });
+}
+
+void synapse_cuda_asr_unload(synapse_cuda_asr::Model *m) {
+    cudaSetDevice(m->gpu.device);
+    delete m;
+}
+
+int synapse_cuda_asr_begin(synapse_cuda_asr::Model *m, int frames, int tokens,
+                           int prompt, int capacity, synapse_cuda_asr::Request **out) {
+    using namespace synapse_cuda_asr;
+    return checked([&] {
+        m->gpu.bind();
+        *out = new Request(*m, frames, tokens, prompt, capacity);
+    });
+}
+
+int synapse_cuda_asr_conv(synapse_cuda_asr::Request *r, const float *mel, int start, int count) {
+    using namespace synapse_cuda_asr;
+    return checked([&] {
+        r->model.gpu.bind();
+        int padded = std::min(r->mel_frames, conv_frames);
+        int tokens_before = start / conv_frames * ceil_div(conv_frames, 8);
+        r->encoder->convolution->run(r->model.gpu, r->model.audio, mel, count, padded,
+            r->encoder->state.pointer + tokens_before * audio_width, r->encoder->expanded);
+    });
+}
+
+int synapse_cuda_asr_encoder_layer(synapse_cuda_asr::Request *r, int layer) {
+    return synapse_cuda_asr::checked([&] {
+        r->model.gpu.bind();
+        r->encoder->layer(r->model.gpu, r->model.audio.layers[layer]);
+    });
+}
+
+int synapse_cuda_asr_encoder_finish(synapse_cuda_asr::Request *r, float *observe) {
+    using namespace synapse_cuda_asr;
+    return checked([&] {
+        r->model.gpu.bind();
+        r->encoder->finish(r->model.gpu, r->model.audio, r->audio.pointer, observe);
+        r->encoder.reset();
+        r->decoder.reset(new Decoder(r->prompt, r->capacity));
+    });
+}
+
+int synapse_cuda_asr_step(synapse_cuda_asr::Request *r, const uint32_t *ids, int count,
+                          int span_start, int span_len, synapse_cuda_asr::Token *out) {
+    return synapse_cuda_asr::checked([&] {
+        r->model.gpu.bind();
+        r->decoder->step(r->model.gpu, r->model.text, ids, count, r->audio.pointer,
+                         span_start, span_len, out);
+    });
+}
+
+void synapse_cuda_asr_end(synapse_cuda_asr::Request *r) {
+    cudaSetDevice(r->model.gpu.device);
+    delete r;
+}
+} // extern "C"

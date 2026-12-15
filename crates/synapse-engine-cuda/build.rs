@@ -12,6 +12,11 @@ fn main() {
         "src/port/cuda_minilm.cu",
         "src/port/cuda_modernbert.cu",
         "src/port/cuda_qwen3.cu",
+        "src/port/cuda_qwen3_bundle.cu",
+        "src/port/cuda_qwen3_asr.cuh",
+        "src/port/cuda_qwen3_asr_ops.cuh",
+        "src/port/cuda_qwen3_asr_encoder.cuh",
+        "src/port/cuda_qwen3_asr_decoder.cuh",
         "src/port/cuda_parakeet.cu",
         "src/port/parakeet_allocation_meter.h",
     ] {
@@ -64,7 +69,7 @@ fn main() {
         .flag("-Wno-deprecated-gpu-targets")
         .file("src/port/cuda_minilm.cu")
         .file("src/port/cuda_modernbert.cu")
-        .file("src/port/cuda_qwen3.cu");
+        .file("src/port/cuda_qwen3_bundle.cu");
     build.file("src/port/cuda_parakeet.cu");
     // Position-independent host code is an ELF concern. Forwarded to MSVC it is
     // an unknown-option error out of cl, which nvcc surfaces as a build failure,
