@@ -46,6 +46,35 @@ pub const LOAD_RUNTIME_PROFILE: &str = "profile";
 /// owned worker checks against its embedded manifest before reading weights.
 pub const LOAD_RUNTIME_OPERATION: &str = "operation";
 
+/// LOAD uses a manifest rather than a single tensor package for this format.
+pub const QWEN3_ASR_FORMAT: &str = "qwen3-asr";
+pub const ASR_MEL_BINS: usize = 128;
+pub const ASR_ENCODER_WIDTH: usize = 2048;
+
+/// The three artifacts covered by the Qwen3-ASR LOAD manifest. LOAD's own
+/// `artifact_digest` identifies the bytes of this JSON, not any one entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AsrLoadManifest {
+    pub q8_0: AsrLoadArtifact,
+    pub tensor_index: AsrLoadArtifact,
+    pub f16: AsrLoadArtifact,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AsrLoadArtifact {
+    pub path: String,
+    /// `sha256:` followed by 64 lowercase hexadecimal digits.
+    pub digest: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AsrAudioSpan {
+    pub start: usize,
+    pub len: usize,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkerHello {
     pub v: u8,
@@ -438,6 +467,21 @@ pub enum WorkerRequest {
         valid_mel_frames: usize,
         observe: bool,
     },
+    /// One raw little-endian f32 frame, row-major with 128 mel bins per frame.
+    AsrTranscribe {
+        req_id: String,
+        model_ref: String,
+        mel_frames: usize,
+        valid_mel_frames: usize,
+        observe: bool,
+        prompt_ids: Vec<u32>,
+        span: AsrAudioSpan,
+        max_new_tokens: usize,
+        /// When present, force these ids after prefill; an empty list observes
+        /// only the prefill prediction instead of running free decoding.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        forced_ids: Option<Vec<u32>>,
+    },
     Unload {
         req_id: String,
         model_ref: String,
@@ -463,6 +507,7 @@ impl WorkerRequest {
             Self::AneEvictShape { .. } => "ANE_EVICT_SHAPE",
             Self::Generate { .. } => "GENERATE",
             Self::Transcribe { .. } => "TRANSCRIBE",
+            Self::AsrTranscribe { .. } => "ASR_TRANSCRIBE",
             Self::Unload { .. } => "UNLOAD",
             Self::Ping { .. } => "PING",
             Self::Shutdown {} => "SHUTDOWN",
@@ -482,6 +527,7 @@ impl WorkerRequest {
             | Self::AneEvictShape { req_id, .. }
             | Self::Generate { req_id, .. }
             | Self::Transcribe { req_id, .. }
+            | Self::AsrTranscribe { req_id, .. }
             | Self::Unload { req_id, .. }
             | Self::Ping { req_id } => Some(req_id),
             Self::Shutdown {} => None,
@@ -500,13 +546,56 @@ impl WorkerRequest {
                 | Self::RerankSequences { .. }
                 | Self::Generate { .. }
                 | Self::Transcribe { .. }
+                | Self::AsrTranscribe { .. }
         )
     }
 
     /// Validate a transcription payload after the transport enforces `max_frame`.
     pub fn validate_raw_frame(&self, bytes: &[u8]) -> Result<(), RawFrameError> {
-        if let Self::Transcribe { mel_frames, .. } = self {
-            validate_record_frame(bytes, *mel_frames, 128 * 4)?;
+        match self {
+            Self::Transcribe { mel_frames, .. } => {
+                validate_record_frame(bytes, *mel_frames, 128 * 4)
+            }
+            Self::AsrTranscribe {
+                mel_frames,
+                observe,
+                forced_ids,
+                ..
+            } => {
+                if !observe && forced_ids.is_some() {
+                    return Err(RawFrameError::new("forced_ids requires observe: true"));
+                }
+                validate_record_frame(bytes, *mel_frames, ASR_MEL_BINS * 4)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Check that the terminal ASR header agrees with the request before reading
+    /// its payload. Observation describes the record layout, not just telemetry.
+    pub fn validate_asr_tokens(&self, count: usize, observed: bool) -> Result<(), RawFrameError> {
+        let Self::AsrTranscribe {
+            observe,
+            forced_ids,
+            max_new_tokens,
+            ..
+        } = self
+        else {
+            return Err(RawFrameError::new("ASR_TOKENS requires ASR_TRANSCRIBE"));
+        };
+        if observed != *observe {
+            return Err(RawFrameError::new(
+                "ASR_TOKENS observe differs from request",
+            ));
+        }
+        if let Some(ids) = forced_ids {
+            if count.checked_sub(1) != Some(ids.len()) {
+                return Err(RawFrameError::new(
+                    "forced ASR_TOKENS requires one entry after prefill and each forced id",
+                ));
+            }
+        } else if count > *max_new_tokens {
+            return Err(RawFrameError::new("ASR_TOKENS exceeds max_new_tokens"));
         }
         Ok(())
     }
@@ -550,6 +639,9 @@ pub enum WorkerResponse {
         ane_cached_shapes: Option<Vec<usize>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         transcribe_revision: Option<TranscribeRevision>,
+        /// Only set for a successful Qwen3-ASR LOAD.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asr_revision: Option<String>,
     },
     Vectors {
         req_id: String,
@@ -577,6 +669,18 @@ pub enum WorkerResponse {
         /// Largest storage-buffer allocation/range used by the request, in bytes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         peak_storage_buffer_bytes: Option<u64>,
+    },
+    /// One little-endian f32 row of width 2,048 per audio token, after proj2.
+    AsrEncoderOutput {
+        req_id: String,
+        audio_tokens: usize,
+    },
+    /// Each raw little-endian record starts with a u32 token id. Observation
+    /// appends a u32 top-1 id and an f32 top-two logit margin to each record.
+    AsrTokens {
+        req_id: String,
+        count: usize,
+        observe: bool,
     },
     Text {
         req_id: String,
@@ -648,6 +752,7 @@ impl WorkerResponse {
             buckets,
             ane_cached_shapes,
             transcribe_revision: None,
+            asr_revision: None,
         }
     }
 
@@ -660,6 +765,8 @@ impl WorkerResponse {
             | Self::EncoderOutput { req_id, .. }
             | Self::DecodeTrace { req_id, .. }
             | Self::Transcript { req_id, .. }
+            | Self::AsrEncoderOutput { req_id, .. }
+            | Self::AsrTokens { req_id, .. }
             | Self::Text { req_id, .. }
             | Self::Unloaded { req_id }
             | Self::Admitted { req_id, .. }
@@ -677,6 +784,8 @@ impl WorkerResponse {
                 | Self::EncoderOutput { .. }
                 | Self::DecodeTrace { .. }
                 | Self::Transcript { .. }
+                | Self::AsrEncoderOutput { .. }
+                | Self::AsrTokens { .. }
         )
     }
 
@@ -689,6 +798,12 @@ impl WorkerResponse {
             }
             Self::Transcript { count, .. } => {
                 validate_record_frame(bytes, *count, TRANSCRIPT_RECORD_BYTES)
+            }
+            Self::AsrEncoderOutput { audio_tokens, .. } => {
+                validate_record_frame(bytes, *audio_tokens, ASR_ENCODER_WIDTH * 4)
+            }
+            Self::AsrTokens { count, observe, .. } => {
+                validate_record_frame(bytes, *count, asr_token_record_bytes(*observe))
             }
             _ => Ok(()),
         }
@@ -746,6 +861,68 @@ fn validate_record_frame(
 
 pub const DECODE_TRACE_RECORD_BYTES: usize = 40;
 pub const TRANSCRIPT_RECORD_BYTES: usize = 12;
+
+const fn asr_token_record_bytes(observe: bool) -> usize {
+    if observe {
+        12
+    } else {
+        4
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AsrTokenObservation {
+    pub top1_id: u32,
+    pub margin: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AsrTokenFrame {
+    pub ids: Vec<u32>,
+    pub observations: Option<Vec<AsrTokenObservation>>,
+}
+
+pub fn encode_asr_tokens_frame(
+    ids: &[u32],
+    observations: Option<&[AsrTokenObservation]>,
+) -> Result<Vec<u8>, RawFrameError> {
+    if observations.is_some_and(|steps| steps.len() != ids.len()) {
+        return Err(RawFrameError::new(
+            "ASR observation and token counts differ",
+        ));
+    }
+    let mut bytes = Vec::new();
+    for (index, id) in ids.iter().enumerate() {
+        bytes.extend_from_slice(&id.to_le_bytes());
+        if let Some(steps) = observations {
+            let step = steps[index];
+            bytes.extend_from_slice(&step.top1_id.to_le_bytes());
+            bytes.extend_from_slice(&step.margin.to_le_bytes());
+        }
+    }
+    Ok(bytes)
+}
+
+pub fn decode_asr_tokens_frame(
+    bytes: &[u8],
+    count: usize,
+    observe: bool,
+) -> Result<AsrTokenFrame, RawFrameError> {
+    let width = asr_token_record_bytes(observe);
+    validate_record_frame(bytes, count, width)?;
+    let mut ids = Vec::with_capacity(count);
+    let mut observations = observe.then(|| Vec::with_capacity(count));
+    for record in bytes.chunks_exact(width) {
+        ids.push(u32::from_le_bytes(record[..4].try_into().unwrap()));
+        if let Some(steps) = observations.as_mut() {
+            steps.push(AsrTokenObservation {
+                top1_id: u32::from_le_bytes(record[4..8].try_into().unwrap()),
+                margin: f32::from_le_bytes(record[8..12].try_into().unwrap()),
+            });
+        }
+    }
+    Ok(AsrTokenFrame { ids, observations })
+}
 
 /// One decoder step combining encoder and predictor outputs to select a token
 /// and duration. Duration ids index [0, 1, 2, 3, 4]; flags use only
@@ -897,6 +1074,153 @@ pub fn decode_f32_frame(bytes: &[u8]) -> Result<Vec<f32>, RawFrameError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn golden<T: Serialize + serde::de::DeserializeOwned + PartialEq + fmt::Debug>(
+        value: &T,
+        bytes: &[u8],
+    ) {
+        assert_eq!(serde_json::to_vec(value).unwrap(), bytes);
+        assert_eq!(&serde_json::from_slice::<T>(bytes).unwrap(), value);
+    }
+
+    #[test]
+    fn asr_load_manifest_and_ack_have_v4_golden_bytes() {
+        use sha2::{Digest, Sha256};
+
+        assert_eq!(WORKER_PROTOCOL_VERSION, 4);
+        let artifact = |path: &str, digit: &str| AsrLoadArtifact {
+            path: path.into(),
+            digest: format!("sha256:{}", digit.repeat(64)),
+        };
+        let manifest_bytes = br#"{"q8_0":{"path":"weights.q8_0","digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111"},"tensor_index":{"path":"lineage.json","digest":"sha256:2222222222222222222222222222222222222222222222222222222222222222"},"f16":{"path":"remaining.f16.safetensors","digest":"sha256:3333333333333333333333333333333333333333333333333333333333333333"}}"#;
+        golden(
+            &AsrLoadManifest {
+                q8_0: artifact("weights.q8_0", "1"),
+                tensor_index: artifact("lineage.json", "2"),
+                f16: artifact("remaining.f16.safetensors", "3"),
+            },
+            manifest_bytes,
+        );
+        golden(
+            &WorkerRequest::Load {
+                req_id: "load-0".into(),
+                artifact_path: "/models/asr/load.json".into(),
+                artifact_digest: format!("sha256:{:x}", Sha256::digest(manifest_bytes)),
+                format: QWEN3_ASR_FORMAT.into(),
+                runtime_config: BTreeMap::from([
+                    ("asr_revision".into(), "test-asr-v1".into()),
+                    ("max_duration_ms".into(), "600000".into()),
+                ]),
+            },
+            br#"{"type":"LOAD","req_id":"load-0","artifact_path":"/models/asr/load.json","artifact_digest":"sha256:164346708869611ca293b5fbea012fe476073f4505885ec2a8d243e72aeba582","format":"qwen3-asr","runtime_config":{"asr_revision":"test-asr-v1","max_duration_ms":"600000"}}"#,
+        );
+        golden(
+            &WorkerResponse::Loaded {
+                req_id: "load-0".into(),
+                model_ref: "asr:0".into(),
+                dims: 2048,
+                cold_load_ms: 7,
+                buckets: None,
+                ane_cached_shapes: None,
+                transcribe_revision: None,
+                asr_revision: Some("test-asr-v1".into()),
+            },
+            br#"{"type":"LOADED","req_id":"load-0","model_ref":"asr:0","dims":2048,"cold_load_ms":7,"asr_revision":"test-asr-v1"}"#,
+        );
+    }
+
+    fn asr_request(observe: bool, forced_ids: Option<Vec<u32>>) -> WorkerRequest {
+        WorkerRequest::AsrTranscribe {
+            req_id: "asr-1".into(),
+            model_ref: "asr:0".into(),
+            mel_frames: 2,
+            valid_mel_frames: 1,
+            observe,
+            prompt_ids: vec![151644, 151676, 151645],
+            span: AsrAudioSpan { start: 1, len: 1 },
+            max_new_tokens: 8,
+            forced_ids,
+        }
+    }
+
+    #[test]
+    fn asr_transcribe_and_encoder_output_pin_headers_and_record_widths() {
+        let request = asr_request(true, Some(vec![]));
+        golden(&request, br#"{"type":"ASR_TRANSCRIBE","req_id":"asr-1","model_ref":"asr:0","mel_frames":2,"valid_mel_frames":1,"observe":true,"prompt_ids":[151644,151676,151645],"span":{"start":1,"len":1},"max_new_tokens":8,"forced_ids":[]}"#);
+        golden(&asr_request(false, None), br#"{"type":"ASR_TRANSCRIBE","req_id":"asr-1","model_ref":"asr:0","mel_frames":2,"valid_mel_frames":1,"observe":false,"prompt_ids":[151644,151676,151645],"span":{"start":1,"len":1},"max_new_tokens":8}"#);
+        assert_eq!(request.req_id(), Some("asr-1"));
+        assert_eq!(request.wire_type(), "ASR_TRANSCRIBE");
+        assert!(request.carries_raw_frame());
+        assert!(request.validate_raw_frame(&[0; 1024]).is_ok());
+        assert!(request.validate_raw_frame(&[0; 1020]).is_err());
+        assert!(asr_request(false, Some(vec![]))
+            .validate_raw_frame(&[0; 1024])
+            .is_err());
+
+        let encoder = WorkerResponse::AsrEncoderOutput {
+            req_id: "asr-1".into(),
+            audio_tokens: 1,
+        };
+        golden(
+            &encoder,
+            br#"{"type":"ASR_ENCODER_OUTPUT","req_id":"asr-1","audio_tokens":1}"#,
+        );
+        assert_eq!(encoder.req_id(), Some("asr-1"));
+        assert!(encoder.carries_raw_frame());
+        let mut frame = [0; 8192];
+        frame[8188..].copy_from_slice(&[0, 0, 128, 63]);
+        assert!(encoder.validate_raw_frame(&frame).is_ok());
+        assert_eq!(decode_f32_frame(&frame).unwrap()[2047], 1.0);
+        assert!(encoder.validate_raw_frame(&frame[..4096]).is_err());
+        assert!(WorkerResponse::AsrEncoderOutput {
+            req_id: "asr-1".into(),
+            audio_tokens: usize::MAX
+        }
+        .validate_raw_frame(&[])
+        .is_err());
+    }
+
+    #[test]
+    fn asr_tokens_pin_plain_and_observed_record_bytes() {
+        for (observe, header, raw, observations) in [
+            (
+                false,
+                &br#"{"type":"ASR_TOKENS","req_id":"asr-1","count":1,"observe":false}"#[..],
+                &b"\x04\x03\x02\x01"[..],
+                None,
+            ),
+            (
+                true,
+                &br#"{"type":"ASR_TOKENS","req_id":"asr-1","count":1,"observe":true}"#[..],
+                &b"\x04\x03\x02\x01\x08\x07\x06\x05\x00\x00\xc0\x3f"[..],
+                Some(vec![AsrTokenObservation {
+                    top1_id: 0x0506_0708,
+                    margin: 1.5,
+                }]),
+            ),
+        ] {
+            let response = WorkerResponse::AsrTokens {
+                req_id: "asr-1".into(),
+                count: 1,
+                observe,
+            };
+            golden(&response, header);
+            assert!(response.carries_raw_frame());
+            assert_eq!(response.req_id(), Some("asr-1"));
+            assert!(response.validate_raw_frame(raw).is_ok());
+            assert!(response.validate_raw_frame(&raw[..raw.len() - 1]).is_err());
+            let ids = vec![0x0102_0304];
+            assert_eq!(
+                encode_asr_tokens_frame(&ids, observations.as_deref()).unwrap(),
+                raw
+            );
+            assert_eq!(
+                decode_asr_tokens_frame(raw, 1, observe).unwrap(),
+                AsrTokenFrame { ids, observations }
+            );
+        }
+        assert!(encode_asr_tokens_frame(&[10], Some(&[])).is_err());
+    }
 
     #[test]
     fn transcribe_messages_round_trip_with_little_endian_raw_frames() {
@@ -1546,6 +1870,7 @@ mod tests {
             buckets: Some(vec![128, 256]),
             ane_cached_shapes: Some(vec![128]),
             transcribe_revision: None,
+            asr_revision: None,
         };
         let admitted = WorkerResponse::Admitted {
             req_id: "admit-1".into(),
@@ -1606,6 +1931,7 @@ mod tests {
             WorkerResponse::Loaded {
                 ane_cached_shapes: None,
                 transcribe_revision: None,
+                asr_revision: None,
                 ..
             }
         ));
@@ -1642,6 +1968,7 @@ mod tests {
                 buckets: Some(vec![128]),
                 ane_cached_shapes: Some(vec![128]),
                 transcribe_revision: None,
+                asr_revision: None,
             }
         );
         let admitted = serde_json::json!({

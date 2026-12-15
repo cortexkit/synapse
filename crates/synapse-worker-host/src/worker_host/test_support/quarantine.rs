@@ -54,6 +54,7 @@ pub(crate) fn peer(
                             buckets: None,
                             ane_cached_shapes: None,
                             transcribe_revision: None,
+                            asr_revision: None,
                         },
                         DEFAULT_MAX_FRAME_BYTES,
                     )

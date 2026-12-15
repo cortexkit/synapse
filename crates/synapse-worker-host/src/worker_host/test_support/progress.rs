@@ -56,6 +56,7 @@ pub(crate) async fn live_host_with_script(
                             buckets: None,
                             ane_cached_shapes: None,
                             transcribe_revision: None,
+                            asr_revision: None,
                         },
                         DEFAULT_MAX_FRAME_BYTES,
                     )

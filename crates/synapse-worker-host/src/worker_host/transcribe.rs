@@ -612,6 +612,7 @@ mod tests {
                     cold_load_ms: 0,
                     buckets: None,
                     ane_cached_shapes: None,
+                    asr_revision: None,
                     transcribe_revision: Some(TranscribeRevision {
                         kernel_revision: "old-kernel".into(),
                         decode_rule: synapse_speech::DECODE_RULE_REVISION.into(),

@@ -20,6 +20,8 @@ use tokio::process::{Child, Command};
 use tokio::runtime::Runtime;
 
 pub mod ane_residency;
+mod asr;
+pub use asr::{AsrTranscribeInput, AsrTranscription};
 mod engine;
 mod recovery;
 mod request;
@@ -496,18 +498,27 @@ impl WorkerHost {
                     cold_load_ms,
                     buckets,
                     transcribe_revision,
+                    asr_revision,
                     ..
                 },
                 _,
             )) => {
                 ensure_req_id(&req_id, &got)?;
-                crate::exchange::validate_worker_load(
-                    cfg,
-                    self.connection
-                        .as_ref()
-                        .map_or(self.config.max_frame, |connection| connection.max_frame),
-                    transcribe_revision.as_ref(),
-                )?;
+                if artifact.format == synapse_core::QWEN3_ASR_FORMAT {
+                    if let Err(error) = asr::validate_loaded(&cfg.values, asr_revision.as_deref()) {
+                        // The worker may have replaced its model arena even with a bad revision.
+                        self.kill_current().await;
+                        return Err(error);
+                    }
+                } else {
+                    crate::exchange::validate_worker_load(
+                        cfg,
+                        self.connection
+                            .as_ref()
+                            .map_or(self.config.max_frame, |connection| connection.max_frame),
+                        transcribe_revision.as_ref(),
+                    )?;
+                }
                 Ok((model_ref, dims, cold_load_ms, buckets))
             }
             Ok((WorkerResponse::Err { code, msg, .. }, _)) => {

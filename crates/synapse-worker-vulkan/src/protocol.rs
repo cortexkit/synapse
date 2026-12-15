@@ -250,6 +250,15 @@ pub fn request_loop<S: Read + Write>(
                 buckets: None,
                 ane_resident_shapes: None,
             },
+            WorkerRequest::Load { req_id, format, .. }
+                if format == synapse_core::QWEN3_ASR_FORMAT =>
+            {
+                err(
+                    Some(req_id.clone()),
+                    synapse_core::ERR_MODEL_UNSUPPORTED,
+                    "Qwen3-ASR is not supported by this worker",
+                )
+            }
             WorkerRequest::Load {
                 req_id,
                 artifact_path,
@@ -675,6 +684,36 @@ fn transcribe_progress(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asr_load_refuses_before_vulkan_device_probe() {
+        let mut input = Vec::new();
+        write_json_frame(
+            &mut input,
+            &WorkerRequest::Load {
+                req_id: "asr-load".into(),
+                artifact_path: "/nonexistent/asr/load.json".into(),
+                artifact_digest: "sha256:test-manifest".into(),
+                format: synapse_core::QWEN3_ASR_FORMAT.into(),
+                runtime_config: BTreeMap::new(),
+            },
+            4096,
+        )
+        .unwrap();
+        let mut script = Script {
+            input: std::io::Cursor::new(input),
+            output: Vec::new(),
+        };
+        request_loop(&mut script, 4096, || {
+            panic!("unsupported ASR LOAD must not probe Vulkan")
+        })
+        .unwrap();
+        let result: WorkerResponse = read_json_frame(&mut script.output.as_slice(), 4096).unwrap();
+        assert!(
+            matches!(result, WorkerResponse::Err { req_id: Some(req_id), code, .. }
+            if req_id == "asr-load" && code == synapse_core::ERR_MODEL_UNSUPPORTED)
+        );
+    }
 
     #[test]
     fn transcribe_profile_is_admitted_before_weights_are_opened() {

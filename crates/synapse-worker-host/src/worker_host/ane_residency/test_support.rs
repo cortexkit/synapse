@@ -229,6 +229,7 @@ pub(super) async fn serve_mock<S: AsyncRead + AsyncWrite + Unpin>(
                         buckets: direct_profile.map(|_| ANE_SHAPE_LADDER.to_vec()),
                         ane_cached_shapes: None,
                         transcribe_revision: None,
+                        asr_revision: None,
                     },
                     None,
                 )

@@ -50,6 +50,7 @@ async fn malformed_reply_faults(corruption: Corruption) {
                 buckets: None,
                 ane_cached_shapes: None,
                 transcribe_revision: None,
+                asr_revision: None,
             },
             DEFAULT_MAX_FRAME_BYTES,
         )
@@ -221,6 +222,7 @@ async fn oversized_request_is_refused_locally_without_faulting_the_worker() {
                 buckets: None,
                 ane_cached_shapes: None,
                 transcribe_revision: None,
+                asr_revision: None,
             },
             None,
         ),

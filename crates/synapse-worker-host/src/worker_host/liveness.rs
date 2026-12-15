@@ -36,8 +36,19 @@ pub(super) fn preflight(
         code: "invalid_request".into(),
         msg,
     };
-    if matches!(request, WorkerRequest::Transcribe { .. }) {
-        let raw = raw.ok_or_else(|| invalid("TRANSCRIBE requires a raw mel frame".into()))?;
+    if let WorkerRequest::Load {
+        format,
+        runtime_config,
+        ..
+    } = request
+    {
+        if format == synapse_core::QWEN3_ASR_FORMAT {
+            super::asr::validate_load_envelope(runtime_config, max_frame)?;
+        }
+    }
+    if is_transcribe(request) {
+        let raw = raw
+            .ok_or_else(|| invalid(format!("{} requires a raw mel frame", request.wire_type())))?;
         request
             .validate_raw_frame(raw)
             .map_err(|error| invalid(error.to_string()))?;
@@ -57,6 +68,13 @@ pub(super) fn preflight(
         }
     }
     Ok(())
+}
+
+fn is_transcribe(request: &WorkerRequest) -> bool {
+    matches!(
+        request,
+        WorkerRequest::Transcribe { .. } | WorkerRequest::AsrTranscribe { .. }
+    )
 }
 
 pub(super) async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
@@ -89,12 +107,19 @@ pub(super) async fn exchange_collect<S: AsyncRead + AsyncWrite + Unpin>(
     test_idle: Option<(Duration, Duration)>,
     mut collection: Option<&mut TranscribeFrames>,
 ) -> Result<(WorkerResponse, Option<Vec<u8>>), WorkerHostError> {
-    let observe = matches!(request, WorkerRequest::Transcribe { observe: true, .. });
+    let observe = matches!(
+        request,
+        WorkerRequest::Transcribe { observe: true, .. }
+            | WorkerRequest::AsrTranscribe { observe: true, .. }
+    );
     let mut observation_part = 0;
-    if matches!(request, WorkerRequest::Transcribe { .. }) {
+    if is_transcribe(request) {
         request
             .validate_raw_frame(raw.ok_or_else(|| {
-                WorkerHostError::Protocol("TRANSCRIBE requires a raw mel frame".into())
+                WorkerHostError::Protocol(format!(
+                    "{} requires a raw mel frame",
+                    request.wire_type()
+                ))
             })?)
             .map_err(|error| WorkerHostError::Protocol(error.to_string()))?;
     }
@@ -106,6 +131,7 @@ pub(super) async fn exchange_collect<S: AsyncRead + AsyncWrite + Unpin>(
             | WorkerRequest::RerankSequences { .. }
             | WorkerRequest::Generate { .. }
             | WorkerRequest::Transcribe { .. }
+            | WorkerRequest::AsrTranscribe { .. }
     );
     let setup = matches!(
         request,
@@ -209,13 +235,31 @@ pub(super) async fn exchange_collect<S: AsyncRead + AsyncWrite + Unpin>(
             idle_until = last + window(phase);
             continue;
         }
-        if matches!(request, WorkerRequest::Transcribe { .. }) {
-            match &response {
-                WorkerResponse::EncoderOutput { .. } if observe && observation_part == 0 => {}
-                WorkerResponse::DecodeTrace { .. } if observe && observation_part == 1 => {}
-                WorkerResponse::Transcript { .. }
+        if is_transcribe(request) {
+            match (request, &response) {
+                (WorkerRequest::Transcribe { .. }, WorkerResponse::EncoderOutput { .. })
+                    if observe && observation_part == 0 => {}
+                (WorkerRequest::Transcribe { .. }, WorkerResponse::DecodeTrace { .. })
+                    if observe && observation_part == 1 => {}
+                (WorkerRequest::Transcribe { .. }, WorkerResponse::Transcript { .. })
                     if observation_part == if observe { 2 } else { 0 } => {}
-                WorkerResponse::Err { .. } => {}
+                (
+                    WorkerRequest::AsrTranscribe { span, .. },
+                    WorkerResponse::AsrEncoderOutput { audio_tokens, .. },
+                ) if observe && observation_part == 0 && *audio_tokens == span.len => {}
+                (
+                    WorkerRequest::AsrTranscribe { .. },
+                    WorkerResponse::AsrTokens {
+                        count,
+                        observe: observed,
+                        ..
+                    },
+                ) if observation_part == usize::from(observe) => {
+                    request
+                        .validate_asr_tokens(*count, *observed)
+                        .map_err(|error| WorkerHostError::Protocol(error.to_string()))?;
+                }
+                (_, WorkerResponse::Err { .. }) => {}
                 _ => {
                     return Err(WorkerHostError::Protocol(
                         "missing or out-of-order transcription response".into(),
@@ -229,7 +273,10 @@ pub(super) async fn exchange_collect<S: AsyncRead + AsyncWrite + Unpin>(
                 response
                     .validate_raw_frame(&raw)
                     .map_err(|error| WorkerHostError::Protocol(error.to_string()))?;
-                if matches!(response, WorkerResponse::Transcript { .. }) {
+                if matches!(
+                    response,
+                    WorkerResponse::Transcript { .. } | WorkerResponse::AsrTokens { .. }
+                ) {
                     if let Some(collection) = collection.as_deref_mut() {
                         collection.timing.finish(timing_last.elapsed());
                     }

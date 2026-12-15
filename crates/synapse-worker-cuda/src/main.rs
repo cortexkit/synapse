@@ -400,6 +400,13 @@ fn handle_load_with_probe(
     environment: LoadEnvironment,
 ) -> WorkerResponse {
     let LoadEnvironment { probe, max_frame } = environment;
+    if format == synapse_core::QWEN3_ASR_FORMAT {
+        return error_response(
+            Some(req_id),
+            synapse_core::ERR_MODEL_UNSUPPORTED,
+            "Qwen3-ASR is not supported by this worker",
+        );
+    }
     if artifact_path.trim().is_empty() || format.trim().is_empty() {
         return error_response(
             Some(req_id),
@@ -791,6 +798,28 @@ mod tests {
             OWNED_CUDA_PTX_VIRTUAL_ARCH
         );
         assert_eq!(identity.build_flags["risk_class"], "abort_capable");
+    }
+
+    #[test]
+    fn asr_load_refuses_before_cuda_probe() {
+        let mut state = WorkerState::default();
+        let response = handle_load_with_probe(
+            &mut state,
+            "asr-load".into(),
+            "/nonexistent/asr/load.json".into(),
+            "sha256:test-manifest".into(),
+            synapse_core::QWEN3_ASR_FORMAT.into(),
+            BTreeMap::new(),
+            LoadEnvironment {
+                probe: || panic!("unsupported ASR LOAD must not probe CUDA"),
+                max_frame: DEFAULT_MAX_FRAME_BYTES,
+            },
+        );
+        assert!(
+            matches!(response, WorkerResponse::Err { req_id: Some(req_id), code, .. }
+            if req_id == "asr-load" && code == synapse_core::ERR_MODEL_UNSUPPORTED)
+        );
+        assert!(state.loaded.is_none());
     }
 
     #[test]

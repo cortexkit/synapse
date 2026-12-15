@@ -146,6 +146,7 @@ fn run_worker<S: Read + Write>(
                         buckets: buckets.clone(),
                         ane_cached_shapes: None,
                         transcribe_revision: None,
+                        asr_revision: None,
                     },
                     max_frame,
                 )?;
@@ -236,6 +237,7 @@ fn run_worker<S: Read + Write>(
             }
             unsupported @ (WorkerRequest::RerankSequences { .. }
             | WorkerRequest::Transcribe { .. }
+            | WorkerRequest::AsrTranscribe { .. }
             | WorkerRequest::EmbedPacked { .. }
             | WorkerRequest::AneAdmitPacked { .. }
             | WorkerRequest::AneEvictPacked { .. }
@@ -259,6 +261,7 @@ fn run_worker<S: Read + Write>(
                     | WorkerRequest::Ping { .. }
                     | WorkerRequest::Generate { .. }
                     | WorkerRequest::Transcribe { .. }
+                    | WorkerRequest::AsrTranscribe { .. }
                     | WorkerRequest::RerankSequences { .. }
                     | WorkerRequest::EmbedPacked { .. }
                     | WorkerRequest::AneAdmitPacked { .. }
