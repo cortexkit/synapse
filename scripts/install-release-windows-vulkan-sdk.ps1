@@ -22,9 +22,8 @@ if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne $sha256) { throw 'Vulka
 $sdk = "$env:RUNNER_TEMP/VulkanSDK/1.4.357.0"
 $p = Start-Process $installer -Wait -PassThru -ArgumentList @('--root', $sdk, '--accept-licenses', '--default-answer', '--confirm-command', 'install')
 if ($p.ExitCode -ne 0) { throw "Vulkan installer exit $($p.ExitCode)" }
-foreach ($file in @('Bin/glslc.exe', 'Bin/vulkan-1.dll', 'Lib/vulkan-1.lib')) {
+foreach ($file in @('Bin/glslc.exe', 'Lib/vulkan-1.lib')) {
     if (!(Test-Path -LiteralPath (Join-Path $sdk $file) -PathType Leaf)) { throw "Missing Vulkan SDK file: $file" }
 }
 "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
-# Also lets the protocol test's scratch hard links find the native loader.
 "$sdk/Bin" >> $env:GITHUB_PATH

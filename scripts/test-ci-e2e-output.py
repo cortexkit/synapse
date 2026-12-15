@@ -110,6 +110,47 @@ class E2eOutputTests(unittest.TestCase):
 
 
 class ReleaseTargetsTests(unittest.TestCase):
+    def test_linux_arm_sdk_provides_spirv_headers_cmake_package(self):
+        candidate = yaml.safe_load((ROOT / ".github/workflows/release-candidate.yml").read_text())
+        build = candidate["jobs"]["build"]
+        setup = next(s for s in build["steps"] if s.get("name") == "Install verified Linux Vulkan SDK and Rocky 8 loader")
+        arm = next(row for row in build["strategy"]["matrix"]["include"] if row["os_arch"] == "linux-arm64")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            sdk = root / "vulkan" / arm["vulkan_sdk_dir"]
+            sdk_root = sdk.parent
+            config = Path("share/cmake/SPIRV-Headers/SPIRV-HeadersConfig.cmake")
+            header = Path("include/spirv/unified1/spirv.h")
+            for path in (config, header):
+                source = sdk_root / "x86_64" / path
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_text(f"fixture for {path.name}\n")
+
+            # Stand in for downloading, verifying and compiling the SDK; run
+            # the real step to check the layout CMake will receive.
+            helper = sdk_root / "vulkansdk"
+            helper.write_text('#!/bin/bash\ncd "$(dirname "$0")"\n'
+                              'mkdir -p aarch64/{bin,include,lib}\n'
+                              'touch aarch64/bin/glslc && chmod +x aarch64/bin/glslc\n')
+            helper.chmod(0o755)
+            stubs = """
+curl() { :; }
+python3() { :; }
+7z() { :; }
+cpio() { mkdir -p usr/lib64 && touch usr/lib64/libvulkan.so.1; }
+"""
+            env = dict(os.environ, RUNNER_TEMP=temp, GITHUB_ENV=str(root / "env"),
+                       RUST_TARGET=arm["rust_target"], VULKAN_LINUX_SDK_DIR=arm["vulkan_sdk_dir"],
+                       VULKAN_LINUX_URL="unused", VULKAN_LINUX_SHA256="unused",
+                       VULKAN_LOADER_URL="unused", VULKAN_LOADER_SHA256="unused")
+            run = subprocess.run(["bash", "-c", stubs + setup["run"]], cwd=root, env=env,
+                                 text=True, capture_output=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn(f"VULKAN_SDK={sdk}", (root / "env").read_text().splitlines())
+            for path in (header, config):
+                self.assertTrue((sdk / path).is_file(), f"SDK is missing {path}")
+                self.assertEqual((sdk / path).read_bytes(), (sdk_root / "x86_64" / path).read_bytes())
+
     def test_release_build_selects_only_shipped_rust_binaries(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/release-candidate.yml").read_text())
         job = workflow["jobs"]["build"]
@@ -216,6 +257,21 @@ class ReleaseTargetsTests(unittest.TestCase):
         self.assertEqual(matrix["linux-arm64"], "ubuntu-24.04-arm")
         self.assertEqual(matrix["windows-arm64"], "windows-11-arm")
         self.assertEqual(release["jobs"]["promote"]["needs"], ["validate", "smoke"])
+
+    def test_windows_probes_use_system_loader_setup_not_sdk_setup(self):
+        candidate = yaml.safe_load((ROOT / ".github/workflows/release-candidate.yml").read_text())
+        release = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
+        runtime = "./scripts/install-release-windows-vulkan-runtime.ps1"
+        for job, probe, arch in (
+            (candidate["jobs"]["build"], "Hosted protocol integration tests", "OS_ARCH"),
+            (release["jobs"]["smoke"], "Assert exact version and no-GPU refusal contracts", "ARCH"),
+        ):
+            with self.subTest(probe=probe):
+                steps = job["steps"]
+                setup = next(s for s in steps if s.get("run") == f"{runtime} -OsArch $env:{arch}")
+                self.assertEqual(setup["if"], "runner.os == 'Windows'")
+                self.assertEqual(setup["shell"], "pwsh")
+                self.assertLess(steps.index(setup), next(i for i, s in enumerate(steps) if s.get("name") == probe))
 
 
 if __name__ == "__main__":

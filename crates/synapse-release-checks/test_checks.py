@@ -625,6 +625,7 @@ class ReleaseChecks(unittest.TestCase):
     def test_tag_workflow_has_no_build_or_bypass(self):
         workflow = (Path(__file__).resolve().parents[2] / '.github/workflows/release.yml').read_text()
         self.assertNotIn('cargo', workflow)
+        self.assertNotIn('install-release-windows-vulkan-sdk.ps1', workflow)
         self.assertIn('fetch-depth: 0', workflow)
         self.assertIn('needs: [validate, smoke]', workflow)
         self.assertIn('candidate-$S', workflow)

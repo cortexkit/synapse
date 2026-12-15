@@ -214,11 +214,13 @@ jobs:
           python3 scripts/check-release-candidate.py extract --archive "$RUNNER_TEMP/vulkan.tar.xz" --sha256 "$VULKAN_LINUX_SHA256" --destination "$RUNNER_TEMP/vulkan"
           sdk="$RUNNER_TEMP/vulkan/$VULKAN_LINUX_SDK_DIR"
           if [ "$RUST_TARGET" = aarch64-unknown-linux-gnu ]; then
-            # LunarG's tarball contains no Arm binaries. Its helper builds the
-            # pinned glslc natively; the SDK headers are architecture-neutral.
+            # Build glslc natively; llama's CMake also needs the header-only
+            # SPIRV-Headers package under the same prefix as the SDK headers.
             sdk_root="${sdk%/*}"
             "$sdk_root/vulkansdk" shaderc --no-deps --maxjobs
             cp -a "$sdk_root/x86_64/include/." "$sdk/include/"
+            mkdir -p "$sdk/share/cmake"
+            cp -a "$sdk_root/x86_64/share/cmake/SPIRV-Headers" "$sdk/share/cmake/"
           fi
           test -x "$sdk/bin/glslc"
           # Keep the SDK headers and shader compiler. Its prebuilt loader needs
@@ -356,6 +358,12 @@ jobs:
           foreach ($dll in @('cudart64_13.dll', 'cublas64_13.dll', 'cublasLt64_13.dll', 'nvcuda.dll')) {
             if ($normal -match [regex]::Escape($dll)) { throw "Load-time CUDA import: $dll" }
           }
+      - name: Ensure the Windows system Vulkan loader is available
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          OS_ARCH: ${{ matrix.os_arch }}
+        run: ./scripts/install-release-windows-vulkan-runtime.ps1 -OsArch $env:OS_ARCH
       # Tests only synapse-core and launches absolute release paths; shipped workers are not rebuilt.
       - name: Hosted protocol integration tests
         shell: bash
