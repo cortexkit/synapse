@@ -8309,6 +8309,9 @@ fn manifest(module_id: &str) -> ModuleManifest {
         .expect("the display name is valid manifest text")
         .module_name(Some("Synapse".into()))
         .expect("the module name is valid manifest text")
+        // A Lucide icon name; the desktop draws it beside the module in Settings.
+        .icon("cpu")
+        .expect("the icon is a valid Lucide name")
         .role_declarations(BTreeMap::from([(
             "media-provider/v1".into(),
             media.as_object().expect("media declaration").clone(),

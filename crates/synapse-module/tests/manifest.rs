@@ -24,6 +24,7 @@ fn manifest_cli_reports_provenance_from_the_compiled_tree() {
     assert_eq!(manifest["module_id"], "synapse");
     assert_eq!(manifest["display_name"], "Local AI Engine");
     assert_eq!(manifest["module_name"], "Synapse");
+    assert_eq!(manifest["icon"], "cpu");
     let provenance = manifest["provenance"]
         .as_object()
         .expect("SDK module manifest includes provenance");
