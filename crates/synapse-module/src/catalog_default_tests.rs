@@ -10,6 +10,7 @@ const QWEN_RERANK: &str = "qwen3-reranker-0.6b";
 fn fixture(label: &str) -> (PathBuf, Arc<ModuleState>) {
     let (root, mut state) = isolated_catalog_state(label, true);
     let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
+    runtime.certified_lanes = lane_certification::CertifiedLanes::for_os_arch("darwin-arm64");
     runtime.runnable_backends.insert("ane".into());
     (root, state)
 }

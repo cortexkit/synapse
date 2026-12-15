@@ -458,6 +458,7 @@ fn human_bytes(bytes: u64) -> String {
 
 /// One row per catalog model. Lanes are the backends runnable here; the lane
 /// that `models.list` marks with `default_for_task` gets a `(default)` tag.
+/// Lanes without reference hardware coverage get an `(experimental)` tag.
 fn render_models_list(catalog: &Value, list: &Value) -> String {
     let mut defaults = HashSet::new();
     if let Some(models) = list.pointer("/result/models").and_then(Value::as_array) {
@@ -512,11 +513,14 @@ fn render_models_list(catalog: &Value, list: &Value) -> String {
                         continue;
                     }
                     if let Some(lane) = backend.get("lane_id").and_then(Value::as_str) {
+                        let mut label = lane.to_string();
                         if defaults.contains(lane) {
-                            lanes.push(format!("{lane} (default)"));
-                        } else {
-                            lanes.push(lane.to_string());
+                            label.push_str(" (default)");
                         }
+                        if backend.get("experimental").and_then(Value::as_bool) == Some(true) {
+                            label.push_str(" (experimental)");
+                        }
+                        lanes.push(label);
                     }
                 }
             }
@@ -1067,6 +1071,24 @@ mod tests {
         assert!(message.contains("content_sha256 mismatch"));
         assert!(message.contains("submitted="));
         assert!(message.contains("echoed="));
+    }
+
+    #[test]
+    fn models_list_table_labels_only_runnable_experimental_lanes() {
+        let catalog = json!({"result":{"models":[{
+            "id":"model", "task":"embed", "download_bytes":100, "install_state":"installed",
+            "backends":[
+                {"lane_id":"model-vulkan", "runnable":true, "experimental":true},
+                {"lane_id":"model-cuda", "runnable":true},
+                {"lane_id":"model-metal", "runnable":false, "experimental":true}
+            ]
+        }]}});
+        let list =
+            json!({"result":{"models":[{"model_id":"model-vulkan", "default_for_task":"embed"}]}});
+        let table = render_models_list(&catalog, &list);
+        assert!(table.contains("model-vulkan (default) (experimental), model-cuda"));
+        assert_eq!(table.matches("experimental").count(), 1);
+        assert!(!table.contains("model-metal"));
     }
 
     #[test]

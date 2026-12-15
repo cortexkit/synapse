@@ -74,12 +74,17 @@ async fn backend_check_matches_models_catalog_with_sibling_probe_workers() {
     assert_eq!(standalone["usable"], true);
     let plain = check(&[]);
     assert!(plain.status.success(), "{plain:?}");
+    let expected_lines = if cfg!(target_arch = "aarch64") {
+        vec!["vulkan", "experimental: not tested on this hardware"]
+    } else {
+        vec!["vulkan"]
+    };
     assert_eq!(
         String::from_utf8(plain.stdout)
             .unwrap()
             .lines()
             .collect::<Vec<_>>(),
-        ["vulkan"]
+        expected_lines
     );
 
     for worker in [&cuda, &vulkan] {

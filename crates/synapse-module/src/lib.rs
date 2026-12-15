@@ -23,10 +23,14 @@ mod embed_job;
 mod engram_catalog;
 mod event_outbox;
 mod health;
+mod lane_certification;
 mod lane_pause;
 mod slot_wait;
 pub use backend_check::check_backend;
-use backend_check::{backend_reason, detected_catalog_backends, resolve_worker_binary_sibling};
+use backend_check::{
+    backend_reason, catalog_floor_observations, detected_catalog_backends,
+    resolve_worker_binary_sibling,
+};
 mod settings;
 use catalog_migration::migrate_compiled_catalog_digests;
 #[cfg(test)]
@@ -987,6 +991,7 @@ struct RuntimeState {
     ane_direct: AneDirectConfig,
     hf_endpoint: String,
     release_catalog: catalog::Catalog,
+    certified_lanes: lane_certification::CertifiedLanes,
     runnable_backends: BTreeSet<String>,
     backend_reasons: BTreeMap<String, &'static str>,
     backend_floor_observed: BTreeMap<String, Value>,
@@ -1867,6 +1872,9 @@ impl RuntimeState {
             ane_direct: config.ane_direct,
             hf_endpoint,
             release_catalog,
+            certified_lanes: lane_certification::CertifiedLanes::for_os_arch(
+                lane_certification::current_os_arch(),
+            ),
             runnable_backends,
             backend_floor_observed,
             backend_reasons,
@@ -8110,6 +8118,10 @@ fn module_catalog_rows(state: &ModuleState) -> Vec<Value> {
                 warm_load_cost_hint_ms,
             };
             let mut row = serde_json::to_value(entry).expect("catalog entry serializes");
+            state
+                .runtime
+                .certified_lanes
+                .project(&spec.engine, &mut row);
             if has_inline_budget {
                 row["inline_budget"] = json!({
                     "max_items": state.runtime.inline.max_items,
@@ -16448,33 +16460,6 @@ fn runtime_release_catalog() -> Result<catalog::Catalog, ModuleError> {
         .cloned()
         .map_err(|e| ModuleError::Config(e.to_string()))
 }
-fn catalog_floor_observations(
-    config: &ModuleConfig,
-    runnable: &BTreeSet<String>,
-) -> BTreeMap<String, Value> {
-    let mut observed = BTreeMap::new();
-    for (backend, engine) in [("cuda", CUDA_WORKER_ENGINE), ("vulkan", "owned-vulkan")] {
-        if !runnable.contains(backend) {
-            continue;
-        }
-        let configured = config
-            .preload_models
-            .iter()
-            .find(|m| m.engine == engine && m.worker_bin.is_some())
-            .and_then(|m| m.worker_bin.as_deref());
-        if let Some(worker) = resolve_catalog_worker(engine, configured) {
-            if let Ok(output) =
-                catalog_probe::cached_probe(&worker, catalog_probe::ProbeKind::Floor)
-            {
-                if let Ok(envelope) = catalog_probe::floor_result(output) {
-                    observed.insert(backend.into(), envelope["observed"].clone());
-                }
-            }
-        }
-    }
-    observed
-}
-
 #[derive(Debug)]
 struct CatalogLaneRefusal {
     code: &'static str,
@@ -17107,6 +17092,7 @@ async fn models_catalog(state: Arc<ModuleState>, params: Value) -> HandlerOutcom
                 );
                 let mut row = json!({"backend":b.backend,"lane_id":b.lane_id(&entry.id),"fingerprint":b.fingerprint,"runnable":refusal.is_none(),"reason":refusal.as_ref().map(|r| r.code),"installed":installed,"self_check":check});
                 b.project_variant(&mut row);
+                state.runtime.certified_lanes.project(&b.engine, &mut row);
                 if let Some(refusal) = refusal.filter(|r| !r.details.is_empty()) {
                     row["reason_details"] = json!(refusal.details);
                 }

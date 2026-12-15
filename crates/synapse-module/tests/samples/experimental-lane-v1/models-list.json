@@ -1,0 +1,5 @@
+{
+  "name": "models-list",
+  "request": {"method":"models.list","params":{}},
+  "response": {"result":{"alias_rows":[],"models":[{"certified":false,"default_for_task":"embed","dtype":"f16","experimental":true,"fingerprints":["9d281846adc39572fcc10bdd06ee43eefd17d45f4702a85a05e0ca285a922182"],"inline_budget":{"max_items":64,"max_tokens":8192},"max_tokens":8192,"max_tokens_source":"manifest","model_id":"gte-modernbert-base-vulkan","profile":"gte-modernbert-base.owned-vulkan","recommended_batch":{"rows":8,"token_budget":3072},"self_check":{"checked_at_ms":null,"reason":null,"state":"pending"},"serving_admission":"enabled","state":"unloaded"}],"module_generation":1,"table_epoch":2}}
+}

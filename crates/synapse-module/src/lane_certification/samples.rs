@@ -1,0 +1,102 @@
+use super::CertifiedLanes;
+use crate::{catalog_lane_tests::install_record, catalog_runtime_tests::isolated_catalog_state, *};
+
+const MODEL: &str = "gte-modernbert-base";
+const LANE: &str = "gte-modernbert-base-vulkan";
+const REGENERATE: &str = "SYNAPSE_REGENERATE_EXPERIMENTAL_LANE_SAMPLES";
+
+async fn responses(os_arch: &str) -> [(Value, Value); 2] {
+    let (root, mut state) = isolated_catalog_state(os_arch, false);
+    let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
+    runtime.certified_lanes = CertifiedLanes::for_os_arch(os_arch);
+    runtime.runnable_backends = BTreeSet::from(["vulkan".into()]);
+    install_record(
+        &state,
+        state.runtime.release_catalog.entry(MODEL).unwrap(),
+        "vulkan",
+    );
+
+    let mut replies = Vec::new();
+    for (method, params) in [
+        ("models.list", json!({})),
+        ("models.catalog", json!({"query": MODEL, "task": "embed"})),
+    ] {
+        let HandlerOutcome::Response(bytes) = dispatch_request(
+            state.clone(),
+            MethodEnvelope {
+                method: method.into(),
+                params: params.clone(),
+            },
+        )
+        .await
+        else {
+            panic!("{method} must return a response");
+        };
+        replies.push((
+            json!({"method": method, "params": params}),
+            serde_json::from_slice(&bytes).unwrap(),
+        ));
+    }
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+    replies.try_into().unwrap()
+}
+
+fn check_sample(name: &str, request: &Value, response: &Value) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/samples/experimental-lane-v1");
+    let path = dir.join(format!("{name}.json"));
+    let text = format!(
+        "{{\n  \"name\": \"{name}\",\n  \"request\": {request},\n  \"response\": {response}\n}}\n"
+    );
+    if env::var(REGENERATE).as_deref() == Ok("1") {
+        fs::write(&path, text).unwrap();
+    } else {
+        assert!(
+            fs::read(&path).ok().as_deref() == Some(text.as_bytes()),
+            "{} is missing or stale; rerun with {REGENERATE}=1",
+            path.display()
+        );
+    }
+}
+
+fn vulkan_row(response: &Value, container: &str, id_key: &str) -> Value {
+    response
+        .pointer(container)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row[id_key] == LANE)
+        .unwrap()
+        .clone()
+}
+
+#[tokio::test]
+async fn experimental_lane_wire_samples_keep_the_certified_lanes_fingerprint() {
+    let arm = responses("windows-arm64").await;
+    let x64 = responses("windows-x64").await;
+    for (i, (name, container, id_key, fingerprint_key)) in [
+        ("models-list", "/result/models", "model_id", "fingerprints"),
+        (
+            "models-catalog",
+            "/result/models/0/backends",
+            "lane_id",
+            "fingerprint",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (request, response) = &arm[i];
+        let mut experimental = vulkan_row(response, container, id_key);
+        let certified = vulkan_row(&x64[i].1, container, id_key);
+        assert_eq!(
+            experimental.as_object_mut().unwrap().remove("experimental"),
+            Some(Value::Bool(true))
+        );
+        assert!(certified.get("experimental").is_none());
+        assert_eq!(experimental[fingerprint_key], certified[fingerprint_key]);
+        assert_eq!(experimental, certified);
+        check_sample(name, request, response);
+    }
+}

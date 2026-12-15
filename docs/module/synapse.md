@@ -97,9 +97,13 @@ A request that names only the catalog id uses the first backend in catalog order
 | --- | --- |
 | macOS on Apple silicon | Metal (GPU) and the Apple Neural Engine |
 | Linux (x64) | NVIDIA CUDA and Vulkan |
+| Linux (Arm64) | Experimental: NVIDIA CUDA and Vulkan |
 | Windows (x64) | NVIDIA CUDA and Vulkan |
+| Windows (Arm64) | Experimental: Vulkan |
 
-Releases are built for Apple-silicon Macs and for x64 Linux and Windows. Arm Linux and Arm Windows have no GPU support yet.
+The Arm64 GPU backends ship, but the [hardware test registry](../../bench/parity/machines.json)
+does not yet list tests for them on Arm64. Models still run the usual on-device
+self-check before serving.
 
 CUDA needs an NVIDIA GPU with compute capability 7.5 or newer and a driver that supports CUDA 13.2 (driver API 13020) or newer. Vulkan needs a hardware GPU from a supported vendor; software renderers are refused. The speech model's CUDA and Vulkan lanes have their own, separate minimum device requirements.
 
@@ -511,7 +515,7 @@ Run `ck synapse --help` to see the available commands.
 
 Checks whether this computer can run any backend, without starting the engine. It does not contact the CortexKit daemon, read settings, write data, or download or load a model. It looks for the worker programs in the same folder as `ck-synapse`.
 
-- With a usable backend, it prints one backend name per line: `metal`, `ane`, `cuda` or `vulkan`.
+- With a usable backend, it prints one backend name per line: `metal`, `ane`, `cuda` or `vulkan`. If every usable backend is experimental, it adds `experimental: not tested on this hardware` and still exits successfully.
 - With none, it prints one `backend_unavailable: <backend>: <reason>` line per backend.
 - Add `--json` for a machine-readable answer: a `usable` true/false value and a `backends` list with `backend`, `runnable` and `reason` for every backend.
 - `ck synapse --check-backend --help` shows the command's help.

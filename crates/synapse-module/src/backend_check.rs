@@ -10,11 +10,12 @@ use std::{
 
 use anyhow::{bail, Context};
 use serde::Serialize;
-use synapse_core::{worker_binary_file_name, Platform};
+use serde_json::Value;
+use synapse_core::{worker_binary_file_name, Platform, CUDA_WORKER_ENGINE};
 
+use super::{catalog_probe, lane_certification, resolve_catalog_worker, ModuleConfig};
 #[cfg(any(not(target_os = "macos"), test))]
-use super::{catalog_probe, cuda_floor_override, cuda_reading, owned_cuda_floor_decision};
-use super::{resolve_catalog_worker, ModuleConfig};
+use super::{cuda_floor_override, cuda_reading, owned_cuda_floor_decision};
 
 const HELP: &str = "Usage: ck-synapse --check-backend [--json]
 
@@ -31,6 +32,8 @@ Exit codes:
 #[derive(Serialize)]
 struct BackendStatus {
     backend: &'static str,
+    #[serde(skip)]
+    engine: &'static str,
     runnable: bool,
     reason: Option<&'static str>,
 }
@@ -57,14 +60,43 @@ pub fn check_backend(arguments: &[OsString], output: &mut impl Write) -> anyhow:
     let exe = env::current_exe().context("locating ck-synapse")?;
     let directory = exe.parent().context("ck-synapse has no parent directory")?;
     let (runnable, reasons) = detect_backends(|engine| sibling_worker(directory, engine));
-    let backends = ["metal", "ane", "cuda", "vulkan"].map(|backend| {
-        let reason = backend_reason(&runnable, &reasons, backend, Platform::current());
+    let backends = backend_statuses(&runnable, &reasons, Platform::current());
+    write_backend_report(
+        &backends,
+        lane_certification::current_os_arch(),
+        json,
+        output,
+    )
+}
+
+fn backend_statuses(
+    runnable: &BTreeSet<String>,
+    reasons: &BTreeMap<String, &'static str>,
+    platform: Platform,
+) -> [BackendStatus; 4] {
+    [
+        ("metal", "owned-metal"),
+        ("ane", "ane-direct-worker"),
+        ("cuda", CUDA_WORKER_ENGINE),
+        ("vulkan", "owned-vulkan"),
+    ]
+    .map(|(backend, engine)| {
+        let reason = backend_reason(runnable, reasons, backend, platform);
         BackendStatus {
             backend,
+            engine,
             runnable: reason.is_none(),
             reason,
         }
-    });
+    })
+}
+
+fn write_backend_report(
+    backends: &[BackendStatus],
+    os_arch: &str,
+    json: bool,
+    output: &mut impl Write,
+) -> anyhow::Result<i32> {
     let usable = backends.iter().any(|row| row.runnable);
     let exit_code = if usable {
         0
@@ -84,8 +116,12 @@ pub fn check_backend(arguments: &[OsString], output: &mut impl Write) -> anyhow:
             serde_json::json!({"usable": usable, "backends": backends})
         )?;
     } else if usable {
-        for row in backends.iter().filter(|row| row.runnable) {
+        let mut runnable = backends.iter().filter(|row| row.runnable);
+        for row in runnable.clone() {
             writeln!(output, "{}", row.backend)?;
+        }
+        if runnable.all(|row| !lane_certification::is_certified(row.engine, os_arch)) {
+            writeln!(output, "experimental: not tested on this hardware")?;
         }
     } else {
         for row in backends {
@@ -127,6 +163,33 @@ pub(super) fn detected_catalog_backends(config: &ModuleConfig) -> BackendDetecti
             .and_then(|model| model.worker_bin.as_deref());
         resolve_catalog_worker(engine, configured)
     })
+}
+
+pub(super) fn catalog_floor_observations(
+    config: &ModuleConfig,
+    runnable: &BTreeSet<String>,
+) -> BTreeMap<String, Value> {
+    let mut observed = BTreeMap::new();
+    for (backend, engine) in [("cuda", CUDA_WORKER_ENGINE), ("vulkan", "owned-vulkan")] {
+        if !runnable.contains(backend) {
+            continue;
+        }
+        let configured = config
+            .preload_models
+            .iter()
+            .find(|m| m.engine == engine && m.worker_bin.is_some())
+            .and_then(|m| m.worker_bin.as_deref());
+        if let Some(worker) = resolve_catalog_worker(engine, configured) {
+            if let Ok(output) =
+                catalog_probe::cached_probe(&worker, catalog_probe::ProbeKind::Floor)
+            {
+                if let Ok(envelope) = catalog_probe::floor_result(output) {
+                    observed.insert(backend.into(), envelope["observed"].clone());
+                }
+            }
+        }
+    }
+    observed
 }
 
 fn detect_backends(worker: impl Fn(&str) -> Option<PathBuf>) -> BackendDetection {
@@ -249,5 +312,60 @@ pub(super) fn backend_reason(
         Some("device_missing")
     } else {
         Some("worker_missing")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backend_check_reports_experimental_only_when_all_runnable_lanes_are_experimental() {
+        let runnable = BTreeSet::from(["vulkan".into()]);
+        let reasons = BTreeMap::from([("cuda".into(), "probe_failed")]);
+        let statuses = backend_statuses(&runnable, &reasons, Platform::Windows);
+        for (os_arch, expected) in [
+            (
+                "windows-arm64",
+                "vulkan\nexperimental: not tested on this hardware\n",
+            ),
+            ("windows-x64", "vulkan\n"),
+        ] {
+            let mut plain = Vec::new();
+            assert_eq!(
+                write_backend_report(&statuses, os_arch, false, &mut plain).unwrap(),
+                0
+            );
+            assert_eq!(String::from_utf8(plain).unwrap(), expected);
+        }
+        let mut json = Vec::new();
+        assert_eq!(
+            write_backend_report(&statuses, "windows-arm64", true, &mut json).unwrap(),
+            0
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&json).unwrap()["usable"],
+            true
+        );
+
+        let mixed = backend_statuses(
+            &BTreeSet::from(["metal".into(), "vulkan".into()]),
+            &BTreeMap::new(),
+            Platform::Windows,
+        );
+        let mut plain = Vec::new();
+        assert_eq!(
+            write_backend_report(&mixed, "windows-x64", false, &mut plain).unwrap(),
+            0
+        );
+        assert_eq!(String::from_utf8(plain).unwrap(), "metal\nvulkan\n");
+
+        let unavailable = backend_statuses(&BTreeSet::new(), &reasons, Platform::Windows);
+        let mut plain = Vec::new();
+        assert_eq!(
+            write_backend_report(&unavailable, "windows-arm64", false, &mut plain).unwrap(),
+            1
+        );
+        assert!(!String::from_utf8(plain).unwrap().contains("experimental:"));
     }
 }

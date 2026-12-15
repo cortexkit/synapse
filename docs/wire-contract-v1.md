@@ -666,8 +666,12 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   download_bytes, install_state, backends[]}`. Install state is `not_installed`,
   `installed` or `stale`; `installed: false` includes both not-installed and stale.
   A backend row is `{backend, lane_id, fingerprint, runnable, reason, installed,
-  self_check, variant?}`; self-check is null without a current install. A variant
-  has its own lane ID (`<catalog_id>-<backend>-<variant>`) and fingerprint, but
+  self_check, variant?, experimental?}`; self-check is null without a current install.
+  `experimental: true` means the [hardware test registry](../bench/parity/machines.json)
+  has no entry for the lane's engine on the module's OS and CPU architecture.
+  The field is otherwise omitted.
+  It does not change runnability, the fingerprint, or the on-device self-check.
+  A variant has its own lane ID (`<catalog_id>-<backend>-<variant>`) and fingerprint, but
   shares the backend's install and files. Rows without a variant retain their
   `<catalog_id>-<backend>` IDs. Reason is null when
   runnable, otherwise `not_supported_on_platform`, `device_missing`,
@@ -740,6 +744,10 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
     when installed. Request `gte-reranker-modernbert-base-metal` explicitly for
     the original f32 lane. CUDA and Vulkan use
     `gte-reranker-modernbert-base-cuda` and `gte-reranker-modernbert-base-vulkan`.
+  - `experimental` — `true` when the [hardware test registry](../bench/parity/machines.json)
+    has no entry for the lane's engine on the module's OS and CPU architecture;
+    omitted otherwise. This label is independent of `certified`, which reflects
+    the on-device self-check.
   - `inline_budget` (`{max_items, max_tokens}`) — the runtime's configured
     item and aggregate token limits, present on embed and rerank rows. An
     `embed.batch` over either limit becomes a job; `rerank.score` is refused.
