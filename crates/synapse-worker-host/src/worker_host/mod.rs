@@ -214,9 +214,9 @@ pub struct WorkerHost {
     quarantine_until: HashMap<String, Instant>,
     #[cfg(any(test, feature = "test-support"))]
     clock: Option<Instant>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     test_idle_window: Option<Duration>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     test_setup_window: Option<Duration>,
     // Consecutive compute faults survive reloads and health PINGs. Only a
     // fully drained successful serving call clears them, never caller expiry.
@@ -242,9 +242,9 @@ impl WorkerHost {
             quarantine_until: HashMap::new(),
             #[cfg(any(test, feature = "test-support"))]
             clock: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             test_idle_window: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             test_setup_window: None,
             crashes: HashMap::new(),
             last_placement_share: None,

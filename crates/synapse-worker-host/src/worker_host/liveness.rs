@@ -148,10 +148,10 @@ pub(super) async fn exchange_collect<S: AsyncRead + AsyncWrite + Unpin>(
     } else {
         WorkerProgressPhase::Control
     };
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     let _ = test_idle;
     let window = |phase| {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some((inference, setup)) = test_idle {
             return if phase == WorkerProgressPhase::Setup {
                 setup

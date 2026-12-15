@@ -42,12 +42,12 @@ impl WorkerHost {
                 identity.engine == synapse_core::worker_engine_names::CUDA_WORKER_ENGINE
             });
         let idle_override = {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             {
                 self.test_idle_window
                     .map(|inference| (inference, self.test_setup_window.unwrap_or(inference)))
             }
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "test-support")))]
             {
                 None
             }
