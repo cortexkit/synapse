@@ -42,7 +42,7 @@ pub(super) fn select<'a>(
         let entries = task_entries(state, task);
         let preferred = entries.clone().filter(|entry| entry.default_for_task);
         for entry in preferred.chain(entries.filter(|entry| !entry.default_for_task)) {
-            for backend in &entry.backends {
+            for backend in entry.backends_in_preference_order() {
                 if fingerprint.is_none_or(|f| f == backend.fingerprint)
                     && runnable(state, backend)
                     && current_catalog_install(state, entry, &backend.backend)?.is_some()
@@ -69,8 +69,60 @@ pub(super) fn missing_default(state: &ModuleState, task: ModelTask) -> WireOpera
     missing_install(
         state,
         entry,
-        entry.backends.iter().find(|b| runnable(state, b)),
+        entry
+            .backends_in_preference_order()
+            .find(|b| runnable(state, b)),
     )
+}
+
+pub(super) fn select_named<'a>(
+    state: &'a ModuleState,
+    requested: &str,
+    task: ModelTask,
+    required: Option<&str>,
+    target: Option<&str>,
+) -> Result<Lane<'a>, WireOperationError> {
+    let (entry, pinned) = state
+        .runtime
+        .release_catalog
+        .resolve_reserved(requested)
+        .ok_or_else(|| catalog_unknown(requested))?;
+    let pinned_backend = pinned
+        .map(|selector| {
+            entry
+                .backend(selector)
+                .ok_or_else(|| catalog_unknown(requested))
+        })
+        .transpose()?;
+    if entry.task != task.as_str() {
+        return Err(catalog_wire_error(
+            "invalid_request",
+            json!({"catalog_id":entry.id,"requested_task":task.as_str(),"catalog_task":entry.task}),
+            "catalog task does not match request",
+        ));
+    }
+    let fingerprint = required.or(target);
+    let matched = fingerprint.map(|f| entry.backends.iter().find(|b| b.fingerprint == f));
+    if matched.is_some_and(|b| b.is_none())
+        || pinned_backend.is_some_and(|b| fingerprint.is_some_and(|f| f != b.fingerprint))
+        || required.zip(target).is_some_and(|(r, t)| r != t)
+    {
+        return Err(catalog_wire_error(
+            "substitution_rejected",
+            json!({"lane_id":pinned_backend.map(|b| b.lane_id(&entry.id)),"required_fingerprint":fingerprint}),
+            "catalog fingerprints cannot be substituted",
+        ));
+    }
+    let selected = pinned_backend.or(matched.flatten()).or_else(|| {
+        entry
+            .backends_in_preference_order()
+            .find(|b| state.runtime.runnable_backends.contains(&b.backend))
+    });
+    let backend = selected.ok_or_else(|| catalog_backend_unavailable(state, entry, None))?;
+    if !runnable(state, backend) {
+        return Err(catalog_backend_unavailable(state, entry, Some(backend)));
+    }
+    Ok((entry, backend))
 }
 
 pub(super) fn missing_install(
@@ -87,7 +139,7 @@ pub(super) fn missing_install(
     };
     catalog_wire_error(
         "model_not_installed",
-        json!({"catalog_id":entry.id,"lane_id":backend.map(|b| catalog::lane_id(&entry.id,&b.backend)),"download_op":"models.download","download_job_id":job.map(|j| j.job_id)}),
+        json!({"catalog_id":entry.id,"lane_id":backend.map(|b| b.lane_id(&entry.id)),"download_op":"models.download","download_job_id":job.map(|j| j.job_id)}),
         "install this model with models.download",
     )
 }
@@ -98,7 +150,7 @@ pub(super) fn mark_list_defaults(
 ) -> Result<(), WireOperationError> {
     for task in [ModelTask::Embed, ModelTask::Rerank] {
         if let Some((entry, backend)) = select(state, task, None, None)? {
-            let lane = catalog::lane_id(&entry.id, &backend.backend);
+            let lane = backend.lane_id(&entry.id);
             if let Some(row) = rows.iter_mut().find(|row| row["model_id"] == lane) {
                 row["default_for_task"] = json!(task.as_str());
             }

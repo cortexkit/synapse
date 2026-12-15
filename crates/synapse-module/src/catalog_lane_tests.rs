@@ -93,7 +93,7 @@ fn catalog_certified_duration_does_not_change_lane_identity_or_installed_bytes()
             lanes += 1;
         }
     }
-    assert_eq!(lanes, 18);
+    assert_eq!(lanes, 19);
     drop(state);
     fs::remove_dir_all(root).unwrap();
 }

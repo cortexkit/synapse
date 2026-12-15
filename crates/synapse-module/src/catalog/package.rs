@@ -29,7 +29,7 @@ fn validate_source_pins(
     backend: &CatalogBackend,
 ) -> Result<(), WireOperationError> {
     if backend.family.as_deref() != Some("qwen3-asr")
-        || entry.backend(&backend.backend) != Some(backend)
+        || entry.backend(&backend.selector()) != Some(backend)
         || entry.id != "qwen3-asr-1.7b"
     {
         return Err(artifact_invalid_error(

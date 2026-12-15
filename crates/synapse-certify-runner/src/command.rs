@@ -5,7 +5,7 @@ use synapse_certify::Result;
 
 pub const LIVE_OPTIONS_MISSING: &str =
     "certify run requires --assets <aggregate-dir> --checkout <root> --mirror <dir>";
-pub const USAGE: &str = "usage: ckdev-synapse-certify run --row <row-id> --model <slug> --assets <aggregate-dir> --checkout <root> --mirror <dir>";
+pub const USAGE: &str = "usage: ckdev-synapse-certify run --row <row-id> --model <slug-or-variant-lane-id> --assets <aggregate-dir> --checkout <root> --mirror <dir>";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Command {

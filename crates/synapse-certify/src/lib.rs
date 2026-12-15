@@ -166,6 +166,8 @@ pub struct Record {
     pub machine: Value,
     pub executed_artifacts: Vec<Artifact>,
     pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lane_id: Option<String>,
     pub operation: String,
     pub profile_id: String,
     pub fingerprint: String,
@@ -176,6 +178,10 @@ pub struct Record {
     pub placement: Option<Placement>,
 }
 impl Record {
+    pub fn cell_key(&self) -> &str {
+        self.lane_id.as_deref().unwrap_or(&self.model)
+    }
+
     pub fn eligible(&self) -> bool {
         self.status == "passed"
     }
@@ -184,7 +190,7 @@ impl Record {
             .join("docs/evidence/certification")
             .join(&self.source_commit)
             .join(&self.row_id)
-            .join(format!("{}.json", self.model))
+            .join(format!("{}.json", self.cell_key()))
     }
 }
 
@@ -280,6 +286,35 @@ fn combination(row: &str, model: &str) -> Result<()> {
         .map_err(|e| refuse(e.to_string()))?;
     Ok(())
 }
+
+/// Interpret an existing model key or a full, manifest-registered variant lane id.
+pub fn cell_model<'key>(row: &str, key: &'key str) -> Result<(&'key str, Option<String>)> {
+    let backend = row_backend(row).ok_or_else(|| refuse("unknown row or model"))?;
+    let manifest = self_check::manifest()?;
+    if manifest.model(key).is_ok() {
+        return Ok((key, None));
+    }
+    let delimiter = format!("-{backend}-");
+    let (model, variant) = key
+        .rsplit_once(&delimiter)
+        .ok_or_else(|| refuse("unknown row or model"))?;
+    let engine = match backend {
+        "metal" => "owned-metal",
+        "cuda" => "owned-cuda",
+        "vulkan" => "owned-vulkan",
+        "ane" => "ane-direct-worker",
+        _ => return Err(refuse("unknown row or model")),
+    };
+    let profile = format!("{model}.{engine}-{variant}");
+    if !manifest
+        .profiles
+        .get(&profile)
+        .is_some_and(|p| p.model == model && p.lane.engine() == engine)
+    {
+        return Err(refuse("unknown row or model"));
+    }
+    Ok((model, Some(profile)))
+}
 fn hex(value: &str, length: usize) -> bool {
     value.len() == length
         && value
@@ -317,6 +352,12 @@ fn identity(record: &Record) -> Result<()> {
         return Err(refuse("invalid source commit"));
     }
     combination(&record.row_id, &record.model)?;
+    if let Some(lane_id) = &record.lane_id {
+        let (model, profile) = cell_model(&record.row_id, lane_id)?;
+        if model != record.model || profile.as_deref() != Some(&record.profile_id) {
+            return Err(refuse("catalog_profile_mismatch"));
+        }
+    }
     machine_identity(record)?;
     let p = &record.parity;
     if p.model != record.model || p.fingerprint != record.fingerprint {
@@ -334,10 +375,10 @@ fn producer_identity(record: &Record) -> Result<()> {
     Ok(())
 }
 
-pub fn produce(runner: &mut impl Runner, assets: &Path, row: &str, model: &str) -> Result<Record> {
-    combination(row, model)?;
-    let floor_ok = row == "metal-m5" || runner.probe_floor(row, model)? == "ok";
-    let evidence = runner.observe(row, model)?;
+pub fn produce(runner: &mut impl Runner, assets: &Path, row: &str, key: &str) -> Result<Record> {
+    let (model, profile) = cell_model(row, key)?;
+    let floor_ok = row == "metal-m5" || runner.probe_floor(row, key)? == "ok";
+    let evidence = runner.observe(row, key)?;
     let parity = evidence.parity.unwrap_or_else(|| Parity {
         model: model.into(),
         operation: evidence.operation.clone(),
@@ -403,6 +444,7 @@ pub fn produce(runner: &mut impl Runner, assets: &Path, row: &str, model: &str) 
         machine: evidence.machine,
         executed_artifacts: artifacts,
         model: model.into(),
+        lane_id: profile.map(|_| key.into()),
         operation: evidence.operation,
         profile_id: evidence.profile_id,
         fingerprint: evidence.fingerprint,

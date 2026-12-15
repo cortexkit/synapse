@@ -357,7 +357,8 @@ mod tests {
                 "cuda".into(),
                 "owned-cuda".into(),
                 "f".repeat(64),
-            )],
+            )
+                .into()],
             tasks: [(model.into(), "embed".into())].into_iter().collect(),
         };
         synapse_certify::validate_record(&round_trip, &checkout, &assets, &catalog).unwrap();

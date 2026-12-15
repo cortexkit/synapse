@@ -107,6 +107,10 @@ pub(crate) struct CatalogFile {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CatalogBackend {
     pub backend: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preferred: bool,
     pub engine: String,
     /// A profile name selects the weight package and text-to-token rules in
     /// bench/parity/models.json, plus fp32 reference inputs and expected outputs
@@ -140,6 +144,29 @@ pub(crate) struct CatalogBackend {
 }
 
 impl CatalogBackend {
+    pub(crate) fn selector(&self) -> std::borrow::Cow<'_, str> {
+        match &self.variant {
+            Some(variant) => format!("{}-{variant}", self.backend).into(),
+            None => self.backend.as_str().into(),
+        }
+    }
+
+    pub(crate) fn lane_id(&self, catalog_id: &str) -> String {
+        lane_id(catalog_id, &self.selector())
+    }
+
+    pub(crate) fn profile_id(&self, catalog_id: &str) -> String {
+        self.profile
+            .clone()
+            .unwrap_or_else(|| format!("{catalog_id}.{}", self.engine))
+    }
+
+    pub(crate) fn project_variant(&self, row: &mut serde_json::Value) {
+        if let Some(variant) = &self.variant {
+            row["variant"] = serde_json::json!(variant);
+        }
+    }
+
     pub(crate) fn effective_max_duration_ms(&self) -> Option<u64> {
         self.max_duration_ms
             .map(|maximum| maximum.min(self.certified_max_duration_ms.unwrap_or(maximum)))
@@ -346,20 +373,19 @@ impl Catalog {
         self.models.iter().find(|entry| entry.id == id)
     }
 
-    /// Resolves a catalog-reserved id: a catalog id yields its entry with no
-    /// backend, and `<catalog_id>-<backend>` for any allowed backend value
-    /// yields the entry and that backend, declared or not. Returns `None`
-    /// for ids the catalog does not reserve.
-    pub(crate) fn resolve_reserved(
+    /// Resolve a catalog id or a lane selector. Legacy backend suffixes stay
+    /// reserved even when undeclared; a variant suffix must name an exact row.
+    pub(crate) fn resolve_reserved<'id>(
         &self,
-        id: &str,
-    ) -> Option<(&CatalogEntry, Option<&'static str>)> {
+        id: &'id str,
+    ) -> Option<(&CatalogEntry, Option<&'id str>)> {
         if let Some(entry) = self.entry(id) {
             return Some((entry, None));
         }
-        ALLOWED_BACKENDS.iter().find_map(|backend| {
-            let catalog_id = id.strip_suffix(backend)?.strip_suffix('-')?;
-            self.entry(catalog_id).map(|entry| (entry, Some(*backend)))
+        self.models.iter().find_map(|entry| {
+            let selector = id.strip_prefix(&entry.id)?.strip_prefix('-')?;
+            (ALLOWED_BACKENDS.contains(&selector) || entry.backend(selector).is_some())
+                .then_some((entry, Some(selector)))
         })
     }
 
@@ -371,8 +397,33 @@ impl Catalog {
 }
 
 impl CatalogEntry {
-    pub(crate) fn backend(&self, backend: &str) -> Option<&CatalogBackend> {
-        self.backends.iter().find(|row| row.backend == backend)
+    pub(crate) fn backend(&self, selector: &str) -> Option<&CatalogBackend> {
+        self.backends
+            .iter()
+            .find(|row| match row.variant.as_deref() {
+                Some(variant) => {
+                    selector
+                        .strip_prefix(&row.backend)
+                        .and_then(|s| s.strip_prefix('-'))
+                        == Some(variant)
+                }
+                None => row.backend == selector,
+            })
+    }
+
+    pub(crate) fn backends_in_preference_order(&self) -> impl Iterator<Item = &CatalogBackend> {
+        let mut rows: Vec<_> = self.backends.iter().collect();
+        // A variant can take priority within its backend without changing the
+        // platform order specified by the first occurrence of each backend.
+        rows.sort_by_key(|row| {
+            (
+                self.backends
+                    .iter()
+                    .position(|other| other.backend == row.backend),
+                !row.preferred,
+            )
+        });
+        rows.into_iter()
     }
 
     /// The lowercase hex sha256 of the JCS serialization of
@@ -536,6 +587,10 @@ pub(crate) fn validate_schema(catalog: &Catalog) -> Result<(), CatalogError> {
             if ALLOWED_BACKENDS
                 .iter()
                 .any(|backend| entry.id == lane_id(&owner.id, backend))
+                || owner
+                    .backends
+                    .iter()
+                    .any(|row| entry.id == row.lane_id(&owner.id))
             {
                 return Err(CatalogError::ReservedIdCollision {
                     id: entry.id.clone(),
@@ -600,7 +655,8 @@ fn validate_entry(entry: &CatalogEntry) -> Result<(), CatalogError> {
         });
     }
 
-    let mut declared = BTreeSet::new();
+    let mut lanes = BTreeSet::new();
+    let mut declared = BTreeMap::<&str, (usize, usize)>::new();
     for backend in &entry.backends {
         if !ALLOWED_BACKENDS.contains(&backend.backend.as_str()) {
             return Err(CatalogError::UnknownBackend {
@@ -608,13 +664,26 @@ fn validate_entry(entry: &CatalogEntry) -> Result<(), CatalogError> {
                 backend: backend.backend.clone(),
             });
         }
-        if !declared.insert(backend.backend.as_str()) {
+        if !lanes.insert((backend.backend.as_str(), backend.variant.as_deref())) {
             return Err(CatalogError::DuplicateBackend {
                 id,
                 backend: backend.backend.clone(),
             });
         }
         validate_backend(&entry.id, &entry.task, backend)?;
+        let counts = declared.entry(&backend.backend).or_default();
+        counts.0 += 1;
+        counts.1 += usize::from(backend.preferred);
+    }
+    for (&backend, &(rows, preferred)) in &declared {
+        if rows > 1 && preferred != 1 {
+            return Err(CatalogError::InvalidBackendField {
+                id,
+                backend: backend.into(),
+                field: "preferred",
+                value: format!("expected one preferred row, found {preferred}"),
+            });
+        }
     }
 
     let mut paths = BTreeSet::new();
@@ -648,7 +717,7 @@ fn validate_entry(entry: &CatalogEntry) -> Result<(), CatalogError> {
         if let Some(undeclared) = file
             .backends
             .iter()
-            .find(|backend| !declared.contains(backend.as_str()))
+            .find(|backend| !declared.contains_key(backend.as_str()))
         {
             return Err(CatalogError::FileBackendUndeclared {
                 id,
@@ -776,6 +845,19 @@ fn validate_backend(id: &str, task: &str, row: &CatalogBackend) -> Result<(), Ca
         field,
         value,
     };
+    if let Some(variant) = &row.variant {
+        if variant.len() > 16
+            || !variant
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_lowercase)
+            || !variant
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        {
+            return Err(invalid("variant", variant.clone()));
+        }
+    }
     for (field, value) in [
         ("family", &row.family),
         ("dtype", &row.dtype),
@@ -788,7 +870,7 @@ fn validate_backend(id: &str, task: &str, row: &CatalogBackend) -> Result<(), Ca
         }
     }
     let profile_backend = match row.engine.as_str() {
-        "owned-metal" if task == "transcribe" => Some("metal"),
+        "owned-metal" if task == "transcribe" || row.variant.is_some() => Some("metal"),
         "ane-direct-worker" => Some("ane"),
         "owned-cuda" => Some("cuda"),
         "owned-vulkan" => Some("vulkan"),
@@ -799,9 +881,13 @@ fn validate_backend(id: &str, task: &str, row: &CatalogBackend) -> Result<(), Ca
         let manifest =
             profile_manifest(profile, task).map_err(|error| invalid("profile", error))?;
         let declared = &manifest.profiles[profile];
+        let lane = row.variant.as_ref().map_or_else(
+            || row.engine.clone(),
+            |variant| format!("{}-{variant}", row.engine),
+        );
         if row.backend != expected_backend
             || declared.model != id
-            || declared.lane.as_str() != row.engine
+            || declared.lane.as_str() != lane
             || serde_json::to_value(declared.storage_dtype).expect("dtype serializes")
                 != serde_json::json!(row.dtype)
         {
@@ -1153,6 +1239,20 @@ const FROZEN_ENTRIES: [FrozenEntry; 5] = [
                 dims: None,
             },
             FrozenBackend {
+                backend: "metal",
+                engine: "owned-metal",
+                profile: Some("gte-reranker-modernbert-base.owned-metal-f16"),
+                family: "gte-modernbert",
+                dtype: "f16",
+                execution: "explicit",
+                attention_units: Some(FROZEN_ATTENTION_UNITS),
+                max_tokens: Some(FROZEN_MAX_TOKENS),
+                max_duration_ms: None,
+                pooling: None,
+                normalize: None,
+                dims: None,
+            },
+            FrozenBackend {
                 backend: "cuda",
                 engine: "owned-cuda",
                 profile: Some("gte-reranker-modernbert-base.owned-cuda"),
@@ -1426,7 +1526,22 @@ pub(crate) fn validate_release(catalog: &Catalog) -> Result<(), CatalogError> {
             );
         }
         for (row, frozen_row) in entry.backends.iter().zip(frozen.backends) {
-            let literals: [(&str, String, String); 11] = [
+            let variant = frozen_row.profile.and_then(|profile| {
+                profile
+                    .rsplit_once('.')?
+                    .1
+                    .strip_prefix(frozen_row.engine)?
+                    .strip_prefix('-')
+            });
+            let preferred =
+                frozen_row.profile == Some("gte-reranker-modernbert-base.owned-metal-f16");
+            let literals: [(&str, String, String); 13] = [
+                ("variant", show(variant), show(row.variant.as_deref())),
+                (
+                    "preferred",
+                    preferred.to_string(),
+                    row.preferred.to_string(),
+                ),
                 ("engine", frozen_row.engine.into(), row.engine.clone()),
                 (
                     "profile",
@@ -1474,7 +1589,7 @@ pub(crate) fn validate_release(catalog: &Catalog) -> Result<(), CatalogError> {
             for (field, expected, actual) in literals {
                 if expected != actual {
                     return mismatch(
-                        format!("backends[{}].{field}", row.backend),
+                        format!("backends[{}].{field}", row.selector()),
                         expected,
                         actual,
                     );
@@ -1502,6 +1617,62 @@ mod fingerprint_anchors;
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn metal_variants_have_exact_ids_shared_files_and_one_preferred_row() {
+        let mut catalog = (*compiled_catalog().unwrap()).clone();
+        let id = "gte-reranker-modernbert-base-metal-f16";
+        let (entry, selector) = catalog.resolve_reserved(id).unwrap();
+        assert_eq!(selector, Some("metal-f16"));
+        let preferred = entry.backend(selector.unwrap()).unwrap();
+        let legacy = entry.backend("metal").unwrap();
+        assert_eq!(preferred.lane_id(&entry.id), id);
+        assert_eq!(
+            legacy.lane_id(&entry.id),
+            "gte-reranker-modernbert-base-metal"
+        );
+        assert_eq!(
+            entry.backend_files(&legacy.backend),
+            entry.backend_files(&preferred.backend)
+        );
+        assert!(
+            entry
+                .backends_in_preference_order()
+                .next()
+                .unwrap()
+                .preferred
+        );
+
+        let entry = catalog
+            .models
+            .iter_mut()
+            .find(|e| e.task == "rerank" && e.default_for_task)
+            .unwrap();
+        let index = entry.backends.iter().position(|row| row.preferred).unwrap();
+        entry.backends[index].preferred = false;
+        assert!(matches!(
+            validate_schema(&catalog),
+            Err(CatalogError::InvalidBackendField {
+                field: "preferred",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn variant_file_membership_must_use_the_shared_backend_key() {
+        let mut catalog = (*compiled_catalog().unwrap()).clone();
+        let entry = catalog
+            .models
+            .iter_mut()
+            .find(|e| e.task == "rerank" && e.default_for_task)
+            .unwrap();
+        entry.files[0].backends.push("metal-f16".into());
+        assert!(matches!(
+            validate_schema(&catalog),
+            Err(CatalogError::FileBackendUndeclared { .. })
+        ));
+    }
 
     // Fetch the real checksum-named tokenizer inputs, then supply the original
     // Qwen checkpoint snapshot at the catalog's pinned revision. The verified
@@ -2329,15 +2500,7 @@ mod tests {
             "qwen3-embedding-0.6b",
         ] {
             let entry = catalog.entry(id).unwrap();
-            assert_eq!(
-                entry.backends.len(),
-                if id == "gte-reranker-modernbert-base" {
-                    3
-                } else {
-                    4
-                },
-                "{id}"
-            );
+            assert_eq!(entry.backends.len(), 4, "{id}");
             let metal = entry.backend("metal").unwrap();
             assert_eq!(metal.engine, "owned-metal");
             assert_eq!(metal.attention_units, Some(67_108_864));
@@ -2404,7 +2567,7 @@ mod tests {
                 .iter()
                 .map(|entry| entry.backends.len())
                 .sum::<usize>(),
-            18
+            19
         );
         for entry in &catalog.models {
             for backend in &entry.backends {
@@ -2440,7 +2603,7 @@ mod tests {
             copy["backends"]
                 .as_array_mut()
                 .unwrap()
-                .retain(|row| row["backend"] == "metal");
+                .retain(|row| row["backend"] == "metal" && row["variant"].is_null());
             for file in copy["files"].as_array_mut().unwrap() {
                 file["backends"] = json!(["metal"]);
             }
@@ -2503,6 +2666,11 @@ mod tests {
                 "gte-modernbert-base",
                 "vulkan",
                 "9d281846adc39572fcc10bdd06ee43eefd17d45f4702a85a05e0ca285a922182",
+            ),
+            (
+                "gte-reranker-modernbert-base",
+                "metal-f16",
+                "73d1b58a381d32fe38875d824b947b5f93312354db66e0e9ec9e7ac4dd30877f",
             ),
             (
                 "gte-reranker-modernbert-base",

@@ -154,6 +154,19 @@
           "fingerprint": "f6c27197647b9d6302971dcda763d23391d5c7e7d45e78606e826bdf0bac4c4d"
         },
         {
+          "backend": "metal",
+          "variant": "f16",
+          "preferred": true,
+          "engine": "owned-metal",
+          "profile": "gte-reranker-modernbert-base.owned-metal-f16",
+          "family": "gte-modernbert",
+          "dtype": "f16",
+          "execution": "explicit",
+          "attention_units": 67108864,
+          "max_tokens": 8192,
+          "fingerprint": "73d1b58a381d32fe38875d824b947b5f93312354db66e0e9ec9e7ac4dd30877f"
+        },
+        {
           "backend": "cuda",
           "engine": "owned-cuda",
           "profile": "gte-reranker-modernbert-base.owned-cuda",

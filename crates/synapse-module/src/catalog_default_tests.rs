@@ -116,7 +116,7 @@ async fn models_list_marks_only_the_selected_lane_for_each_task() {
     }
     let reply: Value = serde_json::from_str(&list(state.clone()).await).unwrap();
     let rows = reply["result"]["models"].as_array().expect("model rows");
-    assert_eq!(rows.len(), 5);
+    assert_eq!(rows.len(), 6);
     assert_eq!(
         rows.iter()
             .filter(|row| row.get("default_for_task").is_some())
@@ -125,13 +125,17 @@ async fn models_list_marks_only_the_selected_lane_for_each_task() {
     );
     for (task, expected) in [
         (ModelTask::Embed, "qwen3-embedding-0.6b-metal"),
-        (ModelTask::Rerank, "gte-reranker-modernbert-base-metal"),
+        (ModelTask::Rerank, "gte-reranker-modernbert-base-metal-f16"),
     ] {
         let (entry, backend) = select_catalog_lane(&state, None, task, None, None).unwrap();
-        assert_eq!(catalog::lane_id(&entry.id, &backend.backend), expected);
+        assert_eq!(backend.lane_id(&entry.id), expected);
         let row = rows.iter().find(|row| row["model_id"] == expected).unwrap();
         assert_eq!(row["default_for_task"], task.as_str());
         assert_eq!(row["fingerprints"], json!([backend.fingerprint]));
+        assert_eq!(
+            row.get("variant").and_then(Value::as_str),
+            backend.variant.as_deref()
+        );
     }
     drop(state);
     fs::remove_dir_all(root).unwrap();
@@ -156,7 +160,7 @@ async fn models_list_default_samples_v1_are_current() {
         let decoded: Value = serde_json::from_str(&response).unwrap();
         assert_eq!(
             decoded["result"]["models"].as_array().unwrap().len(),
-            installed.len()
+            installed.len() + usize::from(installed.contains(&GTE_RERANK))
         );
         let request = json!({"method":"models.list","params":{}});
         let bytes = format!(
@@ -174,4 +178,54 @@ async fn models_list_default_samples_v1_are_current() {
         }
         fs::remove_dir_all(root).unwrap();
     }
+}
+
+#[test]
+fn metal_rerank_variant_reuses_install_but_has_exact_lane_and_fingerprint() {
+    let (root, state) = fixture("metal-rerank-variant");
+    install(&state, GTE_RERANK, "metal");
+    let legacy_id = "gte-reranker-modernbert-base-metal";
+    let variant_id = "gte-reranker-modernbert-base-metal-f16";
+    let select =
+        |name, fingerprint| select_catalog_lane(&state, name, ModelTask::Rerank, fingerprint, None);
+    let (_, legacy) = select(Some(legacy_id), None).unwrap();
+    let (entry, preferred) = select(None, None).unwrap();
+    assert_eq!(
+        legacy.fingerprint,
+        "f6c27197647b9d6302971dcda763d23391d5c7e7d45e78606e826bdf0bac4c4d"
+    );
+    assert_eq!(preferred.lane_id(&entry.id), variant_id);
+    assert_ne!(preferred.fingerprint, legacy.fingerprint);
+    assert_eq!(
+        select(Some(variant_id), Some(&legacy.fingerprint))
+            .unwrap_err()
+            .code,
+        "substitution_rejected"
+    );
+    assert_eq!(
+        select(None, Some(&legacy.fingerprint))
+            .unwrap()
+            .1
+            .fingerprint,
+        legacy.fingerprint
+    );
+    assert_eq!(state.store.catalog_installs(GTE_RERANK).unwrap().len(), 1);
+
+    let digests: Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/catalog-tokenizer-digests.json"
+    ))
+    .unwrap();
+    let mut spec = catalog_lane_spec(&state, &entry, &preferred, false).unwrap();
+    spec.tokenizer_sanitized_digest = digests[GTE_RERANK].as_str().unwrap().into();
+    let spec =
+        normalize_catalog_model(spec, &InlineConfig::default(), &JobConfig::default()).unwrap();
+    assert_eq!(spec.model_id, variant_id);
+    assert_eq!(spec.engine_identity.build_flags["graph_revision"], "5");
+    assert_eq!(
+        spec.engine_identity.build_flags["profile"],
+        format!("{GTE_RERANK}.owned-metal-f16")
+    );
+    assert_eq!(spec.fingerprint.0, preferred.fingerprint);
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
 }

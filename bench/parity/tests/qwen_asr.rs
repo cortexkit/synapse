@@ -31,9 +31,13 @@ fn qwen_asr_addition_preserves_every_existing_profile_and_grammar_digest() {
     let expected: Digests =
         serde_json::from_str(include_str!("qwen3-asr-legacy-digests.json")).unwrap();
     let computed = manifest().computed_digests().unwrap();
-    assert_eq!(computed.profiles.len(), 20);
-    assert_eq!(computed.grammar.len(), 4);
-    assert_eq!(computed, expected);
+    // Profiles added later (such as lane variants) may join; none of the
+    // profiles that existed before the Qwen3-ASR addition may change.
+    assert_eq!(expected.profiles.len(), 20);
+    for (id, digest) in &expected.profiles {
+        assert_eq!(computed.profiles.get(id), Some(digest), "{id}");
+    }
+    assert_eq!(computed.grammar, expected.grammar);
 }
 
 #[test]

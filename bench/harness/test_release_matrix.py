@@ -186,7 +186,9 @@ class ProducerTests(unittest.TestCase):
 
     def test_speech_lanes_are_certified_but_not_raced_against_competitors(self):
         checks = matrix.release_checks(matrix.ROOT)
-        certified = {model for _, model in checks.catalog_cells(matrix.ROOT)}
+        # A lane variant certifies as its own cell but races under its model id,
+        # which serves the preferred variant, so compare by model.
+        certified = {model['id'] for model, _ in checks.catalog_lanes(matrix.ROOT).values()}
         raced = {model for _, model in checks.benchmark_cells(matrix.ROOT)}
         self.assertIn('parakeet-tdt-0.6b-v3', certified)
         self.assertNotIn('parakeet-tdt-0.6b-v3', raced)

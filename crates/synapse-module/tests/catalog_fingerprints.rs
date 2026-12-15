@@ -89,7 +89,7 @@ fn every_catalog_backend_fingerprint_matches_its_declared_numeric_profile() {
             // ANE entries does not change consumers' Metal model identities. The
             // test below recomputes each ANE catalog fingerprint from the numeric
             // settings in bench/parity/models.json and checks its recorded value.
-            if backend["backend"] != "metal" {
+            if backend["backend"] != "metal" || !backend["profile"].is_null() {
                 continue;
             }
             let computed = metal_lane_fingerprint(

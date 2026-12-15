@@ -41,6 +41,16 @@ pub(crate) async fn install(
     model: &str,
     deadline: Instant,
 ) -> Result<Pin> {
+    install_lane(client, row, model, None, deadline).await
+}
+
+pub(crate) async fn install_lane(
+    client: &mut impl Client,
+    row: &str,
+    model: &str,
+    lane_id: Option<&str>,
+    deadline: Instant,
+) -> Result<Pin> {
     let backend =
         synapse_certify::row_backend(row).ok_or_else(|| refuse("unknown certification row"))?;
     let catalog = success(bounded(client, "models.catalog", json!({}), deadline).await?)?;
@@ -48,16 +58,21 @@ pub(crate) async fn install(
         .as_array()
         .and_then(|models| models.iter().find(|entry| entry["id"] == model))
         .ok_or_else(|| refuse("catalog cell undeclared"))?;
-    let lane = entry["backends"]
+    let lane_id = lane_id.map_or_else(|| format!("{model}-{backend}"), str::to_string);
+    let mut lanes = entry["backends"]
         .as_array()
-        .and_then(|lanes| lanes.iter().find(|lane| lane["backend"] == backend))
-        .ok_or_else(|| refuse("catalog cell undeclared"))?;
+        .ok_or_else(|| refuse("catalog cell undeclared"))?
+        .iter()
+        .filter(|lane| lane["backend"] == backend)
+        .peekable();
+    if lanes.peek().is_none() {
+        return Err(refuse("catalog cell undeclared"));
+    }
+    let lane = lanes
+        .find(|lane| lane["lane_id"] == lane_id)
+        .ok_or_else(|| refuse("catalog lane id mismatch"))?;
     if lane["runnable"] != true {
         return Err(refuse(format!("catalog lane not runnable: {lane}")));
-    }
-    let lane_id = format!("{model}-{backend}");
-    if lane["lane_id"] != lane_id {
-        return Err(refuse("catalog lane id mismatch"));
     }
     let pin = Pin {
         lane_id,
@@ -437,6 +452,31 @@ mod tests {
             assert_eq!(method, "model.status");
             assert_eq!(params, &json!({"job_id":"job"}));
         }
+    }
+
+    #[tokio::test]
+    async fn variant_install_selects_exact_lane_but_downloads_the_existing_model() {
+        let catalog = json!({"models":[{"id":"model","task":"rerank","backends":[
+            {"backend":"metal","lane_id":"model-metal","fingerprint":"old","runnable":true},
+            {"backend":"metal","lane_id":"model-metal-f16","fingerprint":"new","runnable":true,"variant":"f16"}
+        ]}]});
+        let mut client = stub(vec![
+            catalog,
+            json!({"job_id":"job"}),
+            json!({"state":"committed"}),
+        ]);
+        let pin = install_lane(
+            &mut client,
+            "metal-m5",
+            "model",
+            Some("model-metal-f16"),
+            Instant::now() + Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        assert_eq!(pin.lane_id, "model-metal-f16");
+        assert_eq!(pin.fingerprint, "new");
+        assert_eq!(client.calls[1].1, json!({"catalog_id":"model"}));
     }
 
     #[tokio::test]

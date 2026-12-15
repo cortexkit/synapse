@@ -666,7 +666,10 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   download_bytes, install_state, backends[]}`. Install state is `not_installed`,
   `installed` or `stale`; `installed: false` includes both not-installed and stale.
   A backend row is `{backend, lane_id, fingerprint, runnable, reason, installed,
-  self_check}`; self-check is null without a current install. Reason is null when
+  self_check, variant?}`; self-check is null without a current install. A variant
+  has its own lane ID (`<catalog_id>-<backend>-<variant>`) and fingerprint, but
+  shares the backend's install and files. Rows without a variant retain their
+  `<catalog_id>-<backend>` IDs. Reason is null when
   runnable, otherwise `not_supported_on_platform`, `device_missing`,
   `device_below_floor` or `worker_missing`. Download bytes sum distinct manifest
   files needed by runnable backends, independent of installation (zero with none).
@@ -732,6 +735,11 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
     for that task when the request omits both the model and fingerprint constraints.
     At most one row per task carries the field; none does for a task with no
     currently installed, runnable lane.
+  - `variant` (string) — present only on a catalog lane variant. On Apple GPUs,
+    the GTE ModernBERT rerank default is `gte-reranker-modernbert-base-metal-f16`
+    when installed. Request `gte-reranker-modernbert-base-metal` explicitly for
+    the original f32 lane. CUDA and Vulkan use
+    `gte-reranker-modernbert-base-cuda` and `gte-reranker-modernbert-base-vulkan`.
   - `inline_budget` (`{max_items, max_tokens}`) — the runtime's configured
     item and aggregate token limits, present on embed and rerank rows. An
     `embed.batch` over either limit becomes a job; `rerank.score` is refused.
@@ -774,9 +782,9 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   self-check failed, then disabled with `serving_admission_reason: self_check_failed`.
   Prefer `self_check` over these compatibility fields.
   Catalog rows exist for runnable, current-manifest installed backends only,
-  have lane id `<catalog_id>-<backend>`, one fingerprint, and initial state
-  `unloaded` with `max_tokens_source: catalog_unloaded`. Unload keeps the row;
-  remove deletes it.
+  have one fingerprint and initial state `unloaded`. The token limit source is
+  `manifest` for profile-backed rows and `catalog_unloaded` for legacy rows.
+  Unload keeps the lane row; removing the catalog install deletes its lanes.
   Transcribe rows instead carry `max_duration_ms` and omit `max_tokens`,
   `max_tokens_source`, `recommended_batch`, `bucket_ladder`, `dims`, `pooling`,
   `normalize` and `attention_units`; their envelope counts audio duration and
@@ -805,8 +813,9 @@ backend rows with a reason such as `not_supported_on_platform`;
 machine.
 There is no CPU fallback.
 
-A catalog id selects the first runnable backend in catalog order; a declared
-lane id or fingerprint pins a backend. The selected lane never falls back to
+A catalog id selects the first runnable backend in catalog order and prefers its
+designated variant if it has several lanes. A declared lane id or fingerprint
+pins one lane. The selected lane never falls back to
 another backend when loading, failed or uninstalled. Serving uses cached local
 files only, lazily loads and runs self-check, never network I/O. The self-check key is
 catalog id, manifest digest, backend, fingerprint, engine identity, OS build and
@@ -836,7 +845,7 @@ direct-ANE compile-blocked deadline waits retain `shape_compiling`.
 - An omitted embed or rerank model selects among the task's catalog entries
   with a current install on a runnable backend. It prefers the `default_for_task`
   entry if eligible, otherwise the first eligible entry in catalog order, and
-  uses that entry's first runnable backend with a current install. With no
+  uses that entry's preferred lane on its first runnable backend with a current install. With no
   eligible lane, `model_not_installed` names the task's catalog default and
   points to `models.download`. If the request supplies a fingerprint constraint
   instead, it selects only an exact match among the task's installed, runnable

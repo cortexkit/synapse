@@ -32,19 +32,23 @@ def git(root, *args):
     return subprocess.check_output(['git', '-C', str(root), *args]).decode().strip()
 
 
-def catalog_cells(root):
+def catalog_lanes(root):
     models = load(root / 'crates/synapse-module/src/catalog/models.json')['models']
-    return [(row, model['id']) for row, backend in ROW_BACKENDS.items() for model in models
-            if any(lane['backend'] == backend for lane in model['backends'])]
+    return {(row, f"{model['id']}-{backend}-{lane['variant']}" if 'variant' in lane else model['id']):
+            (model, lane) for row, backend in ROW_BACKENDS.items() for model in models
+            for lane in model['backends'] if lane['backend'] == backend}
+
+
+def catalog_cells(root):
+    return list(catalog_lanes(root))
 
 
 def benchmark_cells(root):
     # The release benchmark races embedding and reranking against llama.cpp,
     # LM Studio, Ollama and TEI, none of which serves speech. Speech lanes are
     # still certified per row (catalog_cells) but are benchmarked separately.
-    models = {model['id']: model for model in
-              load(root / 'crates/synapse-module/src/catalog/models.json')['models']}
-    return [(row, model) for row, model in catalog_cells(root) if models[model].get('task') != 'transcribe']
+    return list(dict.fromkeys((row, model['id']) for (row, _), (model, _) in catalog_lanes(root).items()
+                              if model.get('task') != 'transcribe'))
 
 
 def transcribe_record(root, record):
@@ -202,7 +206,7 @@ def inventory(entries, assets, records, cells):
             require(row in ROW_BACKENDS, 'unknown binding row')
             for expected_row, model in cells:
                 if expected_row == row:
-                    passed = [r for r in records if r['row_id'] == row and r['model'] == model and r['status'] == 'passed']
+                    passed = [r for r in records if r['row_id'] == row and r.get('lane_id', r['model']) == model and r['status'] == 'passed']
                     require(passed and all(any(a['sha256'] == sha and Path(a['file']).name == binary for a in r['executed_artifacts']) for r in passed), 'missing extracted binary binding: ' + binary)
         if e.get('runtime_files_from'):
             manifest = load(file.parent / e['runtime_files_from'])
@@ -264,10 +268,9 @@ def stress_evidence(stress):
 
 def evidence(root, s, assets, entries):
     cert = root / 'docs/evidence/certification' / s
-    cells = catalog_cells(root)
-    tasks = {model['id']: model.get('task') for model in
-             load(root / 'crates/synapse-module/src/catalog/models.json')['models']}
-    paths = [cert / row / (model + '.json') for row, model in cells]
+    lanes = catalog_lanes(root)
+    cells = list(lanes)
+    paths = [cert / row / (key + '.json') for row, key in cells]
     records = [load(path) for path in paths]
     for path in cert.rglob('*.json'):
         obj = load(path)
@@ -275,10 +278,12 @@ def evidence(root, s, assets, entries):
             require(obj['source_commit'] == s, 'foreign record source')
         if path != cert / 'ane-direct-stress.json':
             require(path in paths, 'unexpected certification record: ' + str(path.relative_to(cert)))
-    for r, (row, model) in zip(records, cells):
-        require(r['source_commit'] == s and r['row_id'] == row and r['model'] == model, 'record path mismatch')
+    for r, (row, key) in zip(records, cells):
+        model, lane = lanes[row, key]
+        require(r['source_commit'] == s and r['row_id'] == row and r['model'] == model['id']
+                and r.get('lane_id') == (key if 'variant' in lane else None), 'record path mismatch')
         require(r['status'] == 'passed', 'record must be passed')
-        if tasks.get(model) == 'transcribe' or r.get('operation') == 'transcribe':
+        if model.get('task') == 'transcribe' or r.get('operation') == 'transcribe':
             transcribe_record(root, r)
         # Records store hardware UUIDs only as salted digests;
         # a raw value means the record came from an older or altered producer.

@@ -78,6 +78,17 @@ class ReleaseChecks(unittest.TestCase):
         self.assertEqual(set(self.cells()) - set(check.benchmark_cells(self.root)), speech)
         self.assertTrue(speech <= set(self.cells()))
 
+    def test_variant_adds_a_certification_key_without_a_second_benchmark_model(self):
+        legacy = self.cells()
+        benchmark = check.benchmark_cells(self.root)
+        model = self.catalog['models'][1]
+        model['backends'].append({'backend': 'metal', 'variant': 'f16'})
+        self.write_catalog()
+        key = ('metal-m5', model['id'] + '-metal-f16')
+        self.assertEqual(set(self.cells()) - set(legacy), {key})
+        self.assertEqual(check.catalog_lanes(self.root)[key][0], model)
+        self.assertEqual(check.benchmark_cells(self.root), benchmark)
+
     def test_transcribe_release_gate_refuses_missing_measurements_and_false_gates(self):
         model = 'parakeet-tdt-0.6b-v3'
         profile = model + '.owned-cuda'

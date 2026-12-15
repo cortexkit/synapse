@@ -860,7 +860,8 @@ pub(crate) async fn run(
                 synapse_certify::row_backend(row).unwrap().into(),
                 crate::live::lane(row).into(),
                 pin.fingerprint.clone(),
-            )],
+            )
+                .into()],
             tasks: BTreeMap::from([(speech::MODEL.into(), "transcribe".into())]),
         };
         let executed_ladder = graded_fixtures

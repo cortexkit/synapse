@@ -68,14 +68,20 @@ pub fn certification_catalog() -> synapse_certify::Result<synapse_certify::Catal
             .models
             .iter()
             .flat_map(|model| {
-                model.backends.iter().map(|backend| {
-                    (
-                        model.id.clone(),
-                        backend.backend.clone(),
-                        backend.engine.clone(),
-                        backend.fingerprint.clone(),
-                    )
-                })
+                model
+                    .backends
+                    .iter()
+                    .map(|backend| synapse_certify::CatalogLane {
+                        model: model.id.clone(),
+                        backend: backend.backend.clone(),
+                        engine: backend.engine.clone(),
+                        fingerprint: backend.fingerprint.clone(),
+                        variant_lane_id: backend
+                            .variant
+                            .as_ref()
+                            .map(|_| backend.lane_id(&model.id)),
+                        profile_id: backend.profile_id(&model.id),
+                    })
             })
             .collect(),
         tasks: compiled
@@ -2596,7 +2602,7 @@ impl CatalogProfile {
             Some("last_non_pad") => "last",
             _ => return Err(ModuleError::Config("manifest pooling unsupported".into())),
         };
-        if self.profile()["lane"] != engine
+        if self.typed.profiles[&self.id].lane.engine() != engine
             || self.model()["operation"] != task.as_str()
             || pooling.as_str() != expected_pooling
             || normalize != (self.model()["output"]["normalization"] == "l2")
@@ -2629,7 +2635,7 @@ impl CatalogProfile {
                 .expect("manifest storage dtype"),
         )
         .map_err(|error| ModuleError::Config(error.to_string()))?;
-        let lane = self.profile()["lane"].as_str().expect("manifest lane");
+        let lane = self.typed.profiles[&self.id].lane.engine();
         let projections = if lane == "owned-metal" {
             catalog_projection_dtype(family, dtype)
         } else {
@@ -2834,7 +2840,7 @@ impl CatalogProfile {
         numeric.manifest_profile_digest = Some(sha256_hex(
             &synapse_parity::canonical::canonical_bytes(&entry),
         ));
-        numeric.kernel_revision = Some(match self.profile()["lane"].as_str().expect("lane") {
+        numeric.kernel_revision = Some(match self.typed.profiles[&self.id].lane.engine() {
             // Catalog profile lanes record the graph revision of the projection
             // precision they run, so only lanes that opt in to f16 projections
             // get a new kernel revision (and with it a new fingerprint).
@@ -3724,7 +3730,7 @@ async fn model_unload(state: Arc<ModuleState>, params: Value) -> HandlerOutcome 
             &state,
             catalog_wire_error(
                 "invalid_request",
-                json!({"catalog_id":entry.id,"lane_ids":entry.backends.iter().map(|b| catalog::lane_id(&entry.id,&b.backend)).collect::<Vec<_>>()}),
+                json!({"catalog_id":entry.id,"lane_ids":entry.backends.iter().map(|b| b.lane_id(&entry.id)).collect::<Vec<_>>()}),
                 "model.unload requires a lane id",
             ),
         ));
@@ -8141,6 +8147,7 @@ fn models_list_payload(state: &ModuleState) -> Value {
             {
                 continue;
             }
+            backend.project_variant(&mut row);
         }
         if let Some(spec) =
             model_slot_snapshot(&state.runtime, row["model_id"].as_str().unwrap_or(""))
@@ -13474,8 +13481,9 @@ mod tests {
 
     pub(super) fn catalog_fixture_config(id: &str) -> StoredModelConfig {
         let catalog = CatalogProfile::load(id).unwrap();
+        let engine = catalog.typed.profiles[id].lane.engine();
         let preload: PreloadModelConfig = serde_json::from_value(json!({
-            "engine": catalog.profile()["lane"], "model_path": "package.safetensors", "tokenizer_path": "tokenizer.json"
+            "engine": engine, "model_path": "package.safetensors", "tokenizer_path": "tokenizer.json"
         })).unwrap();
         let pooling = match catalog.model()["grammar"]["pooling"].as_str().unwrap() {
             "cls" => WorkerPooling::Cls,
@@ -13485,7 +13493,7 @@ mod tests {
         };
         build_stored_model_config(
             id.into(),
-            catalog.profile()["lane"].as_str().unwrap(),
+            engine,
             if catalog.model()["operation"] == "embed" {
                 ModelTask::Embed
             } else {
@@ -13526,13 +13534,19 @@ mod tests {
         let compiled = catalog::compiled_catalog().unwrap();
         let declared = certification_catalog().unwrap();
         let cells = synapse_certify::derive_cells(&declared.lanes);
-        assert_eq!(cells.len(), 38);
+        assert_eq!(cells.len(), 39);
         for cell in &cells {
-            let backend = compiled
-                .entry(&cell.model)
-                .unwrap()
-                .backend(synapse_certify::row_backend(&cell.row_id).unwrap())
-                .unwrap();
+            let entry = compiled.entry(&cell.model).unwrap();
+            let selector = cell.variant_lane_id.as_ref().map_or_else(
+                || synapse_certify::row_backend(&cell.row_id).unwrap(),
+                |id| {
+                    id.strip_prefix(&cell.model)
+                        .unwrap()
+                        .strip_prefix('-')
+                        .unwrap()
+                },
+            );
+            let backend = entry.backend(selector).unwrap();
             assert_eq!(cell.engine, backend.engine);
             assert_eq!(cell.fingerprint, backend.fingerprint);
         }
@@ -13712,11 +13726,9 @@ mod tests {
             );
             assert_eq!(config.values["profile"], *id);
             assert_eq!(config.values["operation"], spec.task);
-            assert_eq!(
-                numeric.converted_package_digest.is_some(),
-                profile["lane"] != "owned-metal"
-            );
-            if profile["lane"] != "owned-metal" {
+            let is_worker = catalog.typed.profiles[id].lane.is_worker();
+            assert_eq!(numeric.converted_package_digest.is_some(), is_worker);
+            if is_worker {
                 let mut wrong_package = spec.clone();
                 wrong_package.artifact_digest = catalog.model()["checkpoint_digest"]
                     .as_str()
@@ -13757,6 +13769,7 @@ mod tests {
                 "a006367b6adb645e44c82c9a56e973f3423fb4f9be2461ff80a38df68aa9c543",
                 "510721ab2b99d667e5461764ac3c129e0244b4f1b32370a269608aa8e56bba20",
                 "bdab90b6bb1d81696d679d3c267c95f90de418fa501a3824f42e0c3c217fe166",
+                "d082e0a1df5d44b9ecf653bd6f875a18ba94afb600db50b95713f074a4e8f099",
                 "29a1a109f29d1496b8924788a3f190a8df8dd8989054ef1b89459eb4300ce195",
                 "df0b8ccadc3696d8e08cca52fda0236fc6a33a59134187c52517291ea94ac902",
                 "896eb823c1ee5d9c31b42a12163684ab6b707968a619a7c0196775cc394f4148",
@@ -15211,7 +15224,7 @@ mod catalog_runtime_tests {
         for entry in &state.runtime.release_catalog.models {
             for backend in &entry.backends {
                 let spec = catalog_lane_spec(&state, entry, backend, false).unwrap();
-                let lane = catalog::lane_id(&entry.id, &backend.backend);
+                let lane = backend.lane_id(&entry.id);
                 assert_eq!(
                     spec.artifact_format,
                     default_artifact_format(&spec.engine),
@@ -15244,7 +15257,7 @@ mod catalog_runtime_tests {
                 lanes += 1;
             }
         }
-        assert_eq!(lanes, 18, "every declared catalog lane must be checked");
+        assert_eq!(lanes, 19, "every declared catalog lane must be checked");
         drop(state);
         fs::remove_dir_all(root).unwrap();
     }
@@ -15263,7 +15276,7 @@ mod catalog_runtime_tests {
                     continue;
                 }
                 assert_eq!(backend.execution.as_deref(), Some("explicit"));
-                let lane = catalog::lane_id(&entry.id, &backend.backend);
+                let lane = backend.lane_id(&entry.id);
                 let spec = catalog_lane_spec(&state, entry, backend, false).unwrap();
                 assert_eq!(
                     spec.owned_execution.as_deref(),
@@ -15998,7 +16011,7 @@ mod catalog_runtime_tests {
             file.size_bytes = body.len() as u64;
         }
         let pinned_fingerprint = backend.fingerprint.clone();
-        let lane = catalog::lane_id(&entry.id, &backend.backend);
+        let lane = backend.lane_id(&entry.id);
 
         let server_bodies = bodies.clone();
         let server = tokio::spawn(async move {
@@ -16229,7 +16242,7 @@ mod catalog_runtime_tests {
             catalog_lanes_needing_revalidation(state)
                 .unwrap()
                 .into_iter()
-                .map(|(entry, backend)| catalog::lane_id(&entry.id, &backend.backend))
+                .map(|(entry, backend)| backend.lane_id(&entry.id))
                 .collect::<Vec<_>>()
         };
         assert!(
@@ -17089,7 +17102,8 @@ async fn models_catalog(state: Arc<ModuleState>, params: Value) -> HandlerOutcom
                     b,
                     synapse_core::Platform::current(),
                 );
-                let mut row = json!({"backend":b.backend,"lane_id":catalog::lane_id(&entry.id,&b.backend),"fingerprint":b.fingerprint,"runnable":refusal.is_none(),"reason":refusal.as_ref().map(|r| r.code),"installed":installed,"self_check":check});
+                let mut row = json!({"backend":b.backend,"lane_id":b.lane_id(&entry.id),"fingerprint":b.fingerprint,"runnable":refusal.is_none(),"reason":refusal.as_ref().map(|r| r.code),"installed":installed,"self_check":check});
+                b.project_variant(&mut row);
                 if let Some(refusal) = refusal.filter(|r| !r.details.is_empty()) {
                     row["reason_details"] = json!(refusal.details);
                 }
@@ -17235,7 +17249,7 @@ fn catalog_backend_unavailable(
     let backends = entry
         .backends
         .iter()
-        .filter(|b| selected.is_none_or(|s| s.backend == b.backend))
+        .filter(|b| selected.is_none_or(|s| s.selector() == b.selector()))
         .map(|b| {
             let refusal = catalog_lane_backend_reason(
                 &state.runtime,
@@ -17252,7 +17266,7 @@ fn catalog_backend_unavailable(
         .collect::<Vec<_>>();
     catalog_wire_error(
         "backend_unavailable",
-        json!({"catalog_id":entry.id,"lane_id":selected.map(|b| catalog::lane_id(&entry.id,&b.backend)),"backends":backends}),
+        json!({"catalog_id":entry.id,"lane_id":selected.map(|b| b.lane_id(&entry.id)),"backends":backends}),
         "no selected catalog backend is runnable here",
     )
 }
@@ -17437,7 +17451,7 @@ async fn fetch_catalog_download(
                 .is_none()
             })
             .map(|b| b.backend.clone())
-            .collect::<Vec<_>>();
+            .collect::<BTreeSet<_>>();
         let files = entry
             .files
             .iter()
@@ -17778,7 +17792,7 @@ fn catalog_holders(
 ) -> Result<Vec<Value>, WireOperationError> {
     let mut holders = Vec::new();
     for backend in &entry.backends {
-        let id = catalog::lane_id(&entry.id, &backend.backend);
+        let id = backend.lane_id(&entry.id);
         if let Some(slot) = model_slot_snapshot(&state.runtime, &id) {
             if slot.loaded.is_some() {
                 holders.push(json!({"kind":"loaded","model_id":id}));
@@ -17883,7 +17897,7 @@ async fn models_remove(state: Arc<ModuleState>, params: Value) -> HandlerOutcome
         {
             let mut slots = state.runtime.catalog.lock().expect("runtime catalog");
             for b in &entry.backends {
-                slots.remove(&catalog::lane_id(&entry.id, &b.backend));
+                slots.remove(&b.lane_id(&entry.id));
             }
         }
         // A removed lane may have carried a failed self-check finding.
@@ -17972,7 +17986,7 @@ fn catalog_native_lane_spec(
     // Test catalogs can exercise backend selection without non-Metal hardware.
     // Each declared backend still has its own files and invocation mutex.
     build_stored_model_config(
-        catalog::lane_id(&entry.id, &backend.backend),
+        backend.lane_id(&entry.id),
         "owned-metal",
         parse_model_task(Some(&entry.task), "owned-metal", &entry.id)
             .map_err(|e| artifact_invalid_error(e.to_string()))?,
@@ -18060,7 +18074,7 @@ fn catalog_profile_lane_spec(
         let numeric = profile.transcribe_numeric_profile(&config);
         validate_catalog_lane_fingerprint(entry, backend, &numeric.fingerprint())?;
         return Ok(StoredModelConfig {
-            model_id: catalog::lane_id(&entry.id, &backend.backend),
+            model_id: backend.lane_id(&entry.id),
             engine: backend.engine.clone(),
             task: "transcribe".into(),
             artifact_digest: digest.clone(),
@@ -18125,7 +18139,7 @@ fn catalog_profile_lane_spec(
         )
         .map_err(|error| artifact_invalid_error(error.to_string()))?;
     build_stored_model_config(
-        catalog::lane_id(&entry.id, &backend.backend),
+        backend.lane_id(&entry.id),
         &backend.engine,
         parse_model_task(Some(&entry.task), &backend.engine, &entry.id)
             .map_err(|error| artifact_invalid_error(error.to_string()))?,
@@ -18168,7 +18182,7 @@ fn sync_installed_catalog_slots(state: &ModuleState) -> Result<(), WireOperation
             {
                 continue;
             }
-            let id = catalog::lane_id(&entry.id, &backend.backend);
+            let id = backend.lane_id(&entry.id);
             if model_slot_snapshot(&state.runtime, &id).is_some() {
                 continue;
             }
@@ -18246,7 +18260,7 @@ fn start_catalog_revalidation(state: Arc<ModuleState>) {
             }
         };
         for (entry, backend) in lanes {
-            let lane = catalog::lane_id(&entry.id, &backend.backend);
+            let lane = backend.lane_id(&entry.id);
             tracing::info!(target: "synapse.catalog", model_id = %lane,
                 "catalog self-check scheduled: no result for the current key");
             match revalidate_catalog_lane(state.clone(), entry, backend).await {
@@ -19052,7 +19066,7 @@ fn catalog_self_check_failed(
 ) -> WireOperationError {
     catalog_wire_error(
         "self_check_failed",
-        json!({"model_id":catalog::lane_id(&entry.id,&backend.backend),"backend":backend.backend,"check_id":check_id,"reason":reason}),
+        json!({"model_id":backend.lane_id(&entry.id),"backend":backend.backend,"check_id":check_id,"reason":reason}),
         "catalog numerical self-check failed",
     )
 }
@@ -19155,7 +19169,7 @@ fn numerical_catalog_check(
         };
         Ok((shape && min.is_finite() && min >= 0.999, min, 0.999))
     } else {
-        let profile_id = format!("{}.{}", entry.id, backend.engine);
+        let profile_id = backend.profile_id(&entry.id);
         let profile = CatalogProfile::load(&profile_id)
             .map_err(|error| artifact_invalid_error(error.to_string()))?;
         let tolerance = synapse_parity::evaluator::rerank_tolerance(
@@ -19209,58 +19223,7 @@ fn resolved_catalog_lane<'a>(
     let (entry, backend) = runtime.release_catalog.resolve_reserved(id)?;
     Some((entry, entry.backend(backend?)?))
 }
-fn select_named_catalog_lane<'a>(
-    state: &'a ModuleState,
-    requested: &str,
-    task: ModelTask,
-    required: Option<&str>,
-    target: Option<&str>,
-) -> Result<(&'a catalog::CatalogEntry, &'a catalog::CatalogBackend), WireOperationError> {
-    let (entry, pinned) = state
-        .runtime
-        .release_catalog
-        .resolve_reserved(requested)
-        .ok_or_else(|| catalog_unknown(requested))?;
-    let pinned_backend = pinned
-        .map(|b| entry.backend(b).ok_or_else(|| catalog_unknown(requested)))
-        .transpose()?;
-    if entry.task != task.as_str() {
-        return Err(catalog_wire_error(
-            "invalid_request",
-            json!({"catalog_id":entry.id,"requested_task":task.as_str(),"catalog_task":entry.task}),
-            "catalog task does not match request",
-        ));
-    }
-    let fingerprint = required.or(target);
-    let matched = fingerprint.map(|f| entry.backends.iter().find(|b| b.fingerprint == f));
-    if matched.is_some_and(|b| b.is_none())
-        || pinned_backend.is_some_and(|b| fingerprint.is_some_and(|f| f != b.fingerprint))
-        || required.zip(target).is_some_and(|(r, t)| r != t)
-    {
-        return Err(catalog_wire_error(
-            "substitution_rejected",
-            json!({"lane_id":pinned_backend.map(|b| catalog::lane_id(&entry.id,&b.backend)),"required_fingerprint":fingerprint}),
-            "catalog fingerprints cannot be substituted",
-        ));
-    }
-    let selected = pinned_backend.or(matched.flatten()).or_else(|| {
-        entry
-            .backends
-            .iter()
-            .find(|b| state.runtime.runnable_backends.contains(&b.backend))
-    });
-    let backend = selected.ok_or_else(|| catalog_backend_unavailable(state, entry, None))?;
-    if catalog_backend_reason(
-        &state.runtime,
-        &backend.backend,
-        synapse_core::Platform::current(),
-    )
-    .is_some()
-    {
-        return Err(catalog_backend_unavailable(state, entry, Some(backend)));
-    }
-    Ok((entry, backend))
-}
+use catalog_default::select_named as select_named_catalog_lane;
 fn select_catalog_lane(
     state: &ModuleState,
     requested: Option<&str>,
@@ -19273,7 +19236,7 @@ fn select_catalog_lane(
         None => catalog_default::select(state, task, required, target)?
             .ok_or_else(|| catalog_default::missing_default(state, task))?,
     };
-    let lane = catalog::lane_id(&entry.id, &backend.backend);
+    let lane = backend.lane_id(&entry.id);
     let ready_model = model_slot_snapshot(&state.runtime, &lane)
         .filter(|slot| matches!(slot.state, ModelRuntimeState::Ready))
         .and_then(|slot| slot.loaded);
@@ -19975,7 +19938,7 @@ async fn resolve_serving_model_until(
         return resolve_model_for_request(state, requested, task).await;
     }
     let (entry, backend) = select_catalog_lane(&state, requested, task, required, target)?;
-    let lane = catalog::lane_id(&entry.id, &backend.backend);
+    let lane = backend.lane_id(&entry.id);
     if tokio::time::Instant::now() >= deadline {
         return Err(catalog_resolution_expired(&state.runtime, &lane, deadline));
     }
@@ -20206,7 +20169,7 @@ async fn ensure_catalog_lane_ready(
     backend: catalog::CatalogBackend,
     deadline: Option<tokio::time::Instant>,
 ) -> Result<Arc<EmbeddingModel>, WireOperationError> {
-    let lane = catalog::lane_id(&entry.id, &backend.backend);
+    let lane = backend.lane_id(&entry.id);
     let lock = catalog_lane_lock(&state.runtime, &lane);
     // A job whose budget has run out must leave the queue rather than load
     // the lane later, possibly after an operator has unloaded it.
@@ -20341,7 +20304,7 @@ async fn ensure_catalog_lane_ready_owned(
     guard: tokio::sync::OwnedMutexGuard<()>,
 ) -> Result<Arc<EmbeddingModel>, WireOperationError> {
     use store::CatalogBlobCache;
-    let lane = catalog::lane_id(&entry.id, &backend.backend);
+    let lane = backend.lane_id(&entry.id);
     #[cfg(test)]
     {
         let delay = state.runtime.resolver_ready_delay.lock().unwrap().take();
@@ -20582,7 +20545,7 @@ fn validate_catalog_lane_fingerprint(
     if fingerprint.0 != backend.fingerprint {
         return Err(catalog_wire_error(
             "artifact_invalid",
-            json!({"model_id":catalog::lane_id(&entry.id,&backend.backend),"expected_fingerprint":backend.fingerprint,"actual_fingerprint":fingerprint}),
+            json!({"model_id":backend.lane_id(&entry.id),"expected_fingerprint":backend.fingerprint,"actual_fingerprint":fingerprint}),
             "catalog fingerprint differs from verified artifact parameters",
         ));
     }
@@ -20697,10 +20660,7 @@ async fn run_catalog_embed_job(
 ) {
     let job = record.job_id.clone();
     let prepared = async {
-        let _pause_guard = lane_pause::admit(
-            &state.runtime,
-            &catalog::lane_id(&entry.id, &backend.backend),
-        )?;
+        let _pause_guard = lane_pause::admit(&state.runtime, &backend.lane_id(&entry.id))?;
         let budget = record
             .execution_expires_ms
             .unwrap_or(now_ms())
@@ -20715,7 +20675,7 @@ async fn run_catalog_embed_job(
             serde_json::from_value(params).map_err(|e| artifact_invalid_error(e.to_string()))?;
         let items =
             Arc::new(batch_items(parsed.items, parsed.texts).map_err(artifact_invalid_error)?);
-        let lane = catalog::lane_id(&entry.id, &backend.backend);
+        let lane = backend.lane_id(&entry.id);
         let sequences = preflight_catalog(
             &state,
             Some(&lane),
@@ -20800,12 +20760,7 @@ async fn submit_catalog_embed_job(
             "job-shaped embed.batch requires a non-empty request_key",
         );
     };
-    let digest = compute_request_digest(
-        "embed.batch",
-        &catalog::lane_id(&entry.id, &backend.backend),
-        &params,
-        &[],
-    );
+    let digest = compute_request_digest("embed.batch", &backend.lane_id(&entry.id), &params, &[]);
     let admission = {
         let _disk = state
             .runtime
@@ -20814,7 +20769,7 @@ async fn submit_catalog_embed_job(
             .expect("catalog disk lock");
         if let Err(e) = select_catalog_lane(
             &state,
-            Some(&catalog::lane_id(&entry.id, &backend.backend)),
+            Some(&backend.lane_id(&entry.id)),
             ModelTask::Embed,
             Some(&backend.fingerprint),
             None,

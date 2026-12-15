@@ -130,7 +130,7 @@ async fn media_engine_crash_warns_with_original_error_lane_and_audio_length() {
     let task_state = state.clone();
     tokio::task::spawn_blocking(move || {
         let (entry, backend) = select(&task_state, MODEL).unwrap();
-        let lane_id = catalog::lane_id(&entry.id, &backend.backend);
+        let lane_id = backend.lane_id(&entry.id);
         let engine =
             worker_host::WorkerEngine::new(worker_host::WorkerHostConfig::new("unused", "unused"))
                 .unwrap();

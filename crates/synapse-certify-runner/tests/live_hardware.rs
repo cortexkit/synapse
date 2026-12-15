@@ -85,15 +85,16 @@ fn metal_m5_live_candidate_writes_passed_without_floor_probe() {
     // These records test matrix enumeration only; the Metal record above is the sole hardware observation.
     let manifest = synapse_certify::self_check::manifest().unwrap();
     for cell in synapse_certify::derive_cells(&catalog.lanes) {
-        if cell.row_id == record.row_id && cell.model == record.model {
+        if cell.row_id == record.row_id && cell.key() == record.cell_key() {
             continue;
         }
         let mut synthetic = record.clone();
         synthetic.row_id = cell.row_id;
         synthetic.model = cell.model;
+        synthetic.lane_id = cell.variant_lane_id;
         synthetic.operation = catalog.tasks[&synthetic.model].clone();
         synthetic.fingerprint = cell.fingerprint;
-        synthetic.profile_id = format!("{}.{}", synthetic.model, cell.engine);
+        synthetic.profile_id = cell.profile_id;
         let fixtures =
             synapse_parity::evaluator::FixtureSet::load(&parity, &manifest, &synthetic.model)
                 .unwrap();
@@ -161,12 +162,17 @@ fn catalog() -> synapse_certify::Catalog {
             .tasks
             .insert(id.into(), model["task"].as_str().unwrap().into());
         for backend in model["backends"].as_array().unwrap() {
-            catalog.lanes.push((
+            let mut lane = synapse_certify::CatalogLane::from((
                 id.into(),
                 backend["backend"].as_str().unwrap().into(),
                 backend["engine"].as_str().unwrap().into(),
                 backend["fingerprint"].as_str().unwrap().into(),
             ));
+            if let Some(variant) = backend["variant"].as_str() {
+                lane.variant_lane_id = Some(format!("{id}-{}-{variant}", lane.backend));
+                lane.profile_id = backend["profile"].as_str().unwrap().into();
+            }
+            catalog.lanes.push(lane);
         }
     }
     catalog

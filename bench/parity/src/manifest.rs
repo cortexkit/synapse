@@ -141,6 +141,8 @@ pub enum DType {
 pub enum Lane {
     #[serde(rename = "owned-metal")]
     OwnedMetal,
+    #[serde(rename = "owned-metal-f16")]
+    OwnedMetalF16,
     #[serde(rename = "owned-cuda")]
     OwnedCuda,
     #[serde(rename = "owned-vulkan")]
@@ -150,6 +152,7 @@ pub enum Lane {
 }
 
 impl Lane {
+    /// The original backend profiles required for every serving model.
     pub const ALL: [Lane; 4] = [
         Lane::OwnedMetal,
         Lane::OwnedCuda,
@@ -160,16 +163,24 @@ impl Lane {
     pub fn as_str(self) -> &'static str {
         match self {
             Lane::OwnedMetal => "owned-metal",
+            Lane::OwnedMetalF16 => "owned-metal-f16",
             Lane::OwnedCuda => "owned-cuda",
             Lane::OwnedVulkan => "owned-vulkan",
             Lane::AneDirect => "ane-direct-worker",
         }
     }
 
+    pub fn engine(self) -> &'static str {
+        match self {
+            Lane::OwnedMetalF16 => "owned-metal",
+            _ => self.as_str(),
+        }
+    }
+
     /// Worker lanes load a converted package; in-process Metal loads the
     /// pinned checkpoint and has no package.
     pub fn is_worker(self) -> bool {
-        !matches!(self, Lane::OwnedMetal)
+        !matches!(self, Lane::OwnedMetal | Lane::OwnedMetalF16)
     }
 }
 

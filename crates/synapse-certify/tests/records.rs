@@ -44,7 +44,7 @@ fn catalog() -> Catalog {
                         "cuda" => "owned-cuda",
                         _ => "owned-vulkan",
                     };
-                    Some((model.into(), backend.into(), engine.into(), "f".repeat(64)))
+                    Some((model.into(), backend.into(), engine.into(), "f".repeat(64)).into())
                 })
         })
         .collect();
@@ -224,7 +224,8 @@ impl Runner for Mock {
         if evidence.machine.is_null() {
             evidence.machine = machine(row);
         }
-        evidence.profile_id = format!("{model}.{}", engine(row));
+        let (model, variant_profile) = cell_model(row, model)?;
+        evidence.profile_id = variant_profile.unwrap_or_else(|| format!("{model}.{}", engine(row)));
         evidence.tolerance_class =
             match manifest().profiles[&evidence.profile_id].rerank_tolerance_class {
                 ToleranceClass::Fp32 => "fp32",
@@ -258,6 +259,36 @@ fn matrix(assets: &Assets) -> Vec<Record> {
             .unwrap()
         })
         .collect()
+}
+
+#[test]
+fn metal_variant_certificate_does_not_replace_the_legacy_record() {
+    let assets = Assets::new();
+    let row = "metal-m5";
+    let model = "gte-reranker-modernbert-base";
+    let key = "gte-reranker-modernbert-base-metal-f16";
+    let mut catalog = catalog();
+    catalog
+        .lanes
+        .retain(|lane| lane.model == model && lane.backend == "metal");
+    catalog.lanes.push(CatalogLane {
+        variant_lane_id: Some(key.into()),
+        profile_id: format!("{model}.owned-metal-f16"),
+        fingerprint: "e".repeat(64),
+        ..catalog.lanes[0].clone()
+    });
+    let legacy = produce(&mut runner(model), &assets.0, row, model).unwrap();
+    let mut mock = runner(model);
+    mock.evidence.fingerprint = "e".repeat(64);
+    mock.evidence.parity.as_mut().unwrap().fingerprint = mock.evidence.fingerprint.clone();
+    let variant = produce(&mut mock, &assets.0, row, key).unwrap();
+    let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert_eq!(legacy.cell_key(), model);
+    assert_eq!(variant.cell_key(), key);
+    assert_eq!(variant.model, model);
+    assert_ne!(variant.path(&checkout), legacy.path(&checkout));
+    assert!(validate_record(&legacy, &checkout, &assets.0, &catalog).is_ok());
+    assert!(validate_record(&variant, &checkout, &assets.0, &catalog).is_ok());
 }
 fn qwen(records: &mut [Record]) -> &mut Record {
     records
@@ -1025,7 +1056,7 @@ fn validator_matrix_refuses_undeclared_record_file() {
     let mut reduced = catalog();
     reduced
         .lanes
-        .retain(|lane| !(lane.0 == TEST_MODELS[0] && lane.1 == "cuda"));
+        .retain(|lane| !(lane.model == TEST_MODELS[0] && lane.backend == "cuda"));
     let error = validate_checkout(&assets.0, &assets.0, &"a".repeat(40), &reduced).unwrap_err();
     assert!(
         error.to_string().contains("undeclared_certification_cell"),

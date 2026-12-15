@@ -458,6 +458,8 @@ static ModernBertPlan *modernbert_plan_new(
     plan->debug_names = [debug_names copy];
     x = modernbert_layer_norm(plan->graph, x, plan->final_norm_tensor, rows, epsilon, data_type);
     if (rerank) {
+        // Accumulate the masked mean and run the classifier in f32 even with a half-precision encoder.
+        x = modernbert_cast(plan->graph, x, MPSDataTypeFloat32);
         MPSGraphTensor *hidden_3d = [plan->graph reshapeTensor:x withShape:plan->hidden_shape name:nil];
         MPSGraphTensor *masked = [plan->graph multiplicationWithPrimaryTensor:hidden_3d secondaryTensor:plan->pooling_mask_tensor name:nil];
         MPSGraphTensor *pooled = [plan->graph reductionSumWithTensor:masked axes:@[ @1 ] name:nil];

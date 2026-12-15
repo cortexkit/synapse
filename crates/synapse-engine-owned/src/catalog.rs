@@ -13,12 +13,14 @@ pub(crate) fn model(profile: &str) -> Result<(ModelFamily, OwnedDType, Value), S
     let entry = manifest["profiles"]
         .get(profile)
         .ok_or("model_unsupported")?;
-    if !profile.ends_with(".owned-metal") {
+    let slug = entry["model"].as_str().ok_or("model_unsupported")?;
+    let lane = entry["lane"].as_str().ok_or("model_unsupported")?;
+    if !(lane == "owned-metal"
+        || (lane == "owned-metal-f16" && slug == "gte-reranker-modernbert-base"))
+        || profile != format!("{slug}.{lane}")
+    {
         return Err("model_unsupported".into());
     }
-    let slug = profile
-        .strip_suffix(".owned-metal")
-        .ok_or("model_unsupported")?;
     let model = manifest["models"]
         .get(slug)
         .ok_or("model_unsupported")?
@@ -85,5 +87,16 @@ mod tests {
         ] {
             assert_eq!(model(&format!("{slug}.owned-metal")).unwrap().1, dtype);
         }
+    }
+
+    #[test]
+    fn reranker_metal_variant_shares_the_legacy_model_at_f16() {
+        let (_, legacy_dtype, legacy) = model("gte-reranker-modernbert-base.owned-metal").unwrap();
+        let (_, variant_dtype, variant) =
+            model("gte-reranker-modernbert-base.owned-metal-f16").unwrap();
+        assert_eq!(legacy_dtype, OwnedDType::F32);
+        assert_eq!(variant_dtype, OwnedDType::F16);
+        assert_eq!(variant, legacy);
+        assert!(model("gte-modernbert-base.owned-metal-f16").is_err());
     }
 }

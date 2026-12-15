@@ -32,6 +32,7 @@
       "gte-reranker-modernbert-base.ane-direct-worker": "2f290e2397757211f5fb9a35869d53ab41030f1b8d86b34a60ed032c3aaedf1b",
       "gte-reranker-modernbert-base.owned-cuda": "a2a0abcbc79ba7758debc613e926ce95a34e97dc2eea0d57d1007f5182e95a72",
       "gte-reranker-modernbert-base.owned-metal": "96ec4ca41db7fa1716f28d37b88dde89a5fe316e6c91b7ae9c5b96c900fec7a0",
+      "gte-reranker-modernbert-base.owned-metal-f16": "7367ed72c17b3390c6b4a0cd6708ed4df6e85ed6f493a9f179124df21bb7c493",
       "gte-reranker-modernbert-base.owned-vulkan": "1da21b3ab0d541caec40a65fd1cf2cec5c8f1ec590ebc5df360d6bf9471da783",
       "parakeet-tdt-0.6b-v3.ane-direct-worker": "d35570d39da3bf1cdf63a72d61af066907cf40ec9f3f4bebefad6e75f0a3536e",
       "parakeet-tdt-0.6b-v3.owned-cuda": "e41be8497607e06c51552af7a1d12d6108c227e50a43ecc2a7d4a6bb0177c67c",
@@ -629,6 +630,15 @@
       "model": "gte-reranker-modernbert-base",
       "rerank_tolerance_class": "fp32",
       "storage_dtype": "f32"
+    },
+    "gte-reranker-modernbert-base.owned-metal-f16": {
+      "compute_dtype": "f16",
+      "conversion_rule": "none",
+      "fp32_tensors": [],
+      "lane": "owned-metal-f16",
+      "model": "gte-reranker-modernbert-base",
+      "rerank_tolerance_class": "fp16",
+      "storage_dtype": "f16"
     },
     "gte-reranker-modernbert-base.owned-vulkan": {
       "compute_dtype": "f16",

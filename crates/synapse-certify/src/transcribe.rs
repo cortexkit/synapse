@@ -34,7 +34,7 @@ impl<'de> Deserialize<'de> for CertificationRecord {
 impl CertificationRecord {
     pub fn key(&self) -> (&str, &str, &str) {
         match self {
-            Self::Legacy(r) => (&r.row_id, &r.model, &r.source_commit),
+            Self::Legacy(r) => (&r.row_id, r.cell_key(), &r.source_commit),
             Self::Transcribe(r) => (&r.row_id, &r.model, &r.source_commit),
         }
     }
@@ -521,6 +521,7 @@ mod tests {
                             b["engine"].as_str().unwrap().into(),
                             b["fingerprint"].as_str().unwrap().into(),
                         )
+                            .into()
                     })
                 })
                 .collect(),
@@ -820,7 +821,7 @@ mod tests {
         let mut catalog = catalog();
         catalog
             .lanes
-            .retain(|lane| lane.0 == speech::MODEL && lane.1 == "metal");
+            .retain(|lane| lane.model == speech::MODEL && lane.backend == "metal");
         catalog.tasks.retain(|model, _| model == speech::MODEL);
         let mut record = record("metal-m5", 600000);
         let assets = root().join(format!(

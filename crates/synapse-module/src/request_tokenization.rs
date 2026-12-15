@@ -83,7 +83,7 @@ pub(super) fn preflight_catalog_sequences(
         required_fingerprint,
         target_fingerprint,
     )?;
-    let lane = catalog::lane_id(&entry.id, &backend.backend);
+    let lane = backend.lane_id(&entry.id);
     let loaded = model_slot_snapshot(&state.runtime, &lane).and_then(|slot| slot.loaded);
     let cold_tokenizer;
     let tokenizer = if let Some(model) = loaded.as_ref() {

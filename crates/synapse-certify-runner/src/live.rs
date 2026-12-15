@@ -697,10 +697,11 @@ async fn observe(
     options: &Options,
     source: &str,
     row: &str,
-    model: &str,
+    cell_key: &str,
     floor: Option<&Value>,
     layout: &crate::assets::Layout,
 ) -> Result<RunEvidence> {
+    let (model, variant_profile) = synapse_certify::cell_model(row, cell_key)?;
     let parity_root = options.checkout.join("bench/parity");
     let manifest = synapse_certify::self_check::manifest()?;
     let index: Value =
@@ -731,7 +732,14 @@ async fn observe(
     let mirror = crate::mirror::Mirror::start(&options.mirror).await?;
     let mut candidate = start(layout, &mirror.endpoint).await?;
     let deadline = tokio::time::Instant::now() + crate::catalog::RUN_BUDGET;
-    let pin = crate::catalog::install(&mut candidate, row, model, deadline).await?;
+    let pin = crate::catalog::install_lane(
+        &mut candidate,
+        row,
+        model,
+        variant_profile.as_ref().map(|_| cell_key),
+        deadline,
+    )
+    .await?;
     let operation = pin.task.clone();
     let operation = operation.as_str();
     let method = if operation == "embed" {
@@ -739,7 +747,7 @@ async fn observe(
     } else {
         "rerank.score"
     };
-    let profile_id = format!("{model}.{}", lane(row));
+    let profile_id = variant_profile.unwrap_or_else(|| format!("{model}.{}", lane(row)));
     let mut session = crate::catalog::CertifiedSession::new(&mut candidate, pin, deadline);
     let mut outputs = BTreeMap::new();
     let mut long_response = None;

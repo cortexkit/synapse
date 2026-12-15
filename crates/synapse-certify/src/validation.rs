@@ -41,7 +41,7 @@ pub(crate) fn validate_record_claims(
     let cells = derive_cells(&catalog.lanes);
     let cell = cells
         .iter()
-        .find(|cell| cell.row_id == record.row_id && cell.model == record.model)
+        .find(|cell| cell.row_id == record.row_id && cell.key() == record.cell_key())
         .ok_or_else(|| {
             refuse(format!(
                 "undeclared_certification_cell: {}/{}",
@@ -85,13 +85,13 @@ pub(crate) fn validate_record_claims(
     if record.fingerprint != cell.fingerprint {
         return Err(refuse("catalog_fingerprint_mismatch"));
     }
-    let expected_profile = format!("{}.{}", cell.model, cell.engine);
-    if record.profile_id != expected_profile || record.parity.profile_id != expected_profile {
+    let expected_profile = &cell.profile_id;
+    if &record.profile_id != expected_profile || &record.parity.profile_id != expected_profile {
         return Err(refuse("catalog_profile_mismatch"));
     }
     let profile = manifest
         .profiles
-        .get(&expected_profile)
+        .get(expected_profile)
         .ok_or_else(|| refuse("embedded_profile_missing"))?;
     let tolerance = match profile.rerank_tolerance_class {
         ToleranceClass::Fp32 => "fp32",
@@ -164,7 +164,7 @@ pub fn validate_records(
 ) -> Result<Vec<(String, String)>> {
     let required = derive_cells(&catalog.lanes)
         .into_iter()
-        .map(|cell| (cell.row_id, cell.model))
+        .map(|cell| (cell.row_id.clone(), cell.key().to_string()))
         .collect::<BTreeSet<_>>();
     let mut found = BTreeSet::new();
     for record in records {

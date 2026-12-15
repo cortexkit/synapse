@@ -77,7 +77,7 @@ fn lane_ids(runtime: &RuntimeState) -> Vec<String> {
                 .backends
                 .iter()
                 .filter(|b| uses_ane(&b.engine))
-                .map(|b| catalog::lane_id(&entry.id, &b.backend))
+                .map(|b| b.lane_id(&entry.id))
         })
         .collect::<BTreeSet<_>>();
     lanes.extend(
@@ -164,7 +164,7 @@ pub(super) fn admit_request(
     let runtime = &state.runtime;
     let Some(id) = requested else {
         if let Some((entry, backend)) = catalog_default::select(state, task, required, target)? {
-            return admit(runtime, &catalog::lane_id(&entry.id, &backend.backend));
+            return admit(runtime, &backend.lane_id(&entry.id));
         }
         return Ok(None);
     };
@@ -172,21 +172,19 @@ pub(super) fn admit_request(
         return admit(runtime, id);
     }
     if let Some((entry, pinned)) = runtime.release_catalog.resolve_reserved(id) {
-        let backend = pinned
-            .and_then(|b| entry.backend(b))
-            .or_else(|| {
-                required
-                    .or(target)
-                    .and_then(|f| entry.backends.iter().find(|b| b.fingerprint == f))
-            })
-            .or_else(|| {
-                entry
-                    .backends
-                    .iter()
-                    .find(|b| runtime.runnable_backends.contains(&b.backend))
-            });
+        let backend = match pinned {
+            Some(selector) => entry.backend(selector),
+            None => required
+                .or(target)
+                .and_then(|f| entry.backends.iter().find(|b| b.fingerprint == f))
+                .or_else(|| {
+                    entry
+                        .backends_in_preference_order()
+                        .find(|b| runtime.runnable_backends.contains(&b.backend))
+                }),
+        };
         if let Some(backend) = backend {
-            return admit(runtime, &catalog::lane_id(&entry.id, &backend.backend));
+            return admit(runtime, &backend.lane_id(&entry.id));
         }
     }
     Ok(None)

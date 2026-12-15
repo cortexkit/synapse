@@ -125,7 +125,7 @@ pub fn stage_tensors(model: &Model, stage: &str) -> Result<Vec<String>> {
 
 pub fn fp32_tensors(model_slug: &str, model: &Model, lane: Lane) -> Result<Fp32Tensors> {
     Ok(match lane {
-        Lane::OwnedCuda | Lane::OwnedVulkan | Lane::OwnedMetal => {
+        Lane::OwnedCuda | Lane::OwnedVulkan | Lane::OwnedMetal | Lane::OwnedMetalF16 => {
             match storage_dtype(model_slug, lane) {
                 DType::F32 => Fp32Tensors::All(AllMarker::All),
                 DType::F16 => Fp32Tensors::List(vec![]),

@@ -244,7 +244,7 @@ fn engines(runtime: &RuntimeState) -> Vec<Engine> {
         }
         for backend in runnable {
             engines.push(engine(
-                &catalog::lane_id(&entry.id, &backend.backend),
+                &backend.lane_id(&entry.id),
                 backend.effective_max_duration_ms().unwrap_or(0),
                 entry,
             ));
@@ -378,7 +378,7 @@ async fn submit(state: Arc<ModuleState>, owner: &str, params: Value) -> Answer<V
     };
     let job_id = id.clone();
     tokio::spawn(async move {
-        let lane = catalog::lane_id(&entry.id, &backend.backend);
+        let lane = backend.lane_id(&entry.id);
         // Returning here drops the admission guards with the task.
         let Some(mut owner) = wait_for_lane(&state, &job_id, &lane).await else {
             return;
@@ -457,7 +457,7 @@ fn admit_submission(state: &Arc<ModuleState>, owner: &str, params: Value) -> Ans
     let (entry, backend, lane, guard, lease) = {
         let _disk = state.runtime.catalog_disk.lock().expect("catalog disk");
         let (entry, backend) = select(state, &request.model)?;
-        let lane = catalog::lane_id(&entry.id, &backend.backend);
+        let lane = backend.lane_id(&entry.id);
         // Choose the lane before checking pause, install or quarantine. None of
         // these transient states can redirect a catalog id to a different lane.
         let pause = lane_pause::admit(&state.runtime, &lane).map_err(wire)?;
@@ -679,7 +679,7 @@ fn run(
     {
         let run = state.runtime.media.runner.lock().unwrap().clone();
         if let Some(run) = run.filter(|_| observe) {
-            return checked_output(run(&catalog::lane_id(&entry.id, &backend.backend), audio)?);
+            return checked_output(run(&backend.lane_id(&entry.id), audio)?);
         }
     }
     let lane = catalog_transcribe_lane(entry, backend).map_err(wire)?;
@@ -692,7 +692,7 @@ fn run(
     }
     .map_err(|e| {
         if let Some(retry) = host.quarantine_retry_after_ms() {
-            return quarantined(&catalog::lane_id(&entry.id, &backend.backend), retry);
+            return quarantined(&backend.lane_id(&entry.id), retry);
         }
         match e {
             transcribe_host::TranscribeHostError::Audio(_)
@@ -762,7 +762,7 @@ fn ensure_host(
         {
             let loader = state.runtime.media.loader.lock().unwrap().clone();
             if let Some(loader) = loader {
-                return loader(&catalog::lane_id(&entry.id, &backend.backend));
+                return loader(&backend.lane_id(&entry.id));
             }
         }
         load_host(state, entry, backend)
@@ -795,7 +795,7 @@ pub(super) async fn revalidate(
     entry: catalog::CatalogEntry,
     backend: catalog::CatalogBackend,
 ) -> Result<(), WireOperationError> {
-    let lane = catalog::lane_id(&entry.id, &backend.backend);
+    let lane = backend.lane_id(&entry.id);
     let pause = lane_pause::admit(&state.runtime, &lane)?;
     let serving = lane_serving_gate(&state.runtime, &lane)
         .try_read_owned()
@@ -862,10 +862,7 @@ async fn observe_rerun(state: Arc<ModuleState>, owner: &str, params: Value) -> A
     };
     // The detached task owns the upload and lane guards even if the caller stops waiting.
     tokio::spawn(async move {
-        let lock = lane_cache(
-            &state.runtime,
-            &catalog::lane_id(&entry.id, &backend.backend),
-        );
+        let lock = lane_cache(&state.runtime, &backend.lane_id(&entry.id));
         let mut cached = lock.lock_owned().await;
         tokio::task::spawn_blocking(move || {
             let _guard = guard;

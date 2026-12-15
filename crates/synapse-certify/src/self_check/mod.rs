@@ -129,10 +129,9 @@ pub fn seal_digest(profile: &str) -> Result<String> {
 mod tests {
     use super::*;
     #[test]
-    fn all_sixteen_profiles_have_sealed_model_specific_subsets() {
+    fn token_profiles_have_sealed_model_specific_subsets() {
         let manifest = Manifest::from_slice(MANIFEST).unwrap();
-        // The sixteen token-model (embed and rerank) profiles. Transcription
-        // profiles get their own speech self-check subset, not these.
+        // Transcription profiles use a separate speech self-check subset.
         let token_profiles: Vec<_> = manifest
             .profiles
             .iter()
@@ -142,7 +141,7 @@ mod tests {
             })
             .map(|(id, _)| id)
             .collect();
-        assert_eq!(token_profiles.len(), 16);
+        assert_eq!(token_profiles.len(), 17);
         for profile in token_profiles {
             assert!(load(profile).is_ok(), "{profile}");
         }

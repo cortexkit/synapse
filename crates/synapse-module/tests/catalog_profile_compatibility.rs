@@ -119,7 +119,7 @@ fn transcribe_catalog_identities_and_fingerprints_bind_only_speech_revisions() {
 }
 
 #[test]
-fn existing_manifest_profiles_and_catalog_profile_fingerprints_are_unchanged() {
+fn manifest_profiles_and_catalog_profile_fingerprints_match_their_pins() {
     let manifest = manifest();
     let catalog: Value = serde_json::from_str(include_str!("../src/catalog/models.json")).unwrap();
     let tokenizers: BTreeMap<String, String> =
@@ -136,7 +136,7 @@ fn existing_manifest_profiles_and_catalog_profile_fingerprints_are_unchanged() {
         );
         profiles += 1;
     }
-    assert_eq!(profiles, 16);
+    assert_eq!(profiles, 17);
     let mut lanes = 0;
     for entry in catalog["models"]
         .as_array()
@@ -150,7 +150,12 @@ fn existing_manifest_profiles_and_catalog_profile_fingerprints_are_unchanged() {
             };
             let declared = &manifest.profiles[id];
             let model = manifest.model(&declared.model).unwrap();
-            let mut engine = match declared.lane.as_str() {
+            let mut engine = match declared.lane.engine() {
+                "owned-metal" => synapse_engine_owned::engine_identity_with_projections(
+                    synapse_engine_owned::ModelFamily::GteModernBert,
+                    synapse_engine_owned::OwnedDType::F16,
+                    synapse_engine_owned::ProjectionDtype::F16,
+                ),
                 "owned-cuda" => synapse_core::owned_cuda_engine_identity(
                     backend["family"].as_str().unwrap(),
                     backend["dtype"].as_str().unwrap(),
@@ -173,10 +178,13 @@ fn existing_manifest_profiles_and_catalog_profile_fingerprints_are_unchanged() {
                     backend["dtype"].as_str().unwrap().into(),
                 ),
             ]);
-            let kernel = match declared.lane.as_str() {
-                "owned-cuda" => synapse_core::CUDA_KERNEL_REVISION,
-                "owned-vulkan" => synapse_core::VULKAN_KERNEL_REVISION,
-                "ane-direct-worker" => synapse_core::ANE_DIRECT_KERNEL_REVISION,
+            let kernel = match declared.lane.engine() {
+                "owned-metal" => synapse_engine_owned::metal_kernel_revision(
+                    synapse_engine_owned::ProjectionDtype::F16,
+                ),
+                "owned-cuda" => synapse_core::CUDA_KERNEL_REVISION.into(),
+                "owned-vulkan" => synapse_core::VULKAN_KERNEL_REVISION.into(),
+                "ane-direct-worker" => synapse_core::ANE_DIRECT_KERNEL_REVISION.into(),
                 _ => panic!("unexpected existing profile lane"),
             };
             let numeric: NumericProfile = serde_json::from_value(json!({
@@ -199,5 +207,5 @@ fn existing_manifest_profiles_and_catalog_profile_fingerprints_are_unchanged() {
             lanes += 1;
         }
     }
-    assert_eq!(lanes, 11);
+    assert_eq!(lanes, 12);
 }
