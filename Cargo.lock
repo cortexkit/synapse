@@ -3615,6 +3615,7 @@ dependencies = [
 name = "synapse-speech"
 version = "0.1.0"
 dependencies = [
+ "cortexkit-role-media",
  "rustfft",
  "serde",
  "serde_json",

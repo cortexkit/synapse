@@ -8,9 +8,10 @@ description = "Portable speech frontends, prompt rendering, bounded TDT decoding
 
 [features]
 default = []
-qwen = ["dep:tokenizers"]
+qwen = ["dep:cortexkit-role-media", "dep:tokenizers"]
 
 [dependencies]
+cortexkit-role-media = { version = "=0.1.11", optional = true }
 rustfft = "6"
 serde = { workspace = true }
 serde_json = { workspace = true }

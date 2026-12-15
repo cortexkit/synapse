@@ -1,6 +1,8 @@
-//! Qwen3-ASR's pinned Whisper-style frontend. Prompt encoding is opt-in so
-//! Parakeet-only users do not acquire the BPE encoder or its regex dependencies.
+//! Qwen3-ASR's pinned Whisper-style frontend. Prompt encoding and media bias
+//! trimming are opt-in so Parakeet-only users do not acquire their dependencies.
 
+#[cfg(feature = "qwen")]
+mod bias;
 mod frontend;
 mod language;
 #[cfg(feature = "qwen")]
@@ -9,6 +11,8 @@ mod parse;
 mod prompt;
 
 pub use crate::timing::align_words;
+#[cfg(feature = "qwen")]
+pub use bias::{trim_name_list, TrimmedNameList};
 pub use frontend::{audio_tokens, mel_frames, Features, Frontend};
 pub use language::{language_code, language_name, LANGUAGES};
 #[cfg(feature = "qwen")]
@@ -20,3 +24,8 @@ pub const FRONTEND_REVISION: &str = "synapse-qwen3-asr-whisper-frontend-v1";
 pub const FFT_LENGTH: usize = 400;
 pub const MEL_BINS: usize = 128;
 pub const HOP_LENGTH: usize = 160;
+
+/// Maximum Qwen3-ASR bias terms. The quantization profile calls the unit `names`;
+/// the media contract calls it `phrase` (one phrase per term). This is not a
+/// tokenizer budget.
+pub const NAME_LIST_LIMIT: usize = 30;

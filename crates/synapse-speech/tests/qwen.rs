@@ -163,6 +163,7 @@ fn qwen_feature_off_keeps_parakeet_dependency_graph() {
     );
     let tree = String::from_utf8(output.stdout).unwrap();
     for absent in [
+        "cortexkit-role-media ",
         "tokenizers ",
         "onig ",
         "regex ",
