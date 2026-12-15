@@ -17092,7 +17092,9 @@ async fn models_catalog(state: Arc<ModuleState>, params: Value) -> HandlerOutcom
                 );
                 let mut row = json!({"backend":b.backend,"lane_id":b.lane_id(&entry.id),"fingerprint":b.fingerprint,"runnable":refusal.is_none(),"reason":refusal.as_ref().map(|r| r.code),"installed":installed,"self_check":check});
                 b.project_variant(&mut row);
-                state.runtime.certified_lanes.project(&b.engine, &mut row);
+                if refusal.is_none() {
+                    state.runtime.certified_lanes.project(&b.engine, &mut row);
+                }
                 if let Some(refusal) = refusal.filter(|r| !r.details.is_empty()) {
                     row["reason_details"] = json!(refusal.details);
                 }

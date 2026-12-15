@@ -21,7 +21,8 @@ const HELP: &str = "Usage: ck-synapse --check-backend [--json]
 
 Check for usable Synapse backends without starting the module or loading models.
 Print usable backend names, or refusal reasons if none is usable.
-Use --json to report all backend rows as JSON.
+Use --json to report all backend rows as JSON. Runnable backends not tested on
+reference hardware for this platform include experimental: true.
 
 Exit codes:
   0  At least one backend is runnable.
@@ -32,10 +33,10 @@ Exit codes:
 #[derive(Serialize)]
 struct BackendStatus {
     backend: &'static str,
-    #[serde(skip)]
-    engine: &'static str,
     runnable: bool,
     reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    experimental: bool,
 }
 
 /// Run the standalone support check for the `ck-synapse` command line.
@@ -60,19 +61,20 @@ pub fn check_backend(arguments: &[OsString], output: &mut impl Write) -> anyhow:
     let exe = env::current_exe().context("locating ck-synapse")?;
     let directory = exe.parent().context("ck-synapse has no parent directory")?;
     let (runnable, reasons) = detect_backends(|engine| sibling_worker(directory, engine));
-    let backends = backend_statuses(&runnable, &reasons, Platform::current());
-    write_backend_report(
-        &backends,
+    let backends = backend_statuses(
+        &runnable,
+        &reasons,
+        Platform::current(),
         lane_certification::current_os_arch(),
-        json,
-        output,
-    )
+    );
+    write_backend_report(&backends, json, output)
 }
 
 fn backend_statuses(
     runnable: &BTreeSet<String>,
     reasons: &BTreeMap<String, &'static str>,
     platform: Platform,
+    os_arch: &str,
 ) -> [BackendStatus; 4] {
     [
         ("metal", "owned-metal"),
@@ -82,18 +84,18 @@ fn backend_statuses(
     ]
     .map(|(backend, engine)| {
         let reason = backend_reason(runnable, reasons, backend, platform);
+        let runnable = reason.is_none();
         BackendStatus {
             backend,
-            engine,
-            runnable: reason.is_none(),
+            runnable,
             reason,
+            experimental: runnable && !lane_certification::is_certified(engine, os_arch),
         }
     })
 }
 
 fn write_backend_report(
     backends: &[BackendStatus],
-    os_arch: &str,
     json: bool,
     output: &mut impl Write,
 ) -> anyhow::Result<i32> {
@@ -120,7 +122,7 @@ fn write_backend_report(
         for row in runnable.clone() {
             writeln!(output, "{}", row.backend)?;
         }
-        if runnable.all(|row| !lane_certification::is_certified(row.engine, os_arch)) {
+        if runnable.all(|row| row.experimental) {
             writeln!(output, "experimental: not tested on this hardware")?;
         }
     } else {
@@ -323,47 +325,58 @@ mod tests {
     fn backend_check_reports_experimental_only_when_all_runnable_lanes_are_experimental() {
         let runnable = BTreeSet::from(["vulkan".into()]);
         let reasons = BTreeMap::from([("cuda".into(), "probe_failed")]);
-        let statuses = backend_statuses(&runnable, &reasons, Platform::Windows);
-        for (os_arch, expected) in [
+        for (os_arch, expected, experimental) in [
             (
                 "windows-arm64",
                 "vulkan\nexperimental: not tested on this hardware\n",
+                true,
             ),
-            ("windows-x64", "vulkan\n"),
+            ("windows-x64", "vulkan\n", false),
         ] {
+            let statuses = backend_statuses(&runnable, &reasons, Platform::Windows, os_arch);
             let mut plain = Vec::new();
             assert_eq!(
-                write_backend_report(&statuses, os_arch, false, &mut plain).unwrap(),
+                write_backend_report(&statuses, false, &mut plain).unwrap(),
                 0
             );
             assert_eq!(String::from_utf8(plain).unwrap(), expected);
+
+            let mut json = Vec::new();
+            assert_eq!(write_backend_report(&statuses, true, &mut json).unwrap(), 0);
+            let report: Value = serde_json::from_slice(&json).unwrap();
+            assert_eq!(report["usable"], true);
+            let rows = report["backends"].as_array().unwrap();
+            assert_eq!(rows.len(), 4);
+            for row in rows {
+                let expected =
+                    (experimental && row["backend"] == "vulkan").then_some(Value::Bool(true));
+                assert_eq!(
+                    row.get("experimental").cloned(),
+                    expected,
+                    "{os_arch}: {row}"
+                );
+            }
         }
-        let mut json = Vec::new();
-        assert_eq!(
-            write_backend_report(&statuses, "windows-arm64", true, &mut json).unwrap(),
-            0
-        );
-        assert_eq!(
-            serde_json::from_slice::<Value>(&json).unwrap()["usable"],
-            true
-        );
 
         let mixed = backend_statuses(
             &BTreeSet::from(["metal".into(), "vulkan".into()]),
             &BTreeMap::new(),
             Platform::Windows,
+            "windows-x64",
         );
         let mut plain = Vec::new();
-        assert_eq!(
-            write_backend_report(&mixed, "windows-x64", false, &mut plain).unwrap(),
-            0
-        );
+        assert_eq!(write_backend_report(&mixed, false, &mut plain).unwrap(), 0);
         assert_eq!(String::from_utf8(plain).unwrap(), "metal\nvulkan\n");
 
-        let unavailable = backend_statuses(&BTreeSet::new(), &reasons, Platform::Windows);
+        let unavailable = backend_statuses(
+            &BTreeSet::new(),
+            &reasons,
+            Platform::Windows,
+            "windows-arm64",
+        );
         let mut plain = Vec::new();
         assert_eq!(
-            write_backend_report(&unavailable, "windows-arm64", false, &mut plain).unwrap(),
+            write_backend_report(&unavailable, false, &mut plain).unwrap(),
             1
         );
         assert!(!String::from_utf8(plain).unwrap().contains("experimental:"));

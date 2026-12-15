@@ -117,8 +117,19 @@ async fn backend_check_matches_models_catalog_with_sibling_probe_workers() {
         }),
     )
     .await;
-    let mut expected = catalog["result"]["models"][0]["backends"].as_array().unwrap().iter()
-        .map(|row| json!({"backend": row["backend"], "runnable": row["runnable"], "reason": row["reason"]}))
+    let mut expected = catalog["result"]["models"][0]["backends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let mut projected = json!({
+                "backend": row["backend"], "runnable": row["runnable"], "reason": row["reason"]
+            });
+            if let Some(experimental) = row.get("experimental") {
+                projected["experimental"] = experimental.clone();
+            }
+            projected
+        })
         .collect::<Vec<_>>();
     let mut actual = standalone["backends"].as_array().unwrap().clone();
     for rows in [&mut actual, &mut expected] {
@@ -159,5 +170,10 @@ async fn backend_check_matches_models_catalog_with_sibling_probe_workers() {
 
     let invalid = check(&["--unknown"]);
     assert_eq!(invalid.status.code(), Some(3), "{invalid:?}");
+    let help = check(&["--help"]);
+    assert!(help.status.success(), "{help:?}");
+    assert!(String::from_utf8(help.stdout)
+        .unwrap()
+        .contains("experimental: true"));
     fs::remove_dir_all(fixture).unwrap();
 }

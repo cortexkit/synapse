@@ -667,9 +667,9 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   `installed` or `stale`; `installed: false` includes both not-installed and stale.
   A backend row is `{backend, lane_id, fingerprint, runnable, reason, installed,
   self_check, variant?, experimental?}`; self-check is null without a current install.
-  `experimental: true` means the [hardware test registry](../bench/parity/machines.json)
-  has no entry for the lane's engine on the module's OS and CPU architecture.
-  The field is otherwise omitted.
+  `experimental: true` marks a runnable lane whose engine has no entry in the
+  [hardware test registry](../bench/parity/machines.json) for the module's OS
+  and CPU architecture. The field is otherwise omitted.
   It does not change runnability, the fingerprint, or the on-device self-check.
   A variant has its own lane ID (`<catalog_id>-<backend>-<variant>`) and fingerprint, but
   shares the backend's install and files. Rows without a variant retain their

@@ -59,16 +59,8 @@ fn check_sample(name: &str, request: &Value, response: &Value) {
     }
 }
 
-fn vulkan_row(response: &Value, container: &str, id_key: &str) -> Value {
-    response
-        .pointer(container)
-        .unwrap()
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row[id_key] == LANE)
-        .unwrap()
-        .clone()
+fn vulkan_row<'a>(rows: &'a [Value], id_key: &str) -> &'a Value {
+    rows.iter().find(|row| row[id_key] == LANE).unwrap()
 }
 
 #[tokio::test]
@@ -88,15 +80,24 @@ async fn experimental_lane_wire_samples_keep_the_certified_lanes_fingerprint() {
     .enumerate()
     {
         let (request, response) = &arm[i];
-        let mut experimental = vulkan_row(response, container, id_key);
-        let certified = vulkan_row(&x64[i].1, container, id_key);
+        let arm_rows = response.pointer(container).unwrap().as_array().unwrap();
+        let x64_rows = x64[i].1.pointer(container).unwrap().as_array().unwrap();
+        for row in x64_rows {
+            assert!(row.get("experimental").is_none(), "x64: {row}");
+        }
+        if name == "models-catalog" {
+            for row in arm_rows.iter().filter(|row| row["runnable"] == false) {
+                assert!(row.get("experimental").is_none(), "Arm64: {row}");
+            }
+        }
+        let mut experimental = vulkan_row(arm_rows, id_key).clone();
+        let certified = vulkan_row(x64_rows, id_key);
         assert_eq!(
             experimental.as_object_mut().unwrap().remove("experimental"),
             Some(Value::Bool(true))
         );
-        assert!(certified.get("experimental").is_none());
         assert_eq!(experimental[fingerprint_key], certified[fingerprint_key]);
-        assert_eq!(experimental, certified);
+        assert_eq!(&experimental, certified);
         check_sample(name, request, response);
     }
 }
