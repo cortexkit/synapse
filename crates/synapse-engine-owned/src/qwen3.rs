@@ -247,8 +247,16 @@ impl Model {
 
                 let source = id * hidden;
                 let target = (row * seq + col) * hidden;
-                hidden_states[target..target + hidden]
-                    .copy_from_slice(&self.embeddings.data[source..source + hidden]);
+                let output = &mut hidden_states[target..target + hidden];
+                if self.embeddings.data.is_empty() {
+                    // This is the same widening used by the safetensors loader.
+                    let bits = self.embeddings.metal_f16_bits()?;
+                    for (value, &bits) in output.iter_mut().zip(&bits[source..source + hidden]) {
+                        *value = half::f16::from_bits(bits).to_f32();
+                    }
+                } else {
+                    output.copy_from_slice(&self.embeddings.data[source..source + hidden]);
+                }
             }
         }
         if crate::embed_profile_enabled() {
@@ -313,6 +321,28 @@ impl Model {
 }
 
 impl ModelFamily for Model {
+    #[cfg(target_os = "macos")]
+    fn prepare_resident_weights(&mut self, provider: &mut super::MetalProvider) -> Result<bool> {
+        if self.readout.is_some() || !matches!(provider.dtype, super::Precision::F16) {
+            return Ok(false);
+        }
+        // The CPU gather still needs the token table. A source F16 table can
+        // be widened per row; do not round any F32 or BF16 table to F16.
+        if self.embeddings.metal_f16_bits.is_some() {
+            self.embeddings.data = Vec::new();
+        }
+        provider.block_forward(BlockForwardRequest {
+            family: self.family_name(),
+            create_context: new_block_context,
+            run: &mut |context| {
+                context
+                    .downcast_mut::<MetalContext>()
+                    .context("Qwen3 provider returned the wrong block context type")?
+                    .prepare_resident_weights(&mut self.layers, &mut self.final_norm)
+            },
+        })
+    }
+
     fn supports_rerank(&self) -> bool {
         self.readout.is_some()
     }
@@ -772,7 +802,7 @@ mod metal {
     use super::super::{
         decode_f16_bits, encode_f16_bits, Execution, MetalExecutionConfig, Precision,
     };
-    use super::{Layer, RmsNorm};
+    use super::{Layer, RmsNorm, Tensor};
 
     #[repr(C)]
     struct LayerParams {
@@ -789,10 +819,16 @@ mod metal {
         down_weight: *const c_void,
     }
 
+    struct ResidentWeights {
+        layers: Vec<LayerParams>,
+        final_norm: *const c_void,
+    }
+
     pub(crate) struct Context {
         raw: NonNull<c_void>,
         precision: Precision,
         execution: MetalExecutionConfig,
+        resident: Option<ResidentWeights>,
     }
 
     // The engine serializes all access to this context with its model mutex.
@@ -805,7 +841,59 @@ mod metal {
                 raw: NonNull::new(raw).ok_or_else(last_error)?,
                 precision,
                 execution,
+                resident: None,
             })
+        }
+
+        pub(crate) fn sweep_idle_plans(&mut self, idle_ms: f64) -> u64 {
+            unsafe {
+                synapse_qwen3_sweep(
+                    self.raw.as_ptr(),
+                    super::super::BUCKET_EAGER_SEQUENCE_LIMIT as u64,
+                    idle_ms,
+                )
+            }
+        }
+
+        pub(super) fn prepare_resident_weights(
+            &mut self,
+            layers: &mut [Layer],
+            final_norm: &mut RmsNorm,
+        ) -> Result<()> {
+            let upload = |tensor: &mut Tensor| {
+                let context = self.raw.as_ptr();
+                let handle = crate::metal_residency::upload(
+                    context,
+                    synapse_qwen3_upload_weight,
+                    tensor.metal_f16_bits()?,
+                )?;
+                tensor.data = Vec::new();
+                tensor.metal_f16_bits = None;
+                Ok::<_, anyhow::Error>(handle)
+            };
+            let layers = layers
+                .iter_mut()
+                .map(|layer| {
+                    Ok(LayerParams {
+                        input_norm: upload(&mut layer.input_norm.weight)?,
+                        post_attention_norm: upload(&mut layer.post_attention_norm.weight)?,
+                        q_weight: upload(&mut layer.q_proj.tensor)?,
+                        q_norm: upload(&mut layer.q_norm.weight)?,
+                        k_weight: upload(&mut layer.k_proj.tensor)?,
+                        k_norm: upload(&mut layer.k_norm.weight)?,
+                        v_weight: upload(&mut layer.v_proj.tensor)?,
+                        o_weight: upload(&mut layer.o_proj.tensor)?,
+                        gate_weight: upload(&mut layer.gate_proj.tensor)?,
+                        up_weight: upload(&mut layer.up_proj.tensor)?,
+                        down_weight: upload(&mut layer.down_proj.tensor)?,
+                    })
+                })
+                .collect::<Result<_>>()?;
+            self.resident = Some(ResidentWeights {
+                layers,
+                final_norm: upload(&mut final_norm.weight)?,
+            });
+            Ok(())
         }
 
         #[allow(clippy::too_many_arguments)]
@@ -834,7 +922,7 @@ mod metal {
                 "Qwen3 Metal mask shape mismatch"
             );
             ensure!(
-                final_norm.weight.data.len() == hidden,
+                final_norm.weight.dim(0) == hidden,
                 "Qwen3 final norm shape mismatch"
             );
             let prep_started = std::time::Instant::now();
@@ -861,73 +949,38 @@ mod metal {
                 }
             }
             let f16 = matches!(self.precision, Precision::F16);
-            let params: Vec<LayerParams> = layers
-                .iter()
-                .map(|layer| -> Result<_> {
-                    Ok(LayerParams {
-                        input_norm: if f16 {
-                            layer.input_norm.weight.metal_f16_bits()?.as_ptr().cast()
+            let host_params;
+            let (params, final_norm) = match &self.resident {
+                Some(weights) => (weights.layers.as_ptr(), weights.final_norm),
+                None => {
+                    let ptr = |tensor: &Tensor| -> Result<*const c_void> {
+                        Ok(if f16 {
+                            tensor.metal_f16_bits()?.as_ptr().cast()
                         } else {
-                            layer.input_norm.weight.data.as_ptr().cast()
-                        },
-                        post_attention_norm: if f16 {
-                            layer
-                                .post_attention_norm
-                                .weight
-                                .metal_f16_bits()?
-                                .as_ptr()
-                                .cast()
-                        } else {
-                            layer.post_attention_norm.weight.data.as_ptr().cast()
-                        },
-                        q_weight: if f16 {
-                            layer.q_proj.tensor.metal_f16_bits()?.as_ptr().cast()
-                        } else {
-                            layer.q_proj.tensor.data.as_ptr().cast()
-                        },
-                        q_norm: if f16 {
-                            layer.q_norm.weight.metal_f16_bits()?.as_ptr().cast()
-                        } else {
-                            layer.q_norm.weight.data.as_ptr().cast()
-                        },
-                        k_weight: if f16 {
-                            layer.k_proj.tensor.metal_f16_bits()?.as_ptr().cast()
-                        } else {
-                            layer.k_proj.tensor.data.as_ptr().cast()
-                        },
-                        k_norm: if f16 {
-                            layer.k_norm.weight.metal_f16_bits()?.as_ptr().cast()
-                        } else {
-                            layer.k_norm.weight.data.as_ptr().cast()
-                        },
-                        v_weight: if f16 {
-                            layer.v_proj.tensor.metal_f16_bits()?.as_ptr().cast()
-                        } else {
-                            layer.v_proj.tensor.data.as_ptr().cast()
-                        },
-                        o_weight: if f16 {
-                            layer.o_proj.tensor.metal_f16_bits()?.as_ptr().cast()
-                        } else {
-                            layer.o_proj.tensor.data.as_ptr().cast()
-                        },
-                        gate_weight: if f16 {
-                            layer.gate_proj.tensor.metal_f16_bits()?.as_ptr().cast()
-                        } else {
-                            layer.gate_proj.tensor.data.as_ptr().cast()
-                        },
-                        up_weight: if f16 {
-                            layer.up_proj.tensor.metal_f16_bits()?.as_ptr().cast()
-                        } else {
-                            layer.up_proj.tensor.data.as_ptr().cast()
-                        },
-                        down_weight: if f16 {
-                            layer.down_proj.tensor.metal_f16_bits()?.as_ptr().cast()
-                        } else {
-                            layer.down_proj.tensor.data.as_ptr().cast()
-                        },
-                    })
-                })
-                .collect::<Result<_>>()?;
+                            tensor.data.as_ptr().cast()
+                        })
+                    };
+                    host_params = layers
+                        .iter()
+                        .map(|layer| {
+                            Ok(LayerParams {
+                                input_norm: ptr(&layer.input_norm.weight)?,
+                                post_attention_norm: ptr(&layer.post_attention_norm.weight)?,
+                                q_weight: ptr(&layer.q_proj.tensor)?,
+                                q_norm: ptr(&layer.q_norm.weight)?,
+                                k_weight: ptr(&layer.k_proj.tensor)?,
+                                k_norm: ptr(&layer.k_norm.weight)?,
+                                v_weight: ptr(&layer.v_proj.tensor)?,
+                                o_weight: ptr(&layer.o_proj.tensor)?,
+                                gate_weight: ptr(&layer.gate_proj.tensor)?,
+                                up_weight: ptr(&layer.up_proj.tensor)?,
+                                down_weight: ptr(&layer.down_proj.tensor)?,
+                            })
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    (host_params.as_ptr(), ptr(&final_norm.weight)?)
+                }
+            };
             let input_f16 = f16.then(|| encode_f16_bits(hidden_states));
             let cos_f16 = f16.then(|| encode_f16_bits(&rope_cos));
             let sin_f16 = f16.then(|| encode_f16_bits(&rope_sin));
@@ -969,12 +1022,8 @@ mod metal {
                     sin_f16
                         .as_ref()
                         .map_or(rope_sin.as_ptr().cast(), |values| values.as_ptr().cast()),
-                    params.as_ptr(),
-                    if f16 {
-                        final_norm.weight.metal_f16_bits()?.as_ptr().cast()
-                    } else {
-                        final_norm.weight.data.as_ptr().cast()
-                    },
+                    params,
+                    final_norm,
                     if f16 {
                         output_f16.as_mut_ptr().cast()
                     } else {
@@ -1025,6 +1074,12 @@ mod metal {
     unsafe extern "C" {
         fn synapse_qwen3_context_new() -> *mut c_void;
         fn synapse_qwen3_context_free(context: *mut c_void);
+        fn synapse_qwen3_upload_weight(
+            context: *mut c_void,
+            values: *const c_void,
+            bytes: usize,
+        ) -> *const c_void;
+        fn synapse_qwen3_sweep(context: *mut c_void, eager_limit: u64, idle_ms: f64) -> u64;
         fn synapse_qwen3_forward(
             context: *mut c_void,
             batch: u64,

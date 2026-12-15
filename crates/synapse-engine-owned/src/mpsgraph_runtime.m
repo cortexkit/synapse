@@ -25,10 +25,12 @@ void synapse_mps_runtime_release(SynapseMpsRuntimeContext *context, SynapseMpsPl
         for (NSValue *value in context->plans.allValues) free_plan(value.pointerValue);
     }
     [context->static_buffers release];
+    [context->resident_weights release];
     [context->plans release];
     [context->queue release];
     [context->device release];
     context->static_buffers = nil;
+    context->resident_weights = nil;
     context->plans = nil;
     context->queue = nil;
     context->device = nil;
@@ -40,6 +42,30 @@ void *synapse_mps_cached_plan(SynapseMpsRuntimeContext *context, NSString *key) 
 
 void synapse_mps_cache_plan(SynapseMpsRuntimeContext *context, NSString *key, void *plan) {
     [context->plans setObject:[NSValue valueWithPointer:plan] forKey:key];
+}
+
+uint64_t synapse_mps_sweep_plans(SynapseMpsRuntimeContext *context, uint64_t eager_limit,
+                                 double cutoff_ms, SynapseMpsPlanLastUse activity,
+                                 SynapseMpsPlanFree free_plan) {
+    uint64_t removed = 0;
+    for (NSString *key in context->plans.allKeys) {
+        void *plan = synapse_mps_cached_plan(context, key);
+        SynapseMpsPlanActivity last = activity(plan);
+        if (last.sequence > eager_limit && last.last_use_ms <= cutoff_ms) {
+            [context->plans removeObjectForKey:key];
+            free_plan(plan);
+            ++removed;
+        }
+    }
+    return removed;
+}
+
+BOOL synapse_mps_has_plan_for_sequence(SynapseMpsRuntimeContext *context, uint64_t sequence,
+                                       SynapseMpsPlanLastUse activity) {
+    for (NSValue *plan in context->plans.objectEnumerator) {
+        if (activity(plan.pointerValue).sequence == sequence) return YES;
+    }
+    return NO;
 }
 
 id<MTLBuffer> synapse_mps_uncached_buffer(
@@ -70,6 +96,30 @@ id<MTLBuffer> synapse_mps_cached_static_buffer(
         }
     }
     return buffer;
+}
+
+const void *synapse_mps_upload_weight(SynapseMpsRuntimeContext *context, const void *values,
+                                      NSUInteger byte_count) {
+    id<MTLBuffer> buffer = synapse_mps_uncached_buffer(context, values, byte_count);
+    if (buffer == nil) return NULL;
+    if (context->resident_weights == nil) {
+        context->resident_weights = [[NSMutableArray alloc] init];
+        if (context->resident_weights == nil) {
+            [buffer release];
+            return NULL;
+        }
+    }
+    [context->resident_weights addObject:buffer];
+    [buffer release];
+    return buffer;
+}
+
+id<MTLBuffer> synapse_mps_weight_buffer(SynapseMpsRuntimeContext *context, const void *values,
+                                        NSUInteger byte_count) {
+    // Resident weights are bound before the first graph runs. Their handles are
+    // borrowed from this context, not derived from freed host addresses.
+    if (context->resident_weights != nil) return (id<MTLBuffer>)values;
+    return synapse_mps_cached_static_buffer(context, values, byte_count);
 }
 
 BOOL synapse_mps_add_feed(

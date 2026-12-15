@@ -20,6 +20,8 @@ use synapse_core::{
 
 mod catalog;
 #[cfg(target_os = "macos")]
+mod metal_residency;
+#[cfg(target_os = "macos")]
 mod runtime;
 #[cfg(all(feature = "test-support", target_os = "macos"))]
 mod token_capture_test_model;
@@ -335,6 +337,7 @@ struct OwnedLoadedModel {
     provider: runtime::MetalProvider,
     buckets: Vec<runtime::BatchShape>,
     tokenizer_policy: TokenizerPolicy,
+    idle_sweeper: Option<std::sync::mpsc::Sender<()>>,
 }
 
 impl OwnedMetalEmbedEngine {
@@ -477,6 +480,7 @@ impl OwnedMetalEmbedEngine {
                         pad_token_id: 0,
                         terminal_token_id: None,
                     },
+                    idle_sweeper: None,
                 })),
             );
             LoadedModel { model_id }
@@ -570,7 +574,7 @@ impl OwnedMetalEmbedEngine {
         let config = runtime::MetalExecutionConfig::new(execution, Some(package_root))
             .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?
             .with_f16_projections(projections == ProjectionDtype::F16);
-        let family = if let Some((_, _, model)) = &catalog_model {
+        let mut family = if let Some((_, _, model)) = &catalog_model {
             runtime::load_catalog_family(&model_path, precision(self.dtype), model)
         } else {
             runtime::load_model_family(&model_path, precision(self.dtype))
@@ -599,6 +603,9 @@ impl OwnedMetalEmbedEngine {
         let mut provider =
             runtime::MetalProvider::new_with_config(precision(self.dtype), config)
                 .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?;
+        let sweep_enabled = family
+            .prepare_resident_weights(&mut provider)
+            .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?;
         let preload_ids = vec![vec![policy
             .terminal_token_id
             .unwrap_or(policy.pad_token_id)]];
@@ -617,16 +624,30 @@ impl OwnedMetalEmbedEngine {
         }
         let model_id = format!("owned-metal:{}:{}", self.family.as_str(), self.next_model);
         self.next_model += 1;
-        self.models.insert(
-            model_id.clone(),
-            Arc::new(Mutex::new(OwnedLoadedModel {
-                family,
-                provider,
-                buckets,
-                tokenizer_policy,
-            })),
-        );
+        let model = Arc::new(Mutex::new(OwnedLoadedModel {
+            family,
+            provider,
+            buckets,
+            tokenizer_policy,
+            idle_sweeper: None,
+        }));
+        if sweep_enabled {
+            let sweeper = metal_residency::start_idle_sweeper(&model)
+                .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?;
+            model.lock().expect("model not yet published").idle_sweeper = Some(sweeper);
+        }
+        self.models.insert(model_id.clone(), model);
         Ok(LoadedModel { model_id })
+    }
+
+    #[cfg(all(target_os = "macos", feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn test_sweep_idle_plans(&self, model: &LoadedModel, advance: std::time::Duration) -> u64 {
+        self.models[&model.model_id]
+            .lock()
+            .expect("owned-metal model mutex was poisoned")
+            .provider
+            .sweep_idle_plans(metal_residency::idle_ms(advance))
     }
 
     #[cfg(target_os = "macos")]
@@ -1961,6 +1982,7 @@ mod metal_capture_tests {
                     pad_token_id: 0,
                     terminal_token_id: None,
                 },
+                idle_sweeper: None,
             };
             assert_eq!(
                 run_rerank_bucketed(&mut loaded, pairs).unwrap().scores,

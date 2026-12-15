@@ -64,6 +64,7 @@ impl OwnedMetalEmbedEngine {
                     .map(|seq| runtime::BatchShape { batch: 1, seq })
                     .collect(),
                 tokenizer_policy: policy,
+                idle_sweeper: None,
             })),
         );
         LoadedModel { model_id }

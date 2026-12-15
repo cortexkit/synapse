@@ -48,6 +48,7 @@ typedef struct ModernBertLayerTensors {
 } ModernBertLayerTensors;
 
 typedef struct ModernBertPlan {
+    SynapseMpsPlanActivity activity;
     MPSGraph *graph;
     MPSGraphTensor *input_tensor;
     MPSGraphTensor *full_mask_tensor;
@@ -513,11 +514,10 @@ static ModernBertPlan *modernbert_get_plan(
     return plan;
 }
 
-// Pointer identity is a cache key only for model-owned allocations that outlive this context.
-// Per-call activations and masks use uncached buffers; RoPE tables are host-cached by sequence
-// bucket but also use per-call buffers so no temporary pointer can alias a static tensor.
+// Activations, masks, and RoPE use separate per-call buffers. The raw-host
+// fallback caches only weights that outlive the context, never a temporary.
 static id<MTLBuffer> modernbert_static_buffer(ModernBertContext *context, const void *values, NSUInteger bytes) {
-    id<MTLBuffer> buffer = synapse_mps_cached_static_buffer(&context->runtime, values, bytes);
+    id<MTLBuffer> buffer = synapse_mps_weight_buffer(&context->runtime, values, bytes);
     if (buffer == nil) modernbert_set_error("ModernBERT static tensor is null, empty, or could not be allocated");
     return buffer;
 }
@@ -572,6 +572,37 @@ void *synapse_modernbert_mps_context_new(void) {
 
 static void modernbert_plan_free_erased(void *plan) {
     modernbert_plan_free((ModernBertPlan *)plan);
+}
+
+static SynapseMpsPlanActivity modernbert_plan_activity(void *plan) {
+    return ((ModernBertPlan *)plan)->activity;
+}
+
+const void *synapse_modernbert_mps_upload_weight(void *raw, const void *values, NSUInteger bytes) {
+    @autoreleasepool {
+        @try {
+            ModernBertContext *context = raw;
+            return synapse_mps_upload_weight(&context->runtime, values, bytes);
+        } @catch (NSException *exception) {
+            modernbert_set_ns_error(exception.reason);
+            return NULL;
+        }
+    }
+}
+
+uint64_t synapse_modernbert_mps_sweep(void *raw, uint64_t eager_limit, double idle_ms) {
+    @autoreleasepool {
+        ModernBertContext *context = raw;
+        return synapse_mps_sweep_plans(&context->runtime, eager_limit, synapse_mps_now_ms() - idle_ms,
+                                        modernbert_plan_activity, modernbert_plan_free_erased);
+    }
+}
+
+int32_t synapse_modernbert_mps_has_plan(void *raw, uint64_t sequence) {
+    @autoreleasepool {
+        ModernBertContext *context = raw;
+        return synapse_mps_has_plan_for_sequence(&context->runtime, sequence, modernbert_plan_activity);
+    }
 }
 
 void synapse_modernbert_mps_context_free(void *raw_context) {
@@ -634,6 +665,7 @@ int32_t synapse_modernbert_mps_forward(
             if (plan == NULL) {
                 return -3;
             }
+            plan->activity = (SynapseMpsPlanActivity){seq, synapse_mps_now_ms()};
             if (profile) {
                 fprintf(stderr, "[synapse-embed-profile] modernbert_plan batch=%llu seq=%llu plan_ms=%.3f\n",
                         (unsigned long long)batch, (unsigned long long)seq,
@@ -799,6 +831,7 @@ int32_t synapse_modernbert_mps_forward(
             [local_sin_buffer release];
             [pooling_mask_buffer release];
             [classifier_bias_buffer release];
+            plan->activity.last_use_ms = synapse_mps_now_ms();
             return status;
         } @catch (NSException *exception) {
             modernbert_set_ns_error(exception.reason);

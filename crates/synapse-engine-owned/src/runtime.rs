@@ -17,7 +17,7 @@ mod qwen3;
 pub(crate) const GRAPH_REVISION: u32 = 4;
 pub(crate) const BUCKET_POLICY_VERSION: u32 = 2;
 const BUCKET_MAX_BATCH_ROWS: usize = 8;
-const BUCKET_EAGER_SEQUENCE_LIMIT: usize = 512;
+pub(crate) const BUCKET_EAGER_SEQUENCE_LIMIT: usize = 512;
 // Above the smallest bucket, adjacent steps are at most 1.5x apart. This keeps
 // sequence padding bounded without multiplying every sequence by every row count.
 const BUCKET_SEQUENCE_LADDER: &[usize] = &[
@@ -120,6 +120,10 @@ pub(crate) trait ModelFamily: Send {
     }
     fn supports_rerank(&self) -> bool {
         false
+    }
+    #[cfg(target_os = "macos")]
+    fn prepare_resident_weights(&mut self, _provider: &mut MetalProvider) -> Result<bool> {
+        Ok(false)
     }
     fn embed_batch(
         &self,
@@ -401,6 +405,22 @@ pub(crate) struct MetalProvider {
 }
 
 impl MetalProvider {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn sweep_idle_plans(&mut self, idle_ms: f64) -> u64 {
+        self.block_contexts
+            .values_mut()
+            .map(|context| {
+                if let Some(context) = context.downcast_mut::<modernbert::MetalContext>() {
+                    context.sweep_idle_plans(idle_ms)
+                } else if let Some(context) = context.downcast_mut::<qwen3::MetalContext>() {
+                    context.sweep_idle_plans(idle_ms)
+                } else {
+                    0
+                }
+            })
+            .sum()
+    }
+
     #[cfg(test)]
     fn new(dtype: Precision) -> Result<Self> {
         Self::new_with_config(

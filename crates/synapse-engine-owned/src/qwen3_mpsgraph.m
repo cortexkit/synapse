@@ -52,6 +52,7 @@ typedef struct Qwen3LayerTensors {
 } Qwen3LayerTensors;
 
 typedef struct Qwen3Plan {
+    SynapseMpsPlanActivity activity;
     MPSGraph *graph;
     MPSShape *hidden_shape;
     MPSShape *mask_shape;
@@ -326,10 +327,10 @@ static NSString *plan_key(uint64_t batch, uint64_t seq, uint64_t hidden, uint64_
             batch, seq, hidden, qh, kvh, head_dim, intermediate, layers, (double)eps, dtype];
 }
 
-// Pointer-keyed entries are restricted to model-owned tensors and persistent f16 mirrors.
-// Input, mask, and RoPE temporaries are copied into uncached buffers for every invocation.
+// In the raw-host fallback, only model-owned tensors and their F16 mirrors are
+// keyed by pointer. Input, mask, and RoPE use separate per-call buffers.
 static id<MTLBuffer> cached_buffer(Qwen3Context *context, const void *values, NSUInteger bytes) {
-    return synapse_mps_cached_static_buffer(&context->runtime, values, bytes);
+    return synapse_mps_weight_buffer(&context->runtime, values, bytes);
 }
 
 static BOOL add_feed(NSMutableDictionary *feeds, MPSGraphTensor *tensor, MPSShape *shape,
@@ -357,6 +358,30 @@ void *synapse_qwen3_context_new(void) {
 
 static void free_plan_erased(void *plan) {
     free_plan((Qwen3Plan *)plan);
+}
+
+static SynapseMpsPlanActivity qwen3_plan_activity(void *plan) {
+    return ((Qwen3Plan *)plan)->activity;
+}
+
+const void *synapse_qwen3_upload_weight(void *raw, const void *values, NSUInteger bytes) {
+    @autoreleasepool {
+        @try {
+            Qwen3Context *context = raw;
+            return synapse_mps_upload_weight(&context->runtime, values, bytes);
+        } @catch (NSException *exception) {
+            set_error(exception.reason);
+            return NULL;
+        }
+    }
+}
+
+uint64_t synapse_qwen3_sweep(void *raw, uint64_t eager_limit, double idle_ms) {
+    @autoreleasepool {
+        Qwen3Context *context = raw;
+        return synapse_mps_sweep_plans(&context->runtime, eager_limit, synapse_mps_now_ms() - idle_ms,
+                                        qwen3_plan_activity, free_plan_erased);
+    }
 }
 
 void synapse_qwen3_context_free(void *raw) {
@@ -407,6 +432,7 @@ int32_t synapse_qwen3_forward(
                 if (plan == NULL) return -2;
                 synapse_mps_cache_plan(&context->runtime, key, plan);
             }
+            plan->activity = (SynapseMpsPlanActivity){seq, synapse_mps_now_ms()};
             MPSDataType data_type = dtype == 1 ? MPSDataTypeFloat16 : MPSDataTypeFloat32;
             NSUInteger element_size = dtype == 1 ? sizeof(uint16_t) : sizeof(float);
             const BOOL executable_cached = plan->executable != nil;
@@ -491,6 +517,7 @@ int32_t synapse_qwen3_forward(
                         synapse_mps_now_ms() - call_started);
             }
             [feeds release]; [input_buffer release]; [mask_buffer release]; [cos_buffer release]; [sin_buffer release];
+            plan->activity.last_use_ms = synapse_mps_now_ms();
             return 0;
         } @catch (NSException *exception) {
             set_error(exception.reason);

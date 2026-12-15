@@ -144,6 +144,14 @@ enum AttentionType {
 }
 
 impl AttentionType {
+    #[cfg(target_os = "macos")]
+    fn metal_value(self) -> i32 {
+        match self {
+            Self::Full => 0,
+            Self::Sliding => 1,
+        }
+    }
+
     fn from_name(name: &str) -> Result<Self> {
         match name {
             "full_attention" => Ok(Self::Full),
@@ -890,6 +898,23 @@ pub(super) fn load_family(path: &Path, precision: Precision) -> Result<Box<dyn M
 }
 
 impl ModelFamily for ModernBertModel {
+    #[cfg(target_os = "macos")]
+    fn prepare_resident_weights(&mut self, provider: &mut super::MetalProvider) -> Result<bool> {
+        if self.classification_head.is_none() {
+            return Ok(false);
+        }
+        provider.block_forward(BlockForwardRequest {
+            family: self.family_name(),
+            create_context: new_block_context,
+            run: &mut |context| {
+                context
+                    .downcast_mut::<MetalContext>()
+                    .context("ModernBERT provider returned the wrong block context type")?
+                    .prepare_resident_weights(self)
+            },
+        })
+    }
+
     fn encode_hidden(
         &self,
         provider: &mut dyn KernelProvider,
@@ -972,11 +997,21 @@ fn new_block_context(
 }
 
 #[cfg(target_os = "macos")]
-struct MetalContext {
+pub(crate) struct MetalContext {
     raw: std::ptr::NonNull<std::ffi::c_void>,
     buckets: HashMap<usize, MetalBucket>,
     precision: Precision,
     execution: super::MetalExecutionConfig,
+    resident: Option<ResidentWeights>,
+}
+
+#[cfg(target_os = "macos")]
+struct ResidentWeights {
+    layers: Vec<ModernBertLayerParams>,
+    final_norm: *const f32,
+    head_dense: *const f32,
+    head_norm: *const f32,
+    classifier_weight: *const f32,
 }
 
 // The engine serializes all access to this context with its model mutex.
@@ -1002,7 +1037,80 @@ impl MetalContext {
             buckets: HashMap::new(),
             precision,
             execution,
+            resident: None,
         })
+    }
+
+    pub(crate) fn sweep_idle_plans(&mut self, idle_ms: f64) -> u64 {
+        let context = self.raw.as_ptr();
+        let eager_limit = super::BUCKET_EAGER_SEQUENCE_LIMIT as u64;
+        let removed = unsafe { synapse_modernbert_mps_sweep(context, eager_limit, idle_ms) };
+        if removed > 0 {
+            self.buckets.retain(|&seq, _| {
+                seq as u64 <= eager_limit
+                    || unsafe { synapse_modernbert_mps_has_plan(context, seq as u64) != 0 }
+            });
+        }
+        removed
+    }
+
+    fn prepare_resident_weights(&mut self, model: &mut ModernBertModel) -> Result<()> {
+        ensure!(
+            matches!(self.precision, Precision::F32),
+            "ModernBERT reranking is fp32-only"
+        );
+        let upload = |values: &mut Vec<f32>| {
+            let handle = crate::metal_residency::upload(
+                self.raw.as_ptr(),
+                synapse_modernbert_mps_upload_weight,
+                values,
+            )?;
+            *values = Vec::new();
+            Ok::<_, anyhow::Error>(handle)
+        };
+        let layers = model
+            .layers
+            .iter_mut()
+            .map(|layer| {
+                Ok(ModernBertLayerParams {
+                    qkv_weight: upload(&mut layer.qkv.weight.data)?,
+                    attention_output_weight: upload(&mut layer.attention_output.weight.data)?,
+                    attention_norm_weight: layer
+                        .attention_norm
+                        .as_mut()
+                        .map(upload)
+                        .transpose()?
+                        .unwrap_or(std::ptr::null()),
+                    mlp_input_weight: upload(&mut layer.mlp_input.weight.data)?,
+                    mlp_output_weight: upload(&mut layer.mlp_output.weight.data)?,
+                    mlp_norm_weight: upload(&mut layer.mlp_norm)?,
+                    attention_type: layer.attention_type.metal_value(),
+                })
+            })
+            .collect::<Result<_>>()?;
+        let head = model
+            .classification_head
+            .as_mut()
+            .context("missing ModernBERT classifier")?;
+        self.resident = Some(ResidentWeights {
+            layers,
+            final_norm: upload(&mut model.final_norm)?.cast(),
+            head_dense: upload(&mut head.dense.weight.data)?.cast(),
+            head_norm: upload(&mut head.norm)?.cast(),
+            classifier_weight: upload(&mut head.classifier_weight)?.cast(),
+        });
+        for layer in &mut model.layers {
+            for weight in [
+                &mut layer.qkv.weight,
+                &mut layer.attention_output.weight,
+                &mut layer.mlp_input.weight,
+                &mut layer.mlp_output.weight,
+            ] {
+                weight.metal_f16_bits = None;
+            }
+        }
+        head.dense.weight.metal_f16_bits = None;
+        Ok(())
     }
 
     fn forward(
@@ -1030,49 +1138,52 @@ impl MetalContext {
         let masks = additive_masks_with_band(attention_mask, batch, seq, &bucket.band_mask);
         let input_f16 =
             matches!(self.precision, Precision::F16).then(|| encode_f16_bits(hidden_states));
-        let params: Vec<ModernBertLayerParams> = model
-            .layers
-            .iter()
-            .map(|layer| -> Result<_> {
-                let f16 = matches!(self.precision, Precision::F16);
-                Ok(ModernBertLayerParams {
-                    qkv_weight: if f16 {
-                        layer.qkv.weight.metal_f16_bits()?.as_ptr().cast()
-                    } else {
-                        layer.qkv.weight.data.as_ptr().cast()
-                    },
-                    attention_output_weight: if f16 {
-                        layer
-                            .attention_output
-                            .weight
-                            .metal_f16_bits()?
-                            .as_ptr()
-                            .cast()
-                    } else {
-                        layer.attention_output.weight.data.as_ptr().cast()
-                    },
-                    attention_norm_weight: layer
-                        .attention_norm
-                        .as_ref()
-                        .map_or(std::ptr::null(), |weight| weight.as_ptr().cast()),
-                    mlp_input_weight: if f16 {
-                        layer.mlp_input.weight.metal_f16_bits()?.as_ptr().cast()
-                    } else {
-                        layer.mlp_input.weight.data.as_ptr().cast()
-                    },
-                    mlp_output_weight: if f16 {
-                        layer.mlp_output.weight.metal_f16_bits()?.as_ptr().cast()
-                    } else {
-                        layer.mlp_output.weight.data.as_ptr().cast()
-                    },
-                    mlp_norm_weight: layer.mlp_norm.as_ptr().cast(),
-                    attention_type: match layer.attention_type {
-                        AttentionType::Full => 0,
-                        AttentionType::Sliding => 1,
-                    },
+        let host_params;
+        let (params, final_norm) = if let Some(weights) = &self.resident {
+            (weights.layers.as_ptr(), weights.final_norm)
+        } else {
+            host_params = model
+                .layers
+                .iter()
+                .map(|layer| -> Result<_> {
+                    let f16 = matches!(self.precision, Precision::F16);
+                    Ok(ModernBertLayerParams {
+                        qkv_weight: if f16 {
+                            layer.qkv.weight.metal_f16_bits()?.as_ptr().cast()
+                        } else {
+                            layer.qkv.weight.data.as_ptr().cast()
+                        },
+                        attention_output_weight: if f16 {
+                            layer
+                                .attention_output
+                                .weight
+                                .metal_f16_bits()?
+                                .as_ptr()
+                                .cast()
+                        } else {
+                            layer.attention_output.weight.data.as_ptr().cast()
+                        },
+                        attention_norm_weight: layer
+                            .attention_norm
+                            .as_ref()
+                            .map_or(std::ptr::null(), |weight| weight.as_ptr().cast()),
+                        mlp_input_weight: if f16 {
+                            layer.mlp_input.weight.metal_f16_bits()?.as_ptr().cast()
+                        } else {
+                            layer.mlp_input.weight.data.as_ptr().cast()
+                        },
+                        mlp_output_weight: if f16 {
+                            layer.mlp_output.weight.metal_f16_bits()?.as_ptr().cast()
+                        } else {
+                            layer.mlp_output.weight.data.as_ptr().cast()
+                        },
+                        mlp_norm_weight: layer.mlp_norm.as_ptr().cast(),
+                        attention_type: layer.attention_type.metal_value(),
+                    })
                 })
-            })
-            .collect::<Result<_>>()?;
+                .collect::<Result<Vec<_>>>()?;
+            (host_params.as_ptr(), model.final_norm.as_ptr())
+        };
         let package = self.execution.package_path(batch, seq);
         let package_c = package
             .as_ref()
@@ -1110,7 +1221,7 @@ impl MetalContext {
                 bucket.global_sin.as_ptr(),
                 bucket.local_cos.as_ptr(),
                 bucket.local_sin.as_ptr(),
-                model.final_norm.as_ptr(),
+                final_norm,
                 std::ptr::null(),
                 std::ptr::null(),
                 std::ptr::null(),
@@ -1118,7 +1229,7 @@ impl MetalContext {
                 0.0,
                 0,
                 i32::from(self.execution.f16_projections()),
-                params.as_ptr(),
+                params,
                 if f16 {
                     output_f16.as_mut_ptr().cast()
                 } else {
@@ -1178,25 +1289,41 @@ impl MetalContext {
             .iter()
             .map(|&value| f32::from(value))
             .collect::<Vec<_>>();
-        let params: Vec<ModernBertLayerParams> = model
-            .layers
-            .iter()
-            .map(|layer| ModernBertLayerParams {
-                qkv_weight: layer.qkv.weight.data.as_ptr().cast(),
-                attention_output_weight: layer.attention_output.weight.data.as_ptr().cast(),
-                attention_norm_weight: layer
-                    .attention_norm
-                    .as_ref()
-                    .map_or(std::ptr::null(), |weight| weight.as_ptr().cast()),
-                mlp_input_weight: layer.mlp_input.weight.data.as_ptr().cast(),
-                mlp_output_weight: layer.mlp_output.weight.data.as_ptr().cast(),
-                mlp_norm_weight: layer.mlp_norm.as_ptr().cast(),
-                attention_type: match layer.attention_type {
-                    AttentionType::Full => 0,
-                    AttentionType::Sliding => 1,
-                },
-            })
-            .collect();
+        let host_params;
+        let (params, final_norm, head_dense, head_norm, classifier_weight) =
+            if let Some(weights) = &self.resident {
+                (
+                    weights.layers.as_ptr(),
+                    weights.final_norm,
+                    weights.head_dense,
+                    weights.head_norm,
+                    weights.classifier_weight,
+                )
+            } else {
+                host_params = model
+                    .layers
+                    .iter()
+                    .map(|layer| ModernBertLayerParams {
+                        qkv_weight: layer.qkv.weight.data.as_ptr().cast(),
+                        attention_output_weight: layer.attention_output.weight.data.as_ptr().cast(),
+                        attention_norm_weight: layer
+                            .attention_norm
+                            .as_ref()
+                            .map_or(std::ptr::null(), |weight| weight.as_ptr().cast()),
+                        mlp_input_weight: layer.mlp_input.weight.data.as_ptr().cast(),
+                        mlp_output_weight: layer.mlp_output.weight.data.as_ptr().cast(),
+                        mlp_norm_weight: layer.mlp_norm.as_ptr().cast(),
+                        attention_type: layer.attention_type.metal_value(),
+                    })
+                    .collect::<Vec<_>>();
+                (
+                    host_params.as_ptr(),
+                    model.final_norm.as_ptr(),
+                    head.dense.weight.data.as_ptr(),
+                    head.norm.as_ptr(),
+                    head.classifier_weight.as_ptr(),
+                )
+            };
         let package = self
             .execution
             .package_path(batch, seq)
@@ -1229,15 +1356,15 @@ impl MetalContext {
                 bucket.global_sin.as_ptr(),
                 bucket.local_cos.as_ptr(),
                 bucket.local_sin.as_ptr(),
-                model.final_norm.as_ptr(),
+                final_norm,
                 pooling_mask.as_ptr(),
-                head.dense.weight.data.as_ptr(),
-                head.norm.as_ptr(),
-                head.classifier_weight.as_ptr(),
+                head_dense,
+                head_norm,
+                classifier_weight,
                 head.classifier_bias,
                 1,
                 i32::from(self.execution.f16_projections()),
-                params.as_ptr(),
+                params,
                 scores.as_mut_ptr().cast(),
             )
         };
@@ -1288,6 +1415,17 @@ unsafe extern "C" {
     fn synapse_modernbert_mps_context_new() -> *mut std::ffi::c_void;
     fn synapse_modernbert_mps_context_free(context: *mut std::ffi::c_void);
     fn synapse_modernbert_mps_last_error() -> *const std::ffi::c_char;
+    fn synapse_modernbert_mps_upload_weight(
+        context: *mut std::ffi::c_void,
+        values: *const std::ffi::c_void,
+        bytes: usize,
+    ) -> *const std::ffi::c_void;
+    fn synapse_modernbert_mps_sweep(
+        context: *mut std::ffi::c_void,
+        eager_limit: u64,
+        idle_ms: f64,
+    ) -> u64;
+    fn synapse_modernbert_mps_has_plan(context: *mut std::ffi::c_void, sequence: u64) -> i32;
     fn synapse_modernbert_mps_forward(
         context: *mut std::ffi::c_void,
         batch: u64,

@@ -11,14 +11,29 @@ typedef struct SynapseMpsRuntimeContext {
     id<MTLCommandQueue> queue;
     NSMutableDictionary<NSString *, NSValue *> *plans;
     NSMutableDictionary<NSString *, id<MTLBuffer>> *static_buffers;
+    NSMutableArray<id<MTLBuffer>> *resident_weights;
 } SynapseMpsRuntimeContext;
 
 typedef void (*SynapseMpsPlanFree)(void *plan);
+typedef struct SynapseMpsPlanActivity {
+    uint64_t sequence;
+    double last_use_ms;
+} SynapseMpsPlanActivity;
+typedef SynapseMpsPlanActivity (*SynapseMpsPlanLastUse)(void *plan);
 
 BOOL synapse_mps_runtime_init(SynapseMpsRuntimeContext *context);
 void synapse_mps_runtime_release(SynapseMpsRuntimeContext *context, SynapseMpsPlanFree free_plan);
 void *synapse_mps_cached_plan(SynapseMpsRuntimeContext *context, NSString *key);
 void synapse_mps_cache_plan(SynapseMpsRuntimeContext *context, NSString *key, void *plan);
+uint64_t synapse_mps_sweep_plans(SynapseMpsRuntimeContext *context, uint64_t eager_limit,
+                                 double cutoff_ms, SynapseMpsPlanLastUse activity,
+                                 SynapseMpsPlanFree free_plan);
+BOOL synapse_mps_has_plan_for_sequence(SynapseMpsRuntimeContext *context, uint64_t sequence,
+                                       SynapseMpsPlanLastUse activity);
+const void *synapse_mps_upload_weight(SynapseMpsRuntimeContext *context, const void *values,
+                                      NSUInteger byte_count);
+id<MTLBuffer> synapse_mps_weight_buffer(SynapseMpsRuntimeContext *context, const void *values,
+                                        NSUInteger byte_count);
 
 id<MTLBuffer> synapse_mps_uncached_buffer(
     SynapseMpsRuntimeContext *context,
