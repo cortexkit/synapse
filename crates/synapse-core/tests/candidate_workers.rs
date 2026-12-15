@@ -29,7 +29,13 @@ async fn candidate_hosted_protocol_matrix() {
     if cfg!(target_os = "macos") {
         workers.push(("ane-direct", "ane-direct-worker"));
     } else {
-        workers.extend([("cuda", "owned-cuda"), ("vulkan", "owned-vulkan")]);
+        if cfg!(any(
+            target_os = "linux",
+            all(windows, target_arch = "x86_64")
+        )) {
+            workers.push(("cuda", "owned-cuda"));
+        }
+        workers.push(("vulkan", "owned-vulkan"));
     }
     for (worker, engine) in workers {
         println!("hosted protocol: {worker}");

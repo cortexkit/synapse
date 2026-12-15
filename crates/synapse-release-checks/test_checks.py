@@ -344,6 +344,26 @@ class ReleaseChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'missing extracted binary binding'):
             check.inventory(entries, assets, records, self.cells())
 
+    def test_arm_assets_require_bytes_and_sidecars_but_not_records(self):
+        entries, _, assets, download = self.fixture_inventory()
+        arm_entries = [e for e in entries if e['os_arch'] in ('linux-arm64', 'windows-arm64')]
+        check.inventory(arm_entries, assets, [], [])
+        name = 'ck-synapse-worker-vulkan-windows-arm64.zip'
+        arm_worker = next(e for e in arm_entries if e['asset'] == name)
+        arm_worker['rows'] = ['vulkan-windows-amd']
+        with self.assertRaisesRegex(ValueError, 'no certification rows'):
+            check.inventory(arm_entries, assets, [], [])
+        arm_worker.pop('rows')
+        (download / (name + '.sha256')).unlink()
+        with self.assertRaisesRegex(ValueError, 'candidate inventory differs'):
+            check.extract(download, self.root / 'out', entries)
+        with zipfile.ZipFile(download / name, 'w') as archive:
+            archive.writestr('not-the-worker.exe', b'other binary')
+        p = download / (name + '.sha256')
+        p.write_text(check.digest((download / name).read_bytes()) + '  ' + name + '\n')
+        with self.assertRaisesRegex(ValueError, 'missing extracted binary: ' + re.escape(name)):
+            check.extract(download, self.root / 'out', entries)
+
     def test_certification_requires_passed_status(self):
         entries, records, assets, cert, _ = self.evidence_fixture()
         record = records[-1]
@@ -525,8 +545,46 @@ class ReleaseChecks(unittest.TestCase):
             run.return_value.stdout = ''
             run.return_value.stderr = 'cuda_no_driver'
             self.rejects(smoke.run, binary, '--probe-floor', 2, 'cuda_no_driver')
-        with patch.object(smoke.sys, 'platform', 'linux'), patch.object(smoke, 'check_domain'), patch.object(smoke, 'run', return_value='ck-synapse-worker-cuda features=none manifest_digest=' + 'a' * 64):
-            self.rejects(smoke.main, self.root)
+        with patch.object(smoke, 'check_domain'), patch.object(smoke, 'run', return_value='ck-synapse-worker-cuda features=none manifest_digest=' + 'a' * 64):
+            with self.assertRaisesRegex(ValueError, 'worker feature disabled'):
+                smoke.main(self.root / 'linux-arm64')
+
+    def test_windows_arm_smoke_requires_definite_refusal_without_cuda(self):
+        root = self.root / 'windows-arm64'
+        module = 'ck-synapse.exe'
+        vulkan = 'ck-synapse-worker-vulkan.exe'
+        headline = 'Local AI Engine: models, Neural Engine pause and status\n'
+        calls = []
+        backend_code = 2
+        backend_reason = 'driver_missing'
+
+        def fake_process(argv, **kwargs):
+            binary, flag = argv
+            self.assertEqual(Path(binary).parent, root)
+            command = (Path(binary).name, flag)
+            calls.append(command)
+            if flag in ('--probe-floor', '--check-backend'):
+                self.assertIn('VK_DRIVER_FILES', kwargs['env'])
+            code, output = {
+                (module, '--ck-domain'): (0, headline),
+                (module, '--version'): (0, 'ck-synapse 0.1.0'),
+                ('ck-synapse-worker-llama.exe', '--version'): (0, 'ck-synapse-worker-llama 0.1.0'),
+                (vulkan, '--version'): (0, 'features=vulkan manifest_digest=' + 'a' * 64),
+                (vulkan, '--probe-floor'): (2, 'vulkan_no_device'),
+                (module, '--check-backend'): (backend_code, f'backend_unavailable: vulkan: {backend_reason}\n'
+                                             'backend_unavailable: cuda: worker_missing\n'),
+            }[command]
+            return subprocess.CompletedProcess(argv, code, output, '')
+
+        with patch.object(smoke.subprocess, 'run', side_effect=fake_process):
+            smoke.main(root)
+            self.assertIn((module, '--check-backend'), calls)
+            backend_code = 0
+            with self.assertRaisesRegex(ValueError, 'expected 2/'):
+                smoke.main(root)
+            backend_code, backend_reason = 2, 'probe_failed'
+            with self.assertRaisesRegex(ValueError, 'expected 2/backend_unavailable: vulkan: driver_missing'):
+                smoke.main(root)
 
     def test_domain_smoke_requires_only_the_headline_on_stdout(self):
         binary = self.root / 'ck-synapse'
@@ -556,6 +614,9 @@ class ReleaseChecks(unittest.TestCase):
         self.assertEqual(calls[-1][:4], ('edit', 'v1', '--draft=false', '--prerelease'))
         upload = next(c for c in calls if c[0] == 'upload')
         self.assertIn(str(download / entries[0]['asset']), upload)
+        for name in ('ck-synapse-worker-cuda-linux-arm64.zip', 'ck-synapse-worker-vulkan-windows-arm64.zip'):
+            self.assertIn(str(download / name), upload)
+            self.assertIn(str(download / (name + '.sha256')), upload)
         (download / entries[0]['asset']).write_bytes(b'corrupt')
         with patch.object(promote, 'load', return_value={'assets': entries}), patch.object(promote, 'gh') as gh_mock:
             self.rejects(promote.main, 'v1', 'a' * 40, download)
@@ -568,8 +629,10 @@ class ReleaseChecks(unittest.TestCase):
         self.assertIn('needs: [validate, smoke]', workflow)
         self.assertIn('candidate-$S', workflow)
         self.assertIn('check.py source', workflow)
-        for runner in ('ubuntu-24.04', 'macos-15', 'windows-2025'):
-            self.assertIn(runner, workflow)
+        for runner, arch in (('ubuntu-24.04', 'linux-x64'), ('macos-15', 'darwin-arm64'),
+                             ('windows-2025', 'windows-x64'), ('ubuntu-24.04-arm', 'linux-arm64'),
+                             ('windows-11-arm', 'windows-arm64')):
+            self.assertIn(f'- os: {runner}\n            arch: {arch}', workflow)
 
     def test_linux_ci_runs_release_gate_fixtures(self):
         workflow = (Path(__file__).resolve().parents[2] / '.github/workflows/tests.yml').read_text()

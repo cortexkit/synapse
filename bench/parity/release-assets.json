@@ -64,6 +64,34 @@
       "reason": "llama.cpp worker; not an embed or rerank lane for the four models"
     },
     {
+      "asset": "ck-synapse-linux-arm64.zip",
+      "binary": "ck-synapse",
+      "binding": "exempt",
+      "os_arch": "linux-arm64",
+      "reason": "Experimental platform; no linux-arm64 certification rows"
+    },
+    {
+      "asset": "ck-synapse-worker-cuda-linux-arm64.zip",
+      "binary": "ck-synapse-worker-cuda",
+      "binding": "exempt",
+      "os_arch": "linux-arm64",
+      "reason": "Experimental platform; no linux-arm64 certification rows"
+    },
+    {
+      "asset": "ck-synapse-worker-vulkan-linux-arm64.zip",
+      "binary": "ck-synapse-worker-vulkan",
+      "binding": "exempt",
+      "os_arch": "linux-arm64",
+      "reason": "Experimental platform; no linux-arm64 certification rows"
+    },
+    {
+      "asset": "ck-synapse-worker-llama-linux-arm64.zip",
+      "binary": "ck-synapse-worker-llama",
+      "binding": "exempt",
+      "os_arch": "linux-arm64",
+      "reason": "llama.cpp worker; not an embed or rerank lane for the four models"
+    },
+    {
       "asset": "ck-synapse-windows-x64.zip",
       "binary": "ck-synapse.exe",
       "binding": "certification",
@@ -99,6 +127,27 @@
       "binary": "ck-synapse-worker-llama.exe",
       "binding": "exempt",
       "os_arch": "windows-x64",
+      "reason": "llama.cpp worker; not an embed or rerank lane for the four models"
+    },
+    {
+      "asset": "ck-synapse-windows-arm64.zip",
+      "binary": "ck-synapse.exe",
+      "binding": "exempt",
+      "os_arch": "windows-arm64",
+      "reason": "Experimental platform; no windows-arm64 certification rows"
+    },
+    {
+      "asset": "ck-synapse-worker-vulkan-windows-arm64.zip",
+      "binary": "ck-synapse-worker-vulkan.exe",
+      "binding": "exempt",
+      "os_arch": "windows-arm64",
+      "reason": "Experimental platform; no windows-arm64 certification rows"
+    },
+    {
+      "asset": "ck-synapse-worker-llama-windows-arm64.zip",
+      "binary": "ck-synapse-worker-llama.exe",
+      "binding": "exempt",
+      "os_arch": "windows-arm64",
       "reason": "llama.cpp worker; not an embed or rerank lane for the four models"
     },
     {

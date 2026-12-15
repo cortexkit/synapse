@@ -23,7 +23,13 @@ pub const ROW_IDS: [&str; 8] = [
     "vulkan-windows-nvidia",
 ];
 
-pub const OS_ARCHES: [&str; 3] = ["darwin-arm64", "linux-x64", "windows-x64"];
+pub const OS_ARCHES: [&str; 5] = [
+    "darwin-arm64",
+    "linux-x64",
+    "linux-arm64",
+    "windows-x64",
+    "windows-arm64",
+];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -74,15 +80,6 @@ pub fn lane_binaries(lane: &str) -> Result<&'static [&'static str]> {
         other => return Err(perr!("`{other}` is not a certification lane")),
     })
 }
-
-/// Every binary some certification lane executes: the union of
-/// `lane_binaries` over the four lanes.
-pub const CERTIFICATION_BINARIES: [&str; 4] = [
-    "ck-synapse",
-    "ck-synapse-worker-cuda",
-    "ck-synapse-worker-vulkan",
-    "ck-synapse-worker-ane-direct",
-];
 
 pub fn check_machine_registry(registry: &MachineRegistry, parity_dir: &Path) -> Result<()> {
     if registry.schema != "synapse-parity-machines-v1" {
@@ -312,10 +309,15 @@ pub fn candidate_binaries(os_arch: &str) -> &'static [&'static str] {
             "ck-synapse-worker-llama",
             "ck-synapse-worker-ane-direct",
         ],
-        "linux-x64" | "windows-x64" => &[
+        "linux-x64" | "linux-arm64" | "windows-x64" => &[
             "ck-synapse",
             "ck-synapse-worker-llama",
             "ck-synapse-worker-cuda",
+            "ck-synapse-worker-vulkan",
+        ],
+        "windows-arm64" => &[
+            "ck-synapse",
+            "ck-synapse-worker-llama",
             "ck-synapse-worker-vulkan",
         ],
         _ => &[],
@@ -357,8 +359,11 @@ pub fn check_release_assets(inventory: &ReleaseAssets, registry: &MachineRegistr
 
 fn check_asset_entry(entry: &AssetEntry, registry: &MachineRegistry) -> Result<()> {
     let stem = entry.asset.strip_suffix(&format!("-{}.zip", entry.os_arch));
+    if entry.asset.ends_with(".zip") && stem.is_none() {
+        return Err(perr!("zip name must match os_arch"));
+    }
     let expected_binary = stem.map(|stem| {
-        if entry.os_arch == "windows-x64" {
+        if entry.os_arch.starts_with("windows-") {
             format!("{stem}.exe")
         } else {
             stem.to_string()
@@ -370,6 +375,16 @@ fn check_asset_entry(entry: &AssetEntry, registry: &MachineRegistry) -> Result<(
     if stem.is_none() && entry.binary.is_some() {
         return Err(perr!("a non-zip asset names no binary"));
     }
+    let expected_rows: BTreeSet<&str> = stem
+        .into_iter()
+        .flat_map(|stem| {
+            registry.rows.iter().filter(move |(_, row)| {
+                row.os_arch == entry.os_arch
+                    && lane_binaries(&row.lane).is_ok_and(|bins| bins.contains(&stem))
+            })
+        })
+        .map(|(id, _)| id.as_str())
+        .collect();
     match entry.binding {
         Binding::Exempt => {
             if entry.reason.as_deref().is_none_or(str::is_empty) {
@@ -378,36 +393,29 @@ fn check_asset_entry(entry: &AssetEntry, registry: &MachineRegistry) -> Result<(
             if !entry.rows.is_empty() || entry.runtime_files_from.is_some() {
                 return Err(perr!("an exempt entry binds no rows"));
             }
-            if let Some(stem) = stem {
-                if CERTIFICATION_BINARIES.contains(&stem) {
-                    return Err(perr!("`{stem}` is an executed artifact of a certification lane and cannot be exempt"));
-                }
+            if !expected_rows.is_empty() {
+                return Err(perr!(
+                    "an executed artifact of a certification lane cannot be exempt"
+                ));
             }
         }
         Binding::Certification => {
             let stem =
                 stem.ok_or_else(|| perr!("only a zipped binary can be certification-bound"))?;
-            if !CERTIFICATION_BINARIES.contains(&stem) {
-                return Err(perr!("`{stem}` is not executed by any certification lane"));
+            if expected_rows.is_empty() {
+                return Err(perr!(
+                    "`{stem}` is not executed by any certification lane on this platform"
+                ));
             }
             if entry.reason.is_some() {
                 return Err(perr!(
                     "a certification-bound entry gives no exemption reason"
                 ));
             }
-            // Bound rows: exactly the rows on this platform whose lane runs
-            // this binary.
-            let expected: BTreeSet<&str> = registry
-                .rows
-                .iter()
-                .filter(|(_, row)| row.os_arch == entry.os_arch)
-                .filter(|(_, row)| lane_binaries(&row.lane).is_ok_and(|bins| bins.contains(&stem)))
-                .map(|(id, _)| id.as_str())
-                .collect();
             let rows: BTreeSet<&str> = entry.rows.iter().map(String::as_str).collect();
-            if rows != expected || rows.len() != entry.rows.len() {
+            if rows != expected_rows || rows.len() != entry.rows.len() {
                 return Err(perr!(
-                    "rows must be exactly {expected:?}, found {:?}",
+                    "rows must be exactly {expected_rows:?}, found {:?}",
                     entry.rows
                 ));
             }

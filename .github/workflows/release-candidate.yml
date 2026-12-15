@@ -19,8 +19,8 @@ env:
   SOURCE_COMMIT: ${{ inputs.S }}
   CARGO_TERM_COLOR: always
   OWNED_CUDA_REDIST_BASE: https://developer.download.nvidia.com/compute/cuda/redist
-  VULKAN_WINDOWS_URL: https://sdk.lunarg.com/sdk/download/1.4.357.0/windows/vulkansdk-windows-X64-1.4.357.0.exe
-  VULKAN_WINDOWS_SHA256: 81f474711e9042f4cd22b31b2f7a8870db2e428b21586fb43dd80150be97310d
+  VULKAN_LINUX_URL: https://sdk.lunarg.com/sdk/download/1.4.357.0/linux/vulkansdk-linux-x86_64-1.4.357.0.tar.xz
+  VULKAN_LINUX_SHA256: 0f09bf6a0625e346bf004be70b92907e934a4c76606b323441b2baf3a5a0e66d
 
 jobs:
   prepare:
@@ -62,13 +62,7 @@ jobs:
             zig_sha256: 02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239
             zigbuild_sha256: c636e4f72b6f40a40ddf0414c8c6056f78b87eea3be0edf01f08d65fa028a373
             cuda_build_image: nvidia/cuda:13.2.1-devel-rockylinux8@sha256:826d035d433c935c86ecabd0b108fee87389e005b3fd8b4d1152f7bfcebe3a4a
-            cuda_platform: linux-x86_64
-            cuda_pins: |
-              cuda_cudart 13.2.75 9502ab2c7824e5ef3b554d290b9f564c5026994f469b99c72451a53578f386b9
-              libcublas 13.4.0.1 eda8001ac6b9a6ad862d054aa9b502ff39684147f1e86d02cc0a58a5ce67f62e
             vulkan_sdk_dir: 1.4.357.0/x86_64
-            vulkan_sdk_url: https://sdk.lunarg.com/sdk/download/1.4.357.0/linux/vulkansdk-linux-x86_64-1.4.357.0.tar.xz
-            vulkan_sdk_sha256: 0f09bf6a0625e346bf004be70b92907e934a4c76606b323441b2baf3a5a0e66d
             vulkan_loader_url: https://dl.rockylinux.org/pub/rocky/8/AppStream/x86_64/os/Packages/v/vulkan-loader-1.3.283.0-1.el8_10.x86_64.rpm
             vulkan_loader_sha256: dd4951633636c141358dc7ef17e03f3adea3c54f7b0eb268c8736d08ff93e8f1
             packages: -p synapse-module -p synapse-worker-vulkan
@@ -76,6 +70,21 @@ jobs:
             llama_features: --no-default-features --features vulkan
             binaries: ck-synapse ck-synapse-worker-llama ck-synapse-worker-cuda ck-synapse-worker-vulkan
             toolkits: CUDA 13.2.1 on Rocky Linux 8; Vulkan SDK 1.4.357.0 tarball
+            packaging: archive-root zip
+          - os_arch: linux-arm64
+            runner: ubuntu-24.04-arm
+            rust_target: aarch64-unknown-linux-gnu
+            zig_sha256: 958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f
+            zigbuild_sha256: 5917d5416884cba0f23c2653016f7f2df2ec04e74eb6b259598fecc066f8c429
+            cuda_build_image: nvidia/cuda:13.2.1-devel-rockylinux8@sha256:4558847da8ab8bec4087e64466769e9900431d3d33996692033ea23e22b391fc
+            vulkan_sdk_dir: 1.4.357.0/aarch64
+            vulkan_loader_url: https://dl.rockylinux.org/pub/rocky/8/AppStream/aarch64/os/Packages/v/vulkan-loader-1.3.283.0-1.el8_10.aarch64.rpm
+            vulkan_loader_sha256: 7fc0f5ce7a33152e1928e00449113c8d2a5d069513132bb66c714f2c0c51ceb6
+            packages: -p synapse-module -p synapse-worker-vulkan
+            features: --features synapse-worker-vulkan/vulkan
+            llama_features: --no-default-features --features vulkan
+            binaries: ck-synapse ck-synapse-worker-llama ck-synapse-worker-cuda ck-synapse-worker-vulkan
+            toolkits: CUDA 13.2.1 on Rocky Linux 8; Vulkan SDK 1.4.357.0 shaderc built natively
             packaging: archive-root zip
           - os_arch: windows-x64
             runner: windows-2025
@@ -85,6 +94,15 @@ jobs:
             binaries: ck-synapse ck-synapse-worker-llama ck-synapse-worker-cuda ck-synapse-worker-vulkan
             toolkits: CUDA 13.2.1 windows-x86_64 components; Vulkan SDK 1.4.357.0 installer; LLVM; Ninja
             packaging: scripts/package-owned-cuda.ps1 for CUDA; archive-root zip otherwise
+          - os_arch: windows-arm64
+            runner: windows-11-arm
+            rust_target: aarch64-pc-windows-msvc
+            packages: -p synapse-module -p synapse-worker-vulkan
+            features: --features synapse-worker-vulkan/vulkan
+            llama_features: --no-default-features --features vulkan
+            binaries: ck-synapse ck-synapse-worker-llama ck-synapse-worker-vulkan
+            toolkits: Vulkan SDK 1.4.357.0 Arm64 installer; native MSVC and LLVM; Ninja
+            packaging: archive-root zip
           - os_arch: darwin-arm64
             runner: macos-15
             packages: -p synapse-module -p synapse-worker-ane-direct
@@ -97,6 +115,7 @@ jobs:
     env:
       RUST_TARGET: ${{ matrix.rust_target }}
       RELEASE_DIR: ${{ matrix.rust_target && format('target/{0}/release', matrix.rust_target) || 'target/release' }}
+      PYTHON: ${{ startsWith(matrix.os_arch, 'windows-') && 'python' || 'python3' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -106,8 +125,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 scripts/check-release-candidate.py source --commit "$SOURCE_COMMIT"
+          "$PYTHON" scripts/check-release-candidate.py source --commit "$SOURCE_COMMIT"
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
       - name: Install Zig and cargo-zigbuild
         if: runner.os == 'Linux'
         env:
@@ -134,7 +155,7 @@ jobs:
         if: runner.os == 'macOS'
         run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
       - name: Install LLVM and ensure Ninja is available
-        if: runner.os == 'Windows'
+        if: matrix.os_arch == 'windows-x64'
         shell: pwsh
         run: |
           choco install llvm -y --no-progress
@@ -147,45 +168,59 @@ jobs:
       # image's newer default toolset, nvcc's cudafe++ front end crashes with an
       # access violation while compiling the CUDA kernels.
       - uses: ilammy/msvc-dev-cmd@v1
-        if: runner.os == 'Windows'
+        if: matrix.os_arch == 'windows-x64'
         with:
           arch: x64
           toolset: '14.44'
-      - name: Select the x64 MSVC linker for Cargo
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: matrix.os_arch == 'windows-arm64'
+        with:
+          arch: arm64
+      - name: Select the native MSVC linker for Cargo
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $linker = Join-Path $env:VCToolsInstallDir 'bin/Hostx64/x64/link.exe'
+          $arch = if ($env:RUST_TARGET -eq 'aarch64-pc-windows-msvc') { 'arm64' } else { 'x64' }
+          $linker = Join-Path $env:VCToolsInstallDir "bin/Host$arch/$arch/link.exe"
           if (!(Test-Path -LiteralPath $linker -PathType Leaf)) { throw "MSVC linker not found: $linker" }
           # Git Bash puts its own link.exe on PATH. Select the linker from the
           # same MSVC toolset as the include and library paths configured above.
-          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linker" >> $env:GITHUB_ENV
-      - name: Install verified Linux CUDA runtimes and Vulkan SDK
+          $target = if ($arch -eq 'arm64') { 'AARCH64' } else { 'X86_64' }
+          "CARGO_TARGET_${target}_PC_WINDOWS_MSVC_LINKER=$linker" >> $env:GITHUB_ENV
+          "MSVC_LINKER=$linker" >> $env:GITHUB_ENV
+          if ($arch -eq 'arm64') {
+            # Bindgen loads libclang into the native Rust build script process.
+            $llvm = Join-Path $env:VCINSTALLDIR 'Tools/Llvm/ARM64/bin'
+            if (!(Test-Path -LiteralPath (Join-Path $llvm 'libclang.dll') -PathType Leaf)) { throw "Native libclang not found: $llvm" }
+            "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
+            Get-Command ninja -ErrorAction Stop | Out-Null
+          }
+      - name: Install verified Linux CUDA runtimes
         if: runner.os == 'Linux'
         shell: bash
         env:
-          CUDA_PLATFORM: ${{ matrix.cuda_platform }}
-          CUDA_PINS: ${{ matrix.cuda_pins }}
+          OS_ARCH: ${{ matrix.os_arch }}
+        run: bash scripts/install-release-linux-cuda-runtime.sh "$OS_ARCH"
+      - name: Install verified Linux Vulkan SDK and Rocky 8 loader
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
           VULKAN_LINUX_SDK_DIR: ${{ matrix.vulkan_sdk_dir }}
-          VULKAN_LINUX_URL: ${{ matrix.vulkan_sdk_url }}
-          VULKAN_LINUX_SHA256: ${{ matrix.vulkan_sdk_sha256 }}
           VULKAN_LOADER_URL: ${{ matrix.vulkan_loader_url }}
           VULKAN_LOADER_SHA256: ${{ matrix.vulkan_loader_sha256 }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/cuda-components"
-          while read -r name version digest; do
-            [ -n "$name" ] || continue
-            archive="$name-$CUDA_PLATFORM-$version-archive.tar.xz"
-            curl --fail --location --retry 3 "$OWNED_CUDA_REDIST_BASE/$name/$CUDA_PLATFORM/$archive" -o "$RUNNER_TEMP/$archive"
-            component="$RUNNER_TEMP/cuda-components/$name"
-            python3 scripts/check-release-candidate.py extract --archive "$RUNNER_TEMP/$archive" --sha256 "$digest" --destination "$component" --strip-components 1
-          done <<< "$CUDA_PINS"
-          # Runtime search contains only the two verified redistribution components, never driver stubs.
-          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/cuda-components/cuda_cudart/lib:$RUNNER_TEMP/cuda-components/libcublas/lib" >> "$GITHUB_ENV"
           curl --fail --location --retry 3 "$VULKAN_LINUX_URL" -o "$RUNNER_TEMP/vulkan.tar.xz"
           python3 scripts/check-release-candidate.py extract --archive "$RUNNER_TEMP/vulkan.tar.xz" --sha256 "$VULKAN_LINUX_SHA256" --destination "$RUNNER_TEMP/vulkan"
           sdk="$RUNNER_TEMP/vulkan/$VULKAN_LINUX_SDK_DIR"
+          if [ "$RUST_TARGET" = aarch64-unknown-linux-gnu ]; then
+            # LunarG's tarball contains no Arm binaries. Its helper builds the
+            # pinned glslc natively; the SDK headers are architecture-neutral.
+            sdk_root="${sdk%/*}"
+            "$sdk_root/vulkansdk" shaderc --no-deps --maxjobs
+            cp -a "$sdk_root/x86_64/include/." "$sdk/include/"
+          fi
+          test -x "$sdk/bin/glslc"
           # Keep the SDK headers and shader compiler. Its prebuilt loader needs
           # glibc 2.34, so link llama and run probes with Rocky 8's loader instead.
           loader="$RUNNER_TEMP/vulkan-loader"
@@ -197,8 +232,8 @@ jobs:
           ln -s "$loader/usr/lib64/libvulkan.so.1" "$sdk/lib/libvulkan.so"
           echo "VULKAN_SDK=$sdk" >> "$GITHUB_ENV"
           echo "VULKAN_LOADER_DIR=$loader/usr/lib64" >> "$GITHUB_ENV"
-      - name: Install verified Windows CUDA 13.2.1 components and Vulkan SDK
-        if: runner.os == 'Windows'
+      - name: Install verified Windows CUDA 13.2.1 components
+        if: matrix.os_arch == 'windows-x64'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -227,18 +262,12 @@ jobs:
           "CUDA_HOME=$root" >> $env:GITHUB_ENV
           "$root/bin/x64" >> $env:GITHUB_PATH
           "$root/bin" >> $env:GITHUB_PATH
-          $installer = "$env:RUNNER_TEMP/vulkan.exe"
-          # --ssl-revoke-best-effort: schannel otherwise fails the handshake when
-          # the revocation server is unreachable; the digest check below still
-          # verifies the bytes.
-          curl.exe --fail --location --retry 3 --ssl-revoke-best-effort --output $installer $env:VULKAN_WINDOWS_URL
-          if ($LASTEXITCODE -ne 0) { throw 'Vulkan download failed' }
-          python scripts/check-release-candidate.py digest --archive $installer --sha256 $env:VULKAN_WINDOWS_SHA256
-          if ($LASTEXITCODE -ne 0) { throw 'Vulkan digest mismatch' }
-          $sdk = "$env:RUNNER_TEMP/VulkanSDK/1.4.357.0"
-          $p = Start-Process $installer -Wait -PassThru -ArgumentList @('--root', $sdk, '--accept-licenses', '--default-answer', '--confirm-command', 'install')
-          if ($p.ExitCode -ne 0) { throw "Vulkan installer exit $($p.ExitCode)" }
-          "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+      - name: Install verified native Windows Vulkan SDK
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          OS_ARCH: ${{ matrix.os_arch }}
+        run: ./scripts/install-release-windows-vulkan-sdk.ps1 -OsArch $env:OS_ARCH
       - name: Build release assets with Cargo
         shell: bash
         run: |
@@ -249,8 +278,9 @@ jobs:
           fi
           if [ "$RUNNER_OS" = Windows ]; then
             # CMake's native tools also need MSVC ahead of the Git Bash tools.
-            linker=$(cygpath -u "$CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER")
+            linker=$(cygpath -u "$MSVC_LINKER")
             export PATH="${linker%/*}:$PATH"
+            if [ -n "$RUST_TARGET" ]; then build+=(--target "$RUST_TARGET"); fi
           fi
           bins=()
           for bin in ${{ matrix.binaries }}; do
@@ -267,7 +297,7 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then
             # Ninja orders the Vulkan shader ExternalProject's build and install.
             # A short intermediate directory avoids CMake's object path limit
-            # while the shipped binary still lands in target/release.
+            # while shipped binaries still land in RELEASE_DIR.
             export CMAKE_GENERATOR=Ninja CARGO_BUILD_BUILD_DIR=D:/t
           fi
           "${build[@]}" -p synapse-worker-llama ${{ matrix.llama_features }} --bin ck-synapse-worker-llama
@@ -310,13 +340,13 @@ jobs:
           set -euo pipefail
           worker="$RELEASE_DIR/ck-synapse-worker-vulkan"
           if [ "${{ runner.os }}" = Windows ]; then worker="$worker.exe"; fi
-          python3 scripts/check-release-candidate.py spirv --worker "$worker"
+          "$PYTHON" scripts/check-release-candidate.py spirv --worker "$worker"
       - name: Require exact CUDA ELF dependencies and exercise missing runtime loader failure
         if: runner.os == 'Linux'
         shell: bash
         run: python3 scripts/check-release-candidate.py cuda-elf --worker "$RELEASE_DIR/ck-synapse-worker-cuda"
       - name: Require CUDA DLLs to be absent from load-time imports
-        if: runner.os == 'Windows'
+        if: matrix.os_arch == 'windows-x64'
         shell: pwsh
         run: |
           $output = & dumpbin /dependents target/release/ck-synapse-worker-cuda.exe
@@ -339,7 +369,7 @@ jobs:
           fi
           cargo test --release --locked -p synapse-core --test candidate_workers -- --ignored --nocapture
       - name: Package Windows CUDA with runtime manifests and licenses
-        if: runner.os == 'Windows'
+        if: matrix.os_arch == 'windows-x64'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
@@ -389,6 +419,20 @@ jobs:
           python3 -c "import json;d=json.load(open('dist/release-manifest.json'));assert d['requires_core']=='0.24.99',d"
           # The tag gate verifies every inventory entry against a sidecar.
           (cd dist && sha256sum release-manifest.json > release-manifest.json.sha256)
+      - name: Smoke-test packaged Arm binaries outside the asset directory
+        if: matrix.os_arch == 'linux-arm64' || matrix.os_arch == 'windows-arm64'
+        shell: bash
+        env:
+          OS_ARCH: ${{ matrix.os_arch }}
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update
+            sudo apt-get install -y mesa-vulkan-drivers
+            export LD_LIBRARY_PATH="$VULKAN_LOADER_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          fi
+          "$PYTHON" crates/synapse-release-checks/check.py extract --os-arch "$OS_ARCH" --downloads dist --assets "$RUNNER_TEMP/extracted"
+          "$PYTHON" crates/synapse-release-checks/smoke.py "$RUNNER_TEMP/extracted/$OS_ARCH"
       - name: Upload assets to candidate draft
         env:
           GH_TOKEN: ${{ github.token }}

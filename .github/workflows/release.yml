@@ -49,8 +49,12 @@ jobs:
         include:
           - os: ubuntu-24.04
             arch: linux-x64
+          - os: ubuntu-24.04-arm
+            arch: linux-arm64
           - os: windows-2025
             arch: windows-x64
+          - os: windows-11-arm
+            arch: windows-arm64
           - os: macos-15
             arch: darwin-arm64
     runs-on: ${{ matrix.os }}
@@ -78,34 +82,19 @@ jobs:
       - name: Install Linux no-GPU runtime prerequisites
         if: runner.os == 'Linux'
         shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
-          mkdir -p "$RUNNER_TEMP/runtime"
-          cd "$RUNNER_TEMP/runtime"
-          while read -r component version sha; do
-            archive="$component.tar.xz"
-            curl --fail --location "https://developer.download.nvidia.com/compute/cuda/redist/$component/linux-x86_64/$component-linux-x86_64-$version-archive.tar.xz" -o "$archive"
-            echo "$sha  $archive" | sha256sum --check
-            tar -xf "$archive"
-          done <<'PINS'
-          cuda_cudart 13.2.75 9502ab2c7824e5ef3b554d290b9f564c5026994f469b99c72451a53578f386b9
-          libcublas 13.4.0.1 eda8001ac6b9a6ad862d054aa9b502ff39684147f1e86d02cc0a58a5ce67f62e
-          PINS
-          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/runtime/cuda_cudart-linux-x86_64-13.2.75-archive/lib:$RUNNER_TEMP/runtime/libcublas-linux-x86_64-13.4.0.1-archive/lib" >> "$GITHUB_ENV"
-      - name: Install pinned Windows Vulkan loader
+          bash scripts/install-release-linux-cuda-runtime.sh "$ARCH"
+      - name: Install the pinned Windows SDK for its Vulkan loader
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $installer = "$env:RUNNER_TEMP/vulkan.exe"
-          Invoke-WebRequest 'https://sdk.lunarg.com/sdk/download/1.4.357.0/windows/vulkansdk-windows-X64-1.4.357.0.exe' -OutFile $installer
-          if ((Get-FileHash $installer -Algorithm SHA256).Hash.ToLower() -ne '81f474711e9042f4cd22b31b2f7a8870db2e428b21586fb43dd80150be97310d') { throw 'Vulkan SDK digest mismatch' }
-          $sdk = "$env:RUNNER_TEMP/VulkanSDK/1.4.357.0"
-          $p = Start-Process $installer -ArgumentList @('--root', $sdk, '--accept-licenses', '--default-answer', '--confirm-command', 'install') -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw 'Vulkan SDK install failed' }
-          Copy-Item "$sdk/Bin/vulkan-1.dll" "$env:RUNNER_TEMP/extracted/windows-x64/vulkan-1.dll"
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: ./scripts/install-release-windows-vulkan-sdk.ps1 -OsArch $env:ARCH
       - name: Assert exact version and no-GPU refusal contracts
         shell: bash
         env:

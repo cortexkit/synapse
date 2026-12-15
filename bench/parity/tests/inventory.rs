@@ -189,6 +189,46 @@ fn release_assets_give_every_candidate_exactly_one_entry() {
 }
 
 #[test]
+fn arm_release_workers_are_required_without_certification_rows() {
+    let registry = registry();
+    let inventory = assets();
+    for (platform, cuda) in [("linux-arm64", true), ("windows-arm64", false)] {
+        assert!(registry.rows.values().all(|row| row.os_arch != platform));
+        let mut binaries = vec![
+            "ck-synapse",
+            "ck-synapse-worker-vulkan",
+            "ck-synapse-worker-llama",
+        ];
+        if cuda {
+            binaries.push("ck-synapse-worker-cuda");
+        }
+        for binary in binaries {
+            let name = format!("{binary}-{platform}.zip");
+            let index = inventory
+                .assets
+                .iter()
+                .position(|a| a.asset == name)
+                .unwrap();
+            let entry = &inventory.assets[index];
+            assert_eq!(entry.binding, Binding::Exempt);
+            assert!(entry.rows.is_empty());
+
+            let mut missing = inventory.clone();
+            missing.assets.remove(index);
+            expect_err(check_release_assets(&missing, &registry), &name);
+        }
+    }
+    let mut invalid = inventory.clone();
+    let entry = invalid
+        .assets
+        .iter_mut()
+        .find(|a| a.asset == "ck-synapse-worker-vulkan-windows-arm64.zip")
+        .unwrap();
+    entry.binary = Some("ck-synapse-worker-vulkan".into());
+    expect_err(check_release_assets(&invalid, &registry), "binary must be");
+}
+
+#[test]
 fn preload_inputs_reproduce_the_production_fingerprints() {
     for model_id in PRELOAD_MODEL_IDS {
         let inputs: PreloadInputs =

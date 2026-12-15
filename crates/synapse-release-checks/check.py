@@ -12,7 +12,15 @@ ROW_BACKENDS = {'vulkan-windows-amd': 'vulkan', 'vulkan-linux-amd': 'vulkan',
                 'vulkan-linux-nvidia': 'vulkan', 'vulkan-windows-nvidia': 'vulkan',
                 'cuda-linux-nvidia': 'cuda', 'cuda-windows-nvidia': 'cuda',
                 'metal-m5': 'metal', 'ane-m5': 'ane'}
-BOUND = {'ck-synapse', 'ck-synapse-worker-cuda', 'ck-synapse-worker-vulkan', 'ck-synapse-worker-ane-direct'}
+BOUND_ROWS = {
+    'darwin-arm64': {'ck-synapse': {'metal-m5', 'ane-m5'}, 'ck-synapse-worker-ane-direct': {'ane-m5'}},
+    'linux-x64': {'ck-synapse': {'cuda-linux-nvidia', 'vulkan-linux-amd', 'vulkan-linux-nvidia'},
+                  'ck-synapse-worker-cuda': {'cuda-linux-nvidia'},
+                  'ck-synapse-worker-vulkan': {'vulkan-linux-amd', 'vulkan-linux-nvidia'}},
+    'windows-x64': {'ck-synapse': {'cuda-windows-nvidia', 'vulkan-windows-amd', 'vulkan-windows-nvidia'},
+                    'ck-synapse-worker-cuda': {'cuda-windows-nvidia'},
+                    'ck-synapse-worker-vulkan': {'vulkan-windows-amd', 'vulkan-windows-nvidia'}},
+}
 
 
 def require(ok, message):
@@ -173,6 +181,7 @@ def extract(download, target, entries):
         with zipfile.ZipFile(download / name) as archive:
             members = archive.namelist()
             require(len(members) == len(set(members)), 'duplicate zip member')
+            require(entry['binary'] in members, 'missing extracted binary: ' + name)
             for member in members:
                 require(not Path(member).is_absolute() and '..' not in Path(member).parts and '\\' not in member, 'unsafe zip member')
                 require(not (out / member).exists(), 'overlapping zip member: ' + member)
@@ -185,21 +194,25 @@ def extract(download, target, entries):
 def inventory(entries, assets, records, cells):
     require(len(entries) == len({e['asset'] for e in entries}), 'duplicate inventory entry')
     for e in entries:
-        name = e.get('binary', '').removesuffix('.exe')
-        if name in BOUND:
-            os_arch = e['os_arch']
-            expected = {'darwin-arm64': {'ck-synapse': {'metal-m5', 'ane-m5'}, 'ck-synapse-worker-ane-direct': {'ane-m5'}},
-                        'linux-x64': {'ck-synapse': {'cuda-linux-nvidia', 'vulkan-linux-amd', 'vulkan-linux-nvidia'}, 'ck-synapse-worker-cuda': {'cuda-linux-nvidia'}, 'ck-synapse-worker-vulkan': {'vulkan-linux-amd', 'vulkan-linux-nvidia'}},
-                        'windows-x64': {'ck-synapse': {'cuda-windows-nvidia', 'vulkan-windows-amd', 'vulkan-windows-nvidia'}, 'ck-synapse-worker-cuda': {'cuda-windows-nvidia'}, 'ck-synapse-worker-vulkan': {'vulkan-windows-amd', 'vulkan-windows-nvidia'}}}
-            require(e['binding'] == 'certification' and set(e.get('rows', [])) == expected.get(os_arch, {}).get(name), 'lane binding rows differ')
-            if name == 'ck-synapse-worker-cuda' and os_arch == 'windows-x64':
-                require(e.get('runtime_files_from') == 'manifest.json', 'missing runtime manifest binding')
-    for e in entries:
         binary = e.get('binary', '')
-        if e['binding'] == 'exempt':
-            require(binary.removesuffix('.exe') not in BOUND and bool(e.get('reason')), 'lane binary cannot be exempt')
+        os_arch = e['os_arch']
+        stem = binary.removesuffix('.exe')
+        if e['asset'].endswith('.zip'):
+            require(e['asset'] == f'{stem}-{os_arch}.zip' and binary.endswith('.exe') == os_arch.startswith('windows-'),
+                    'zip name or executable differs from platform: ' + e['asset'])
+        rows = e.get('rows', [])
+        expected = BOUND_ROWS.get(os_arch, {}).get(stem, set())
+        if not expected:
+            require(e['binding'] == 'exempt' and e.get('reason') and not rows and 'runtime_files_from' not in e,
+                    'asset with no certification rows must be exempt: ' + e['asset'])
             continue
-        require(e['binding'] == 'certification' and e.get('rows'), 'invalid binding')
+        require(e['binding'] == 'certification' and set(rows) == expected and len(rows) == len(expected), 'lane binding rows differ')
+        if stem == 'ck-synapse-worker-cuda' and os_arch == 'windows-x64':
+            require(e.get('runtime_files_from') == 'manifest.json', 'missing runtime manifest binding')
+    for e in entries:
+        if e['binding'] == 'exempt':
+            continue
+        binary = e['binary']
         file = assets / e['os_arch'] / binary
         sha = digest(file.read_bytes())
         for row in e['rows']:

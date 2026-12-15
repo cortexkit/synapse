@@ -25,13 +25,20 @@ def check_domain(binary):
 
 
 def main(root):
-    windows = sys.platform == 'win32'
+    os_arch = root.name
+    windows = os_arch.startswith('windows-')
     suffix = '.exe' if windows else ''
-    check_domain(root / ('ck-synapse' + suffix))
-    if sys.platform == 'darwin':
+    if Path.cwd().resolve().is_relative_to(root):
+        raise ValueError('release smoke must run outside the asset directory')
+    module = root / ('ck-synapse' + suffix)
+    check_domain(module)
+    run(module, '--version', 0, 'ck-synapse ')
+    run(root / ('ck-synapse-worker-llama' + suffix), '--version', 0, 'ck-synapse-worker-llama ')
+    if os_arch == 'darwin-arm64':
         run(root / 'ck-synapse-worker-ane-direct', '--version', 0, 'ane')
         return
-    for feature in ('cuda', 'vulkan'):
+    cuda_shipped = os_arch != 'windows-arm64'
+    for feature in ('cuda', 'vulkan') if cuda_shipped else ('vulkan',):
         binary = root / ('ck-synapse-worker-' + feature + suffix)
         output = run(binary, '--version', 0, feature)
         if not re.search(r'\bfeatures=' + feature + r'\b', output):
@@ -43,8 +50,9 @@ def main(root):
         libs = os.environ['LD_LIBRARY_PATH'].split(':')
         if any(list(Path(p).glob('libcuda.so*')) for p in libs):
             raise ValueError('driver must not be bundled')
-    run(cuda, '--probe-floor', 2, 'cuda_no_driver')
-    if windows:
+    if cuda_shipped:
+        run(cuda, '--probe-floor', 2, 'cuda_no_driver')
+    if windows and cuda_shipped:
         with tempfile.TemporaryDirectory() as empty:
             alone = Path(empty) / cuda.name
             alone.write_bytes(cuda.read_bytes())
@@ -53,6 +61,10 @@ def main(root):
     with tempfile.TemporaryDirectory() as empty:
         env = dict(os.environ, VK_DRIVER_FILES=empty)
         run(vulkan, '--probe-floor', 2, 'vulkan_no_device', env)
+        output = run(module, '--check-backend', 2, 'backend_unavailable: vulkan: driver_missing', env)
+        cuda_reason = 'driver_missing' if cuda_shipped else 'worker_missing'
+        if f'backend_unavailable: cuda: {cuda_reason}' not in output.splitlines():
+            raise ValueError(f'expected CUDA refusal: {cuda_reason}')
     if not windows:
         lavapipe = list(Path('/usr/share/vulkan/icd.d').glob('lvp*.json'))
         if len(lavapipe) != 1:

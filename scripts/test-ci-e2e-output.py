@@ -117,7 +117,12 @@ class ReleaseTargetsTests(unittest.TestCase):
         build_cuda = next(s for s in job["steps"] if s.get("name") == "Build the Linux CUDA worker on glibc 2.28")
         inventory = json.loads((ROOT / "bench/parity/release-assets.json").read_text())["assets"]
         llama = "ck-synapse-worker-llama"
-        for matrix in job["strategy"]["matrix"]["include"]:
+        rows = job["strategy"]["matrix"]["include"]
+        runners = {"linux-x64": "ubuntu-24.04", "linux-arm64": "ubuntu-24.04-arm",
+                   "windows-x64": "windows-2025", "windows-arm64": "windows-11-arm",
+                   "darwin-arm64": "macos-15"}
+        self.assertCountEqual([row["os_arch"] for row in rows], runners)
+        for matrix in rows:
             platform = matrix["os_arch"]
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
@@ -131,14 +136,15 @@ class ReleaseTargetsTests(unittest.TestCase):
                 script = build["run"]
                 for key in ("packages", "features", "binaries", "llama_features"):
                     script = script.replace("${{ matrix." + key + " }}", matrix.get(key, ""))
-                runner_os = {"linux-x64": "Linux", "windows-x64": "Windows", "darwin-arm64": "macOS"}[platform]
+                self.assertEqual(matrix["runner"], runners[platform])
+                runner_os = {"linux": "Linux", "windows": "Windows", "darwin": "macOS"}[platform.split("-")[0]]
                 env = dict(os.environ, PATH=f"{root}{os.pathsep}{os.environ['PATH']}", RUNNER_OS=runner_os,
                            RUST_TARGET=matrix.get("rust_target", ""))
                 if runner_os == "Windows":
                     cygpath = root / "cygpath"
                     cygpath.write_text("#!/bin/bash\n[[ $1 == -u ]] || exit 1\nprintf '%s\\n' \"$2\"\n")
                     cygpath.chmod(0o755)
-                    env["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"] = str(root / "MSVC bin" / "link.exe")
+                    env["MSVC_LINKER"] = str(root / "MSVC bin" / "link.exe")
                 for name in ("CMAKE_GENERATOR", "CARGO_BUILD_BUILD_DIR"):
                     env.pop(name, None)
                 result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script],
@@ -172,6 +178,11 @@ class ReleaseTargetsTests(unittest.TestCase):
                 build_args = ["build", "--release", "--locked"]
                 if runner_os == "Linux":
                     build_args = ["zigbuild", "--release", "--locked", "--target", f"{matrix['rust_target']}.2.28"]
+                    target_arch = "aarch64" if platform == "linux-arm64" else "x86_64"
+                    self.assertEqual(matrix["rust_target"], f"{target_arch}-unknown-linux-gnu")
+                elif platform == "windows-arm64":
+                    build_args += ["--target", "aarch64-pc-windows-msvc"]
+                    self.assertNotIn("ck-synapse-worker-cuda", selected)
                 for args in (owned_args, llama_args):
                     self.assertEqual(args[:len(build_args)], build_args)
                 self.assertNotIn("synapse-worker-llama", owned_args)
@@ -179,13 +190,32 @@ class ReleaseTargetsTests(unittest.TestCase):
                 if runner_os != "macOS":
                     expected += ["--no-default-features", "--features", "vulkan"]
                     owned_features = ["synapse-worker-vulkan/vulkan"]
-                    if runner_os == "Windows":
+                    if platform == "windows-x64":
                         owned_features.insert(0, "synapse-worker-cuda/cuda")
                     self.assertEqual([owned_args[i + 1] for i, arg in enumerate(owned_args) if arg == "--features"],
                                      owned_features)
                 self.assertEqual(llama_args, expected + ["--bin", llama])
                 self.assertEqual(owned[1:], [None, None])
                 self.assertEqual(llama_call[1:], ["Ninja", "D:/t"] if runner_os == "Windows" else [None, None])
+
+    def test_arm_smokes_use_packaged_assets_on_native_runners(self):
+        candidate = yaml.safe_load((ROOT / ".github/workflows/release-candidate.yml").read_text())
+        release = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
+        steps = candidate["jobs"]["build"]["steps"]
+        names = {s["name"]: i for i, s in enumerate(steps) if "name" in s}
+        package = names["Package root-level binaries and shasum-format sidecars"]
+        smoke = names["Smoke-test packaged Arm binaries outside the asset directory"]
+        upload = names["Upload assets to candidate draft"]
+        self.assertLess(package, smoke)
+        self.assertLess(smoke, upload)
+        self.assertEqual(steps[smoke]["if"], "matrix.os_arch == 'linux-arm64' || matrix.os_arch == 'windows-arm64'")
+        self.assertIn('extract --os-arch "$OS_ARCH" --downloads dist', steps[smoke]["run"])
+        self.assertIn('smoke.py "$RUNNER_TEMP/extracted/$OS_ARCH"', steps[smoke]["run"])
+        tag_smoke = release["jobs"]["smoke"]
+        matrix = {row["arch"]: row["os"] for row in tag_smoke["strategy"]["matrix"]["include"]}
+        self.assertEqual(matrix["linux-arm64"], "ubuntu-24.04-arm")
+        self.assertEqual(matrix["windows-arm64"], "windows-11-arm")
+        self.assertEqual(release["jobs"]["promote"]["needs"], ["validate", "smoke"])
 
 
 if __name__ == "__main__":
