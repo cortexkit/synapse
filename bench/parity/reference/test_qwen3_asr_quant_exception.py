@@ -15,6 +15,85 @@ import qwen3_asr_quant_gate as gate
 
 
 class AcceptedException(unittest.TestCase):
+    def test_known_model_limits_preserve_failures_and_names_units_without_waiving_private(self):
+        policy = json.loads((tool.HERE / "qwen3-asr-accepted-name-policy.json").read_text())
+        name_q8 = {"gate": "tier-vs-global", "tier": 30, "global_false": 48, "tier_false": 74,
+                   "global": {"hits": 260, "occurrences": 316}, "tier_names": {"hits": 256, "occurrences": 316}}
+        name_fp32 = {**name_q8, "global_false": 49, "tier_false": 76,
+                     "global": {"hits": 261, "occurrences": 316}, "tier_names": {"hits": 254, "occurrences": 316}}
+        unrelated = {"gate": "unrelated-list-wer", "tier": 30, "list": "control-30-2",
+                     "split": "librispeech-test-other", "words": 3002, "listed": 161, "unlisted": 145}
+        greek = {"gate": "wer-delta", "split": "fleurs-el-test", "arm": "none", "tier": None,
+                 "words": 2386, "fp32_edits": 637, "q8_edits": 651}
+        q8_failures, fp32_failures = [greek, name_q8, unrelated], [name_fp32, {**unrelated, "listed": 162}]
+        exceptions = [{**{key: greek[key] for key in tool.SELECTOR}, "ruling": "ask_dc0306d6cbb889b7"}]
+        exceptions += [{**limit, "ruling": policy["ruling"]} for limit in policy["known_model_limits"]]
+        fp32_report = {"accepted": False, "failures": fp32_failures, "provisional_bias_limit": None}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            policy_path = root / "policy.json"
+            policy_path.write_text(json.dumps(policy))
+            self.assertEqual(tool.load_model_policy(policy_path), policy)
+            for change in ({"bias_limit_unit": "tokens"}, {"report_dropped_terms": False}):
+                policy_path.write_text(json.dumps({**policy, **change}))
+                with self.assertRaisesRegex(ValueError, "bound names"):
+                    tool.load_model_policy(policy_path)
+            policy_path.write_text(json.dumps(policy))
+            evidence_path = root / "fp32-vs-q8-tier.json"
+            evidence_path.write_text(json.dumps({"q8": {"failures": q8_failures}, "fp32": {"failures": fp32_failures}}))
+            (root / "fp32_tier_check.py").write_text("# synthetic evidence producer\n")
+            with patch.object(gate, "wer_counts", return_value={}) as wer, \
+                    patch.object(gate, "quality", return_value=fp32_report):
+                limits = tool.model_limit_record(policy, evidence_path, gate, [], {}, Path("unused"), q8_failures, exceptions)
+                self.assertEqual(wer.call_count, 1)
+                self.assertIsNotNone(limits)
+                assert limits is not None
+                self.assertEqual(limits["known_model_limits"][0]["q8"]["tier_false"], 74)
+                self.assertEqual(limits["known_model_limits"][0]["fp32"]["tier_false"], 76)
+                self.assertEqual(limits["known_model_limits"][1]["fp32"]["listed"], 162)
+                self.assertEqual(limits["known_model_limits"][0]["status"], "accepted")
+                changed = json.loads(evidence_path.read_text())
+                changed["fp32"]["failures"][0]["tier_false"] = 75
+                evidence_path.write_text(json.dumps(changed))
+                with self.assertRaisesRegex(ValueError, "differ from recomputed"):
+                    tool.model_limit_record(policy, evidence_path, gate, [], {}, Path("unused"), q8_failures, exceptions)
+
+            case = {"id": "case", "split": "speech"}
+            here = root / "reference"
+            here.mkdir()
+            baseline_path = root / "fixtures/qwen3-asr-1.7b/traces"
+            baseline_path.mkdir(parents=True)
+            baseline = {"prompt_ids": [1], "span": {"start": 0, "len": 1}, "model_input_audio_sha256": "audio"}
+            (baseline_path / "case.json").write_text(json.dumps(baseline))
+            (here / "qwen3-asr-corpus.json").write_text("{}")
+            (here / "qwen3-asr-quant-profile.json").write_text("{}")
+            calibration = {"accepted": True, "failures": [], "tau": .1, "fixtures": {}}
+            quality = {"accepted": False, "failures": q8_failures, "provisional_bias_limit": None,
+                       "tiers": {"30": {"passed": False}}}
+            for correct, passes in ((9, True), (8, False)):
+                with self.subTest(correct=correct), patch.object(gate, "HERE", here), \
+                        patch("qwen3_asr_corpus.expand", return_value={"cases": [case]}), \
+                        patch.object(gate, "wer_counts", return_value={}), \
+                        patch.object(gate, "calibration", side_effect=lambda *_: copy.deepcopy(calibration)) as cal, \
+                        patch.object(gate, "quality", side_effect=lambda *_: copy.deepcopy(quality)) as qual:
+                    invoke = lambda: gate.seal_profile([case], {"case": {**baseline, "audio_sha256": "audio"}},
+                        {"case": {}}, {"case": baseline}, Path("unused"), {"correct": correct, "total": 10})
+                    if passes:
+                        result = tool.adapted_seal(gate, invoke, exceptions, {}, limits)
+                        self.assertEqual(result["bias_limit"], 30)
+                        self.assertEqual(result["bias_limit_unit"], "names")
+                        self.assertEqual(result["quality"], quality)
+                        self.assertIsNone(result["quality"]["provisional_bias_limit"])
+                        self.assertFalse(result["quality"]["tiers"]["30"]["passed"])
+                        self.assertEqual(result["known_model_limits"][0]["classification"], "known_model_limit")
+                        self.assertEqual(result["bias_limit_policy"]["origin"], "operator-ruling-not-a-passing-tier")
+                        json.dumps(result, allow_nan=False)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "private aggregate"):
+                            tool.adapted_seal(gate, invoke, exceptions, {}, limits)
+                    self.assertIs(gate.calibration, cal)
+                    self.assertIs(gate.quality, qual)
+
     def test_exact_exception_seals_but_extra_unused_or_private_failure_refuses(self):
         greek = {"gate": "wer-delta", "split": "fleurs-el-test", "arm": "none", "tier": None,
                  "words": 2386, "fp32_edits": 637, "q8_edits": 651}

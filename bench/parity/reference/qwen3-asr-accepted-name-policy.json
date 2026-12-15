@@ -1,0 +1,11 @@
+{
+  "bias_limit": 30,
+  "bias_limit_unit": "names",
+  "trim_order": "rank",
+  "report_dropped_terms": true,
+  "ruling": "ask_f622dfd23c5a1695",
+  "known_model_limits": [
+    {"gate": "tier-vs-global", "split": null, "arm": null, "tier": 30},
+    {"gate": "unrelated-list-wer", "split": "librispeech-test-other", "arm": null, "tier": 30}
+  ]
+}

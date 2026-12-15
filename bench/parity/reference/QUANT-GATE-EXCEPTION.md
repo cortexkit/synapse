@@ -1,5 +1,11 @@
 # Complete and seal the frozen public run with an explicit ruling
 
+**Final ruling:** use [Final 30-name policy and three acceptances](#final-30-name-policy-and-three-acceptances)
+below for collection/verification/sealing. The Greek-only command examples in
+the earlier sections document the first ruling and are not sufficient for the
+completed run's two additional accepted model limits. The common path, original
+kit extraction and local private-check setup still apply.
+
 The recorded Greek result is 651 Q8 edits versus 637 fp32 edits over 2,386
 words: **+0.586756 WER points**, above the unchanged +0.5-point rule. Ufuk
 ruled: "Accept the 8-bit model with the Greek result on record."
@@ -189,4 +195,125 @@ The sole portable regression test is:
 
 ```sh
 PYTHONPATH=bench/parity/reference python3 -m unittest -v test_qwen3_asr_quant_exception.AcceptedException.test_exact_exception_seals_but_extra_unused_or_private_failure_refuses
+```
+
+## Final 30-name policy and three acceptances
+
+On 15 December 2026, the model's operator and hardware owner, Ufuk, ruled:
+**"Set the limit to 30 names and record both
+results"**, audit reference `ask_f622dfd23c5a1695`. The final record carries
+`bias_limit: 30` and **`bias_limit_unit: "names"`**. This is a ruling-derived
+name-count limit, not a passing tier and not the earlier provisional token
+budget. The frozen report's `provisional_bias_limit` remains **null**, and its
+30-term tier remains **`passed: false`**.
+
+The serving obligation is to keep the highest-ranked 30 names when a longer
+list arrives and report **every dropped term**; this benchmark seal records the
+obligation, not an already-implemented engine feature. No serving-engine or
+media-wire implementation changes are made here. The current wire contract's
+unsupported-bias behavior must be updated by its own implementation slice.
+
+Both name-list results are accepted **known model limits**, not passes:
+
+| Check | Q8 result | Full model (FP32) result | Acceptance |
+|---|---|---|---|
+| Greek, fp32-to-Q8 WER | 651 vs 637 edits / 2,386 words: +0.586756 points | fp32 baseline: 637 edits | `ask_dc0306d6cbb889b7` |
+| 30-name trimmed vs whole list | false names 48 → 74 (+26); retained-name hits 260 → 256 / 316 | false names 49 → 76 (+27); hits 261 → 254 / 316 | known model limit, `ask_f622dfd23c5a1695` |
+| Unrelated 30-name list, hard English (`control-30-2`, LibriSpeech test-other) | 145 → 161 edits / 3,002 words: +0.532978 points | 145 → 162 edits / 3,002 words: +0.566289 points | known model limit, `ask_f622dfd23c5a1695` |
+
+The public source is
+`~/Work/Projects/CortexKit-scratch/q8-gate-gcp/analysis/fp32_tier_check.py` and its
+`fp32-vs-q8-tier.json`. These are public-data files in the operator's external
+run-evidence directory, not repository files; request them from the run owner
+when reproducing this record on another machine. The quoted decisions above
+state the ruling substance; the ask identifiers are retained as audit labels,
+not assumed to be public links. Collection and sealing recompute the FP32 comparison
+using the **unchanged frozen quality and Rust WER code**, require that both Q8
+and FP32 failure reports reproduce the analysis JSON exactly, and retain the
+script/results SHA-256 values with the full-model numbers. The JSON is not
+trusted as a replacement gate evaluation. An extra failure or unused exception
+still refuses. Passing the name policy does not excuse a private failure.
+
+After the complete run is copied locally, from the updated repository root:
+
+```sh
+REPO="$PWD"
+LOCAL="$HOME/Work/Projects/CortexKit-scratch/q8-gate-gcp"
+RUN="$LOCAL/run"
+FROZEN="$LOCAL/frozen/quant-gate-kit"
+OUT="$REPO/.cortexkit/internal-docs/investigations/quant-gate/gcp-final-30-names"
+TOOL="$REPO/bench/parity/reference/qwen3_asr_quant_exception.py"
+TOOL_COMMIT="$(git log -1 --format=%H -- bench/parity/reference/qwen3_asr_quant_exception.py)"
+POLICY="$REPO/bench/parity/reference/qwen3-asr-accepted-name-policy.json"
+EVIDENCE="$LOCAL/analysis/fp32-vs-q8-tier.json"
+mkdir -p "$OUT"
+
+# Native WER helper from the completed public analysis. No build is needed if
+# this already exists, as it did for fp32_tier_check.py.
+WER="$LOCAL/wer-target/release/qwen-asr-wer"
+test -x "$WER"
+python3 - "$OUT" "$POLICY" <<'PY'
+import json, sys
+from pathlib import Path
+out, policy = Path(sys.argv[1]), json.loads(Path(sys.argv[2]).read_text())
+greek = dict(gate="wer-delta", split="fleurs-el-test", arm="none", tier=None,
+             ruling="ask_dc0306d6cbb889b7")
+(out/"accepted-greek.json").write_text(json.dumps(greek)+"\n")
+for name, limit in zip(("accepted-trimmed-list.json", "accepted-unrelated-list.json"),
+                       policy["known_model_limits"]):
+    (out/name).write_text(json.dumps(dict(limit, ruling=policy["ruling"]))+"\n")
+PY
+
+quant_accept() {
+  python3 "$TOOL" --frozen-kit "$FROZEN" --tool-commit "$TOOL_COMMIT" \
+    --accept-exception "$OUT/accepted-greek.json" \
+    --accept-exception "$OUT/accepted-trimmed-list.json" \
+    --accept-exception "$OUT/accepted-unrelated-list.json" \
+    --model-limit-policy "$POLICY" --fp32-tier-evidence "$EVIDENCE" "$@"
+}
+
+quant_accept collect --run "$RUN" --wer-binary "$WER" \
+  --output "$OUT/q8-public-bundle.tar.gz"
+mkdir "$OUT/public"
+tar -xzf "$OUT/q8-public-bundle.tar.gz" -C "$OUT/public"
+GENERATED="$OUT/public/generated"
+quant_accept verify-bundle --generated "$GENERATED"
+```
+
+The private manifest exists locally, but its contents were not read by the
+worker. Run the unchanged checker in the operator's shell; only the aggregate
+may be shared. The existing pinned local venv/public cache paths are:
+
+```sh
+PY="$LOCAL/private-venv/bin/python"
+PRIVATE_MANIFEST="$LOCAL/private/manifest.json"
+MODEL="$LOCAL/public-cache/model/qwen3-asr-1.7b"
+ARTIFACTS="$(python3 -c 'import json,sys; from pathlib import Path; p=Path(sys.argv[1]); print(p/json.loads((p/"prepared.json").read_text())["artifacts"])' "$LOCAL/public-cache")"
+PRIVATE_AGGREGATE="$OUT/private-aggregate.json"
+"$PY" "$FROZEN/bench/parity/reference/run_qwen3_asr_private_quant.py" \
+  --manifest "$PRIVATE_MANIFEST" --model "$MODEL" --artifacts "$ARTIFACTS" \
+  >"$PRIVATE_AGGREGATE"
+# Stop on a nonzero exit; do not seal with an error or failed aggregate.
+```
+
+After the private checker exits 0 (and not before), in that same shell:
+
+```sh
+quant_accept seal --generated "$GENERATED" --private-aggregate "$PRIVATE_AGGREGATE" \
+  --wer-binary "$WER" --output "$OUT/sealed-profile.json"
+```
+
+For the one frozen sealer call only, an explicit, independently verified names
+policy supplies **nonnumeric eligibility**, because the frozen predicate tests
+only whether a provisional tier value is non-null. No value 30 is written into
+a token-budget field. The adapter restores the original null-token-budget
+report in the output, records `origin: "operator-ruling-not-a-passing-tier"`,
+the 30-name policy and both known-model-limit comparisons, and leaves the
+frozen private predicate in control. A below-90% private aggregate still
+refuses. Wrapper restoration and original-report preservation remain mandatory.
+
+The two focused tests (no inference) are:
+
+```sh
+PYTHONPATH=bench/parity/reference python3 -m unittest -v test_qwen3_asr_quant_exception
 ```

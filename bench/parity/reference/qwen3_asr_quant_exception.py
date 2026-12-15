@@ -125,8 +125,61 @@ def accepted_failures(failures, exceptions):
     return [{**copy.deepcopy(failure), "ruling": rulings[selector(failure)]} for failure in failures]
 
 
-def adapted_seal(gate, invoke, exceptions, provenance):
-    """Adapt acceptance only; the frozen sealer decides private and list-limit gates."""
+def load_model_policy(path):
+    if path is None:
+        return None
+    policy = read_json(path)
+    fields = {"bias_limit", "bias_limit_unit", "trim_order", "report_dropped_terms", "ruling", "known_model_limits"}
+    if (set(policy) != fields or type(policy["bias_limit"]) is not int or policy["bias_limit"] <= 0
+            or policy["bias_limit_unit"] != "names" or policy["trim_order"] != "rank"
+            or policy["report_dropped_terms"] is not True
+            or not isinstance(policy["ruling"], str) or not policy["ruling"].strip()
+            or not isinstance(policy["known_model_limits"], list) or not policy["known_model_limits"]):
+        raise ValueError("model policy must explicitly bound names, rank-trim and report every dropped term")
+    selectors = []
+    for limit in policy["known_model_limits"]:
+        if (set(limit) != set(SELECTOR) or limit["tier"] != policy["bias_limit"]
+                or limit["gate"] not in ("tier-vs-global", "unrelated-list-wer")
+                or any(limit[key] is not None and not isinstance(limit[key], str) for key in ("split", "arm"))):
+            raise ValueError("known model limits must name the approved list tier's measured name/control checks")
+        selectors.append(selector(limit))
+    if len(set(selectors)) != len(selectors):
+        raise ValueError("duplicate known model limit")
+    return policy
+
+
+def model_limit_record(policy, evidence_path, gate, cases, fp32, wer_binary, q8_failures, exceptions):
+    if policy is None:
+        return None
+    if evidence_path is None:
+        raise ValueError("a name-limit policy requires --fp32-tier-evidence")
+    evidence_path = Path(evidence_path)
+    script = evidence_path.with_name("fp32_tier_check.py")
+    evidence = read_json(evidence_path)
+    counts = gate.wer_counts(wer_binary, cases, fp32, fp32)
+    fp32_report = gate.quality(cases, fp32, fp32, counts, partial=False)
+    # The analysis file is a cross-check, not an authority replacing frozen
+    # evaluation. Both sets of measured failures must reproduce exactly.
+    if (canonical(evidence["q8"]["failures"]) != canonical(q8_failures)
+            or canonical(evidence["fp32"]["failures"]) != canonical(fp32_report["failures"])):
+        raise ValueError("FP32/Q8 analysis failures differ from recomputed frozen results")
+    accepted = {selector(row): row for row in accepted_failures(q8_failures, exceptions)}
+    full_model = {selector(row): row for row in fp32_report["failures"]}
+    limits = []
+    for named in policy["known_model_limits"]:
+        key = selector(named)
+        if key not in accepted or key not in full_model or accepted[key]["ruling"] != policy["ruling"]:
+            raise ValueError("known model limit needs a matching Q8 exception, ruling and FP32 failure")
+        limits.append({"status": "accepted", "classification": "known_model_limit",
+                       "ruling": policy["ruling"], "q8": accepted[key], "fp32": full_model[key]})
+    return {"policy": copy.deepcopy(policy), "origin": "operator-ruling-not-a-passing-tier",
+            "known_model_limits": limits, "fp32_quality": fp32_report,
+            "evidence": {"results_file": evidence_path.name, "results_sha256": sha256(evidence_path),
+                         "analysis_script": script.name, "analysis_script_sha256": sha256(script)}}
+
+
+def adapted_seal(gate, invoke, exceptions, provenance, model_limits=None):
+    """Keep private blocking; an explicit names policy may replace tier eligibility."""
     originals = {name: getattr(gate, name) for name in ("calibration", "quality")}
     reports = {}
     named = {selector(exception) for exception in exceptions}
@@ -137,6 +190,11 @@ def adapted_seal(gate, invoke, exceptions, provenance):
             reports[name] = copy.deepcopy(report)
             if report["failures"] and all(selector(failure) in named for failure in report["failures"]):
                 report = {**report, "accepted": True}
+            if name == "quality" and model_limits is not None and report["provisional_bias_limit"] is None:
+                # The frozen predicate only tests non-null eligibility. A
+                # nonnumeric sentinel avoids inventing a passing token budget;
+                # the original report with null budget is restored below.
+                report = {**report, "provisional_bias_limit": object()}
             return report
         return evaluate
 
@@ -157,6 +215,11 @@ def adapted_seal(gate, invoke, exceptions, provenance):
     result["quality"] = reports["quality"]
     result.update(accepted_exceptions=accepted, frozen_kit_identity=FROZEN_IDENTITY,
                   exception_tool=provenance)
+    if model_limits is not None:
+        policy = model_limits["policy"]
+        result.update(bias_limit=policy["bias_limit"], bias_limit_unit="names",
+                      bias_limit_policy=model_limits,
+                      known_model_limits=model_limits["known_model_limits"])
     return result
 
 
@@ -177,10 +240,18 @@ def collect(args, runner, exceptions, provenance):
             raise ValueError("collection requires complete valid case archives")
         report = runner.public_checker(cases, args.wer_binary.resolve())(records)
         accepted = accepted_failures(report["failures"], exceptions)
+        gate = importlib.import_module("qwen3_asr_quant_gate")
+        policy = load_model_policy(args.model_limit_policy)
+        fp32 = {case["id"]: read_json(runner.FP32 / (case["id"] + ".json")) for case in cases}
+        model_limits = model_limit_record(policy, args.fp32_tier_evidence, gate, cases, fp32,
+                                         args.wer_binary.resolve(), report["failures"], exceptions)
         report = {**report, "accepted_exceptions": accepted, "engine_slices_allowed": False}
         manifest = {"schema": "qwen-quant-exception-bundle-v1", "frozen_kit_identity": FROZEN_IDENTITY,
                     "exception_tool": provenance, "accepted_exceptions": accepted, "files": {},
                     "engine_slices_allowed": False}
+        if model_limits is not None:
+            report["bias_limit_policy"] = model_limits
+            manifest["bias_limit_policy"] = model_limits
         destination.parent.mkdir(parents=True, exist_ok=True)
         temporary = None
         try:
@@ -212,7 +283,7 @@ def collect(args, runner, exceptions, provenance):
             "cases": len(records), "accepted_exceptions": accepted, "engine_slices_allowed": False}
 
 
-def verify_bundle(generated, runner, exceptions):
+def verify_bundle(generated, runner, exceptions, policy=None):
     generated = Path(generated).resolve()
     manifest = read_json(generated / "bundle-manifest.json")
     if (manifest["schema"] != "qwen-quant-exception-bundle-v1"
@@ -234,6 +305,9 @@ def verify_bundle(generated, runner, exceptions):
     accepted = accepted_failures(report["failures"], exceptions)
     if report["accepted_exceptions"] != accepted or manifest["accepted_exceptions"] != accepted:
         raise ValueError("bundle exception record differs from explicit rulings")
+    if (manifest.get("bias_limit_policy") != report.get("bias_limit_policy")
+            or (report.get("bias_limit_policy") or {}).get("policy") != policy):
+        raise ValueError("bundle names policy differs from the explicit ruling")
     plan = read_json(generated / "plan.json")
     if plan["identity"] != FROZEN_IDENTITY or plan["entries"] != runner.plan_entries(cases):
         raise ValueError("bundle plan differs from frozen entries")
@@ -243,15 +317,20 @@ def verify_bundle(generated, runner, exceptions):
 def seal(args, runner, gate, exceptions, provenance):
     if args.output.exists():
         raise ValueError("seal output must be new")
-    verify_bundle(args.generated, runner, exceptions)
+    policy = load_model_policy(args.model_limit_policy)
+    verify_bundle(args.generated, runner, exceptions, policy)
     cases = runner.corpus_cases()
     # Include the sealed refusal row exactly as the frozen sealer requires.
     all_cases = runner.expand(read_json(runner.CORPUS))["cases"]
     teachers = {case["id"]: read_json(args.generated / "teacher" / (case["id"] + ".json")) for case in cases}
     profiles = {case["id"]: read_json(args.generated / "forced-profile" / (case["id"] + ".json")) for case in cases}
     baseline = {case["id"]: read_json(runner.FP32 / (case["id"] + ".json")) for case in cases}
+    quality = gate.quality(all_cases, baseline, teachers,
+                          gate.wer_counts(args.wer_binary.resolve(), cases, baseline, teachers))
+    model_limits = model_limit_record(policy, args.fp32_tier_evidence, gate, cases, baseline,
+                                     args.wer_binary.resolve(), quality["failures"], exceptions)
     result = adapted_seal(gate, lambda: gate.seal_profile(all_cases, teachers, profiles, baseline,
-                          args.wer_binary.resolve(), read_json(args.private_aggregate)), exceptions, provenance)
+                          args.wer_binary.resolve(), read_json(args.private_aggregate)), exceptions, provenance, model_limits)
     if not runner.atomic_json(args.output, result, exclusive=True):
         raise ValueError("seal output was concurrently created; refusing to overwrite it")
     return {"status": result["status"], "tau": result["tau"], "accepted_exceptions": result["accepted_exceptions"],
@@ -264,6 +343,8 @@ def main(argv=None):
     parser.add_argument("--tool-commit", help="Full source commit for a standalone copy without Git metadata")
     parser.add_argument("--accept-exception", type=Path, action="append", default=[],
                         help="JSON object with gate, split, arm, tier, ruling; repeat for multiple exceptions")
+    parser.add_argument("--model-limit-policy", type=Path, help="Explicit names-limit ruling, never a token budget")
+    parser.add_argument("--fp32-tier-evidence", type=Path, help="fp32-vs-q8-tier.json beside fp32_tier_check.py")
     sub = parser.add_subparsers(dest="action", required=True)
     collection = sub.add_parser("collect")
     collection.add_argument("--run", type=Path, required=True)
@@ -283,7 +364,7 @@ def main(argv=None):
     if args.action == "collect":
         result = collect(args, runner, exceptions, provenance)
     elif args.action == "verify-bundle":
-        result = verify_bundle(args.generated, runner, exceptions)
+        result = verify_bundle(args.generated, runner, exceptions, load_model_policy(args.model_limit_policy))
     else:
         result = seal(args, runner, gate, exceptions, provenance)
     print(json.dumps(result, sort_keys=True, allow_nan=False))
