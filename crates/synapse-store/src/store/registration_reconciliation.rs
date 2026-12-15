@@ -1,3 +1,7 @@
+use super::catalog_downloads::{
+    cache_error, free_form_references_digest_tx, registration_blob_digests,
+};
+use super::model_catalog::decode_model_config;
 use super::*;
 
 impl SynapseStore {

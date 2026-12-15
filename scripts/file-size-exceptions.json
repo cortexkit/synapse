@@ -5,11 +5,6 @@
     "reason": "Predates the rule; split by area the next time this file is worked on."
   },
   {
-    "path": "crates/synapse-store/src/store.rs",
-    "max_lines": 6097,
-    "reason": "Predates the rule; split by area the next time this file is worked on."
-  },
-  {
     "path": "crates/synapse-worker-host/src/worker_host/mod.rs",
     "max_lines": 11701,
     "reason": "Predates the rule; split by area the next time this file is worked on."
