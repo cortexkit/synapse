@@ -1,0 +1,290 @@
+use std::{
+    ffi::{c_char, c_void, CStr},
+    path::Path,
+    ptr::{self, NonNull},
+};
+
+use anyhow::{ensure, Context, Result};
+use half::f16;
+use synapse_quant::q8asr::VerifiedAsrArtifacts;
+
+use super::{
+    continuation,
+    model::{self, Config, Dimensions},
+    top_two, Chunk, DecodeInput, DecodePlan, DecodePosition, DecodeProgress, PREFILL_CHUNK,
+};
+
+static LIBRARY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/qwen3_asr.metallib"));
+
+/// Resident Metal decoder. The model keeps its private weights but no per-length
+/// buffers, host embeddings, or host copy of any projection matrix.
+pub struct MetalDecoder {
+    gpu: Handle,
+    config: Config,
+    rope_frequencies: Vec<f32>,
+    load_memory: LoadMemory,
+}
+
+/// Before/after samples measure process-wide resident set size (RSS) and Metal's
+/// device allocation counter; weight bytes account for only this decoder's tensors.
+/// On unified memory the host and Metal metrics can overlap; do not add them.
+#[derive(Clone, Copy, Debug)]
+pub struct LoadMemory {
+    pub host_rss_before_bytes: u64,
+    pub host_rss_after_bytes: u64,
+    pub device_allocated_before_bytes: u64,
+    pub device_allocated_after_bytes: u64,
+    pub device_weight_bytes: u64,
+}
+
+impl MetalDecoder {
+    /// Upload the decoder subset of the artifacts returned by the quantizer's
+    /// verified ASR load boundary. `config_directory` holds the installed model's
+    /// pinned `config.json` and `generation_config.json`.
+    pub fn load(config_directory: &Path, artifacts: &VerifiedAsrArtifacts) -> Result<Self> {
+        ensure!(
+            !LIBRARY.is_empty(),
+            "Qwen3-ASR was built without the Metal compiler"
+        );
+        let host_rss_before_bytes = rss()?;
+        let config = Config::load(config_directory)?;
+        let gpu = Handle::new(unsafe {
+            synapse_qwen3_asr_load(&config.dims, LIBRARY.as_ptr(), LIBRARY.len())
+        })?;
+        model::upload_decoder(&config, artifacts, |total, offset, bytes| {
+            check(unsafe {
+                synapse_qwen3_asr_upload(gpu.ptr(), total, offset, bytes.as_ptr(), bytes.len())
+            })
+        })?;
+        let mut load_memory = LoadMemory {
+            host_rss_before_bytes,
+            host_rss_after_bytes: rss()?,
+            device_allocated_before_bytes: 0,
+            device_allocated_after_bytes: 0,
+            device_weight_bytes: 0,
+        };
+        unsafe {
+            synapse_qwen3_asr_device_bytes(
+                gpu.ptr(),
+                &mut load_memory.device_allocated_before_bytes,
+                &mut load_memory.device_allocated_after_bytes,
+                &mut load_memory.device_weight_bytes,
+            );
+        }
+        let head_dim = config.dims.head_dim as usize;
+        let rope_frequencies = (0..head_dim)
+            .step_by(2)
+            .map(|dim| config.rope_theta.powf(-(dim as f32) / head_dim as f32))
+            .collect();
+        Ok(Self {
+            gpu,
+            config,
+            rope_frequencies,
+            load_memory,
+        })
+    }
+
+    pub fn load_memory(&self) -> LoadMemory {
+        self.load_memory
+    }
+
+    /// Run an unpadded prompt followed by greedy or teacher-forced continuation.
+    /// The greedy result includes its stop id. A cap failure returns no trace.
+    /// Request-owned Metal buffers drop on success and on any error.
+    pub fn decode(
+        &mut self,
+        input: DecodeInput<'_>,
+        mut progress: impl FnMut(DecodeProgress),
+    ) -> Result<Vec<DecodePosition>> {
+        let hidden = self.config.dims.hidden as usize;
+        let vocab = self.config.dims.vocab as usize;
+        let plan = DecodePlan::new(
+            input,
+            hidden,
+            vocab,
+            self.config.audio_id,
+            self.config.max_positions,
+        )?;
+        let batch_capacity = plan
+            .input
+            .prompt_ids
+            .len()
+            .min(PREFILL_CHUNK)
+            .next_power_of_two();
+        let gpu = Handle::new(unsafe {
+            synapse_qwen3_asr_request(
+                self.gpu.ptr(),
+                u32::try_from(plan.capacity)?,
+                batch_capacity as u32,
+            )
+        })?;
+        let mut request = Request {
+            gpu,
+            hidden,
+            vocab,
+            rope_frequencies: &self.rope_frequencies,
+            position: 0,
+        };
+        let mut first = None;
+        for (position, chunk, last) in plan.chunks(hidden) {
+            debug_assert_eq!(position, request.position);
+            first = request.forward(chunk, last)?;
+            progress(DecodeProgress::Prefill {
+                positions: request.position,
+            });
+        }
+        continuation(
+            first.context("ASR prompt produced no prediction")?,
+            plan.input.forced_ids,
+            plan.input.max_new_tokens,
+            &self.config.stop_ids,
+            |_, id| {
+                request
+                    .forward(Chunk::Tokens(&[id]), true)?
+                    .context("ASR step produced no prediction")
+            },
+            &mut progress,
+        )
+    }
+}
+
+struct Request<'a> {
+    gpu: Handle,
+    hidden: usize,
+    vocab: usize,
+    rope_frequencies: &'a [f32],
+    position: usize,
+}
+
+impl Request<'_> {
+    fn forward(&mut self, input: Chunk<'_>, read_logits: bool) -> Result<Option<DecodePosition>> {
+        let mut audio = Vec::new();
+        let (ids, audio_ptr, batch) = match input {
+            Chunk::Tokens(ids) => (ids.as_ptr(), ptr::null(), ids.len()),
+            Chunk::Audio(rows) => {
+                audio.reserve_exact(rows.len());
+                for &value in rows {
+                    let encoded = f16::from_f32(value);
+                    ensure!(
+                        encoded.is_finite(),
+                        "ASR encoder vector is not finite in f16"
+                    );
+                    audio.push(encoded.to_bits());
+                }
+                (ptr::null(), audio.as_ptr(), rows.len() / self.hidden)
+            }
+        };
+        // The ASR model repeats each unpadded token index on all three rotary
+        // position axes, including audio slots, so one index supplies every angle.
+        // Stride by a full head to preserve alignment between Metal rows.
+        let half_head = self.rope_frequencies.len();
+        let mut cosines = vec![0; batch * half_head * 2];
+        let mut sines = vec![0; batch * half_head * 2];
+        for row in 0..batch {
+            for (dim, &frequency) in self.rope_frequencies.iter().enumerate() {
+                let (sin, cos) = (((self.position + row) as f32) * frequency).sin_cos();
+                let i = row * half_head * 2 + dim;
+                cosines[i] = f16::from_f32(cos).to_bits();
+                sines[i] = f16::from_f32(sin).to_bits();
+            }
+        }
+        check(unsafe {
+            synapse_qwen3_asr_forward(
+                self.gpu.ptr(),
+                ids,
+                audio_ptr,
+                batch as u32,
+                cosines.as_ptr(),
+                sines.as_ptr(),
+                i32::from(read_logits),
+            )
+        })?;
+        self.position += batch;
+        if !read_logits {
+            return Ok(None);
+        }
+        // The native call awaited completion; this buffer has vocab f32s and
+        // cannot be written again while we hold this synchronous borrow.
+        let logits = unsafe {
+            std::slice::from_raw_parts(synapse_qwen3_asr_logits(self.gpu.ptr()), self.vocab)
+        };
+        top_two(logits).map(Some)
+    }
+}
+
+struct Handle(NonNull<c_void>);
+
+impl Handle {
+    fn new(raw: *mut c_void) -> Result<Self> {
+        NonNull::new(raw).map(Self).ok_or_else(last_error)
+    }
+
+    fn ptr(&self) -> *mut c_void {
+        self.0.as_ptr()
+    }
+}
+
+// Handles own retained Objective-C objects. Each call (including deallocation)
+// can run on any thread, but Rust does not expose shared concurrent use.
+unsafe impl Send for Handle {}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe { synapse_qwen3_asr_free(self.ptr()) };
+    }
+}
+
+fn rss() -> Result<u64> {
+    let bytes = unsafe { synapse_qwen3_asr_rss() };
+    ensure!(bytes != u64::MAX, "could not sample Qwen3-ASR host RSS");
+    Ok(bytes)
+}
+
+fn check(status: i32) -> Result<()> {
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(last_error())
+    }
+}
+
+fn last_error() -> anyhow::Error {
+    let error = unsafe { CStr::from_ptr(synapse_qwen3_asr_error()) };
+    anyhow::anyhow!("Qwen3-ASR Metal: {}", error.to_string_lossy())
+}
+
+unsafe extern "C" {
+    fn synapse_qwen3_asr_load(d: *const Dimensions, library: *const u8, size: usize)
+        -> *mut c_void;
+    fn synapse_qwen3_asr_upload(
+        raw: *mut c_void,
+        total: usize,
+        offset: usize,
+        bytes: *const u8,
+        size: usize,
+    ) -> i32;
+    fn synapse_qwen3_asr_request(
+        raw: *mut c_void,
+        capacity: u32,
+        batch_capacity: u32,
+    ) -> *mut c_void;
+    fn synapse_qwen3_asr_forward(
+        raw: *mut c_void,
+        ids: *const u32,
+        audio: *const u16,
+        batch: u32,
+        cosines: *const u16,
+        sines: *const u16,
+        read_logits: i32,
+    ) -> i32;
+    fn synapse_qwen3_asr_logits(raw: *mut c_void) -> *const f32;
+    fn synapse_qwen3_asr_device_bytes(
+        raw: *mut c_void,
+        before: *mut u64,
+        after: *mut u64,
+        weights: *mut u64,
+    );
+    fn synapse_qwen3_asr_rss() -> u64;
+    fn synapse_qwen3_asr_error() -> *const c_char;
+    fn synapse_qwen3_asr_free(raw: *mut c_void);
+}

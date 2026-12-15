@@ -1532,6 +1532,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "synapse-core",
+ "synapse-quant",
  "synapse-speech",
  "thiserror 1.0.69",
  "tokenizers",
@@ -1566,6 +1567,20 @@ dependencies = [
  "unicode-casefold",
  "unicode-general-category",
  "unicode-normalization",
+]
+
+[[package]]
+name = "synapse-quant"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "half",
+ "hex",
+ "safetensors",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 1.0.69",
 ]
 
 [[package]]

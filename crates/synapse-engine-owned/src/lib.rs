@@ -21,6 +21,8 @@ use synapse_core::{
 mod catalog;
 #[cfg(target_os = "macos")]
 mod metal_residency;
+#[cfg(any(target_os = "macos", test))]
+pub mod qwen3_asr;
 #[cfg(target_os = "macos")]
 mod runtime;
 #[cfg(all(feature = "test-support", target_os = "macos"))]
