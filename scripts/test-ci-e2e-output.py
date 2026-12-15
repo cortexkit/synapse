@@ -172,7 +172,8 @@ cpio() { mkdir -p usr/lib64 && touch usr/lib64/libvulkan.so.1; }
                                  "from pathlib import Path\n"
                                  "with Path('calls.jsonl').open('a') as output:\n"
                                  "    output.write(json.dumps([sys.argv[1:], os.getenv('CMAKE_GENERATOR'), "
-                                 "os.getenv('CARGO_BUILD_BUILD_DIR')]) + '\\n')\n")
+                                 "os.getenv('CARGO_BUILD_BUILD_DIR'), "
+                                 "os.getenv('CC_aarch64_pc_windows_msvc')]) + '\\n')\n")
                 cargo.chmod(0o755)
                 script = build["run"]
                 for key in ("packages", "features", "binaries", "llama_features"):
@@ -183,10 +184,14 @@ cpio() { mkdir -p usr/lib64 && touch usr/lib64/libvulkan.so.1; }
                            RUST_TARGET=matrix.get("rust_target", ""))
                 if runner_os == "Windows":
                     cygpath = root / "cygpath"
-                    cygpath.write_text("#!/bin/bash\n[[ $1 == -u ]] || exit 1\nprintf '%s\\n' \"$2\"\n")
+                    cygpath.write_text("#!/bin/bash\n[[ $1 == -u || $1 == -m ]] || exit 1\nprintf '%s\\n' \"$2\"\n")
                     cygpath.chmod(0o755)
                     env["MSVC_LINKER"] = str(root / "MSVC bin" / "link.exe")
-                for name in ("CMAKE_GENERATOR", "CARGO_BUILD_BUILD_DIR"):
+                    llvm = root / "MSVC llvm"
+                    llvm.mkdir()
+                    (llvm / "clang-cl.exe").write_text("")
+                    env["LIBCLANG_PATH"] = str(llvm)
+                for name in ("CMAKE_GENERATOR", "CARGO_BUILD_BUILD_DIR", "CC_aarch64_pc_windows_msvc"):
                     env.pop(name, None)
                 result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script],
                                         cwd=root, env=env, text=True, capture_output=True)
@@ -236,8 +241,11 @@ cpio() { mkdir -p usr/lib64 && touch usr/lib64/libvulkan.so.1; }
                     self.assertEqual([owned_args[i + 1] for i, arg in enumerate(owned_args) if arg == "--features"],
                                      owned_features)
                 self.assertEqual(llama_args, expected + ["--bin", llama])
-                self.assertEqual(owned[1:], [None, None])
-                self.assertEqual(llama_call[1:], ["Ninja", "D:/t"] if runner_os == "Windows" else [None, None])
+                self.assertEqual(owned[1:], [None, None, None])
+                # ggml refuses MSVC's cl.exe on Arm, so only Windows Arm's llama build uses clang-cl.
+                clang_cl = str(root / "MSVC llvm" / "clang-cl.exe") if platform == "windows-arm64" else None
+                self.assertEqual(llama_call[1:], ["Ninja", "D:/t", clang_cl] if runner_os == "Windows"
+                                 else [None, None, None])
 
     def test_arm_smokes_use_packaged_assets_on_native_runners(self):
         candidate = yaml.safe_load((ROOT / ".github/workflows/release-candidate.yml").read_text())
