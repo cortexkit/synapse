@@ -246,7 +246,7 @@ cpio() { mkdir -p usr/lib64 && touch usr/lib64/libvulkan.so.1; }
                 self.assertEqual(owned[1:], [None, None, None, None])
                 # ggml refuses MSVC's cl.exe on Arm, so only Windows Arm's llama build uses clang-cl.
                 clang_cl = str(root / "MSVC llvm" / "clang-cl.exe") if platform == "windows-arm64" else None
-                eh = "/EHsc" if platform == "windows-arm64" else None
+                eh = "-EHsc" if platform == "windows-arm64" else None
                 self.assertEqual(llama_call[1:], ["Ninja", "D:/t", clang_cl, eh] if runner_os == "Windows"
                                  else [None, None, None, None])
 
