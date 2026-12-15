@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+#[cfg(any(test, all(feature = "cuda", not(target_os = "macos"))))]
+mod asr;
 mod transcribe;
 #[cfg(feature = "cuda")]
 use transcribe::load_transcribe;
@@ -72,6 +74,8 @@ enum LoadedEngine {
         engine: synapse_engine_cuda::transcribe::OwnedCudaTranscribeEngine,
         engine_model: synapse_core::LoadedModel,
     },
+    #[cfg(not(target_os = "macos"))]
+    Asr(asr::LoadedAsr),
 }
 
 fn version_probe() -> bool {
@@ -99,7 +103,15 @@ fn probe_floor() -> Result<()> {
         .windows(2)
         .find(|pair| pair[0] == "--model")
         .map(|pair| pair[1].as_str());
-    let envelope = floor_envelope(synapse_engine_cuda::probe_hardware_floor(), model);
+    let observed = synapse_engine_cuda::probe_hardware_floor();
+    #[cfg(all(feature = "cuda", not(target_os = "macos")))]
+    let envelope = if model == Some(asr::MODEL) {
+        asr::floor_envelope(observed)
+    } else {
+        floor_envelope(observed, model)
+    };
+    #[cfg(not(all(feature = "cuda", not(target_os = "macos"))))]
+    let envelope = floor_envelope(observed, model);
     println!("{}", envelope);
     if envelope["status"] != "ok" {
         std::process::exit(2);
@@ -259,6 +271,11 @@ fn worker_request_loop_with_probe<S: Read + Write>(
                 serve_transcribe(stream, max_frame, &state, request)?;
                 continue;
             }
+            #[cfg(all(feature = "cuda", not(target_os = "macos")))]
+            request @ WorkerRequest::AsrTranscribe { .. } => {
+                asr::serve(stream, max_frame, &state, request)?;
+                continue;
+            }
             unsupported @ WorkerRequest::Rerank { .. } => {
                 read_frame(stream, max_frame).context("discard unsupported rerank frame")?;
                 (WorkerResponse::unsupported_request(&unsupported), None)
@@ -289,6 +306,8 @@ fn worker_request_loop_with_probe<S: Read + Write>(
                                 engine,
                                 engine_model,
                             } => synapse_core::TranscribeEngine::unload(engine, engine_model),
+                            #[cfg(not(target_os = "macos"))]
+                            LoadedEngine::Asr(_) => (), // Dropping the native handle unloads it.
                         }
                     }
                     #[cfg(not(feature = "cuda"))]
@@ -401,6 +420,16 @@ fn handle_load_with_probe(
 ) -> WorkerResponse {
     let LoadEnvironment { probe, max_frame } = environment;
     if format == synapse_core::QWEN3_ASR_FORMAT {
+        #[cfg(all(feature = "cuda", not(target_os = "macos")))]
+        return asr::load(
+            state,
+            req_id,
+            &artifact_path,
+            &artifact_digest,
+            &runtime_config,
+            LoadEnvironment { probe, max_frame },
+        );
+        #[cfg(not(all(feature = "cuda", not(target_os = "macos"))))]
         return error_response(
             Some(req_id),
             synapse_core::ERR_MODEL_UNSUPPORTED,
@@ -801,6 +830,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(all(feature = "cuda", not(target_os = "macos"))))]
     fn asr_load_refuses_before_cuda_probe() {
         let mut state = WorkerState::default();
         let response = handle_load_with_probe(

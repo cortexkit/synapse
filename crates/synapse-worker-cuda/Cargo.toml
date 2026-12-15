@@ -20,10 +20,10 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 synapse-core = { path = "../synapse-core" }
 synapse-engine-cuda = { path = "../synapse-engine-cuda" }
 synapse-speech = { path = "../synapse-speech" }
 
 [dev-dependencies]
 synapse-parity = { path = "../../bench/parity", default-features = false }
-sha2 = "0.10"
