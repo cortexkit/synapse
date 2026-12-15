@@ -41,7 +41,7 @@ PROTECTED_RUST_SHA256 = "d95d893622af6e266fb518847ccd92040374f48084ead5bf11b7981
 EXPECTED_ANE_DEPENDENCY = (
     'ane = { path = "../../../crates/synapse-worker-ane-direct/vendor/ane" }'
 )
-PROBE_DIR = Path("bench/spikes/ane-direct-probe")
+PROBE_DIR = Path("bench/campaign/ane-direct-probe")
 VENDOR_DIR = Path("crates/synapse-worker-ane-direct/vendor/ane")
 FULL_MODEL = PROBE_DIR / "src/bin/modernbert_full.rs"
 ROWS = PROBE_DIR / "rows.jsonl"

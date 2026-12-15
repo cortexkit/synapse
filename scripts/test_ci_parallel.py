@@ -129,17 +129,15 @@ class ParallelCiTests(unittest.TestCase):
         job = PORTABLE["jobs"]["nextest"]
         step = next(s for s in job["steps"] if s.get("name") == "nextest")
         packages = ["synapse-core", "synapse-speech", "synapse-native-probe", "synapse-module",
-                    "synapse-owned-decode", "synapse-store", "synapse-worker-host", "synapse-certify",
-                    "synapse-certify-runner", "synapse-worker-llama", "owned-decode-worker",
+                    "synapse-quant", "synapse-store", "synapse-worker-host", "synapse-certify",
+                    "synapse-certify-runner", "synapse-worker-llama",
                     "synapse-opctl", "synapse-engine-cuda",
                     "synapse-worker-cuda", "synapse-worker-vulkan"]
         expected_crates = list(itertools.chain.from_iterable(("-p", p) for p in packages))
         self.assertEqual(PORTABLE["env"]["SYNAPSE_TEST_CRATES"].split(), expected_crates)
-        # Only nextest selects the command library separately. Clippy also
-        # selects the macOS-only decode worker, which has no tests off macOS.
-        clippy_packages = ["synapse-worker-decode" if p == "synapse-opctl" else p for p in packages]
+        clippy_packages = [p for p in packages if p != "synapse-opctl"]
         self.assertEqual(PORTABLE["env"]["SYNAPSE_CRATES"].split(),
-                          list(itertools.chain.from_iterable(("-p", p) for p in clippy_packages)))
+                         list(itertools.chain.from_iterable(("-p", p) for p in clippy_packages)))
         for platform, partition in (("linux", "2/4"), ("windows", "1/1")):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)

@@ -21,31 +21,12 @@ See [VENDORED.md](crates/synapse-worker-ane-direct/vendor/ane/VENDORED.md) for s
 provenance, platform/dependency changes, diagnostics and checksum verification.
 The copy excludes upstream examples, benchmarks and model weights.
 
-## Laya sequence construction and decision head
-
-- Upstream: https://github.com/NandhaKishorM/laya
-- Revision: `9ac2115df190748bdfae6a7b1f6e57081f1b7527`.
-- Attribution: **Convai Innovations**.
-- License: **Apache License 2.0**; the complete upstream license is preserved at
-  [bench/spikes/laya-owned/LICENSE-LAYA](bench/spikes/laya-owned/LICENSE-LAYA).
-- Repository files: `bench/spikes/laya-owned/src/sequence.rs`,
-  `bench/spikes/laya-owned/src/head.rs`, `bench/spikes/laya-owned/reference.py`,
-  and `bench/spikes/laya-owned/battery.json`.
-
-The Rust sequence builder and CPU head port `laya/common.py`. The reference battery
-uses public preset questions and the Agent implementation. Local changes include
-the Rust tokenizer interface, host matrix operations, owned encoder integration
-and independent parity tooling. No upstream training code or model weights are
-redistributed. The retained [local notice](bench/spikes/laya-owned/NOTICE.md)
-provides the adaptation attribution.
-
 ## ModernBERT residual-stream rotation reference
 
 - Reference: https://github.com/smpanaro/ModernBERT-AppleNeuralEngine
 - Revision: `d0268940c0af4ffe2bca0f9eb3842fd05984215c`.
-- Related repository implementation: `bench/parity/src/hadamard.rs`,
-  `bench/parity/src/convert.rs` and the conversion experiment in
-  `bench/spikes/ane-modernbert-full-context/`.
+- Related repository implementation: `bench/parity/src/hadamard.rs` and
+  `bench/parity/src/convert.rs`.
 - Upstream license: **not specified by a LICENSE or COPYING file at that
   revision**. This notice asserts no upstream license grant or invented copyright
   attribution.

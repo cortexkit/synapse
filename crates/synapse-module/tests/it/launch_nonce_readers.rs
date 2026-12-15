@@ -377,19 +377,6 @@ fn scanner_controls_flag_planted_reads_and_honour_only_the_listed_exemptions() {
         vec![format!("{OTHER}:1: let child = Command::new(\"worker\");")]
     );
 
-    // The decode worker passes its sidecar a nonce of its own on `--nonce`.
-    // That argument is not the module's launch nonce (the worker mints it to
-    // recognise its own sidecar), so it must not trip the scan; this reads the
-    // real file so the check follows the code if it moves.
-    let runner = workspace_root().join("crates/synapse-worker-decode/src/runner.rs");
-    let source = std::fs::read_to_string(&runner).expect("read the decode worker runner");
-    assert!(
-        source.contains("\"--nonce\""),
-        "the decode worker no longer passes --nonce; update this check"
-    );
-    assert!(shipped_sources(&workspace_root()).contains(&runner.canonicalize().unwrap()));
-    assert!(direct_nonce_reads(&source).is_empty());
-
     // The whole tree scan, inventory walk included, over a scratch workspace
     // with a read planted in a nested member's `src/` and in places the walk
     // must skip: the line controls prove the matcher, this proves the walk

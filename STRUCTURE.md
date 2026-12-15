@@ -3,57 +3,44 @@
 ## Directory map
 
 ```
-bench/                      benchmark and research tree
+bench/                      benchmarks and reference data
   campaign/                 sandboxed campaign controllers, their fixtures and tests
   data/                     prompt sets and corpus inputs for bench runs
   eval-coir/                CoIR retrieval and rerank quality scoring (Python)
   fixtures/                 shared bench fixtures
   harness/                  synapse-bench: corpus, idle gate, telemetry, parity, results schema
-  lanes/                    one runner per backend under test (Rust, Python, JS)
+  lanes/                    llama.cpp and speech comparison runners
   parity/                   synapse-parity (own workspace): model manifest, fp32 reference
                             fixtures and generator, parity evaluator, parity-manifest tool
   results/                  ignored local bench outputs
   rig/                      synapse-rig: candidate supervisor over framed stdio
-  spikes/                   research prototypes (unified-rt, ane-*, laya-owned, stt-bias)
-contracts/                  interface contracts and their validators (ane-prefill-split)
 crates/                     production Rust crates
   synapse-build-stamp/      standard-library-only Git provenance helper for build scripts
   synapse-certify/          release certification records and their validator
   synapse-certify-runner/   ckdev-synapse-certify, the live certification runner (never shipped)
   synapse-core/             shared types, engine traits, tokenizer, worker protocol, scheduler
   synapse-engine-cuda/      CUDA embedding and reranking engine (PTX kernel ports)
-  synapse-engine-owned/     Metal embedding engine, Metal decode kernels, owned-decode supervisor (macOS)
+  synapse-engine-owned/     Metal embedding, reranking and transcription engine (macOS)
   synapse-module/           the subc module (ck-synapse): ops, catalog, media jobs, outbox publisher
   synapse-native-probe/     safe wrappers for the Windows calls the machine profile reads
   synapse-opctl/            library for the ck synapse subcommands
-  synapse-owned-decode/     owned-decode contracts, sidecar, routing, grammar scheduler, pure certification
+  synapse-quant/            deterministic Q8 artifact conversion and verification
   synapse-release-checks/   Python gates the tag workflow runs over prebuilt release assets
   synapse-speech/           WAV/log-mel front end, Token-and-Duration Transducer (TDT) loop, word timing
   synapse-store/            SQLite persistence, migrations and event-outbox rows
   synapse-worker-host/      Supervised workers, transcription exchange and ANE residency
   synapse-worker-ane-direct/ direct Neural Engine worker for the -ane catalog lanes
   synapse-worker-cuda/      CUDA embedding and reranking worker
-  synapse-worker-decode/    parked owned Metal generation worker (macOS; not shipped)
   synapse-worker-llama/     llama.cpp generation worker for GGUF models
   synapse-worker-vulkan/    Vulkan embedding and reranking worker
 docs/                       public architecture, contracts and operator guides
   evidence/certification/   public machine-readable certification records
-manifests/                  component manifests (ane-prefill-split, semantic-sidecar-v1)
-results/                    token-identity capture instrumentation patch
 scripts/                    gate, train landing, CI watch, path and layout checks, packaging
-tests/                      standalone certification and attribution scripts (outside cargo test)
-tools/                      gather-distill (Bun/TS dataset and SFT harness), stt-voice-test
-workers/                    non-Rust worker processes: ane-prefill-sidecar (Swift package)
 .cortexkit/                 tracked: WORKER.md (worker guide) and skills/; the rest is ignored,
                             including internal-docs/ (designs, investigations, audits, research)
 .github/workflows/          tests.yml (push CI, calling portable.yml), release-candidate.yml,
                             release.yml, design-gate.yml
 ```
-
-Inside `crates/synapse-engine-owned`, `owned-decode-engine/` holds the Metal decode
-kernels and `owned-decode-worker/` the supervisor and protocol. They remain in the
-workspace with `synapse-owned-decode` and `synapse-worker-decode`, but do not serve
-module traffic. Releases do not ship the decode worker.
 
 The model catalog is `crates/synapse-module/src/catalog/models.json`, validated by
 `catalog/mod.rs`. Catalog lanes and manifest profile preloads use digest-checked
@@ -106,8 +93,7 @@ with its pinned fixtures beside it, following the existing controllers and
 source. Integration tests go in the crate's `tests/` directory (for the module,
 `crates/synapse-module/tests/`; the whole-process e2e suites there run on schedule and
 on demand, not on every push). Tests that run a built binary run it as a `ckdev-` copy
-through `synapse_core::dev_binary::ckdev_binary`. Hardware certification and
-attribution scripts that cannot run under `cargo test` go in the top-level `tests/`.
+through `synapse_core::dev_binary::ckdev_binary`.
 
 ## Naming conventions
 
@@ -116,5 +102,5 @@ attribution scripts that cannot run under `cargo test` go in the top-level `test
   source scan refuses direct `ck-` invocations in tests. Crate names and the subc
   module id (`synapse`) carry no prefix.
 - Catalog lane ids are `<catalog_id>-<backend>` (`qwen3-embedding-0.6b-ane`).
-- Directories and crate names are kebab-case (`synapse-worker-decode`, `ort-embed`).
+- Directories and crate names are kebab-case (`synapse-worker-cuda`, `stt-common`).
 - Rust source files are snake_case (`worker_engine_names.rs`, `lane_pause.rs`).

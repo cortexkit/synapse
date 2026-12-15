@@ -219,10 +219,7 @@ def check_root(root: Path) -> tuple[list[str], list[str], list[str], int, int, i
         if error is not None:
             relative = workspace_manifest.relative_to(root).as_posix()
             message = f"{relative}: cargo metadata --locked --offline failed: {error}"
-            if relative.startswith("spikes/"):
-                unchecked.append(message)
-            else:
-                errors.append(message)
+            errors.append(message)
             continue
         assert metadata is not None
         checked_workspaces += 1

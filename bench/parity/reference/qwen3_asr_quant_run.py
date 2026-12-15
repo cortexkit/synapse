@@ -89,8 +89,8 @@ def source_files():
     files += [HERE / "setup_qwen3_asr_quant_run.sh", HERE / "QUANT-GATE-RUN.md"]
     files += sorted(FP32.glob("*.json"))
     files += [ROOT / "bench/lanes/stt-bias/score.py"]
-    files += [ROOT / "crates/synapse-owned-decode/owned-decode-routing" / (name + ".rs")
-              for name in ("error", "family", "q8artifact", "q8asr", "q8ingest", "tensor_source")]
+    quant = ROOT / "crates/synapse-quant"
+    files += [quant / "Cargo.toml"] + sorted((quant / "src").glob("*.rs"))
     return sorted(set(files))
 
 

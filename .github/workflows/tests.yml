@@ -216,13 +216,6 @@ jobs:
           # not build it.
           cargo nextest run --locked -p synapse-module --features test-support,e2e $profile --retries 0 -E 'binary(skeleton_e2e)' --no-capture
 
-      # When a self-hosted `macos-metal` runner returns, restore the
-      # checkpoint-gated owned-decode battery steps for that lane: build
-      # synapse-worker-decode with the Xcode toolchain, assert the pinned
-      # Qwen3/LFM2 checkpoints exist in the runner's HF cache, gate on
-      # loadavg, then run the owned_decode_parity, worker_transport, and
-      # skeleton_e2e ignored-only batteries.
-
   linux-llama-cuda-manual:
     if: github.event_name == 'workflow_dispatch'
     name: linux-llama-cuda-manual-gate

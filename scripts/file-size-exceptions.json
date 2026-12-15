@@ -13,10 +13,5 @@
     "path": "crates/synapse-worker-host/src/worker_host/mod.rs",
     "max_lines": 11701,
     "reason": "Predates the rule; split by area the next time this file is worked on."
-  },
-  {
-    "path": "crates/synapse-worker-decode/src/runner.rs",
-    "max_lines": 5799,
-    "reason": "Predates the rule; split by area the next time this file is worked on."
   }
 ]

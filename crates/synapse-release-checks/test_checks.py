@@ -343,9 +343,10 @@ class ReleaseChecks(unittest.TestCase):
 
     def test_undeclared_or_absent_asset_and_sidecar(self):
         entries, records, assets, download = self.fixture_inventory()
-        (download / 'new-worker.zip').write_bytes(b'new')
+        retired = download / 'ck-synapse-worker-decode-darwin-arm64.zip'
+        retired.write_bytes(b'undeclared worker')
         self.rejects(check.extract, download, self.root / 'out', entries)
-        (download / 'new-worker.zip').unlink()
+        retired.unlink()
         first = download / entries[0]['asset']
         first.unlink()
         self.rejects(check.extract, download, self.root / 'out', entries)

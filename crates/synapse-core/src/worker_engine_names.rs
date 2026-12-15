@@ -8,8 +8,6 @@
 pub const LLAMA_ENGINE: &str = "llama";
 /// The HELLO identity announced by the llama.cpp worker.
 pub const LLAMA_WORKER_ENGINE: &str = "llama.cpp-worker";
-/// The HELLO identity announced by the owned Metal decode worker.
-pub const DECODE_WORKER_ENGINE: &str = "owned-metal-decode";
 /// The HELLO identity announced by the owned CUDA worker.
 pub const CUDA_WORKER_ENGINE: &str = "owned-cuda";
 /// The HELLO identity announced by the owned Vulkan worker.
@@ -25,7 +23,6 @@ pub fn worker_binary_file_name(engine: &str) -> Option<&'static str> {
     match engine {
         LLAMA_ENGINE => Some("ck-synapse-worker-llama"),
         CUDA_WORKER_ENGINE => Some("ck-synapse-worker-cuda"),
-        DECODE_WORKER_ENGINE => Some("ck-synapse-worker-decode"),
         VULKAN_WORKER_ENGINE => Some("ck-synapse-worker-vulkan"),
         ANE_DIRECT_WORKER_ENGINE => Some("ck-synapse-worker-ane-direct"),
         _ => None,
@@ -66,7 +63,6 @@ mod tests {
             for (engine, binary) in [
                 (LLAMA_ENGINE, "ck-synapse-worker-llama"),
                 (CUDA_WORKER_ENGINE, "ck-synapse-worker-cuda"),
-                (DECODE_WORKER_ENGINE, "ck-synapse-worker-decode"),
                 (VULKAN_WORKER_ENGINE, "ck-synapse-worker-vulkan"),
                 (ANE_DIRECT_WORKER_ENGINE, "ck-synapse-worker-ane-direct"),
             ] {

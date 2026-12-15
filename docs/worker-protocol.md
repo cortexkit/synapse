@@ -2,9 +2,7 @@
 
 This contract describes implemented local worker transport and host supervision.
 Message types live in `crates/synapse-core/src/worker_protocol.rs`; the module host
-lives in `crates/synapse-worker-host/src/worker_host/`. The parked owned decode
-protocol and supervisor are under `crates/synapse-engine-owned/owned-decode-worker/`;
-the module does not spawn that worker.
+lives in `crates/synapse-worker-host/src/worker_host/`.
 
 ## 1. Authenticate the spawned worker
 

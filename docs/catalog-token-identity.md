@@ -38,7 +38,7 @@ mkdir -p target/token-identity-master
 git archive 027e1d30b11feac82dd4ac4a343c2de9e023bad3 \
   | tar -x -C target/token-identity-master
 git apply --directory=target/token-identity-master \
-  results/catalog-token-identity-instrumentation.patch
+  crates/synapse-module/tests/fixtures/catalog-token-identity-instrumentation.patch
 cp crates/synapse-module/src/catalog_token_identity_tests.rs \
   target/token-identity-master/crates/synapse-module/src/
 cp crates/synapse-engine-owned/src/token_capture_test_model.rs \

@@ -145,13 +145,7 @@ pub fn configure_test_module_command(command: &mut Command, config_json: Option<
     let built_dir = Path::new(env!("CARGO_BIN_EXE_ck-synapse"))
         .parent()
         .unwrap();
-    for engine in [
-        "llama",
-        "owned-cuda",
-        "owned-metal-decode",
-        "owned-vulkan",
-        "ane-direct-worker",
-    ] {
+    for engine in ["llama", "owned-cuda", "owned-vulkan", "ane-direct-worker"] {
         let variable = synapse_core::worker_binary_env_var(engine);
         let mut source = built_dir.join(synapse_core::worker_binary_file_name(engine).unwrap());
         if cfg!(windows) {
@@ -168,21 +162,6 @@ pub fn configure_test_module_command(command: &mut Command, config_json: Option<
         } else {
             command.env_remove(variable);
         }
-    }
-    // Owned decode also reads SYNAPSE_OWNED_DECODE_WORKER_BIN, separate from
-    // the per-engine variable set above, so link that one too when a test sets
-    // it, and clear it otherwise.
-    let variable = "SYNAPSE_OWNED_DECODE_WORKER_BIN";
-    if let Some(source) = std::env::var_os(variable)
-        .map(PathBuf::from)
-        .filter(|path| path.is_file())
-    {
-        command.env(
-            variable,
-            synapse_core::dev_binary::ckdev_binary(source, &test_root).unwrap(),
-        );
-    } else {
-        command.env_remove(variable);
     }
 }
 

@@ -46,25 +46,26 @@ The JSONL files use the lane schema:
 
 ## 2. Embed the corpus and queries with a bench lane
 
-Concrete example with the ORT lane and the local MiniLM ONNX snapshot:
+Example with the llama.cpp lane. Set `MINILM_GGUF` to the MiniLM GGUF file
+and `MINILM_TOKENIZER` to the corresponding `tokenizer.json`:
 
 ```bash
-../../target/release/lane-ort-embed \
-  --model ~/.cache/huggingface/hub/models--Qdrant--all-MiniLM-L6-v2-onnx/snapshots/<snapshot>/model.onnx \
-  --tokenizer ~/.cache/huggingface/hub/models--Qdrant--all-MiniLM-L6-v2-onnx/snapshots/<snapshot>/tokenizer.json \
+../../target/release/lane-llama embed \
+  --model "$MINILM_GGUF" \
+  --tokenizer "$MINILM_TOKENIZER" \
   --pooling mean \
   --max-length 512 \
-  --model-label all-MiniLM-L6-v2-onnx \
+  --model-label all-MiniLM-L6-v2-gguf \
   --corpus work/cosqa/corpus.jsonl \
   --vectors-out work/cosqa/corpus-vectors.jsonl \
   --out work/cosqa/corpus-lane-result.json
 
-../../target/release/lane-ort-embed \
-  --model ~/.cache/huggingface/hub/models--Qdrant--all-MiniLM-L6-v2-onnx/snapshots/<snapshot>/model.onnx \
-  --tokenizer ~/.cache/huggingface/hub/models--Qdrant--all-MiniLM-L6-v2-onnx/snapshots/<snapshot>/tokenizer.json \
+../../target/release/lane-llama embed \
+  --model "$MINILM_GGUF" \
+  --tokenizer "$MINILM_TOKENIZER" \
   --pooling mean \
   --max-length 512 \
-  --model-label all-MiniLM-L6-v2-onnx \
+  --model-label all-MiniLM-L6-v2-gguf \
   --corpus work/cosqa/queries.jsonl \
   --vectors-out work/cosqa/query-vectors.jsonl \
   --out work/cosqa/query-lane-result.json

@@ -38,7 +38,7 @@ class FileSizeGuardTest(unittest.TestCase):
         self.exceptions([{"path": "src/old.rs", "max_lines": 5001, "reason": "Old file."}])
         self.source("src/old.rs", 5002)
         self.source("src/new.rs", 5001)
-        for path in ("tests/integration.rs", "src/tests.rs", "src/unit_tests.rs", "bench/spikes/demo.rs"):
+        for path in ("tests/integration.rs", "src/tests.rs", "src/unit_tests.rs"):
             self.source(path, 6000)
         result = self.guard()
         self.assertNotEqual(result.returncode, 0)

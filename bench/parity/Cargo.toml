@@ -18,12 +18,11 @@ default = ["checkpoints"]
 # Checks that read downloaded checkpoints (tokenizer behaviour in particular).
 # Off for consumers that only need the manifest types and the sizing function.
 checkpoints = ["dep:tokenizers"]
-q8-derive = ["dep:anyhow", "dep:hex", "dep:safetensors"]
+q8-derive = ["dep:anyhow", "dep:synapse-quant"]
 
 [dependencies]
 anyhow = { version = "1", optional = true }
-hex = { version = "0.4", optional = true }
-safetensors = { version = "0.6.2", optional = true }
+synapse-quant = { path = "../../crates/synapse-quant", optional = true }
 half = "2.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

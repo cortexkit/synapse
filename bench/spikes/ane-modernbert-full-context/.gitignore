@@ -1,6 +1,0 @@
-.build/
-__pycache__/
-artifacts/
-*.mlpackage/
-*.mlmodelc/
-*.npz

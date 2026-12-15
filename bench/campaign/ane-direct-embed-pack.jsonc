@@ -5,7 +5,7 @@
   "harness": "gte-modernbert-ane-direct-embed",
   "entries": [
     // ---- Candidate graph construction ----
-    { "path": "bench/spikes/ane-direct-probe/src/bin/modernbert_full.rs", "ranges": [[376, 401], [403, 419], [437, 463], [483, 609], [657, 727]], "role": "patch_target" },
+    { "path": "bench/campaign/ane-direct-probe/src/bin/modernbert_full.rs", "ranges": [[376, 401], [403, 419], [437, 463], [483, 609], [657, 727]], "role": "patch_target" },
 
     // ---- Tensor axes and independent reference boundary ----
     { "path": "docs/ane-graph-layout.md", "ranges": [[7, 18]], "role": "doc" },
@@ -18,6 +18,6 @@
 
     // ---- Harness contract and protected comparator context ----
     { "path": "bench/campaign/ane-direct-embed-harness.sh", "ranges": "whole", "role": "reference" },
-    { "path": "bench/spikes/ane-direct-probe/src/bin/modernbert_full.rs", "ranges": [[838, 1130], [1166, 1319]], "role": "reference" }
+    { "path": "bench/campaign/ane-direct-probe/src/bin/modernbert_full.rs", "ranges": [[838, 1130], [1166, 1319]], "role": "reference" }
   ]
 }

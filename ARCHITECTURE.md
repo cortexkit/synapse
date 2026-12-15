@@ -60,12 +60,8 @@ for engine selection, limits and refusals.
 calls the machine profile needs on Windows, kept out of `synapse-core`.
 
 **Owned Metal engine** (`crates/synapse-engine-owned`, macOS). In-process embedding
-and reranking on Apple GPUs through MPSGraph (ModernBERT, Qwen3, MiniLM) with a
-bounded sequence-bucket ladder. It also holds the direct Metal decode kernels for
-Qwen3 and LFM2 (`owned-decode-engine`) and the owned-decode supervisor, protocol and
-crash budget (`owned-decode-worker`). These decode crates, `synapse-owned-decode`
-and `synapse-worker-decode` stay in the workspace for development; the module
-does not serve owned decode and releases do not ship its worker.
+and reranking on Apple GPUs through MPSGraph (ModernBERT, Qwen3, MiniLM), padding
+inputs to one of a fixed set of sequence lengths.
 
 **CUDA engine** (`crates/synapse-engine-cuda`). Embedding and reranking on NVIDIA
 GPUs (MiniLM, ModernBERT, Qwen3) from ported PTX kernels, with a hardware-floor
@@ -103,7 +99,7 @@ evaluator that certification and catalog self-checks grade against, plus the
 `bench/harness` (`synapse-bench`) builds corpora, wraps runs with power telemetry and
 computes parity. `bench/rig` (`synapse-rig`) drives a candidate as a subprocess over
 framed stdio so timing and token accounting are measured outside it. `bench/lanes`
-holds one runner per backend under test, `bench/spikes` research prototypes,
+holds the llama.cpp and speech comparison runners,
 `bench/campaign` sandboxed campaign controllers, and `bench/eval-coir` retrieval and
 rerank quality scoring.
 
@@ -122,7 +118,7 @@ rerank quality scoring.
 | Neural Engine pause | `crates/synapse-module/src/lane_pause.rs` | timed pause of the ANE lanes |
 | Diagnostics | `crates/synapse-module/src/diagnostics_findings.rs` | `diagnostics.findings` |
 | Engram descriptor | `crates/synapse-module/src/engram_catalog.rs` | backup catalog written at startup |
-| Parked owned decode | `crates/synapse-owned-decode/` | contracts, sidecar, routing, grammar scheduler, pure certification |
+| Model quantization | `crates/synapse-quant/` | Q8 artifact conversion and verification |
 | Engine traits | `crates/synapse-core/src/engine.rs` | `EmbedEngine`, `RerankEngine`, `GenerateEngine`, `TranscribeEngine`, `TokenBatch` |
 | Shared speech core | `crates/synapse-speech/src/` | WAV front end, TDT loop, detokenization and word timing |
 | Tokenizer | `crates/synapse-core/src/tokenizer.rs` | sanitized tokenization, digests, truncation disclosure |

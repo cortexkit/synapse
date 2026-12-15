@@ -12,15 +12,12 @@ use crate::EngineIdentity;
 /// match. Version 4 adds transcription requests and observation frames.
 /// synapse-module and workers deploy together: an older worker is rejected at
 /// HELLO before receiving a request whose raw frame it cannot recognize.
-///
-/// The owned-decode envelope version (the separate top-level HELLO
-/// `protocol_version`) is independent of this constant.
 pub const WORKER_PROTOCOL_VERSION: u8 = 4;
 pub const DEFAULT_MAX_FRAME_BYTES: u32 = 64 * 1024 * 1024;
 
 /// HELLO engine identities of the owned embed/rerank workers (CUDA, Vulkan and
 /// direct ANE). Only these are bound to a model manifest and kernel revision;
-/// llama and owned decode workers omit both HELLO fields.
+/// the llama worker omits both HELLO fields.
 pub const OWNED_WORKER_HELLO_ENGINES: [&str; 3] = [
     CUDA_WORKER_ENGINE,
     VULKAN_WORKER_ENGINE,

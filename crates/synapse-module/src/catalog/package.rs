@@ -12,7 +12,7 @@ use crate::{ModelCache, WireOperationError};
 /// Assemble only the ten original Qwen3-ASR source files pinned in the parity
 /// manifest, retaining their names (including the shard index). This is not a
 /// serving artifact: later ASR loading must use `load_verified_asr_artifacts`
-/// from `owned_decode_routing` for the derived 8-bit quantized decoder and
+/// from `synapse_quant::q8asr` for the derived 8-bit quantized decoder and
 /// half-precision encoder/embedding files. The legacy
 /// owned-model assembler remains single-file for every other family/format.
 pub(crate) fn assemble_source_package(

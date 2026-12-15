@@ -1,37 +1,8 @@
 //! Offline pin producer. Shares production code, but never loads an engine.
-#![allow(dead_code)]
-
 use anyhow::{ensure, Context, Result};
 use serde_json::json;
-use std::{
-    path::Path,
-    time::{Instant, SystemTime, UNIX_EPOCH},
-};
-
-#[path = "../../../../crates/synapse-owned-decode/owned-decode-routing/error.rs"]
-pub mod decode_error;
-#[path = "../../../../crates/synapse-owned-decode/owned-decode-routing/family.rs"]
-pub mod decode_family;
-#[path = "../../../../crates/synapse-owned-decode/owned-decode-routing/q8artifact.rs"]
-pub mod q8artifact;
-#[path = "../../../../crates/synapse-owned-decode/owned-decode-routing/q8asr.rs"]
-pub mod q8asr;
-#[path = "../../../../crates/synapse-owned-decode/owned-decode-routing/q8ingest.rs"]
-pub mod q8ingest;
-#[path = "../../../../crates/synapse-owned-decode/owned-decode-routing/tensor_source.rs"]
-mod tensor_source;
-
-mod owned_decode_routing {
-    pub(crate) use crate::tensor_source;
-    pub use crate::{decode_error as error, decode_family as family};
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64
-}
+use std::{path::Path, time::Instant};
+use synapse_quant::{q8artifact, q8asr};
 
 fn main() -> Result<()> {
     let args = std::env::args().collect::<Vec<_>>();

@@ -303,7 +303,8 @@ pub enum Binding {
     Exempt,
 }
 
-/// Binaries each platform's release-candidate job builds.
+/// Binaries each platform's release-candidate job packages. Generation ships
+/// through the llama.cpp worker; development binaries are not release assets.
 pub fn candidate_binaries(os_arch: &str) -> &'static [&'static str] {
     match os_arch {
         "darwin-arm64" => &[

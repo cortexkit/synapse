@@ -92,7 +92,7 @@ pub async fn accept_worker_handshake_with_engine(
 }
 
 /// Accepts one worker connection and validates its HELLO: protocol version,
-/// nonce, engine identity, the owned-decode envelope version when required,
+/// nonce, engine identity, the optional separate envelope version,
 /// and, when `expected_binding` is given, an owned worker's manifest digest
 /// and kernel revision (see [`check_hello_binding`]).
 pub async fn accept_worker_handshake_with_engine_and_protocol_version(

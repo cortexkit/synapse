@@ -114,7 +114,7 @@ def split_commands(commands, system):
     # These package targets include macOS-gated cases. Linux omits those cases
     # and cannot verify the macOS-specific paths; ignored tests remain disabled.
     mac_packages = {"synapse-engine-owned", "synapse-worker-ane-direct",
-                    "synapse-worker-decode", "synapse-worker-llama"}
+                    "synapse-worker-llama"}
     portable, native = [], []
     for command in commands:
         mac_test = (system == "Darwin" and tuple(command[:2]) == ("cargo", "test")

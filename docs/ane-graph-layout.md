@@ -1,7 +1,7 @@
 # Neural Engine graph layout
 
 This page explains the tensor construction in
-`bench/spikes/ane-direct-probe/src/bin/modernbert_full.rs`. It is a graph-layout
+`bench/campaign/ane-direct-probe/src/bin/modernbert_full.rs`. It is a graph-layout
 reference, not a hardware performance report or a release-certification claim.
 
 ## Tensor axes

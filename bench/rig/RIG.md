@@ -8,7 +8,7 @@ Embedding:
 
 ```sh
 synapse-rig \
-  --candidate /pinned/bin/spike-unified-rt \
+  --candidate /pinned/bin/embedding-candidate \
   --model /models/all-MiniLM-L6-v2 \
   --tokenizer /models/all-MiniLM-L6-v2/tokenizer.json \
   --corpus /data/corpus.jsonl --reference /data/reference-vectors.jsonl \

@@ -20,7 +20,6 @@ def exempt_path(path: str) -> bool:
         "tests" in parts[:-1]
         or name == "tests.rs"
         or name.endswith("_tests.rs")
-        or parts[:2] == ("bench", "spikes")
     )
 
 

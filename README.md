@@ -26,17 +26,15 @@ matrix determine supported backends and published assets.
 | `synapse-native-probe` | Safe native platform-profile probes. |
 | `synapse-certify` | Schema-3 certification records, self-checks and offline validation. |
 | `synapse-certify-runner` | Non-shipped hardware evidence producer with isolated run state. |
-| `synapse-engine-owned` | Owned Metal embedding/reranking and decode kernels. |
-| `synapse-engine-owned/owned-decode-worker` | Owned-decode supervisor, protocol and crash budget. |
+| `synapse-engine-owned` | Owned Metal embedding, reranking and transcription. |
 | `synapse-engine-cuda` | Owned CUDA engine and hardware-floor checks. |
 | `synapse-module` | Management operations, model cache and durable-job orchestration; `ck-synapse`. |
-| `synapse-owned-decode` | Owned-decode contracts, sidecar normalization, routing, grammar scheduling and pure certification. |
+| `synapse-quant` | Deterministic Q8 artifact conversion and verification. |
 | `synapse-store` | SQLite persistence, migrations, durable jobs, certification and event-outbox rows. |
 | `synapse-worker-host` | Supervised worker processes, transcription exchange and ANE residency. |
 | `synapse-opctl` | Command tree and client for `ck synapse`. |
 | `synapse-worker-llama` | Supervised GGUF worker. |
 | `synapse-worker-ane-direct` | Direct Neural Engine compilation, admission and inference worker. |
-| `synapse-worker-decode` | Parked owned Metal generation worker, built in CI but not shipped. |
 | `synapse-worker-cuda` | Owned CUDA worker. |
 | `synapse-worker-vulkan` | Owned Vulkan embedding/reranking worker. |
 

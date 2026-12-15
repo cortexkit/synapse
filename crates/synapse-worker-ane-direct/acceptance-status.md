@@ -81,7 +81,6 @@ Prebuild **before** waiting for low load:
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 unset TMPDIR SUBC_LAUNCH_NONCE SUBC_LAUNCH_NONCE_FD
 cargo clean -p synapse-engine-owned
-cargo clean -p spike-unified-rt
 cargo build --locked -p synapse-worker-ane-direct
 mkdir -p target/ane-experiments
 cargo test --locked -p synapse-module --lib --no-run --message-format=json > target/ane-experiments/prebuilt-driver.jsonl

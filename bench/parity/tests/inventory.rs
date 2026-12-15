@@ -173,7 +173,7 @@ fn release_assets_give_every_candidate_exactly_one_entry() {
     );
     let mut stray = inventory.clone();
     let mut extra = stray.assets[0].clone();
-    extra.asset = "ck-synapse-worker-metal-darwin-arm64.zip".into();
+    extra.asset = "ck-synapse-worker-decode-darwin-arm64.zip".into();
     stray.assets.push(extra);
     expect_err(
         check_release_assets(&stray, &registry),
