@@ -122,6 +122,24 @@ impl SanitizedTokenizer {
         self.tokenize_batch_with_special_tokens(texts, true)
     }
 
+    /// Encode embedding inputs using the tokenizer's batch API. On an encode
+    /// failure, replay the per-text path to report the original item and error.
+    pub fn tokenize_batch_parallel(
+        &self,
+        texts: &[&str],
+    ) -> Result<TokenizedBatch, TokenizationError> {
+        let Ok(encodings) = self.tokenizer.encode_batch(texts.to_vec(), true) else {
+            return self.tokenize_batch(texts.iter().copied());
+        };
+        let items = texts
+            .iter()
+            .zip(encodings)
+            .enumerate()
+            .map(|(index, (text, encoding))| self.finish_item(index, text, encoding.get_ids()))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self::batch_from_items(items))
+    }
+
     pub fn tokenize_batch_without_special_tokens<'text, I>(
         &self,
         texts: I,
@@ -145,30 +163,31 @@ impl SanitizedTokenizer {
             .enumerate()
             .map(|(index, text)| self.tokenize_one(index, text, add_special_tokens))
             .collect::<Result<Vec<_>, _>>()?;
-        let batch = TokenBatch {
-            items: items.iter().map(|item| item.ids.clone()).collect(),
+        Ok(Self::batch_from_items(items))
+    }
+
+    fn batch_from_items(items: Vec<TokenizedItem>) -> TokenizedBatch {
+        let mut batch = TokenBatch {
+            items: Vec::with_capacity(items.len()),
         };
-        let disclosures = items
-            .iter()
-            .map(|item| item.disclosure.clone())
-            .collect::<Vec<_>>();
-        let real_token_counts = disclosures
-            .iter()
-            .map(|disclosure| disclosure.effective_tokens)
-            .collect();
+        let mut disclosures = Vec::with_capacity(items.len());
+        let mut real_token_counts = Vec::with_capacity(items.len());
         let mut embedded_texts = Vec::with_capacity(items.len());
         let mut submitted_sha256s = Vec::with_capacity(items.len());
         for item in items {
+            batch.items.push(item.ids);
+            real_token_counts.push(item.disclosure.effective_tokens);
+            disclosures.push(item.disclosure);
             embedded_texts.push(item.embedded_text);
             submitted_sha256s.push(item.submitted_sha256);
         }
-        Ok(TokenizedBatch {
+        TokenizedBatch {
             batch,
             disclosures,
             real_token_counts,
             embedded_texts,
             submitted_sha256s,
-        })
+        }
     }
 
     fn tokenize_one(
@@ -184,11 +203,17 @@ impl SanitizedTokenizer {
                 index,
                 message: error.to_string(),
             })?;
-        let submitted_tokens = encoding.get_ids().len();
-        let mut ids = encoding.get_ids().to_vec();
-        if ids.len() > self.max_tokens {
-            ids.truncate(self.max_tokens);
-        }
+        self.finish_item(index, text, encoding.get_ids())
+    }
+
+    fn finish_item(
+        &self,
+        index: usize,
+        text: &str,
+        ids: &[u32],
+    ) -> Result<TokenizedItem, TokenizationError> {
+        let submitted_tokens = ids.len();
+        let ids = ids[..submitted_tokens.min(self.max_tokens)].to_vec();
         let effective_tokens = ids.len();
         let embedded_text = if effective_tokens < submitted_tokens {
             self.tokenizer

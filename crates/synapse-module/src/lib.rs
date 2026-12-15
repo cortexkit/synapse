@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex, OnceLock,
+        Arc, LazyLock, Mutex, OnceLock,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -34,6 +34,11 @@ mod detection_tests;
 #[cfg(test)]
 mod embed_request_tests;
 mod inline_budget;
+mod request_tokenization;
+use request_tokenization::{
+    catalog_embed_batch, compose_catalog_embed, owned_rerank_pairs, preflight_catalog,
+    prepare_embed_batch, reused_rerank_disclosures, tokenize_blocking, tokenize_rerank_reply,
+};
 #[cfg(test)]
 mod rerank_readout_tests;
 #[cfg(all(test, unix))]
@@ -1436,7 +1441,7 @@ fn record_admission_refusal(
 }
 
 fn log_job_admitted(model_id: &str, job_id: &str) {
-    tracing::info!(target: "admission", model_id, job_id, "job admitted");
+    tracing::debug!(target: "admission", model_id, job_id, "job admitted");
 }
 
 fn log_job_done(model_id: &str, job_id: &str, lane: &str, tokens: u64, started: Instant) {
@@ -2447,8 +2452,8 @@ fn normalize_catalog_model(
 struct CatalogProfile {
     id: String,
     slug: String,
-    manifest: Value,
-    typed: synapse_parity::manifest::Manifest,
+    manifest: &'static Value,
+    typed: &'static synapse_parity::manifest::Manifest,
 }
 
 fn is_test_preload_profile(_engine: &str, _profile: &str) -> bool {
@@ -2466,57 +2471,86 @@ fn release_profile(identity: &EngineIdentity) -> Option<&str> {
         .filter(|profile| !is_test_preload_profile(&identity.engine, profile))
 }
 
+type ProfileCell = OnceLock<Result<CatalogProfile, String>>;
+type CatalogManifest = synapse_parity::manifest::Manifest;
+
+fn parse_catalog_manifest() -> Result<(CatalogManifest, Value), String> {
+    let typed = CatalogManifest::from_slice(include_bytes!("../../../bench/parity/models.json"))
+        .map_err(|error| error.to_string())?;
+    let manifest = serde_json::to_value(&typed).expect("manifest serializes");
+    Ok((typed, manifest))
+}
+
 impl CatalogProfile {
-    fn load(id: &str) -> Result<Self, ModuleError> {
-        let typed = synapse_parity::manifest::Manifest::from_slice(include_bytes!(
-            "../../../bench/parity/models.json"
-        ))
-        .map_err(|error| ModuleError::Config(error.to_string()))?;
-        let manifest = serde_json::to_value(&typed).expect("manifest serializes");
-        let profile = manifest["profiles"].get(id).ok_or_else(|| {
+    fn load(id: &str) -> Result<&'static Self, ModuleError> {
+        static MANIFEST: LazyLock<Result<(CatalogManifest, Value), String>> =
+            LazyLock::new(parse_catalog_manifest);
+        static PROFILES: LazyLock<BTreeMap<&'static str, ProfileCell>> = LazyLock::new(|| {
+            MANIFEST.as_ref().map_or_else(
+                |_| BTreeMap::new(),
+                |(_, manifest)| {
+                    manifest["profiles"]
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|profiles| profiles.keys())
+                        .map(|id| (id.as_str(), OnceLock::new()))
+                        .collect()
+                },
+            )
+        });
+        let (typed, manifest) = MANIFEST
+            .as_ref()
+            .map_err(|e| ModuleError::Config(e.clone()))?;
+        // Only manifest keys have cache slots; arbitrary request IDs cannot grow the cache.
+        let cell = PROFILES.get(id).ok_or_else(|| {
             ModuleError::Config(format!("model_unsupported: unknown profile {id}"))
         })?;
-        let slug = profile["model"]
-            .as_str()
-            .ok_or_else(|| ModuleError::Config("profile missing model".into()))?
-            .to_string();
-        let catalog = Self {
-            id: id.into(),
-            slug,
-            manifest,
-            typed,
-        };
-        catalog.validate_template()?;
-        Ok(catalog)
+        cell.get_or_init(|| {
+            let slug = manifest["profiles"][id]["model"]
+                .as_str()
+                .ok_or_else(|| "profile missing model".to_string())?;
+            Self::validate_template(typed, slug)?;
+            Ok(Self {
+                id: id.into(),
+                slug: slug.into(),
+                manifest,
+                typed,
+            })
+        })
+        .as_ref()
+        .map_err(|e| ModuleError::Config(e.clone()))
     }
 
-    fn validate_template(&self) -> Result<(), ModuleError> {
-        if self.slug == "qwen3-reranker-0.6b" {
-            let model = self
-                .typed
-                .model(&self.slug)
-                .map_err(|error| ModuleError::Config(error.to_string()))?;
+    fn validate_template(typed: &CatalogManifest, slug: &str) -> Result<(), String> {
+        if slug == "qwen3-reranker-0.6b" {
+            let model = typed.model(slug).map_err(|error| error.to_string())?;
             let template = model
                 .grammar()
-                .map_err(|error| ModuleError::Config(error.to_string()))?
+                .map_err(|error| error.to_string())?
                 .template
                 .as_ref()
-                .ok_or_else(|| {
-                    ModuleError::Config("qwen_template_mismatch: missing template".into())
-                })?;
+                .ok_or_else(|| "qwen_template_mismatch: missing template".to_string())?;
             synapse_parity::oracle::check_template(
                 template,
                 include_str!("../../../bench/parity/oracles/qwen3-reranker-0.6b-README.md"),
             )
-            .map_err(|error| ModuleError::Config(error.to_string()))?;
+            .map_err(|error| error.to_string())?;
         }
         Ok(())
     }
 
     fn validate_readout(&self, tokenizer: &SanitizedTokenizer) -> Result<(), ModuleError> {
-        if self.slug == "qwen3-reranker-0.6b" {
+        Self::validate_model_readout(&self.slug, self.model(), tokenizer)
+    }
+
+    fn validate_model_readout(
+        slug: &str,
+        model: &Value,
+        tokenizer: &SanitizedTokenizer,
+    ) -> Result<(), ModuleError> {
+        if slug == "qwen3-reranker-0.6b" {
             for role in ["yes", "no"] {
-                let token = &self.model()["grammar"]["readout"][role];
+                let token = &model["grammar"]["readout"][role];
                 let ids = tokenizer
                     .tokenizer()
                     .encode(token["text"].as_str().expect("readout text"), false)
@@ -5202,14 +5236,17 @@ async fn embed_query(state: Arc<ModuleState>, params: Value) -> HandlerOutcome {
             )
         }
     };
-    let catalog_sequences = match preflight_catalog_sequences(
+    let params = Arc::new(params);
+    let catalog_sequences = match preflight_catalog(
         &state,
         params.model.as_deref(),
         params.required_fingerprint.as_deref(),
         params.target_fingerprint.as_deref(),
-        None,
-        &[params.text.as_str()],
-    ) {
+        params.clone(),
+        |params| (None, vec![params.text.as_str()]),
+    )
+    .await
+    {
         Ok(sequences) => sequences,
         Err(mut error) => {
             if let Some(details) = error.details.as_mut() {
@@ -5268,7 +5305,7 @@ async fn embed_query(state: Arc<ModuleState>, params: Value) -> HandlerOutcome {
         Err(error) => return result_outcome(error_payload(&state, error)),
     };
     let mut tokenized = match catalog_sequences
-        .map(|sequences| catalog_embed_batch(&[params.text.as_str()], sequences))
+        .map(|sequences| catalog_embed_batch(&[params.text.as_str()], sequences.ids))
         .map(Ok)
         .unwrap_or_else(|| model.tokenizer.tokenize_batch([params.text.as_str()]))
     {
@@ -5301,7 +5338,7 @@ async fn embed_query(state: Arc<ModuleState>, params: Value) -> HandlerOutcome {
         return failed_admitted_outcome(&state, &model, &job_id, started, error);
     }
     apply_owned_tokenizer_policy(&model, &mut tokenized);
-    let ids = vec![params.id.unwrap_or_else(|| "query".to_string())];
+    let ids = vec![params.id.clone().unwrap_or_else(|| "query".to_string())];
     embed_tokenized(
         state,
         model,
@@ -5346,18 +5383,17 @@ async fn embed_batch(state: Arc<ModuleState>, params: Value) -> HandlerOutcome {
     if items.is_empty() {
         return channel_error("invalid_request", "embed.batch requires at least one item");
     }
-    let text_refs = items
-        .iter()
-        .map(|item| item.text.as_str())
-        .collect::<Vec<_>>();
-    let catalog_sequences = match preflight_catalog_sequences(
+    let items = Arc::new(items);
+    let catalog_sequences = match preflight_catalog(
         &state,
         params.model.as_deref(),
         params.required_fingerprint.as_deref(),
         params.target_fingerprint.as_deref(),
-        None,
-        &text_refs,
-    ) {
+        items.clone(),
+        |items| (None, items.iter().map(|item| item.text.as_str()).collect()),
+    )
+    .await
+    {
         Ok(sequences) => sequences,
         Err(mut error) => {
             if error.code == "sequence_too_long" {
@@ -5427,22 +5463,14 @@ async fn embed_batch(state: Arc<ModuleState>, params: Value) -> HandlerOutcome {
         return result_outcome(error_payload(&state, error));
     }
 
-    let request_bytes = request_bytes_for_texts(text_refs.iter().copied());
+    let request_bytes = request_bytes_for_texts(items.iter().map(|item| item.text.as_str()));
     ane_lane_timing("batch_resolve", &model.model_id, None, resolution_started);
     let tokenize_started = Instant::now();
-    let mut tokenized = match catalog_sequences
-        .map(|sequences| catalog_embed_batch(&text_refs, sequences))
-        .map(Ok)
-        .unwrap_or_else(|| model.tokenizer.tokenize_batch(text_refs))
-    {
-        Ok(tokenized) => tokenized,
-        Err(error) => {
-            return result_outcome(error_payload(
-                &state,
-                WireOperationError::from_stable(StableError::artifact_invalid(), error.to_string()),
-            ))
-        }
-    };
+    let mut tokenized =
+        match prepare_embed_batch(model.clone(), items.clone(), catalog_sequences).await {
+            Ok(tokenized) => tokenized,
+            Err(error) => return result_outcome(error_payload(&state, error)),
+        };
     ane_lane_timing("batch_tokenize", &model.model_id, None, tokenize_started);
     let prepare_started = Instant::now();
     if let Err(mut error) = compose_catalog_embed(&model, &mut tokenized) {
@@ -5484,7 +5512,10 @@ async fn embed_batch(state: Arc<ModuleState>, params: Value) -> HandlerOutcome {
         }),
         &digest_items,
     );
-    let ids = items.into_iter().map(|item| item.id).collect::<Vec<_>>();
+    let ids = Arc::unwrap_or_clone(items)
+        .into_iter()
+        .map(|item| item.id)
+        .collect::<Vec<_>>();
     // Composition, tokenizer policy and the request digest, after tokenization.
     ane_lane_timing("batch_prepare", &model.model_id, None, prepare_started);
 
@@ -5559,24 +5590,27 @@ async fn rerank_score(state: Arc<ModuleState>, params: Value) -> HandlerOutcome 
             "rerank.score requires at least one candidate",
         );
     }
-    let candidates = params
-        .candidates
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>();
     // The fixed candidate limit needs no tokenization, so it refuses before
     // the catalog preflight composes and tokenizes every query/document pair.
     if params.candidates.len() > state.runtime.inline.max_items {
         return inline_budget::refuse_rerank(&state, params.candidates.len(), None);
     }
-    let catalog_pairs = match preflight_catalog_sequences(
+    let params = Arc::new(params);
+    let catalog_pairs = match preflight_catalog(
         &state,
         params.model.as_deref(),
         params.required_fingerprint.as_deref(),
         params.target_fingerprint.as_deref(),
-        Some(&params.query),
-        &candidates,
-    ) {
+        params.clone(),
+        |params| {
+            (
+                Some(&params.query),
+                request_tokenization::text_refs(&params.candidates),
+            )
+        },
+    )
+    .await
+    {
         Ok(pairs) => pairs,
         Err(error) => return result_outcome(error_payload(&state, error)),
     };
@@ -5624,35 +5658,38 @@ async fn rerank_score(state: Arc<ModuleState>, params: Value) -> HandlerOutcome 
         return result_outcome(error_payload(&state, error));
     }
 
-    let owned_pairs =
-        match catalog_pairs.map(Some).map(Ok).unwrap_or_else(|| {
-            owned_rerank_pairs(&model, params.query.as_str(), &params.candidates)
-        }) {
-            Ok(pairs) => pairs,
+    let (owned_pairs, reusable_request) = match catalog_pairs {
+        Some(preflight) => (Some(preflight.ids), preflight.rerank_request),
+        None => match owned_rerank_pairs(&model, &params.query, &params.candidates) {
+            Ok(pairs) => (pairs, None),
             Err(error) => return result_outcome(error_payload(&state, error)),
-        };
+        },
+    };
     if let Err(error) =
         ensure_profile_request_certified(state.clone(), &model, certify_deadline).await
     {
         return result_outcome(error_payload(&state, error));
     }
-    let mut texts = Vec::with_capacity(params.candidates.len() + 1);
-    texts.push(params.query.as_str());
-    texts.extend(params.candidates.iter().map(String::as_str));
-    let request_bytes = request_bytes_for_texts(texts.iter().copied());
-    let mut tokenized = match model.tokenizer.tokenize_batch_without_special_tokens(texts) {
-        Ok(tokenized) => tokenized,
-        Err(error) => {
-            return result_outcome(error_payload(
-                &state,
-                WireOperationError::from_stable(StableError::artifact_invalid(), error.to_string()),
-            ))
-        }
+    let request_bytes = request_bytes_for_texts(
+        std::iter::once(params.query.as_str()).chain(params.candidates.iter().map(String::as_str)),
+    );
+    let reused = reusable_request.and_then(|request| {
+        reused_rerank_disclosures(&model.tokenizer, &request)
+            .map(|(counts, disclosures)| (request, counts, disclosures))
+    });
+    let reply_inputs = if let Some(reused) = reused {
+        Ok(reused)
+    } else if catalog_request {
+        let model = model.clone();
+        let params = params.clone();
+        tokenize_blocking(move || tokenize_rerank_reply(&model.tokenizer, &params)).await
+    } else {
+        tokenize_rerank_reply(&model.tokenizer, &params)
     };
-    // Only the token counts and disclosures are read from `tokenized` after
-    // this, so the raw ids move out instead of being copied.
-    let mut token_items = std::mem::take(&mut tokenized.batch.items);
-    let query = token_items.remove(0);
+    let (request, real_token_counts, truncation_disclosures) = match reply_inputs {
+        Ok(inputs) => inputs,
+        Err(error) => return result_outcome(error_payload(&state, error)),
+    };
     let candidate_token_counts = if catalog_request {
         owned_pairs
             .as_ref()
@@ -5661,12 +5698,13 @@ async fn rerank_score(state: Arc<ModuleState>, params: Value) -> HandlerOutcome 
             .map(|pair| pair.len() as u64)
             .sum()
     } else {
-        token_items
+        request
+            .candidates
             .iter()
             .map(|candidate| {
                 candidate
                     .len()
-                    .saturating_add(query.len())
+                    .saturating_add(request.query.len())
                     .saturating_add(3) as u64
             })
             .sum::<u64>()
@@ -5703,7 +5741,7 @@ async fn rerank_score(state: Arc<ModuleState>, params: Value) -> HandlerOutcome 
     let observation = if state.runtime.certify_observation {
         let mut observation = match &owned_pairs {
             Some(pairs) => json!({"input_ids": pairs}),
-            None => json!({"query_ids": query, "candidate_ids": token_items}),
+            None => json!({"query_ids": request.query, "candidate_ids": request.candidates}),
         };
         if let Some(profile_id) = model.engine_identity.build_flags.get("profile") {
             if let Ok(profile) = CatalogProfile::load(profile_id) {
@@ -5720,10 +5758,7 @@ async fn rerank_score(state: Arc<ModuleState>, params: Value) -> HandlerOutcome 
     let scores = match execute_rerank(
         &state.runtime,
         &model,
-        RerankRequest {
-            query,
-            candidates: token_items,
-        },
+        request,
         owned_pairs,
         Some(admission.deadline()),
         Some(&job_id),
@@ -5752,8 +5787,8 @@ async fn rerank_score(state: Arc<ModuleState>, params: Value) -> HandlerOutcome 
     let equivalent_to = Vec::new();
     let payload = RerankScorePayload {
         scores: scores.scores,
-        real_token_counts: tokenized.real_token_counts,
-        truncation_disclosures: tokenized.disclosures,
+        real_token_counts,
+        truncation_disclosures,
     };
     let envelope = ResponseEnvelope {
         fingerprint: model.fingerprint.clone(),
@@ -7474,262 +7509,6 @@ async fn execute_rerank_with_catalog_guard(
     result.map(|scores| RerankReadout::select(catalog_lane, &model.engine_identity).apply(scores))
 }
 
-fn catalog_sequence_ceiling(sequences: &[Vec<u32>]) -> Result<(), WireOperationError> {
-    if let Some((index, ids)) = sequences
-        .iter()
-        .enumerate()
-        .find(|(_, ids)| ids.len() > 8192)
-    {
-        return Err(WireOperationError::from_stable(
-            StableError::sequence_too_long(ids.len(), 8192, Some(&index.to_string())),
-            "composed input exceeds the catalog lane's context limit",
-        ));
-    }
-    Ok(())
-}
-
-// Catalog ownership comes from reserved IDs, not the optional profile flag:
-// native Metal lanes have no profile flag and retain their pinned identities.
-// Count the full composed input before loading a worker or admitting any work.
-fn preflight_catalog_sequences(
-    state: &ModuleState,
-    model_id: Option<&str>,
-    required_fingerprint: Option<&str>,
-    target_fingerprint: Option<&str>,
-    query: Option<&str>,
-    texts: &[&str],
-) -> Result<Option<Vec<Vec<u32>>>, WireOperationError> {
-    if model_id.is_some_and(|id| !state.runtime.release_catalog.is_reserved_id(id)) {
-        return Ok(None);
-    }
-    let task = if query.is_some() {
-        ModelTask::Rerank
-    } else {
-        ModelTask::Embed
-    };
-    let (entry, backend) = select_catalog_lane(
-        state,
-        model_id,
-        task,
-        required_fingerprint,
-        target_fingerprint,
-    )?;
-    let lane = catalog::lane_id(&entry.id, &backend.backend);
-    let loaded = model_slot_snapshot(&state.runtime, &lane).and_then(|slot| slot.loaded);
-    let cold_tokenizer;
-    let tokenizer = if let Some(model) = loaded.as_ref() {
-        &model.tokenizer
-    } else {
-        let files = entry.backend_files(&backend.backend);
-        let file = files["tokenizer"];
-        let path = state.model_cache.blob_path(&file.sha256);
-        let install = current_catalog_install(state, &entry, &backend.backend)?.ok_or_else(||
-            catalog_wire_error("model_not_installed", json!({"catalog_id":entry.id,"lane_id":lane,"download_op":"models.download","download_job_id":null}), "catalog installation disappeared"))?;
-        use store::CatalogBlobCache;
-        let size = CatalogCache(&state.model_cache)
-            .blob_size(&file.sha256)
-            .map_err(catalog_store_error)?;
-        let digest = verified_catalog_file_digest(
-            &state.store,
-            &install,
-            &file.path,
-            &file.sha256,
-            &path,
-            |path| sha256_file(path).ok(),
-        )?;
-        if size != Some(file.size_bytes) || digest.as_deref() != Some(file.sha256.as_str()) {
-            let error = catalog_artifact_error(file, digest, size);
-            state
-                .store
-                .quarantine_catalog_blob(
-                    &file.sha256,
-                    &serde_json::to_value(&error).expect("wire error"),
-                    &CatalogCache(&state.model_cache),
-                    now_ms(),
-                )
-                .map_err(catalog_store_error)?;
-            return Err(error);
-        }
-        cold_tokenizer = SanitizedTokenizer::from_file(
-            path,
-            TokenizerConfig {
-                max_tokens: usize::MAX,
-            },
-        )
-        .map_err(|error| artifact_invalid_error(error.to_string()))?;
-        &cold_tokenizer
-    };
-    let profile = backend
-        .profile
-        .as_deref()
-        .map(CatalogProfile::load)
-        .transpose()
-        .map_err(|error| artifact_invalid_error(error.to_string()))?;
-    let composed = if let Some(query) = query {
-        tokenize_rerank_pairs(tokenizer, profile.as_ref(), query, texts)?
-    } else {
-        let mut sequences = texts
-            .iter()
-            .map(|text| {
-                tokenizer
-                    .tokenizer()
-                    .encode(*text, true)
-                    .map(|encoding| encoding.get_ids().to_vec())
-                    .map_err(|error| artifact_invalid_error(error.to_string()))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        if backend.family.as_deref() == Some("qwen3-0.6b") {
-            let embed_profile = CatalogProfile::load("qwen3-embedding-0.6b.owned-metal")
-                .map_err(|error| artifact_invalid_error(error.to_string()))?;
-            let terminal = embed_profile.model()["grammar"]["terminal_tokens"][0]["id"]
-                .as_u64()
-                .expect("manifest EOS") as u32;
-            for ids in &mut sequences {
-                if ids.last() != Some(&terminal) {
-                    ids.push(terminal);
-                }
-            }
-        }
-        sequences
-    };
-    catalog_sequence_ceiling(&composed)?;
-    Ok(Some(composed))
-}
-
-fn catalog_embed_batch(texts: &[&str], sequences: Vec<Vec<u32>>) -> TokenizedBatch {
-    let counts = sequences
-        .iter()
-        .map(|ids| ids.len() as u32)
-        .collect::<Vec<_>>();
-    TokenizedBatch {
-        batch: TokenBatch { items: sequences },
-        disclosures: counts
-            .iter()
-            .map(|count| TruncationDisclosure {
-                submitted_tokens: *count,
-                effective_tokens: *count,
-                truncated: false,
-            })
-            .collect(),
-        real_token_counts: counts,
-        embedded_texts: texts.iter().map(|text| (*text).to_string()).collect(),
-        submitted_sha256s: texts
-            .iter()
-            .map(|text| sha256_hex(text.as_bytes()))
-            .collect(),
-    }
-}
-
-fn compose_catalog_embed(
-    model: &EmbeddingModel,
-    tokenized: &mut TokenizedBatch,
-) -> Result<(), WireOperationError> {
-    let Some(id) = release_profile(&model.engine_identity) else {
-        return Ok(());
-    };
-    let catalog =
-        CatalogProfile::load(id).map_err(|error| artifact_invalid_error(error.to_string()))?;
-    if catalog.slug == "qwen3-embedding-0.6b" {
-        let terminal = catalog.model()["grammar"]["terminal_tokens"][0]["id"]
-            .as_u64()
-            .expect("manifest EOS") as u32;
-        for (index, ids) in tokenized.batch.items.iter_mut().enumerate() {
-            if ids.last() != Some(&terminal) {
-                ids.push(terminal);
-            }
-            let count = ids.len().min(u32::MAX as usize) as u32;
-            tokenized.real_token_counts[index] = count;
-            tokenized.disclosures[index].submitted_tokens = count;
-            tokenized.disclosures[index].effective_tokens = count;
-        }
-    }
-    catalog_sequence_ceiling(&tokenized.batch.items)
-}
-
-fn owned_rerank_pairs(
-    model: &EmbeddingModel,
-    query: &str,
-    candidates: &[String],
-) -> Result<Option<Vec<Vec<u32>>>, WireOperationError> {
-    let catalog = release_profile(&model.engine_identity)
-        .map(CatalogProfile::load)
-        .transpose()
-        .map_err(|error| artifact_invalid_error(error.to_string()))?;
-    if !matches!(&model.backend, EmbedBackend::Owned(_)) && catalog.is_none() {
-        return Ok(None);
-    }
-    let candidates = candidates.iter().map(String::as_str).collect::<Vec<_>>();
-    let pairs = tokenize_rerank_pairs(&model.tokenizer, catalog.as_ref(), query, &candidates)?;
-    if catalog.is_some() {
-        catalog_sequence_ceiling(&pairs)?;
-    }
-    Ok(Some(pairs))
-}
-
-fn tokenize_rerank_pairs(
-    tokenizer: &SanitizedTokenizer,
-    catalog: Option<&CatalogProfile>,
-    query: &str,
-    candidates: &[&str],
-) -> Result<Vec<Vec<u32>>, WireOperationError> {
-    if let Some(catalog) = catalog {
-        if catalog.model()["grammar"]["kind"] == "template" {
-            let template = &catalog.model()["grammar"]["template"];
-            let encode = |text: &str| {
-                tokenizer
-                    .tokenizer()
-                    .encode(text, false)
-                    .map(|encoding| encoding.get_ids().to_vec())
-                    .map_err(|error| artifact_invalid_error(error.to_string()))
-            };
-            let prefix = encode(template["prefix"].as_str().expect("template prefix"))?;
-            let suffix = encode(template["suffix"].as_str().expect("template suffix"))?;
-            let mut pairs = Vec::with_capacity(candidates.len());
-            for candidate in candidates {
-                let format = template["body_format"].as_str().expect("template body");
-                let (head, tail) = format.split_once("{query}").expect("query placeholder");
-                let (middle, end) = tail.split_once("{doc}").expect("doc placeholder");
-                let head = head.replace(
-                    "{instruction}",
-                    template["instruction"]
-                        .as_str()
-                        .expect("template instruction"),
-                );
-                let body = format!("{head}{query}{middle}{candidate}{end}");
-                let mut ids = prefix.clone();
-                ids.extend(encode(&body)?);
-                ids.extend_from_slice(&suffix);
-                pairs.push(ids);
-            }
-            return Ok(pairs);
-        }
-    }
-    let inputs = candidates
-        .iter()
-        .map(|candidate| (query, *candidate))
-        .collect::<Vec<_>>();
-    let encodings = tokenizer
-        .tokenizer()
-        .encode_batch(inputs, true)
-        .map_err(|error| {
-            WireOperationError::from_stable(
-                StableError::artifact_invalid(),
-                format!("encode owned-metal rerank pairs: {error}"),
-            )
-        })?;
-    let pairs = encodings
-        .into_iter()
-        .map(|encoding| encoding.get_ids().to_vec())
-        .collect::<Vec<_>>();
-    if pairs.iter().any(Vec::is_empty) {
-        return Err(WireOperationError::from_stable(
-            StableError::artifact_invalid(),
-            "owned-metal rerank pair tokenization produced an empty sequence",
-        ));
-    }
-    Ok(pairs)
-}
-
 async fn execute_generate(
     runtime: &RuntimeState,
     model: &EmbeddingModel,
@@ -8806,6 +8585,7 @@ mod tests {
             let bytes = Arc::new(Mutex::new(Vec::new()));
             let writer = Writer(bytes.clone());
             let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::DEBUG)
                 .with_ansi(false)
                 .without_time()
                 .with_target(true)
@@ -8829,7 +8609,7 @@ mod tests {
             // admission names the job and the lane it ran on.
             let job = captured
                 .lines()
-                .find(|line| line.contains("job admitted"))
+                .find(|line| line.contains("DEBUG admission:") && line.contains("job admitted"))
                 .and_then(|line| line.split_whitespace().find(|s| s.starts_with("job_id=")))
                 .unwrap_or_else(|| panic!("{method} never admitted: {captured}"));
             assert!(
@@ -8837,7 +8617,10 @@ mod tests {
                     .lines()
                     .skip_while(|line| !line.contains("job admitted"))
                     .skip(1)
-                    .any(|line| line.contains(job) && line.contains("lane=\"metal\"")),
+                    .any(|line| line.contains("INFO perf:")
+                        && line.contains("job failed")
+                        && line.contains(job)
+                        && line.contains("lane=\"metal\"")),
                 "{method}: no closing line names {job} and its lane: {captured}"
             );
             drop(state);
@@ -14885,21 +14668,24 @@ mod tests {
         let (dir, _) = test_storage_descriptor("catalog-qwen-validation");
         let spec = catalog_fixture_config("qwen3-reranker-0.6b.owned-metal");
         let model = catalog_test_model(&dir, &spec);
-        let mut catalog = CatalogProfile::load("qwen3-reranker-0.6b.owned-metal").unwrap();
+        let catalog = CatalogProfile::load("qwen3-reranker-0.6b.owned-metal").unwrap();
         catalog.validate_readout(&model.tokenizer).unwrap();
-        let yes =
-            catalog.manifest["models"][&catalog.slug]["grammar"]["readout"]["yes"]["id"].clone();
-        let no =
-            catalog.manifest["models"][&catalog.slug]["grammar"]["readout"]["no"]["id"].clone();
-        catalog.manifest["models"][&catalog.slug]["grammar"]["readout"]["yes"]["id"] = no;
-        catalog.manifest["models"][&catalog.slug]["grammar"]["readout"]["no"]["id"] = yes;
-        assert!(catalog
-            .validate_readout(&model.tokenizer)
-            .unwrap_err()
-            .to_string()
-            .contains("qwen_readout_mismatch"));
-        catalog
-            .typed
+        let mut manifest_model = catalog.model().clone();
+        let readout = &mut manifest_model["grammar"]["readout"];
+        let yes = readout["yes"]["id"].clone();
+        let no = readout["no"]["id"].clone();
+        readout["yes"]["id"] = no;
+        readout["no"]["id"] = yes;
+        assert!(CatalogProfile::validate_model_readout(
+            &catalog.slug,
+            &manifest_model,
+            &model.tokenizer
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("qwen_readout_mismatch"));
+        let mut typed = catalog.typed.clone();
+        typed
             .models
             .get_mut(&catalog.slug)
             .unwrap()
@@ -14911,10 +14697,8 @@ mod tests {
             .unwrap()
             .prefix
             .push('x');
-        assert!(catalog
-            .validate_template()
+        assert!(CatalogProfile::validate_template(&typed, &catalog.slug)
             .unwrap_err()
-            .to_string()
             .contains("qwen_template_mismatch"));
         drop(model);
         fs::remove_dir_all(dir).unwrap();
@@ -18242,7 +18026,7 @@ fn catalog_profile_lane_spec(
         // converted package's checksum before caching it. The normal model cache
         // lets reloads and garbage collection manage those same bytes.
         let package =
-            synapse_parity::convert::convert_profile_file(&profile.typed, profile_id, &source)
+            synapse_parity::convert::convert_profile_file(profile.typed, profile_id, &source)
                 .map_err(|error| artifact_invalid_error(error.to_string()))?;
         let temporary = state.model_cache.root().join(format!(
             "catalog-convert-{}-{}.safetensors",
@@ -20929,21 +20713,19 @@ async fn run_catalog_embed_job(
         }
         let parsed: EmbedBatchParams =
             serde_json::from_value(params).map_err(|e| artifact_invalid_error(e.to_string()))?;
-        let items = batch_items(parsed.items, parsed.texts).map_err(artifact_invalid_error)?;
-        let texts = items
-            .iter()
-            .map(|item| item.text.as_str())
-            .collect::<Vec<_>>();
+        let items =
+            Arc::new(batch_items(parsed.items, parsed.texts).map_err(artifact_invalid_error)?);
         let lane = catalog::lane_id(&entry.id, &backend.backend);
-        let sequences = preflight_catalog_sequences(
+        let sequences = preflight_catalog(
             &state,
             Some(&lane),
             parsed.required_fingerprint.as_deref(),
             parsed.target_fingerprint.as_deref(),
-            None,
-            &texts,
-        )?
-        .expect("catalog job lane");
+            items.clone(),
+            |items| (None, items.iter().map(|item| item.text.as_str()).collect()),
+        )
+        .await?;
+        debug_assert!(sequences.is_some(), "catalog job lane");
         let task_state = state.clone();
         let deadline = tokio::time::Instant::now() + Duration::from_millis(budget);
         let loading = tokio::spawn(async move {
@@ -20963,8 +20745,8 @@ async fn run_catalog_embed_job(
                     e.to_string(),
                 )
             })??;
-        let request_bytes = request_bytes_for_texts(texts.iter().copied());
-        let mut tokenized = catalog_embed_batch(&texts, sequences);
+        let request_bytes = request_bytes_for_texts(items.iter().map(|item| item.text.as_str()));
+        let mut tokenized = prepare_embed_batch(model.clone(), items.clone(), sequences).await?;
         compose_catalog_embed(&model, &mut tokenized)?;
         apply_owned_tokenizer_policy(&model, &mut tokenized);
         let total_tokens = tokenized
@@ -20981,7 +20763,10 @@ async fn run_catalog_embed_job(
         Ok::<_, WireOperationError>(EmbedBatchJobWork {
             model,
             request_digest: digest,
-            ids: items.into_iter().map(|i| i.id).collect(),
+            ids: Arc::unwrap_or_clone(items)
+                .into_iter()
+                .map(|i| i.id)
+                .collect(),
             tokenized,
             request_bytes,
             total_tokens,

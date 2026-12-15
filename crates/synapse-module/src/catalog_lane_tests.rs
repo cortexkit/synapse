@@ -1,5 +1,6 @@
 use super::*;
 use catalog_runtime_tests::isolated_catalog_state;
+use request_tokenization::preflight_catalog_sequences;
 use tests::response_result;
 
 const SPEECH: &str = "parakeet-tdt-0.6b-v3";
