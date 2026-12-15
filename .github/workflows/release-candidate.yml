@@ -307,6 +307,9 @@ jobs:
               clang_cl="$(cygpath -m "$LIBCLANG_PATH")/clang-cl.exe"
               test -f "$clang_cl"
               export CC_aarch64_pc_windows_msvc="$clang_cl" CXX_aarch64_pc_windows_msvc="$clang_cl"
+              # cc-rs passes /EHsc to cl.exe but not to clang-cl, and the
+              # llama wrapper's C++ uses try/catch.
+              export CXXFLAGS_aarch64_pc_windows_msvc=/EHsc
             fi
           fi
           "${build[@]}" -p synapse-worker-llama ${{ matrix.llama_features }} --bin ck-synapse-worker-llama
