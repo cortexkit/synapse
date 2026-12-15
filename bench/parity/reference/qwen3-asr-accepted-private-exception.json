@@ -1,0 +1,25 @@
+{
+  "gate": "private-voice-set",
+  "split": "private",
+  "arm": null,
+  "tier": null,
+  "classification": "known_model_limit",
+  "ruling": "ask_177a9793c64b88f9",
+  "expected_counts": {
+    "correct": 30,
+    "total": 34,
+    "clips": 20,
+    "false_occurrences": 0
+  },
+  "fp32_control": {
+    "script_sha256": "0a4283855cdc0b3a35c9f7028f4ef706558338399a962a4673bdfe1b4b24fa4b",
+    "aggregate": {
+      "correct": 30,
+      "total": 34,
+      "clips": 20,
+      "false_occurrences": 0,
+      "names_right_percent": 88.23529411764706,
+      "passed": false
+    }
+  }
+}

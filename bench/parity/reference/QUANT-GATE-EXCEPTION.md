@@ -1,7 +1,8 @@
 # Complete and seal the frozen public run with an explicit ruling
 
-**Final ruling:** use [Final 30-name policy and three acceptances](#final-30-name-policy-and-three-acceptances)
-below for collection/verification/sealing. The Greek-only command examples in
+**Final ruling:** use [Final private voice-set acceptance](#final-private-voice-set-acceptance)
+for the final seal, after the [30-name public collection](#final-30-name-policy-and-three-acceptances).
+The Greek-only command examples in
 the earlier sections document the first ruling and are not sufficient for the
 completed run's two additional accepted model limits. The common path, original
 kit extraction and local private-check setup still apply.
@@ -316,4 +317,73 @@ The two focused tests (no inference) are:
 
 ```sh
 PYTHONPATH=bench/parity/reference python3 -m unittest -v test_qwen3_asr_quant_exception
+```
+
+## Final private voice-set acceptance
+
+The operator ran the private Q8 checker locally, then a full-precision control
+using the same frozen scorer and decode (`QuantReference` without
+`install_weights`). **Both scored 30/34 names over 20 clips, with zero false
+names: 88.235294%**, below the unchanged 90% private threshold. On 15 December
+2026, the model's operator and hardware owner, Ufuk, ruled: **"Accept 88% on
+record and start the engine work"**, audit reference `ask_177a9793c64b88f9`.
+
+This is the fourth explicit acceptance, classified `known_model_limit`, not a
+passing private gate. The original aggregate remains `passed: false` in the
+sealed output. The checked-in `qwen3-asr-accepted-private-exception.json` names
+the exact integer counts (correct30, total34, clips20, false0), records the
+operator's identical FP32 aggregate and pins the control script SHA-256:
+
+`0a4283855cdc0b3a35c9f7028f4ef706558338399a962a4673bdfe1b4b24fa4b`.
+
+The local control script is
+`~/Work/Projects/CortexKit-scratch/q8-gate-gcp/analysis/private_fp32_control.py`.
+It is **hashed only**, never executed by the sealer; the aggregate comes from
+the operator's completed local run. No private manifest, name, recording or
+transcript is embedded in the exception or seal. A changed Q8 count, changed
+FP32 count, nonzero false-name count or mismatched script hash refuses. The
+exception applies only to the seal; the already-collected three-exception
+public bundle does not need recollection.
+
+From the updated repository root, with the existing public bundle extracted:
+
+```sh
+REPO="$PWD"
+LOCAL="$HOME/Work/Projects/CortexKit-scratch/q8-gate-gcp"
+OUT="$REPO/.cortexkit/internal-docs/investigations/quant-gate/gcp-final-30-names"
+TOOL="$REPO/bench/parity/reference/qwen3_asr_quant_exception.py"
+TOOL_COMMIT="$(git log -1 --format=%H -- bench/parity/reference/qwen3_asr_quant_exception.py)"
+
+python3 "$TOOL" \
+  --frozen-kit "$LOCAL/frozen/quant-gate-kit" --tool-commit "$TOOL_COMMIT" \
+  --accept-exception "$OUT/accepted-greek.json" \
+  --accept-exception "$OUT/accepted-trimmed-list.json" \
+  --accept-exception "$OUT/accepted-unrelated-list.json" \
+  --accept-exception "$REPO/bench/parity/reference/qwen3-asr-accepted-private-exception.json" \
+  --model-limit-policy "$REPO/bench/parity/reference/qwen3-asr-accepted-name-policy.json" \
+  --fp32-tier-evidence "$LOCAL/analysis/fp32-vs-q8-tier.json" \
+  --private-fp32-control-script "$LOCAL/analysis/private_fp32_control.py" \
+  seal --generated "$OUT/public/generated" \
+  --private-aggregate "$OUT/private-aggregate.json" \
+  --wer-binary "$LOCAL/wer-target/release/qwen-asr-wer" \
+  --output "$OUT/sealed-profile-four-acceptances.json"
+```
+
+The output must be new. No private inference is rerun. The frozen kit's own
+identity check still requires the exact original fingerprint, all three public
+failures are recomputed, and the original public/private reports stay visible.
+
+The frozen private predicate itself is unchanged and evaluates the actual
+30/34 aggregate first. The adapter may accept that refusal **only after a
+second frozen `seal_profile` call, with all other inputs identical and an
+in-memory passing private control, seals successfully**. That constructed
+control is neither written nor reported. If the second call refuses anything
+else, acceptance refuses. The real failed aggregate and the explicit
+acceptance (including Q8/FP32 counts, script hash, classification and ruling)
+are retained; the seal records how sole-private-refusal was established.
+
+The additional focused test is:
+
+```sh
+PYTHONPATH=bench/parity/reference python3 -m unittest -v test_qwen3_asr_quant_exception.AcceptedException.test_exact_private_acceptance_requires_sole_refusal_and_rejects_changed_counts_or_false_names
 ```

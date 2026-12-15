@@ -7,6 +7,7 @@ import hashlib
 import importlib
 import io
 import json
+import math
 from pathlib import Path
 import re
 import shutil
@@ -17,6 +18,8 @@ import tempfile
 
 FROZEN_IDENTITY = "97420935b5059a2a371ae60e0ac8dde26da4fd33f80c517576ac9b0fead5b952"
 SELECTOR = ("gate", "split", "arm", "tier")
+PRIVATE_GATE = "private-voice-set"
+PRIVATE_COUNTS = ("correct", "total", "clips", "false_occurrences")
 HERE = Path(__file__).resolve().parent
 SOURCE_PATH = "bench/parity/reference/qwen3_asr_quant_exception.py"
 
@@ -100,7 +103,10 @@ def load_exceptions(paths):
     result, seen = [], set()
     for path in paths:
         value = read_json(path)
-        if (not isinstance(value, dict) or set(value) != {*SELECTOR, "ruling"}
+        fields = {*SELECTOR, "ruling"}
+        if isinstance(value, dict) and value.get("gate") == PRIVATE_GATE:
+            fields |= {"classification", "expected_counts", "fp32_control"}
+        if (not isinstance(value, dict) or set(value) != fields
                 or not isinstance(value["gate"], str) or not value["gate"]
                 or any(value[key] is not None and not isinstance(value[key], str) for key in ("split", "arm"))
                 or (value["tier"] is not None and type(value["tier"]) is not int)
@@ -110,8 +116,56 @@ def load_exceptions(paths):
         if key in seen:
             raise ValueError("duplicate exception selector")
         seen.add(key)
+        if value["gate"] == PRIVATE_GATE:
+            if (value["split"] != "private" or value["arm"] is not None or value["tier"] is not None
+                    or value["classification"] != "known_model_limit"
+                    or set(value["expected_counts"]) != set(PRIVATE_COUNTS)
+                    or set(value["fp32_control"]) != {"script_sha256", "aggregate"}
+                    or re.fullmatch("[0-9a-f]{64}", value["fp32_control"]["script_sha256"]) is None):
+                raise ValueError("private exception must name exact counts, a known-model-limit ruling and FP32 control")
+            expected = value["expected_counts"]
+            if (any(type(expected[key]) is not int or expected[key] < 0 for key in PRIVATE_COUNTS)
+                    or expected["total"] <= 0 or expected["clips"] <= 0 or expected["correct"] > expected["total"]
+                    or expected["false_occurrences"] != 0):
+                raise ValueError("private exception requires valid exact counts and zero false names")
         result.append(value)
     return result
+
+
+def public_exceptions(exceptions):
+    return [value for value in exceptions if value["gate"] != PRIVATE_GATE]
+
+
+def private_counts(aggregate):
+    if (set(aggregate) != {*PRIVATE_COUNTS, "names_right_percent", "passed"}
+            or any(type(aggregate[key]) is not int or aggregate[key] < 0 for key in PRIVATE_COUNTS)
+            or aggregate["total"] <= 0 or aggregate["clips"] <= 0
+            or aggregate["correct"] > aggregate["total"] or aggregate["false_occurrences"] != 0
+            or aggregate["passed"] is not False
+            or type(aggregate["names_right_percent"]) not in (int, float)
+            or not math.isclose(aggregate["names_right_percent"], 100 * aggregate["correct"] / aggregate["total"],
+                                rel_tol=0, abs_tol=.0001)):
+        raise ValueError("private acceptance requires an internally consistent failed aggregate with zero false names")
+    return {key: aggregate[key] for key in PRIVATE_COUNTS}
+
+
+def private_acceptance_record(exceptions, aggregate, script):
+    named = [value for value in exceptions if value["gate"] == PRIVATE_GATE]
+    if not named:
+        return None
+    if len(named) != 1 or script is None:
+        raise ValueError("one private exception requires --private-fp32-control-script")
+    exception = named[0]
+    control = exception["fp32_control"]
+    if (private_counts(aggregate) != exception["expected_counts"]
+            or private_counts(control["aggregate"]) != exception["expected_counts"]
+            or sha256(script) != control["script_sha256"]):
+        raise ValueError("private Q8/FP32 counts or control script differ from the explicit acceptance")
+    return {**{key: exception[key] for key in SELECTOR}, "status": "accepted",
+            "classification": "known_model_limit", "ruling": exception["ruling"],
+            "expected_counts": copy.deepcopy(exception["expected_counts"]),
+            "q8": copy.deepcopy(aggregate), "fp32": copy.deepcopy(control["aggregate"]),
+            "fp32_control_script": Path(script).name, "fp32_control_script_sha256": sha256(script)}
 
 
 def accepted_failures(failures, exceptions):
@@ -178,8 +232,9 @@ def model_limit_record(policy, evidence_path, gate, cases, fp32, wer_binary, q8_
                          "analysis_script": script.name, "analysis_script_sha256": sha256(script)}}
 
 
-def adapted_seal(gate, invoke, exceptions, provenance, model_limits=None):
-    """Keep private blocking; an explicit names policy may replace tier eligibility."""
+def adapted_seal(gate, invoke, exceptions, provenance, model_limits=None,
+                 private_acceptance=None, prove_private_only=None):
+    """Adapt explicit acceptances only, preserving every original failed report."""
     originals = {name: getattr(gate, name) for name in ("calibration", "quality")}
     reports = {}
     named = {selector(exception) for exception in exceptions}
@@ -202,6 +257,18 @@ def adapted_seal(gate, invoke, exceptions, provenance, model_limits=None):
         for name in originals:
             setattr(gate, name, wrapper(name))
         result = invoke()
+        original_reports = copy.deepcopy(reports)
+        if private_acceptance is not None:
+            if (result["status"] != "gate-failed" or result["engine_slices_allowed"]
+                    or result["private_aggregate"] != private_acceptance["q8"]
+                    or prove_private_only is None):
+                raise ValueError("private exception is unused or cannot prove the sole refusal reason")
+            counterfactual = prove_private_only()
+            if (counterfactual["status"] != "sealed" or not counterfactual["engine_slices_allowed"]
+                    or canonical(reports) != canonical(original_reports)):
+                raise ValueError("frozen seal also refuses a requirement other than the private predicate")
+            reports = original_reports
+            result.update(status="sealed", engine_slices_allowed=True)
     finally:
         for name, original in originals.items():
             setattr(gate, name, original)
@@ -220,6 +287,12 @@ def adapted_seal(gate, invoke, exceptions, provenance, model_limits=None):
         result.update(bias_limit=policy["bias_limit"], bias_limit_unit="names",
                       bias_limit_policy=model_limits,
                       known_model_limits=model_limits["known_model_limits"])
+    if private_acceptance is not None:
+        result["accepted_exceptions"].append(private_acceptance)
+        result["known_model_limits"] = result.get("known_model_limits", []) + [private_acceptance]
+        result["private_check"] = {"passed": False, "frozen_status": "gate-failed",
+                                   "acceptance": private_acceptance,
+                                   "sole_refusal_proven_by": "identical-input-frozen-seal-with-in-memory-passing-private-control"}
     return result
 
 
@@ -318,7 +391,8 @@ def seal(args, runner, gate, exceptions, provenance):
     if args.output.exists():
         raise ValueError("seal output must be new")
     policy = load_model_policy(args.model_limit_policy)
-    verify_bundle(args.generated, runner, exceptions, policy)
+    public = public_exceptions(exceptions)
+    verify_bundle(args.generated, runner, public, policy)
     cases = runner.corpus_cases()
     # Include the sealed refusal row exactly as the frozen sealer requires.
     all_cases = runner.expand(read_json(runner.CORPUS))["cases"]
@@ -328,9 +402,21 @@ def seal(args, runner, gate, exceptions, provenance):
     quality = gate.quality(all_cases, baseline, teachers,
                           gate.wer_counts(args.wer_binary.resolve(), cases, baseline, teachers))
     model_limits = model_limit_record(policy, args.fp32_tier_evidence, gate, cases, baseline,
-                                     args.wer_binary.resolve(), quality["failures"], exceptions)
-    result = adapted_seal(gate, lambda: gate.seal_profile(all_cases, teachers, profiles, baseline,
-                          args.wer_binary.resolve(), read_json(args.private_aggregate)), exceptions, provenance, model_limits)
+                                     args.wer_binary.resolve(), quality["failures"], public)
+    actual_private = read_json(args.private_aggregate)
+    private_acceptance = private_acceptance_record(exceptions, actual_private, args.private_fp32_control_script)
+
+    def invoke(aggregate):
+        return gate.seal_profile(all_cases, teachers, profiles, baseline, args.wer_binary.resolve(), aggregate)
+
+    def prove_private_only():
+        # This control exists in memory only. Never write it or substitute it
+        # for the actual failed aggregate in the output.
+        control = {**actual_private, "correct": actual_private["total"], "passed": True, "names_right_percent": 100.0}
+        return invoke(control)
+
+    result = adapted_seal(gate, lambda: invoke(actual_private), public, provenance, model_limits,
+                          private_acceptance, prove_private_only if private_acceptance is not None else None)
     if not runner.atomic_json(args.output, result, exclusive=True):
         raise ValueError("seal output was concurrently created; refusing to overwrite it")
     return {"status": result["status"], "tau": result["tau"], "accepted_exceptions": result["accepted_exceptions"],
@@ -345,6 +431,7 @@ def main(argv=None):
                         help="JSON object with gate, split, arm, tier, ruling; repeat for multiple exceptions")
     parser.add_argument("--model-limit-policy", type=Path, help="Explicit names-limit ruling, never a token budget")
     parser.add_argument("--fp32-tier-evidence", type=Path, help="fp32-vs-q8-tier.json beside fp32_tier_check.py")
+    parser.add_argument("--private-fp32-control-script", type=Path, help="Operator-run FP32 control script, hashed only")
     sub = parser.add_subparsers(dest="action", required=True)
     collection = sub.add_parser("collect")
     collection.add_argument("--run", type=Path, required=True)
@@ -362,9 +449,11 @@ def main(argv=None):
     runner, gate = load_frozen(args.frozen_kit)
     provenance = tool_provenance(args.tool_commit)
     if args.action == "collect":
+        if any(value["gate"] == PRIVATE_GATE for value in exceptions):
+            parser.error("private exceptions apply only to seal, not public collection")
         result = collect(args, runner, exceptions, provenance)
     elif args.action == "verify-bundle":
-        result = verify_bundle(args.generated, runner, exceptions, load_model_policy(args.model_limit_policy))
+        result = verify_bundle(args.generated, runner, public_exceptions(exceptions), load_model_policy(args.model_limit_policy))
     else:
         result = seal(args, runner, gate, exceptions, provenance)
     print(json.dumps(result, sort_keys=True, allow_nan=False))
