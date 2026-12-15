@@ -46,7 +46,8 @@ The model catalog is `crates/synapse-module/src/catalog/models.json`, validated 
 `catalog/mod.rs`. Catalog lanes and manifest profile preloads use digest-checked
 reference fixtures for on-device self-checks. Worker supervision is in
 `crates/synapse-worker-host/src/worker_host/`:
-`mod.rs` (spawn, handshake, requests, quarantine), `liveness.rs` (no-progress limits)
+`mod.rs` (the host type), `spawn.rs` (spawn and handshake), `request.rs`, `recovery.rs`
+(restarts and quarantine), `engine.rs`, `liveness.rs` (no-progress limits)
 and `ane_residency/` (the direct Neural Engine compile scheduler and executable budget).
 
 Root files: `Cargo.toml` (workspace members, default members and the pinned subc and
@@ -59,8 +60,8 @@ commons crates; `bench/parity` is excluded and has its own lock), `DECISIONS.md`
 binary that speaks `crates/synapse-core/src/worker_protocol.rs` over the transports in
 `worker_transport/` and reports progress while it works. Add its HELLO identity and
 binary name to `crates/synapse-core/src/worker_engine_names.rs`, wire spawning in
-`crates/synapse-worker-host/src/worker_host/mod.rs`, add the engine to the allow-list in
-`crates/synapse-store/src/store.rs` if it serves embedding or reranking, and add the
+`crates/synapse-worker-host/src/worker_host/spawn.rs`, add the engine to the allow-list in
+`crates/synapse-store/src/store/catalog_downloads.rs` if it serves embedding or reranking, and add the
 crate to the root `Cargo.toml` members. Embed/rerank workers receive token ids,
 not text; transcribe workers receive mel features, not audio.
 

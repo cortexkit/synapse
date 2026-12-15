@@ -112,7 +112,7 @@ rerank quality scoring.
 | Batch transcription | `crates/synapse-module/src/media_jobs.rs`, `transcribe_host.rs` | local media jobs, audio retention, catalog transcribe hosts and observation paging |
 | Store | `crates/synapse-store/` | SQLite schema, migrations, engine allow-list, jobs, and event-outbox persistence; publisher stays in the module |
 | Worker host crate | `crates/synapse-worker-host/` | Supervised worker processes, transcription exchange, liveness and ANE residency |
-| Worker host | `crates/synapse-worker-host/src/worker_host/mod.rs` | spawn, handshake, requests, restarts, quarantine |
+| Worker host | `crates/synapse-worker-host/src/worker_host/` | `mod.rs` the host type; `spawn.rs`, `request.rs`, `recovery.rs`, `engine.rs` by area |
 | Worker liveness | `crates/synapse-worker-host/src/worker_host/liveness.rs` | no-progress limits |
 | Direct ANE residency | `crates/synapse-worker-host/src/worker_host/ane_residency/` | compile scheduler, executable budget, eviction |
 | Neural Engine pause | `crates/synapse-module/src/lane_pause.rs` | timed pause of the ANE lanes |

@@ -43,7 +43,7 @@ so after an OS update or restart a queue of cold compiles can fail its requests.
 workers. Queued compiles are started cheapest first, with aging (section 2).
 
 **Where it lives:** in `AneResidencySupervisor`
-(`crates/synapse-module/src/worker_host/mod.rs`, module `ane_residency`). The
+(`crates/synapse-worker-host/src/worker_host/ane_residency/`). The
 supervisor already sees every admission of every direct-ANE worker, and the
 direct-ANE lane lock (`~/Library/Caches/ck-synapse/ane-direct.lock`) lets only
 one module process run direct-ANE workers. So "one per module" is "one per
