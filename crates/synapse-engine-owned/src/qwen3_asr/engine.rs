@@ -11,10 +11,16 @@ use synapse_quant::{
     q8asr::load_verified_asr_artifacts, q8ingest::Q8IngestRegistry, ArtifactError,
 };
 
+use crate::speech_memory::{self, MemoryRefusal, ReadFreeBytes, READ_FREE_BYTES};
+
 use super::{
     encoder::MetalEncoder, metal::rss, report_decode_progress, validate_mel, DecodeInput,
     DecodeLimitReached, DecodeProgress, LoadMemory, MetalDecoder,
 };
+
+// Device measurements from the 600-second Metal lane in catalog/models.json.
+const MEASURED_PEAK_DEVICE_BYTES: u64 = 7_110_623_232;
+const MEASURED_RESIDENT_DEVICE_BYTES: u64 = 3_086_303_232;
 
 /// A loaded in-process Qwen3-ASR model: f16 encoder weights with f32
 /// activations, and an 8-bit block-quantized causal decoder (Q8_0).
@@ -23,6 +29,7 @@ pub struct MetalAsrEngine {
     decoder: MetalDecoder,
     load_memory: LoadMemory,
     stage_timing: Option<MetalAsrStageTiming>,
+    lane: String,
 }
 
 /// Wall time for the most recent successful request, excluding input validation
@@ -38,20 +45,18 @@ pub struct MetalAsrStageTiming {
 impl MetalAsrEngine {
     /// Verify the derived artifacts on every load. The cache root is the same
     /// directory used by the quantizer, not the directory of a derived object.
-    pub fn load(checkpoint: &Path, artifact_cache: &Path) -> Result<Self, AsrEngineError> {
-        Self::load_model(checkpoint, artifact_cache).map_err(|error| {
-            if matches!(
-                error.downcast_ref::<ArtifactError>(),
-                Some(ArtifactError::ArtifactPoisoned)
-            ) {
-                AsrEngineError::ArtifactPoisoned
-            } else {
-                AsrEngineError::Load(format!("{error:#}"))
-            }
+    pub fn load(
+        checkpoint: &Path,
+        artifact_cache: &Path,
+        lane: &str,
+        resident_bound_bytes: u64,
+    ) -> Result<Self, AsrEngineError> {
+        admit_load(lane, resident_bound_bytes, READ_FREE_BYTES, || {
+            Self::load_model(checkpoint, artifact_cache, lane)
         })
     }
 
-    fn load_model(checkpoint: &Path, artifact_cache: &Path) -> anyhow::Result<Self> {
+    fn load_model(checkpoint: &Path, artifact_cache: &Path, lane: &str) -> anyhow::Result<Self> {
         let mut registry = Q8IngestRegistry::default();
         let artifacts = load_verified_asr_artifacts(checkpoint, artifact_cache, &mut registry)?;
         let decoder = MetalDecoder::load(checkpoint, &artifacts)?;
@@ -65,6 +70,7 @@ impl MetalAsrEngine {
             decoder,
             load_memory,
             stage_timing: None,
+            lane: lane.to_owned(),
         })
     }
 
@@ -83,6 +89,76 @@ impl MetalAsrEngine {
     }
 }
 
+fn admit_load<T>(
+    lane: &str,
+    resident_bytes: u64,
+    read_free: ReadFreeBytes,
+    load: impl FnOnce() -> anyhow::Result<T>,
+) -> Result<T, AsrEngineError> {
+    speech_memory::require(lane, resident_bytes, read_free).map_err(asr_refusal)?;
+    load().map_err(|error| {
+        if matches!(
+            error.downcast_ref::<ArtifactError>(),
+            Some(ArtifactError::ArtifactPoisoned)
+        ) {
+            AsrEngineError::ArtifactPoisoned
+        } else {
+            AsrEngineError::Load(format!("{error:#}"))
+        }
+    })
+}
+
+fn asr_refusal(error: MemoryRefusal) -> AsrEngineError {
+    AsrEngineError::DeviceMemoryExhausted {
+        needed_bytes: error.needed_bytes,
+        free_bytes: error.free_bytes,
+    }
+}
+
+unsafe extern "C" {
+    fn synapse_asr_encoder_rung(frames: usize) -> usize;
+    fn synapse_asr_encoder_explicit_bytes(frames: usize) -> u64;
+}
+
+fn request_memory_bytes(frames: usize, rows: usize, decoder_bytes: u64) -> u64 {
+    // SAFETY: these sizing functions only do integer arithmetic, and frames
+    // is bounded by the validated mel envelope.
+    let (rung, max_rung, encoder) = unsafe {
+        (
+            synapse_asr_encoder_rung(frames),
+            synapse_asr_encoder_rung(super::MAX_MEL_FRAMES),
+            synapse_asr_encoder_explicit_bytes(frames),
+        )
+    };
+    let audio_vectors = (rows * synapse_core::ASR_ENCODER_WIDTH * size_of::<f32>()) as u64;
+    // The encoder workspace drops before allocating the decoder buffers.
+    // Only the encoded audio is live in both phases.
+    encoder.max(decoder_bytes + audio_vectors)
+        + speech_memory::graph_allowance(
+            MEASURED_PEAK_DEVICE_BYTES,
+            MEASURED_RESIDENT_DEVICE_BYTES,
+            rung,
+            max_rung,
+        )
+}
+
+fn admit_request<T>(
+    lane: &str,
+    frames: usize,
+    rows: usize,
+    decoder_bytes: u64,
+    read_free: ReadFreeBytes,
+    run: impl FnOnce() -> Result<T, AsrEngineError>,
+) -> Result<T, AsrEngineError> {
+    speech_memory::require(
+        lane,
+        request_memory_bytes(frames, rows, decoder_bytes),
+        read_free,
+    )
+    .map_err(asr_refusal)?;
+    run()
+}
+
 impl AsrTranscribeEngine for MetalAsrEngine {
     fn transcribe_asr(
         &mut self,
@@ -91,17 +167,43 @@ impl AsrTranscribeEngine for MetalAsrEngine {
     ) -> Result<AsrTranscribeOutput, AsrEngineError> {
         self.stage_timing = None;
         let span = validate_mel(&request)?;
-        self.decoder
-            .validate_prompt(&request, span.clone())
+        let decoder_bytes = self
+            .decoder
+            .request_bytes(&request, span.clone())
             .map_err(|error| AsrEngineError::InvalidInput(error.to_string()))?;
+        let Self {
+            lane,
+            encoder,
+            decoder,
+            stage_timing,
+            ..
+        } = self;
+        admit_request(
+            lane,
+            request.valid_mel_frames,
+            span.len(),
+            decoder_bytes,
+            READ_FREE_BYTES,
+            || Self::transcribe_admitted(encoder, decoder, stage_timing, request, span, progress),
+        )
+    }
+}
+
+impl MetalAsrEngine {
+    fn transcribe_admitted(
+        encoder: &mut MetalEncoder,
+        decoder: &mut MetalDecoder,
+        stage_timing: &mut Option<MetalAsrStageTiming>,
+        request: AsrTranscribeRequest<'_>,
+        span: std::ops::Range<usize>,
+        progress: &mut dyn FnMut(AsrProgress) -> Result<(), AsrEngineError>,
+    ) -> Result<AsrTranscribeOutput, AsrEngineError> {
         let started = Instant::now();
         let encoder_vectors =
-            self.encoder
-                .encode(request.mel, request.valid_mel_frames, span.len(), progress)?;
+            encoder.encode(request.mel, request.valid_mel_frames, span.len(), progress)?;
         let encoded = Instant::now();
         let mut prefilled = None;
-        let trace = self
-            .decoder
+        let trace = decoder
             .decode(
                 DecodeInput {
                     prompt_ids: request.prompt_ids,
@@ -131,7 +233,7 @@ impl AsrTranscribeEngine for MetalAsrEngine {
                         .unwrap_or_else(|error| AsrEngineError::Inference(format!("{error:#}")))
                 }
             })?;
-        self.stage_timing = prefilled.map(|prefilled| MetalAsrStageTiming {
+        *stage_timing = prefilled.map(|prefilled| MetalAsrStageTiming {
             encoder: encoded.duration_since(started),
             prefill: prefilled.duration_since(encoded),
             decode: prefilled.elapsed(),
@@ -151,5 +253,59 @@ impl AsrTranscribeEngine for MetalAsrEngine {
             },
             encoder_output: request.observe.then_some(encoder_vectors),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speech_memory_admission_qwen_refuses_load_and_request_before_allocating(
+    ) -> Result<(), AsrEngineError> {
+        const LANE: &str = "qwen3-asr-1.7b-metal";
+        let low = || Ok(1_000_000);
+        let available = || Ok(3_758_096_384);
+        const RESIDENT_BYTES: u64 = 3_758_096_384;
+        assert!(matches!(
+            admit_load(LANE, RESIDENT_BYTES, low, || -> anyhow::Result<()> {
+                panic!("LOAD must not allocate")
+            }),
+            Err(AsrEngineError::DeviceMemoryExhausted {
+                needed_bytes: RESIDENT_BYTES,
+                free_bytes: 1_000_000
+            })
+        ));
+        assert_eq!(
+            admit_load(LANE, RESIDENT_BYTES, available, || Ok("loaded"))?,
+            "loaded"
+        );
+
+        let (frames, rows, decoder_bytes) = (100, 13, 30_000_000);
+        let error = admit_request(
+            LANE,
+            frames,
+            rows,
+            decoder_bytes,
+            low,
+            || -> Result<(), AsrEngineError> {
+                panic!("a memory refusal must not enter the allocation path")
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            AsrEngineError::DeviceMemoryExhausted {
+                needed_bytes: 298_541_952,
+                free_bytes: 1_000_000
+            }
+        ));
+        assert_eq!(
+            admit_request(LANE, frames, rows, decoder_bytes, available, || Ok(
+                "transcribed"
+            ))?,
+            "transcribed"
+        );
+        Ok(())
     }
 }

@@ -217,12 +217,41 @@ extern "C" int synapse_parakeet_weight(void *p,const char *name,const float *dat
         c.weights.emplace(name,std::move(b));c.memory(); });
 }
 
+extern "C" size_t synapse_parakeet_workspace(size_t mel_rows, size_t valid, size_t rung) {
+    const size_t rows = std::min(static_cast<size_t>(TILE), rung);
+    const size_t encoder = (3*rung-1)*H;  // hidden and relative positions
+    const size_t subsampling = mel_rows*128 + (4*rows+3)*64*256
+        + 2*(2*rows+1)*32*256 + 2*rows*16*256 + rows*4096;
+    const size_t feedforward = rung*(2*H+4096);
+    const size_t attention = (8*rung-1)*H + 2*TILE*HD + TILE*(3*rung-1);
+    const size_t convolution = 6*rung*H;
+    const size_t projection = valid*D;
+    // Prediction and joint scratch alternate; only the projected audio and
+    // predictor state survive between those steps.
+    const size_t decode = projection + 5*D + std::max(8*D, D+8198);
+    return sizeof(float) * std::max(encoder + std::max({subsampling, feedforward,
+        attention, convolution, projection}), decode);
+}
+
+extern "C" int synapse_parakeet_free_bytes(void *p, size_t *free) {
+    return guard([&] {
+        auto &c = *static_cast<Context*>(p);
+        c.bind();
+        // A previous request may have left its last device buffers alive.
+        // They are not reusable input to this request, so release them before
+        // measuring free memory rather than charging them to both requests.
+        c.hidden.reset(); c.pos.reset(); c.projected.reset();
+        c.h.reset(); c.cell.reset(); c.predictor.reset();
+        size_t total;
+        FAMILY_CUDA_CHECK(cudaMemGetInfo(free, &total));
+    });
+}
+
 extern "C" int synapse_parakeet_begin(void *p,const float *mel,int mel_rows,int valid_mel,int rung){
     return guard([&]{
         auto &c=*static_cast<Context*>(p);c.bind();
         c.meter.begin_request();
         c.frames=rung;c.valid=(valid_mel+7)/8;c.next_layer=0;
-        c.projected.reset();c.h.reset();c.cell.reset();c.predictor.reset();
         c.hidden.allocate(rung*H);c.pos.allocate((2*rung-1)*H);
         FAMILY_CUDA_CHECK(cudaMemset(c.hidden.pointer,0,rung*H*sizeof(float)));
         Buffer input(c.meter,mel_rows*128);

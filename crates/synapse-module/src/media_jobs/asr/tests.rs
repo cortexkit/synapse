@@ -290,6 +290,8 @@ async fn media_asr_companion_failures_are_typed_and_prevent_qwen() {
         ("missing", "model_not_installed"),
         ("self-check", "self_check_failed"),
         ("inference", "engine_crashed"),
+        ("metal-load-memory", "engine_crashed"),
+        ("metal-request-memory", "engine_crashed"),
     ] {
         let (root, state) = asr_fixture(&format!("media-asr-companion-{mode}"), mode != "missing");
         let (entry, backend) = companion_backend(&state);
@@ -311,8 +313,17 @@ async fn media_asr_companion_failures_are_typed_and_prevent_qwen() {
                     |request| Ok(output(request, vec![])),
                 ))
             }));
-        } else if mode == "inference" {
-            preload_companion(&state, |_| {
+        } else if mode == "metal-load-memory" {
+            *state.runtime.media.loader.lock().unwrap() = Some(Arc::new(move |_| {
+                Err(transcribe_host::TranscribeHostError::Engine(
+                    metal_memory_refusal(),
+                ))
+            }));
+        } else if matches!(mode, "inference" | "metal-request-memory") {
+            preload_companion(&state, move |_| {
+                if mode == "metal-request-memory" {
+                    return Err(metal_memory_refusal());
+                }
                 Err(EngineError {
                     stage: synapse_core::EngineErrorStage::Inference,
                     risk_class: synapse_core::EngineRiskClass::AbortSafe,
@@ -330,11 +341,29 @@ async fn media_asr_companion_failures_are_typed_and_prevent_qwen() {
         assert_eq!(status["status"], "failed", "{mode}: {status}");
         assert_eq!(status["failure"]["code"], code, "{mode}: {status}");
         assert_eq!(status["failure"]["detail"]["companion_lane_id"], companion);
+        if matches!(mode, "metal-load-memory" | "metal-request-memory") {
+            assert_eq!(
+                status["failure"]["detail"]["reason"],
+                "device_memory_exhausted"
+            );
+            assert_eq!(status["failure"]["retry_after_ms"], 30_000);
+            assert!(status["failure"]["detail"].get("quarantined").is_none());
+        }
         assert!(call(&state, "alice", "media.result", json!({"job_id":id}))
             .await
             .is_err());
         assert_eq!(qwen_calls.load(Ordering::SeqCst), 0);
         cleanup(root, state).await;
+    }
+}
+
+fn metal_memory_refusal() -> EngineError {
+    EngineError {
+        stage: synapse_core::EngineErrorStage::DeviceMemoryExhausted,
+        risk_class: synapse_core::EngineRiskClass::AbortSafe,
+        message: "injected Metal speech memory refusal".into(),
+        retry_after_ms: Some(30_000),
+        safe_to_retry_same_request: true,
     }
 }
 

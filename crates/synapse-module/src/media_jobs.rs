@@ -788,8 +788,14 @@ fn run(
         host.transcribe_self_check(audio, |_| {})
     }
     .map_err(|e| {
+        if let Some(refusal) = worker_error::transcribe_worker_memory_error(&e) {
+            return wire(refusal);
+        }
         if let Some(retry) = host.quarantine_retry_after_ms() {
             return quarantined(&backend.lane_id(&entry.id), retry);
+        }
+        if let Some(refusal) = transcribe_host::in_process_memory_refusal(&e) {
+            return wire(refusal);
         }
         match e {
             transcribe_host::TranscribeHostError::Audio(_)

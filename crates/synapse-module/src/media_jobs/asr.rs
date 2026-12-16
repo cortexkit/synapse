@@ -177,15 +177,18 @@ impl Companion {
             let result = host.transcribe_self_check(audio, |progress| {
                 tracing::trace!(target: "media", lane_id = lane, ?progress, "speech engine progress");
             }).map_err(|error| {
+                if let Some(refusal) = worker_error::transcribe_worker_memory_error(&error) {
+                    return wire(refusal);
+                }
                 if let Some(retry) = host.quarantine_retry_after_ms() {
                     return quarantined(lane, retry);
+                }
+                if let Some(refusal) = transcribe_host::in_process_memory_refusal(&error) {
+                    return wire(refusal);
                 }
                 tracing::warn!(target: "media", lane_id = lane, %error, "speech companion failed");
                 match error {
                     transcribe_host::TranscribeHostError::Audio(_) => invalid("audio"),
-                    error @ transcribe_host::TranscribeHostError::Worker(worker_host::WorkerHostError::DeviceMemoryExhausted { .. }) => {
-                        wire(worker_error::transcribe_load_error_to_wire(error))
-                    }
                     _ => fault("engine_crashed", None),
                 }
             })?;

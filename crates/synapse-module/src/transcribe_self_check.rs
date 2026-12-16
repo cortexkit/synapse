@@ -122,7 +122,10 @@ fn ensure_using(
         lane,
         || references(&lane.profile),
         || {
-            let host = load().map_err(transcribe_load_error_to_wire)?;
+            let host = load().map_err(|error| {
+                crate::transcribe_host::in_process_memory_refusal(&error)
+                    .unwrap_or_else(|| transcribe_load_error_to_wire(error))
+            })?;
             if host.profile().id != lane.profile {
                 return Err(crashed("self-check host profile differs from lane"));
             }
@@ -154,6 +157,13 @@ fn ensure_using(
             let mut mismatch = None;
             for case in references {
                 let result = admission.transcribe(&case.wav);
+                if let Err(error) = &result {
+                    if let Some(refusal) = crate::transcribe_host::in_process_memory_refusal(error)
+                        .or_else(|| crate::worker_error::transcribe_worker_memory_error(error))
+                    {
+                        return Err(refusal);
+                    }
+                }
                 // Count work after load and shape admission, including audio preparation.
                 if start.elapsed() > Duration::from_millis(2000) {
                     return Err(crashed("speech self-check exceeded 2000 ms"));

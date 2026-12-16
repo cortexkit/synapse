@@ -171,6 +171,41 @@ static uint32_t split_count(uint32_t positions) {
     return (positions - 1) / ASR_ATTENTION_KEYS + 1;
 }
 
+// Keep the planner and the allocator on the same buffer lengths. KV caches
+// use one key and one value buffer per decoder layer; the rest are shared.
+typedef struct {
+    size_t cache, row, query, key, partials, mlp_out, prefill_gate;
+    size_t last_norm, logits, input, rope;
+} AsrRequestBytes;
+
+static AsrRequestBytes request_bytes(AsrDimensions d, const AsrRequestDimensions *dims) {
+    const size_t batch = dims->batch_capacity;
+    const size_t row = batch * d.hidden * 2;
+    // Prefill uses multiple rows of split states. Incremental steps may
+    // need more splits, but only one row of them.
+    const size_t partials = MAX(MIN(batch, ASR_ATTENTION_ROWS) * split_count(dims->prompt_length),
+                                split_count(dims->capacity));
+    return (AsrRequestBytes){
+        .cache = (size_t)dims->capacity * d.kv_heads * d.head_dim * 2,
+        .row = row,
+        .query = batch * d.query_heads * d.head_dim * 2,
+        .key = batch * d.kv_heads * d.head_dim * 2,
+        .partials = partials * d.query_heads * (d.head_dim + 2) * sizeof(float),
+        .mlp_out = batch * d.intermediate * 2,
+        .prefill_gate = batch > ASR_MATVEC_BATCH ? batch * d.intermediate * sizeof(float) : 0,
+        .last_norm = d.hidden * 2,
+        .logits = (size_t)d.vocab * sizeof(float),
+        .input = MAX(row, batch * sizeof(uint32_t)),
+        .rope = batch * d.head_dim * 2,
+    };
+}
+
+uint64_t synapse_qwen3_asr_request_bytes(const AsrDimensions *d, const AsrRequestDimensions *dims) {
+    AsrRequestBytes b = request_bytes(*d, dims);
+    return 2 * d->layers * b.cache + 3 * b.row + 2 * b.query + b.key + b.partials + b.mlp_out +
+           b.prefill_gate + b.last_norm + b.logits + b.input + 2 * b.rope;
+}
+
 int synapse_qwen3_asr_validate_request(const AsrRequestDimensions *dims) {
     @autoreleasepool {
         if (dims->capacity == 0) {
@@ -208,10 +243,10 @@ void *synapse_qwen3_asr_create_request(void *raw, const AsrRequestDimensions *di
             r->prompt_length = prompt_length;
             r->keys = [NSMutableArray new];
             r->values = [NSMutableArray new];
-            size_t cache_bytes = (size_t)capacity * d.kv_heads * d.head_dim * 2;
+            AsrRequestBytes b = request_bytes(d, dims);
             for (uint32_t i = 0; i < d.layers; ++i) {
-                id<MTLBuffer> keys = temporary(model, cache_bytes);
-                id<MTLBuffer> values = temporary(model, cache_bytes);
+                id<MTLBuffer> keys = temporary(model, b.cache);
+                id<MTLBuffer> values = temporary(model, b.cache);
                 if (keys == nil || values == nil) {
                     fail(@"failed to allocate Qwen3-ASR KV buffers");
                     return NULL;
@@ -219,31 +254,26 @@ void *synapse_qwen3_asr_create_request(void *raw, const AsrRequestDimensions *di
                 [r->keys addObject:keys];
                 [r->values addObject:values];
             }
-            size_t row_bytes = (size_t)batch_capacity * d.hidden * 2;
-            size_t query_bytes = (size_t)batch_capacity * d.query_heads * d.head_dim * 2;
-            r->rows = temporary(model, row_bytes);
-            r->next = temporary(model, row_bytes);
-            r->norm = temporary(model, row_bytes);
-            r->query = temporary(model, query_bytes);
-            r->key = temporary(model, (size_t)batch_capacity * d.kv_heads * d.head_dim * 2);
-            r->context = temporary(model, query_bytes);
-            // Reuse a window of split states across prefill rows and layers.
-            // Incremental steps need more splits, but only one row of them.
-            size_t partials = MAX(MIN(batch_capacity, ASR_ATTENTION_ROWS) * split_count(prompt_length), split_count(capacity));
-            r->partials = temporary(model, partials * d.query_heads * (d.head_dim + 2) * sizeof(float));
-            r->mlp_out = temporary(model, (size_t)batch_capacity * d.intermediate * 2);
-            if (batch_capacity > ASR_MATVEC_BATCH) {
-                r->prefill_gate = temporary(model, (size_t)batch_capacity * d.intermediate * sizeof(float));
+            r->rows = temporary(model, b.row);
+            r->next = temporary(model, b.row);
+            r->norm = temporary(model, b.row);
+            r->query = temporary(model, b.query);
+            r->key = temporary(model, b.key);
+            r->context = temporary(model, b.query);
+            r->partials = temporary(model, b.partials);
+            r->mlp_out = temporary(model, b.mlp_out);
+            if (b.prefill_gate) {
+                r->prefill_gate = temporary(model, b.prefill_gate);
                 if (!r->prefill_gate) {
                     fail(@"failed to allocate Qwen3-ASR prefill gate output");
                     return NULL;
                 }
             }
-            r->last_norm = temporary(model, d.hidden * 2);
-            r->logits = [model->device newBufferWithLength:(size_t)d.vocab * sizeof(float) options:MTLResourceStorageModeShared];
-            r->input = [model->device newBufferWithLength:MAX(row_bytes, batch_capacity * sizeof(uint32_t)) options:MTLResourceStorageModeShared];
-            r->cosines = [model->device newBufferWithLength:(size_t)batch_capacity * d.head_dim * 2 options:MTLResourceStorageModeShared];
-            r->sines = [model->device newBufferWithLength:(size_t)batch_capacity * d.head_dim * 2 options:MTLResourceStorageModeShared];
+            r->last_norm = temporary(model, b.last_norm);
+            r->logits = [model->device newBufferWithLength:b.logits options:MTLResourceStorageModeShared];
+            r->input = [model->device newBufferWithLength:b.input options:MTLResourceStorageModeShared];
+            r->cosines = [model->device newBufferWithLength:b.rope options:MTLResourceStorageModeShared];
+            r->sines = [model->device newBufferWithLength:b.rope options:MTLResourceStorageModeShared];
             if (!r->rows || !r->next || !r->norm || !r->query || !r->key || !r->context ||
                 !r->partials || !r->mlp_out || !r->last_norm || !r->logits || !r->input || !r->cosines || !r->sines) {
                 fail(@"failed to allocate Qwen3-ASR activations");

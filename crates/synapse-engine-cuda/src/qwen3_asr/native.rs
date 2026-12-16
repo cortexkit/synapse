@@ -9,6 +9,7 @@ use synapse_speech::qwen::MEL_BINS;
 
 use super::{artifacts, AsrArtifacts, AsrObservation, AsrOutput, AsrRequest, Result};
 use super::{ENCODER_WIDTH, PREFILL_CHUNK};
+use crate::speech_memory::{before_allocation, load_free_bytes};
 
 const CONV_BATCH_FRAMES: usize = 800;
 
@@ -37,6 +38,13 @@ unsafe extern "C" {
     fn synapse_cuda_asr_unload(model: *mut c_void);
     fn synapse_cuda_asr_resident(model: *const c_void) -> usize;
     fn synapse_cuda_asr_peak(job: *const c_void) -> usize;
+    fn synapse_cuda_asr_workspace(
+        tokens: i32,
+        prompt: i32,
+        capacity: i32,
+        bytes: *mut usize,
+    ) -> i32;
+    fn synapse_cuda_asr_free_bytes(model: *const c_void, free: *mut usize) -> i32;
     fn synapse_cuda_asr_begin(
         model: *mut c_void,
         frames: i32,
@@ -99,6 +107,13 @@ impl OwnedCudaQwen3AsrEngine {
     }
 
     pub fn load(paths: AsrArtifacts<'_>) -> Result<Self> {
+        Self::load_with_resident_bound(paths, None)
+    }
+
+    pub fn load_with_resident_bound(
+        paths: AsrArtifacts<'_>,
+        resident_bound: Option<u64>,
+    ) -> Result<Self> {
         artifacts::with_weights(paths, |q8, f16| {
             crate::cuda::ensure_available()?;
             fn descriptors(tensors: &[&[u8]]) -> Vec<HostTensor> {
@@ -110,15 +125,21 @@ impl OwnedCudaQwen3AsrEngine {
                     })
                     .collect()
             }
-            let (q8, f16) = (descriptors(q8), descriptors(f16));
-            let mut out = null_mut();
-            // Both mappings and the descriptor arrays live through the synchronous upload.
-            checked(unsafe {
-                synapse_cuda_asr_load(q8.as_ptr(), q8.len(), f16.as_ptr(), f16.len(), &mut out)
-            })?;
-            let model = Model(NonNull::new(out).context("missing CUDA ASR model")?);
-            Ok(Self {
-                model: Mutex::new(model),
+            // Standalone callers predating the catalog bound still check the
+            // size of the pinned weight buffers they are about to upload.
+            let needed = resident_bound
+                .unwrap_or_else(|| q8.iter().chain(f16).map(|w| w.len() as u64).sum());
+            before_allocation(needed, load_free_bytes, || {
+                let (q8, f16) = (descriptors(q8), descriptors(f16));
+                let mut out = null_mut();
+                // Both mappings and the descriptors live through the synchronous upload.
+                checked(unsafe {
+                    synapse_cuda_asr_load(q8.as_ptr(), q8.len(), f16.as_ptr(), f16.len(), &mut out)
+                })?;
+                let model = Model(NonNull::new(out).context("missing CUDA ASR model")?);
+                Ok(Self {
+                    model: Mutex::new(model),
+                })
             })
         })
     }
@@ -136,16 +157,34 @@ impl OwnedCudaQwen3AsrEngine {
         let mut job = null_mut();
         // Request validation bounds every native dimension and slice. All
         // functions return after work on the model's stream has completed.
-        checked(unsafe {
-            synapse_cuda_asr_begin(
-                model.0.as_ptr(),
-                request.valid_mel_frames as i32,
-                tokens as i32,
-                request.prompt_ids.len() as i32,
-                capacity as i32,
-                &mut job,
-            )
-        })?;
+        let (tokens, prompt, capacity) = (
+            tokens as i32,
+            request.prompt_ids.len() as i32,
+            capacity as i32,
+        );
+        let mut needed = 0;
+        checked(unsafe { synapse_cuda_asr_workspace(tokens, prompt, capacity, &mut needed) })?;
+        before_allocation(
+            needed as u64,
+            || {
+                let mut free = 0;
+                checked(unsafe { synapse_cuda_asr_free_bytes(model.0.as_ptr(), &mut free) })?;
+                Ok(free as u64)
+            },
+            || {
+                checked(unsafe {
+                    synapse_cuda_asr_begin(
+                        model.0.as_ptr(),
+                        request.valid_mel_frames as i32,
+                        tokens,
+                        prompt,
+                        capacity,
+                        &mut job,
+                    )
+                })
+            },
+        )?;
+        let tokens = tokens as usize;
         let job = Job(NonNull::new(job).context("missing CUDA ASR request")?);
         let p = job.0.as_ptr();
         for start in (0..request.valid_mel_frames).step_by(CONV_BATCH_FRAMES) {

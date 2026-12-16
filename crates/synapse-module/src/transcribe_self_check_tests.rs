@@ -131,6 +131,7 @@ fn host(lane: &Lane, behavior: Behavior, calls: Arc<AtomicUsize>) -> TranscribeH
                         req_id: Some(req_id.clone()),
                         code: "engine_crashed".into(),
                         msg: "runtime fixture".into(),
+                        memory_admission: None,
                     },
                     None,
                 ),

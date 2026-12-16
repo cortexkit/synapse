@@ -18,8 +18,13 @@ pub(super) struct Memory {
     names: std::collections::BTreeMap<String, usize>,
 }
 
-impl Memory {
-    pub fn new(device: &Arc<Device>, plan: Vec<PlannedBuffer>) -> Result<Self> {
+pub(super) struct PendingMemory {
+    arenas: Vec<(Arena, u32)>,
+    names: std::collections::BTreeMap<String, usize>,
+}
+
+impl PendingMemory {
+    pub fn prepare(device: &Arc<Device>, plan: Vec<PlannedBuffer>) -> Result<Self> {
         let total: u64 = plan.iter().map(|b| aligned_bytes(b.bytes)).sum();
         ensure!(total <= heap_size(device), "vulkan_insufficient_memory");
         let mut arenas = Vec::new();
@@ -35,7 +40,7 @@ impl Memory {
             // A single tensor can fill an arena, but never aggregate many
             // tensors into one multi-gigabyte VkBuffer.
             if used > 0 && used + size > ARENA_LIMIT {
-                arenas.push(Arena::new(device.clone(), &group, used)?);
+                arenas.push(Arena::prepare(device.clone(), &group, used)?);
                 group.clear();
                 used = 0;
             }
@@ -47,9 +52,34 @@ impl Memory {
             used += size;
         }
         if used > 0 {
-            arenas.push(Arena::new(device.clone(), &group, used)?);
+            arenas.push(Arena::prepare(device.clone(), &group, used)?);
         }
         Ok(Self { arenas, names })
+    }
+
+    pub fn device_bytes(&self) -> u64 {
+        self.arenas
+            .iter()
+            .map(|(arena, _)| arena.driver_bytes)
+            .sum()
+    }
+
+    pub fn allocate(self) -> Result<Memory> {
+        Ok(Memory {
+            arenas: self
+                .arenas
+                .into_iter()
+                .map(|(arena, bits)| arena.allocate(bits))
+                .collect::<Result<_>>()?,
+            names: self.names,
+        })
+    }
+}
+
+impl Memory {
+    #[cfg(test)]
+    pub fn new(device: &Arc<Device>, plan: Vec<PlannedBuffer>) -> Result<Self> {
+        PendingMemory::prepare(device, plan)?.allocate()
     }
 
     pub fn descriptor(&self, name: &str) -> Result<vk::DescriptorBufferInfo> {
@@ -143,10 +173,11 @@ pub(super) fn upload(
     large_table: &str,
 ) -> Result<Memory> {
     let uploads = uploads(&package, large_table)?;
-    let memory = Memory::new(
+    let memory = PendingMemory::prepare(
         device,
         uploads.iter().map(|u| buffer(&u.name, u.bytes)).collect(),
-    )?;
+    )?
+    .allocate()?;
     let mut window = vec![0; UPLOAD_WINDOW];
     for upload in uploads {
         package.file.seek(SeekFrom::Start(upload.offset))?;

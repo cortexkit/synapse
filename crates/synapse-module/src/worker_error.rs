@@ -29,12 +29,7 @@ pub(super) fn worker_error_to_wire(
 
 pub(super) fn engine_error_to_wire(error: EngineError) -> WireOperationError {
     if error.stage == EngineErrorStage::DeviceMemoryExhausted {
-        let mut wire = WireOperationError::from_stable(
-            StableError::engine_crashed(error.retry_after_ms),
-            error.message,
-        );
-        wire.details = Some(json!({"reason": "device_memory_exhausted"}));
-        return wire;
+        return device_memory_exhausted(error.message, error.retry_after_ms);
     }
     if error.stage == EngineErrorStage::Load {
         return artifact_invalid_error(error.message);
@@ -45,12 +40,33 @@ pub(super) fn engine_error_to_wire(error: EngineError) -> WireOperationError {
     )
 }
 
-pub(super) fn transcribe_load_error_to_wire(error: TranscribeHostError) -> WireOperationError {
+pub(crate) fn device_memory_exhausted(
+    message: String,
+    retry_after_ms: Option<u64>,
+) -> WireOperationError {
+    let mut wire =
+        WireOperationError::from_stable(StableError::engine_crashed(retry_after_ms), message);
+    wire.details = Some(json!({"reason": "device_memory_exhausted"}));
+    wire
+}
+
+pub(crate) fn transcribe_worker_memory_error(
+    error: &TranscribeHostError,
+) -> Option<WireOperationError> {
     if let TranscribeHostError::Worker(
         worker @ worker_host::WorkerHostError::DeviceMemoryExhausted { .. },
-    ) = &error
+    ) = error
     {
-        return engine_error_to_wire(worker.to_engine_error(EngineErrorStage::Load));
+        return Some(engine_error_to_wire(
+            worker.to_engine_error(EngineErrorStage::Load),
+        ));
+    }
+    None
+}
+
+pub(super) fn transcribe_load_error_to_wire(error: TranscribeHostError) -> WireOperationError {
+    if let Some(wire) = transcribe_worker_memory_error(&error) {
+        return wire;
     }
     WireOperationError::from_stable(StableError::engine_crashed(Some(1000)), error.to_string())
 }

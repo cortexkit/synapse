@@ -48,6 +48,8 @@ pub const LOAD_RUNTIME_OPERATION: &str = "operation";
 
 /// LOAD uses a manifest rather than a single tensor package for this format.
 pub const QWEN3_ASR_FORMAT: &str = "qwen3-asr";
+/// Optional LOAD runtime configuration supplied by the speech catalog host.
+pub const ASR_RESIDENT_BOUND_BYTES: &str = "asr_resident_bound_bytes";
 pub const ASR_MEL_BINS: usize = 128;
 pub const ASR_ENCODER_WIDTH: usize = 2048;
 
@@ -615,6 +617,35 @@ pub enum WorkerProgressPhase {
     Control,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[error("speech device memory admission needs {needed_bytes} bytes, but only {free_bytes} bytes are free")]
+pub struct SpeechMemoryRefusal {
+    pub needed_bytes: u64,
+    pub free_bytes: u64,
+}
+
+impl SpeechMemoryRefusal {
+    pub fn check(needed_bytes: u64, free_bytes: u64) -> Result<(), Self> {
+        if needed_bytes > free_bytes {
+            Err(Self {
+                needed_bytes,
+                free_bytes,
+            })
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn response(self, req_id: String) -> WorkerResponse {
+        WorkerResponse::Err {
+            req_id: Some(req_id),
+            code: crate::VULKAN_LOAD_DEVICE_MEMORY_EXHAUSTED.into(),
+            msg: self.to_string(),
+            memory_admission: Some(self),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum WorkerResponse {
@@ -734,10 +765,21 @@ pub enum WorkerResponse {
         req_id: Option<String>,
         code: String,
         msg: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory_admission: Option<SpeechMemoryRefusal>,
     },
 }
 
 impl WorkerResponse {
+    pub fn error(req_id: Option<String>, code: impl Into<String>, msg: impl Into<String>) -> Self {
+        Self::Err {
+            req_id,
+            code: code.into(),
+            msg: msg.into(),
+            memory_admission: None,
+        }
+    }
+
     /// Build a `LOADED` response through one entry point so workers do not need
     /// to name optional fields added by later protocol extensions.
     pub fn loaded(
@@ -818,11 +860,11 @@ impl WorkerResponse {
     /// serve. Callers must already have drained the request's raw frame (see
     /// [`WorkerRequest::carries_raw_frame`]).
     pub fn unsupported_request(request: &WorkerRequest) -> Self {
-        Self::Err {
-            req_id: request.req_id().map(str::to_owned),
-            code: ERR_UNSUPPORTED_REQUEST.to_string(),
-            msg: format!("{} is not supported by this worker", request.wire_type()),
-        }
+        Self::error(
+            request.req_id().map(str::to_owned),
+            ERR_UNSUPPORTED_REQUEST,
+            format!("{} is not supported by this worker", request.wire_type()),
+        )
     }
 }
 
@@ -1277,7 +1319,7 @@ mod tests {
         request.validate_raw_frame(&mel).unwrap();
         let unsupported = WorkerResponse::unsupported_request(&request);
         assert!(
-            matches!(unsupported, WorkerResponse::Err { req_id: Some(id), code, msg }
+            matches!(unsupported, WorkerResponse::Err { req_id: Some(id), code, msg, .. }
             if id == "speech-1" && code == ERR_UNSUPPORTED_REQUEST && msg.contains("TRANSCRIBE"))
         );
 
@@ -2122,8 +2164,9 @@ mod tests {
             model_ref: "llama:0".to_string(),
             sequences: vec![WorkerSequence { n_tokens: 3 }],
         };
-        let WorkerResponse::Err { req_id, code, msg } =
-            WorkerResponse::unsupported_request(&request)
+        let WorkerResponse::Err {
+            req_id, code, msg, ..
+        } = WorkerResponse::unsupported_request(&request)
         else {
             panic!("unsupported request answers ERR");
         };

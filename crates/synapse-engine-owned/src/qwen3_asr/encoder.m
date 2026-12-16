@@ -447,13 +447,39 @@ static void complete(id<MTLCommandBuffer> command, id<MTLBlitCommandEncoder> bli
         [NSException raise:@"Qwen3-ASR" format:@"audio blit failed: %@", command.error];
 }
 
+static NSUInteger audio_rows(NSUInteger frames) {
+    return frames / WINDOW * AUDIO_ROWS + (frames % WINDOW + 7) / 8;
+}
+
+static NSUInteger audio_rung(NSUInteger rows) {
+    NSUInteger rung = 16;
+    while (rung < rows) rung *= 2;
+    return rung;
+}
+
+size_t synapse_asr_encoder_rung(size_t frames) {
+    return audio_rung(audio_rows(frames));
+}
+
+uint64_t synapse_asr_encoder_explicit_bytes(size_t frames) {
+    NSUInteger rows = audio_rows(frames), rung = audio_rung(rows);
+    NSUInteger count = MIN(CONV_BATCH, (frames + WINDOW - 1) / WINDOW);
+    // The GPU mel feed copies the packed host mel. The small mask sources are
+    // stack arrays; the subsampled rows are read back through a host buffer.
+    NSUInteger subsample = rung * HIDDEN + 2 * count * MEL * WINDOW + 50 + 25 + count * AUDIO_ROWS * HIDDEN;
+    // Count the hidden buffer, four full-row buffers, the two attention tile
+    // buffers, the key mask, and the projection's host readback.
+    NSUInteger encoder = 5 * rung * HIDDEN + 2 * MIN(QUERY_TILE, rung) * HIDDEN + rung;
+    NSUInteger output = (rung + rows) * OUTPUT;
+    return MAX(subsample, encoder + output) * sizeof(float);
+}
+
 void *synapse_asr_encoder_begin(void *raw, const float *mel, size_t frames) {
     @autoreleasepool { @try {
         AudioRequest *request = [AudioRequest new];
         AudioEncoder *model = request.model = (__bridge AudioEncoder *)raw;
-        request.rows = frames / WINDOW * AUDIO_ROWS + (frames % WINDOW + 7) / 8;
-        NSUInteger rung = 16;
-        while (rung < request.rows) rung *= 2;
+        request.rows = audio_rows(frames);
+        NSUInteger rung = audio_rung(request.rows);
         request.rung = rung;
         request.tile = MIN(QUERY_TILE, rung);
         NSUInteger bytes = rung * HIDDEN * sizeof(float);

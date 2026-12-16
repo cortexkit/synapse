@@ -278,6 +278,7 @@ fn run_worker<S: Read + Write>(
                         code: "unsupported".to_string(),
                         msg: "timeout mock only supports LOAD, EMBED_BATCH, and GENERATE"
                             .to_string(),
+                        memory_admission: None,
                     },
                     max_frame,
                 )?;

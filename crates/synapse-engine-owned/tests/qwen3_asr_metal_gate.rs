@@ -140,6 +140,9 @@ impl Gate {
         let engine = MetalAsrEngine::load(
             &path("SYNAPSE_ASR_CHECKPOINT")?,
             &path("SYNAPSE_ASR_ARTIFACT_CACHE")?,
+            "qwen3-asr-1.7b-metal",
+            // Catalog Metal lane's asr.resident_device.bound_bytes.
+            3_758_096_384,
         )?;
         eprintln!("post_load={:?}", engine.load_memory());
         Ok(Self {

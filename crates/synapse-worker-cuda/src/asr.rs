@@ -44,6 +44,13 @@ fn run(
     let output = match result {
         Ok(output) => output,
         Err(error) => {
+            if let Some(refusal) = error.downcast_ref::<synapse_core::SpeechMemoryRefusal>() {
+                return Ok(write_json_frame(
+                    stream,
+                    &refusal.response(req_id.into()),
+                    max_frame,
+                )?);
+            }
             let message = error.to_string();
             return refuse(stream, max_frame, req_id, inference_error(&error), &message);
         }

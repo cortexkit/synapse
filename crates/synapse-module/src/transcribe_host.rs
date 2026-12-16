@@ -39,9 +39,15 @@ impl MetalAsrTranscribeHost {
     pub fn load(
         checkpoint: &std::path::Path,
         artifact_cache: &std::path::Path,
+        lane: &str,
+        resident_bound_bytes: u64,
     ) -> Result<Self, synapse_core::AsrEngineError> {
-        let engine =
-            synapse_engine_owned::qwen3_asr::MetalAsrEngine::load(checkpoint, artifact_cache)?;
+        let engine = synapse_engine_owned::qwen3_asr::MetalAsrEngine::load(
+            checkpoint,
+            artifact_cache,
+            lane,
+            resident_bound_bytes,
+        )?;
         Ok(Self { engine })
     }
 
@@ -61,6 +67,19 @@ pub use synapse_worker_host::exchange::{
     DurationLimit, ProgressTiming, TranscribeHostError, TranscribeObservationFrames,
     TranscribeProfile,
 };
+
+pub(crate) fn in_process_memory_refusal(
+    error: &TranscribeHostError,
+) -> Option<crate::WireOperationError> {
+    match error {
+        TranscribeHostError::Engine(error)
+            if error.stage == synapse_core::EngineErrorStage::DeviceMemoryExhausted =>
+        {
+            Some(crate::engine_error_to_wire(error.clone()))
+        }
+        _ => None,
+    }
+}
 
 pub struct PreparedTranscription {
     pub request: TranscribeRequest,

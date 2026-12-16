@@ -298,6 +298,7 @@ fn worker_request_loop<S: Read + Write>(
                         req_id: Some(req_id),
                         code: classify_load_error(&error).to_string(),
                         msg: error.to_string(),
+                        memory_admission: None,
                     },
                 };
                 synapse_core::worker_framing_sync::write_json_frame(stream, &response, max_frame)?;
@@ -327,6 +328,7 @@ fn worker_request_loop<S: Read + Write>(
                         req_id: Some(req_id),
                         code: "inference_failed".to_string(),
                         msg: error.to_string(),
+                        memory_admission: None,
                     },
                 };
                 synapse_core::worker_framing_sync::write_json_frame(stream, &response, max_frame)?;
@@ -358,6 +360,7 @@ fn worker_request_loop<S: Read + Write>(
                         req_id: Some(req_id),
                         code: "inference_failed".to_string(),
                         msg: error.to_string(),
+                        memory_admission: None,
                     },
                 };
                 synapse_core::worker_framing_sync::write_json_frame(stream, &response, max_frame)?;
@@ -394,6 +397,7 @@ fn worker_request_loop<S: Read + Write>(
                         req_id: Some(req_id),
                         code: "inference_failed".to_string(),
                         msg: error.to_string(),
+                        memory_admission: None,
                     },
                 };
                 if writer.failed() {

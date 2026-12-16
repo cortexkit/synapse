@@ -22,7 +22,7 @@ use crate::{
     },
 };
 use compute::Compute;
-use memory::{heap_size, upload, Memory};
+use memory::{heap_size, upload, Memory, PendingMemory};
 
 const WEIGHT_BYTES: u64 = 3_085_573_840;
 
@@ -67,12 +67,17 @@ impl Engine {
         prepared: Prepared,
         artifacts: Artifacts,
         max_duration_ms: usize,
+        resident_bound: Option<u64>,
     ) -> Result<Self> {
         inventory::validate(&artifacts)?;
         let device = prepared.device;
-        let gpu = Compute::new(device.clone())?;
-        let half = upload(&device, artifacts.half, decoder::EMBED)?;
-        let q8 = upload(&device, artifacts.q8, decoder::LM_HEAD)?;
+        let (gpu, half, q8) =
+            device.with_speech_budget(resident_bound.unwrap_or(WEIGHT_BYTES), || {
+                let gpu = Compute::new(device.clone())?;
+                let half = upload(&device, artifacts.half, decoder::EMBED)?;
+                let q8 = upload(&device, artifacts.q8, decoder::LM_HEAD)?;
+                Ok((gpu, half, q8))
+            })?;
         let engine = Self {
             device,
             half,
@@ -123,8 +128,12 @@ impl Engine {
             scratch + self.resident_bytes() <= heap_size(&self.device),
             "vulkan_insufficient_memory"
         );
-        let enc_mem = Memory::new(&self.device, enc_plan)?;
-        let dec_mem = Memory::new(&self.device, dec_plan)?;
+        let enc_pending = PendingMemory::prepare(&self.device, enc_plan)?;
+        let dec_pending = PendingMemory::prepare(&self.device, dec_plan)?;
+        let (enc_mem, dec_mem) = self.device.with_speech_budget(
+            enc_pending.device_bytes() + dec_pending.device_bytes(),
+            || Ok((enc_pending.allocate()?, dec_pending.allocate()?)),
+        )?;
         // The two request arenas coexist through the final readback. Their
         // allocation requirements include the driver's alignment padding.
         let peak_device_memory_bytes =

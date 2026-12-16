@@ -190,7 +190,7 @@ impl OwnedMetalTranscribeEngine {
             let (valid, rung) = shape(&request, model.maximum)?;
             model
                 .run(request, valid, rung, &mut progress)
-                .map_err(|e| error(EngineErrorStage::Inference, e))
+                .map_err(|e| metal_error(EngineErrorStage::Inference, e))
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -221,7 +221,8 @@ impl TranscribeEngine for OwnedMetalTranscribeEngine {
         validate_profile(cfg, &manifest)?;
         #[cfg(target_os = "macos")]
         {
-            let model = metal::Model::load(cfg).map_err(|e| error(EngineErrorStage::Load, e))?;
+            let model =
+                metal::Model::load(cfg).map_err(|e| metal_error(EngineErrorStage::Load, e))?;
             let model_id = format!("owned-metal:parakeet-tdt:{}", self.next_model);
             self.next_model += 1;
             self.models
@@ -248,6 +249,14 @@ impl TranscribeEngine for OwnedMetalTranscribeEngine {
         self.models.remove(&model.model_id);
         #[cfg(not(target_os = "macos"))]
         let _ = model;
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn metal_error(stage: EngineErrorStage, error: anyhow::Error) -> EngineError {
+    match error.downcast::<crate::speech_memory::MemoryRefusal>() {
+        Ok(refusal) => refusal.into(),
+        Err(other) => self::error(stage, other),
     }
 }
 

@@ -24,6 +24,14 @@ pub(super) fn load(
 ) -> Result<Loaded, RequestError> {
     let start = Instant::now();
     let duration = load_envelope(config, ASR_REVISION, max_frame)?;
+    let resident_bound = config
+        .get(synapse_core::ASR_RESIDENT_BOUND_BYTES)
+        .map(|bound| bound.parse::<u64>())
+        .transpose()
+        .map_err(|_| "asr_profile_invalid")?;
+    if resident_bound == Some(0) {
+        return Err("asr_profile_invalid".into());
+    }
     let verified = Artifacts::verify(path, digest).map_err(|error| {
         eprintln!("qwen3-asr-vulkan artifact verification: {error:#}");
         RequestError::from(synapse_core::ERR_PACKAGE_DIGEST_MISMATCH)
@@ -40,6 +48,7 @@ pub(super) fn load(
         prepared.map_err(RequestError::from_load)?,
         verified,
         duration,
+        resident_bound,
     )
     .map_err(RequestError::from_load)?;
     Ok(Loaded {

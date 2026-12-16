@@ -76,6 +76,65 @@ fn observation(req_id: &str) -> (WorkerResponse, Option<Vec<u8>>) {
     )
 }
 
+#[tokio::test]
+async fn speech_memory_asr_request_refusal_keeps_the_loaded_worker_usable() {
+    let mut host = host();
+    let peer = attach_mock_worker_frames(&mut host, |request, _| {
+        let req_id = request.req_id().unwrap();
+        match request {
+            WorkerRequest::Load { .. } => vec![loaded(req_id, Some("unit-asr-v1"))],
+            WorkerRequest::AsrTranscribe {
+                max_new_tokens: 8, ..
+            } => vec![(
+                synapse_core::SpeechMemoryRefusal {
+                    needed_bytes: 4096,
+                    free_bytes: 2048,
+                }
+                .response(req_id.into()),
+                None,
+            )],
+            WorkerRequest::AsrTranscribe {
+                max_new_tokens: 1, ..
+            } => vec![(
+                WorkerResponse::AsrTokens {
+                    req_id: req_id.into(),
+                    count: 1,
+                    observe: false,
+                    peak_device_memory_bytes: None,
+                },
+                Some(encode_asr_tokens_frame(&[STOP], None).unwrap()),
+            )],
+            _ => panic!("unexpected ASR worker request"),
+        }
+    });
+    let model = host
+        .load_model(&artifact(QWEN3_ASR_FORMAT), &config())
+        .await
+        .unwrap();
+    let refused = host
+        .asr_transcribe(&model, input(false, None))
+        .await
+        .unwrap_err();
+    let error = refused.to_engine_error(synapse_core::EngineErrorStage::Inference);
+    assert_eq!(
+        error.stage,
+        synapse_core::EngineErrorStage::DeviceMemoryExhausted
+    );
+    assert_eq!(error.retry_after_ms, Some(30_000));
+    assert_eq!(host.health_snapshot().crash_count_window, 0);
+    assert_eq!(host.health_snapshot().quarantined_models, 0);
+    let mut shorter = input(false, None);
+    shorter.max_new_tokens = 1;
+    let output = host.asr_transcribe(&model, shorter).await.unwrap();
+    assert_eq!(output.tokens.ids, [STOP]);
+    host.kill_current().await;
+    assert_eq!(
+        peer.await.unwrap().len(),
+        3,
+        "recovery must not require another LOAD"
+    );
+}
+
 #[test]
 fn asr_load_envelope_reserves_the_full_post_projection_frame() {
     let mut cfg = config();

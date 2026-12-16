@@ -49,16 +49,14 @@ pub fn hello(nonce: &str) -> WorkerHello {
 }
 
 fn err(req_id: Option<String>, code: &str, msg: impl Into<String>) -> WorkerResponse {
-    WorkerResponse::Err {
-        req_id,
-        code: code.into(),
-        msg: msg.into(),
-    }
+    WorkerResponse::error(req_id, code, msg)
 }
 
 #[derive(Debug)]
 enum RequestError {
     Reply(String),
+    #[cfg(feature = "vulkan")]
+    MemoryAdmission(synapse_core::SpeechMemoryRefusal),
     #[cfg(feature = "vulkan")]
     Fatal(anyhow::Error),
 }
@@ -80,13 +78,17 @@ impl RequestError {
         match self {
             Self::Reply(code) => Ok(err(Some(req_id.into()), &code, &code)),
             #[cfg(feature = "vulkan")]
+            Self::MemoryAdmission(refusal) => Ok(refusal.response(req_id.into())),
+            #[cfg(feature = "vulkan")]
             Self::Fatal(error) => Err(error),
         }
     }
 
     #[cfg(feature = "vulkan")]
     fn from_inference(error: anyhow::Error) -> Self {
-        if crate::driver_failure::is_fatal(&error) {
+        if let Some(refusal) = error.downcast_ref::<synapse_core::SpeechMemoryRefusal>() {
+            Self::MemoryAdmission(*refusal)
+        } else if crate::driver_failure::is_fatal(&error) {
             Self::Fatal(error)
         } else {
             error.to_string().into()
@@ -95,7 +97,9 @@ impl RequestError {
 
     #[cfg(feature = "vulkan")]
     fn from_load(error: anyhow::Error) -> Self {
-        if crate::driver_failure::is_fatal(&error) {
+        if let Some(refusal) = error.downcast_ref::<synapse_core::SpeechMemoryRefusal>() {
+            Self::MemoryAdmission(*refusal)
+        } else if crate::driver_failure::is_fatal(&error) {
             Self::Fatal(error)
         } else if error.is::<crate::driver_failure::DeviceAllocationExhausted>() {
             synapse_core::VULKAN_LOAD_DEVICE_MEMORY_EXHAUSTED.into()

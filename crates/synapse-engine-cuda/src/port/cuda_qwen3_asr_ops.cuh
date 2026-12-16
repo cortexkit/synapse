@@ -5,12 +5,16 @@ namespace synapse_cuda_asr {
 // Set only while one model serially creates weights or request scratch. A
 // buffer remembers its owner so destruction works outside the allocation scope.
 thread_local ParakeetAllocationMeter *active_meter = nullptr;
+thread_local bool sizing_only = false;
 struct CountAllocations {
     ParakeetAllocationMeter *previous;
-    explicit CountAllocations(ParakeetAllocationMeter &meter) : previous(active_meter) {
+    bool previous_sizing;
+    explicit CountAllocations(ParakeetAllocationMeter &meter, bool sizing = false)
+        : previous(active_meter), previous_sizing(sizing_only) {
         active_meter = &meter;
+        sizing_only = sizing;
     }
-    ~CountAllocations() { active_meter = previous; }
+    ~CountAllocations() { active_meter = previous; sizing_only = previous_sizing; }
 };
 
 template <class T>
@@ -25,7 +29,8 @@ struct DeviceAllocation : synapse_cuda_family::DeviceAllocation<T> {
     void allocate(size_t elements) {
         reset();
         if (!active_meter) throw std::logic_error("CUDA ASR allocation outside the model scope");
-        Base::allocate(elements);
+        if (sizing_only) this->count = elements;
+        else Base::allocate(elements);
         owner = active_meter;
         owner->allocate(elements * sizeof(T));
     }

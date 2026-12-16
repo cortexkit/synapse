@@ -272,6 +272,7 @@ pub(super) async fn serve_mock<S: AsyncRead + AsyncWrite + Unpin>(
                             req_id: Some(req_id.clone()),
                             code: ERR_ANE_RESOURCES_EXHAUSTED.into(),
                             msg: "injected ANE resource exhaustion".into(),
+                            memory_admission: None,
                         },
                         None,
                     )
@@ -281,6 +282,7 @@ pub(super) async fn serve_mock<S: AsyncRead + AsyncWrite + Unpin>(
                             req_id: Some(req_id.clone()),
                             code: "compile_failed".to_string(),
                             msg: "injected admission failure".to_string(),
+                            memory_admission: None,
                         },
                         None,
                     )
@@ -332,6 +334,7 @@ pub(super) async fn serve_mock<S: AsyncRead + AsyncWrite + Unpin>(
                             req_id: Some(req_id.clone()),
                             code: "evict_failed".into(),
                             msg: "injected eviction failure".into(),
+                            memory_admission: None,
                         },
                         max,
                     )
@@ -419,6 +422,7 @@ pub(super) async fn serve_mock<S: AsyncRead + AsyncWrite + Unpin>(
                             req_id: Some(req_id.clone()),
                             code: ERR_SHAPE_NOT_ADMITTED.to_string(),
                             msg: format!("{model_ref} rungs {rungs:?} are not resident"),
+                            memory_admission: None,
                         },
                         None,
                     )
@@ -461,6 +465,7 @@ pub(super) async fn serve_mock<S: AsyncRead + AsyncWrite + Unpin>(
                             req_id: Some(req_id.clone()),
                             code: ERR_SHAPE_NOT_ADMITTED.into(),
                             msg: "rerank shape not admitted".into(),
+                            memory_admission: None,
                         },
                         None,
                     )

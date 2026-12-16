@@ -143,6 +143,9 @@ impl WorkerHost {
             )
             .await
             .and_then(|(response, raw)| {
+                if let Some(refusal) = self.speech_memory_refusal(&response) {
+                    return Err(refusal);
+                }
                 decode_transcription(response, raw, frames, expected_frames, request.observe)
             });
         match result {

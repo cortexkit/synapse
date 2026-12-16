@@ -25,6 +25,8 @@ mod metal_residency;
 pub mod qwen3_asr;
 #[cfg(target_os = "macos")]
 mod runtime;
+#[cfg(target_os = "macos")]
+mod speech_memory;
 #[cfg(all(feature = "test-support", target_os = "macos"))]
 mod token_capture_test_model;
 pub mod transcribe;

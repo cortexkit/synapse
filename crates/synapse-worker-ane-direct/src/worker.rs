@@ -169,11 +169,7 @@ fn watch_supervisor(stream: std::os::unix::net::UnixStream) {
 }
 fn error(req_id: Option<String>, message: &str) -> WorkerResponse {
     let code = message.split(':').next().unwrap_or("inference_failed");
-    WorkerResponse::Err {
-        req_id,
-        code: code.into(),
-        msg: message.into(),
-    }
+    WorkerResponse::error(req_id, code, message)
 }
 
 pub(crate) fn request_error(req_id: Option<String>, failure: &anyhow::Error) -> WorkerResponse {

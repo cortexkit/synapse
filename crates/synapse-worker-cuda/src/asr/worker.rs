@@ -57,20 +57,38 @@ pub(crate) fn load(
             "CUDA floor refused ASR load",
         );
     }
-    let engine = match OwnedCudaQwen3AsrEngine::load(verified.paths()) {
-        Ok(engine) => engine,
-        Err(error) => {
-            let code = if matches!(
-                error.downcast_ref::<AsrError>(),
-                Some(AsrError::PackageDigestMismatch(_))
-            ) {
-                "package_digest_mismatch"
-            } else {
-                "artifact_invalid"
-            };
-            return error_response(Some(req_id), code, &error.to_string());
+    let resident_bound = match config
+        .get(synapse_core::ASR_RESIDENT_BOUND_BYTES)
+        .map(|bound| bound.parse::<u64>())
+        .transpose()
+    {
+        Ok(bound) if bound != Some(0) => bound,
+        _ => {
+            return error_response(
+                Some(req_id),
+                "asr_profile_invalid",
+                "invalid ASR resident memory bound",
+            )
         }
     };
+    let engine =
+        match OwnedCudaQwen3AsrEngine::load_with_resident_bound(verified.paths(), resident_bound) {
+            Ok(engine) => engine,
+            Err(error) => {
+                if let Some(refusal) = error.downcast_ref::<synapse_core::SpeechMemoryRefusal>() {
+                    return refusal.response(req_id);
+                }
+                let code = if matches!(
+                    error.downcast_ref::<AsrError>(),
+                    Some(AsrError::PackageDigestMismatch(_))
+                ) {
+                    "package_digest_mismatch"
+                } else {
+                    "artifact_invalid"
+                };
+                return error_response(Some(req_id), code, &error.to_string());
+            }
+        };
     let model_ref = format!("{}:{digest}", profile::PROFILE);
     let residency = engine
         .resident_device_memory_bytes()

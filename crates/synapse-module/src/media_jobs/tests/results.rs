@@ -144,6 +144,7 @@ async fn media_engine_crash_warns_with_original_error_lane_and_audio_length() {
                     req_id: Some(req_id.clone()),
                     code: "device_failure".into(),
                     msg: "fixture queue wait failed".into(),
+                    memory_admission: None,
                 },
                 None,
             )]

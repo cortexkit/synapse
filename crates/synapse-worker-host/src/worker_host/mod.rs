@@ -138,8 +138,8 @@ pub enum WorkerHostError {
     },
     #[error("worker returned {code}: {msg}")]
     WorkerErr { code: String, msg: String },
-    #[error("Vulkan LOAD refused for lack of device memory: {msg}")]
-    DeviceMemoryExhausted { msg: String },
+    #[error("worker refused for lack of device memory: {msg}")]
+    DeviceMemoryExhausted { msg: String, admission: bool },
     /// The worker's HELLO was refused because its manifest digest or kernel
     /// revision differs from the lane's (`manifest_mismatch`,
     /// `kernel_revision_mismatch`). Distinct from a worker `ERR` at LOAD.
@@ -534,9 +534,7 @@ impl WorkerHost {
                 }
                 Ok((model_ref, dims, cold_load_ms, buckets, asr_residency))
             }
-            Ok((WorkerResponse::Err { code, msg, .. }, _)) => {
-                Err(WorkerHostError::load_refusal(code, msg))
-            }
+            Ok((response @ WorkerResponse::Err { .. }, _)) => Err(self.load_refusal(response)),
             Ok((other, _)) => Err(WorkerHostError::Protocol(format!(
                 "LOAD returned unexpected response {other:?}"
             ))),

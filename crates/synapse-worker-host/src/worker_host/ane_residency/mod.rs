@@ -4477,6 +4477,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AneServing<S> {
                 req_id: Some(got),
                 code,
                 msg,
+                ..
             } if got == req_id => return Err(AneResidencyError::WorkerErr { code, msg }),
             other => {
                 return Err(AneResidencyError::Channel(format!(

@@ -30,6 +30,9 @@ pub enum EngineErrorStage {
 /// Worker LOAD reply code for a device allocation refused by the Vulkan driver.
 pub const VULKAN_LOAD_DEVICE_MEMORY_EXHAUSTED: &str = "vulkan_device_memory_exhausted";
 
+/// Retry delay for a speech engine's pre-allocation memory refusal.
+pub const SPEECH_MEMORY_RETRY_AFTER_MS: u64 = 30_000;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineError {
     pub stage: EngineErrorStage,
@@ -163,6 +166,8 @@ pub enum AsrEngineError {
     DecodeLimitReached,
     #[error("artifact_poisoned")]
     ArtifactPoisoned,
+    #[error("device memory exhausted: {needed_bytes} bytes needed, {free_bytes} bytes free")]
+    DeviceMemoryExhausted { needed_bytes: u64, free_bytes: u64 },
     #[error("ASR engine load failed: {0}")]
     Load(String),
     #[error("ASR inference failed: {0}")]

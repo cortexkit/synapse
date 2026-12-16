@@ -24,6 +24,16 @@ async fn vulkan_load_oom_is_retryable_without_counting_as_a_crash() {
         else {
             panic!("expected LOAD")
         };
+        if artifact_path == "fixture-admission" {
+            return (
+                synapse_core::SpeechMemoryRefusal {
+                    needed_bytes: 4096,
+                    free_bytes: 2048,
+                }
+                .response(req_id.clone()),
+                None,
+            );
+        }
         let code = if artifact_path == "fixture-oom" {
             VULKAN_LOAD_DEVICE_MEMORY_EXHAUSTED
         } else {
@@ -34,6 +44,7 @@ async fn vulkan_load_oom_is_retryable_without_counting_as_a_crash() {
                 req_id: Some(req_id.clone()),
                 code: code.into(),
                 msg: code.into(),
+                memory_admission: None,
             },
             None,
         )
@@ -63,6 +74,19 @@ async fn vulkan_load_oom_is_retryable_without_counting_as_a_crash() {
         assert!(wire.safe_to_retry_same_request);
     }
     let error = host
+        .load_model(&artifact, &cfg("fixture-admission"))
+        .await
+        .unwrap_err();
+    let wire =
+        crate::worker_error_to_wire(error.to_engine_error(EngineErrorStage::Load), Some(lane));
+    assert_eq!(wire.code, "engine_crashed");
+    assert_eq!(wire.retry_after_ms, Some(30_000));
+    assert_eq!(
+        wire.details,
+        Some(serde_json::json!({"reason":"device_memory_exhausted"}))
+    );
+    assert!(wire.safe_to_retry_same_request);
+    let error = host
         .load_model(&artifact, &cfg("fixture-bad-artifact"))
         .await
         .unwrap_err();
@@ -72,7 +96,7 @@ async fn vulkan_load_oom_is_retryable_without_counting_as_a_crash() {
     assert_eq!(host.health_snapshot().crash_count_window, 0);
     assert_eq!(host.health_snapshot().quarantined_models, 0);
     drop(host);
-    assert_eq!(peer.await.unwrap().len(), 3);
+    assert_eq!(peer.await.unwrap().len(), 4);
 }
 
 #[tokio::test]

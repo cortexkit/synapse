@@ -143,7 +143,13 @@ impl WorkerHost {
                     peak_device_memory_bytes,
                 })
             }
-            Ok((WorkerResponse::Err { code, msg, .. }, _)) => {
+            Ok((response @ WorkerResponse::Err { .. }, _)) => {
+                if let Some(refusal) = self.speech_memory_refusal(&response) {
+                    return Err(refusal);
+                }
+                let WorkerResponse::Err { code, msg, .. } = response else {
+                    unreachable!()
+                };
                 Err(WorkerHostError::WorkerErr { code, msg })
             }
             Ok(_) => Err(WorkerHostError::Protocol(

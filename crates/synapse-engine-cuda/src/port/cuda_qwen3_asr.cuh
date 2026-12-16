@@ -54,6 +54,28 @@ int synapse_cuda_asr_load(const synapse_cuda_asr::HostTensor *q8, size_t q8_coun
 size_t synapse_cuda_asr_resident(const synapse_cuda_asr::Model *m) { return m->meter.live; }
 size_t synapse_cuda_asr_peak(const synapse_cuda_asr::Request *r) { return r->model.meter.peak; }
 
+int synapse_cuda_asr_workspace(int tokens, int prompt, int capacity, size_t *bytes) {
+    using namespace synapse_cuda_asr;
+    return checked([&] {
+        // Run the allocation constructors with the meter only. The encoder
+        // and decoder scratch never overlap, but encoded audio spans both.
+        ParakeetAllocationMeter meter;
+        CountAllocations plan(meter, true);
+        synapse_cuda_asr::DeviceAllocation<half> audio(tokens * hidden);
+        { Encoder encoder(tokens); }
+        { Decoder decoder(prompt, capacity); }
+        *bytes = meter.peak;
+    });
+}
+
+int synapse_cuda_asr_free_bytes(const synapse_cuda_asr::Model *m, size_t *free) {
+    return synapse_cuda_asr::checked([&] {
+        m->gpu.bind();
+        size_t total;
+        FAMILY_CUDA_CHECK(cudaMemGetInfo(free, &total));
+    });
+}
+
 void synapse_cuda_asr_unload(synapse_cuda_asr::Model *m) {
     cudaSetDevice(m->gpu.device);
     delete m;

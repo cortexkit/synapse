@@ -24,6 +24,8 @@ use crate::{
 
 #[path = "speech_batch_policy.rs"]
 mod speech_batch_policy;
+#[path = "speech_memory.rs"]
+mod speech_memory;
 use speech_batch_policy::{SpeechBatchPolicy, SPEECH_BATCH_CAPACITY};
 
 #[cfg(test)]
@@ -263,6 +265,7 @@ struct Device {
     speech: vk::Pipeline,
     speech_gemm: vk::Pipeline,
     heap_index: u32,
+    memory_budget_available: bool,
     #[cfg(test)]
     timestamp_valid_bits: u32,
     retirement_unknown: AtomicBool,
@@ -353,6 +356,10 @@ impl Device {
             }
         };
         let physical = physicals[adapter.index];
+        let memory_budget_available = unsafe { instance.raw.enumerate_device_extension_properties(physical) }
+            .unwrap_or_default()
+            .iter()
+            .any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) } == ash::ext::memory_budget::NAME);
         let queues = unsafe {
             instance
                 .raw
@@ -446,6 +453,7 @@ impl Device {
             physical,
             queue,
             heap_index,
+            memory_budget_available,
             #[cfg(test)]
             timestamp_valid_bits: queues[family as usize].timestamp_valid_bits,
             pool: vk::CommandPool::null(),
@@ -616,6 +624,11 @@ impl Drop for Arena {
 }
 impl Arena {
     fn new(device: Arc<Device>, plan: &[PlannedBuffer], cap: u64) -> Result<Self> {
+        let (arena, memory_type_bits) = Self::prepare(device, plan, cap)?;
+        arena.allocate(memory_type_bits)
+    }
+
+    fn prepare(device: Arc<Device>, plan: &[PlannedBuffer], cap: u64) -> Result<(Self, u32)> {
         let layout = crate::allocation::Layout::new(plan, cap).map_err(|e| anyhow!(e))?;
         let requested_bytes = layout.requested_bytes;
         let slices = layout.slices;
@@ -629,8 +642,8 @@ impl Arena {
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
         let buffer = unsafe { device.raw.create_buffer(&info, None) }?;
         let requirements = unsafe { device.raw.get_buffer_memory_requirements(buffer) };
-        let mut arena = Self {
-            device: device.clone(),
+        let arena = Self {
+            device,
             buffer,
             memory: vk::DeviceMemory::null(),
             slices,
@@ -638,6 +651,11 @@ impl Arena {
             driver_bytes: requirements.size,
             mapped: false,
         };
+        Ok((arena, requirements.memory_type_bits))
+    }
+
+    fn allocate(mut self, memory_type_bits: u32) -> Result<Self> {
+        let device = &self.device;
         let props = unsafe {
             device
                 .instance
@@ -648,7 +666,7 @@ impl Arena {
             .iter()
             .enumerate()
             .filter(|(i, m)| {
-                requirements.memory_type_bits & (1 << i) != 0
+                memory_type_bits & (1 << i) != 0
                     && m.heap_index == device.heap_index
                     && m.property_flags
                         .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
@@ -670,20 +688,20 @@ impl Arena {
         let memory = unsafe {
             device.raw.allocate_memory(
                 &vk::MemoryAllocateInfo::default()
-                    .allocation_size(requirements.size)
+                    .allocation_size(self.driver_bytes)
                     .memory_type_index(memory_type),
                 None,
             )
         }
         .map_err(allocation_failure)?;
-        arena.memory = memory;
-        arena.mapped = mapped;
+        self.memory = memory;
+        self.mapped = mapped;
         unsafe {
-            device.raw.bind_buffer_memory(buffer, memory, 0)?;
+            device.raw.bind_buffer_memory(self.buffer, memory, 0)?;
         }
         #[cfg(test)]
-        speech_timing::report_arena(&arena, memory_type, &props);
-        Ok(arena)
+        speech_timing::report_arena(&self, memory_type, &props);
+        Ok(self)
     }
 
     fn descriptor(&self, name: &str) -> Result<vk::DescriptorBufferInfo> {

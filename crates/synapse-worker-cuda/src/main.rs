@@ -737,11 +737,7 @@ fn handle_sequences(
 }
 
 fn error_response(req_id: Option<String>, code: &str, msg: &str) -> WorkerResponse {
-    WorkerResponse::Err {
-        req_id,
-        code: code.to_string(),
-        msg: msg.to_string(),
-    }
+    WorkerResponse::error(req_id, code, msg)
 }
 
 #[cfg(test)]

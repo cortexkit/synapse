@@ -1,6 +1,8 @@
 use super::Progress;
 use crate::runtime::{safetensor_files, tensors_from_safetensors_bytes, Tensor};
+use crate::speech_memory::{self, ReadFreeBytes, READ_FREE_BYTES};
 use anyhow::{bail, ensure, Context as _, Result};
+use safetensors::tensor::{Dtype, SafeTensors};
 use std::{
     collections::HashMap,
     ffi::{c_char, c_void, CStr, CString},
@@ -9,6 +11,13 @@ use std::{
 };
 use synapse_core::{RuntimeConfig, TranscribeOutput, TranscribeRequest};
 use synapse_speech::{Joint, JointLogits};
+
+const LANE: &str = "parakeet-tdt-0.6b-v3-metal";
+// The tiled-attention certification run measured 8.3 GB at 8192 padded
+// encoder frames, including about 2.5 GB of resident f32 model weights.
+const MEASURED_PEAK_BYTES: u64 = 8_300_000_000;
+const MEASURED_RESIDENT_WEIGHT_BYTES: u64 = 2_500_000_000;
+const MEASURED_RUNG: usize = 8192;
 
 pub(super) struct Model {
     gpu: Gpu,
@@ -57,7 +66,7 @@ impl Model {
                 && config["decoder_hidden_size"] == 640,
             "unsupported Parakeet architecture"
         );
-        let loaded = load_weights(path)?;
+        let loaded = load_weights(path, READ_FREE_BYTES)?;
         let gpu = Gpu::new()?;
         let weights = upload_weights(loaded, |name, tensor| {
             let c_name = CString::new(name)?;
@@ -110,6 +119,22 @@ impl Model {
         rung: usize,
         progress: &mut impl FnMut(Progress),
     ) -> Result<TranscribeOutput> {
+        // SAFETY: the live GPU context is owned by this model. The probe only
+        // reads its cached position-table shape, without mutating the device.
+        let explicit =
+            unsafe { synapse_parakeet_request_explicit_bytes(self.gpu.0.as_ptr(), rung as u64) };
+        admit_request(rung, explicit, READ_FREE_BYTES, || {
+            self.run_admitted(request, valid, rung, progress)
+        })
+    }
+
+    fn run_admitted(
+        &mut self,
+        request: TranscribeRequest,
+        valid: usize,
+        rung: usize,
+        progress: &mut impl FnMut(Progress),
+    ) -> Result<TranscribeOutput> {
         let mut mel = vec![0.0; rung * 8 * 128];
         let count = mel.len().min(request.mel.len());
         mel[..count].copy_from_slice(&request.mel[..count]);
@@ -152,6 +177,26 @@ impl Model {
     }
 }
 
+fn admit_request<T>(
+    rung: usize,
+    native_bytes: u64,
+    read_free: ReadFreeBytes,
+    run: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    // Padded mel, encoder and projection readbacks, plus LSTM and joint
+    // scratch (predictor state, logits, token embedding, and two gate vectors).
+    let host_bytes =
+        ((rung * (8 * 128 + 1024 + 640)) + 6 * 640 + 8198 + 2 * 2560) * size_of::<f32>();
+    let graph = speech_memory::graph_allowance(
+        MEASURED_PEAK_BYTES,
+        MEASURED_RESIDENT_WEIGHT_BYTES,
+        rung,
+        MEASURED_RUNG,
+    );
+    speech_memory::require(LANE, native_bytes + host_bytes as u64 + graph, read_free)?;
+    run()
+}
+
 struct MappedWeights(NonNull<c_void>);
 
 impl MappedWeights {
@@ -189,15 +234,37 @@ impl Drop for MappedWeights {
 /// used to be alive at once. A read-only mapping is backed by the file itself,
 /// so the OS can drop its pages instead of holding a second private copy, and
 /// each mapping is released once its tensors are converted.
-fn load_weights(path: &Path) -> Result<HashMap<String, Tensor>> {
+fn load_weights(path: &Path, read_free: ReadFreeBytes) -> Result<HashMap<String, Tensor>> {
     let files = if path.is_dir() {
         safetensor_files(path, path)?
     } else {
         vec![path.to_path_buf()]
     };
+    let mappings = files
+        .into_iter()
+        .map(|file| Ok((MappedWeights::open(&file)?, file)))
+        .collect::<Result<Vec<_>>>()?;
+    let mut sizes = HashMap::new();
+    for (mapping, file) in &mappings {
+        let weights = SafeTensors::deserialize(mapping.bytes())
+            .with_context(|| format!("load safetensors {}", file.display()))?;
+        for (name, view) in weights.iter() {
+            let bytes = match view.dtype() {
+                Dtype::F32 => view.data().len(),
+                Dtype::F16 => {
+                    // Encoder uploads are f32. Only a host tensor retains its
+                    // original f16 bits in addition to the converted f32 copy.
+                    (2 + usize::from(!is_encoder_weight(name))) * view.data().len()
+                }
+                Dtype::BF16 => 2 * view.data().len(),
+                _ => continue,
+            };
+            sizes.insert(name.to_owned(), bytes as u64);
+        }
+    }
+    speech_memory::require(LANE, sizes.values().sum(), read_free)?;
     let mut host = HashMap::new();
-    for file in files {
-        let mapping = MappedWeights::open(&file)?;
+    for (mapping, file) in mappings {
         host.extend(tensors_from_safetensors_bytes(&file, mapping.bytes())?);
     }
     ensure!(
@@ -205,6 +272,10 @@ fn load_weights(path: &Path) -> Result<HashMap<String, Tensor>> {
         "non-finite model weight"
     );
     Ok(host)
+}
+
+fn is_encoder_weight(name: &str) -> bool {
+    name.starts_with("encoder.") || name.starts_with("encoder_projector.")
 }
 
 fn upload_weights(
@@ -215,7 +286,7 @@ fn upload_weights(
     // Preserve host conversion before Metal allocation, but release each
     // encoder tensor as soon as its synchronous upload has copied its bytes.
     for (name, tensor) in loaded {
-        if name.starts_with("encoder.") || name.starts_with("encoder_projector.") {
+        if is_encoder_weight(&name) {
             upload(&name, &tensor)?;
         } else {
             host.insert(name, tensor);
@@ -395,6 +466,7 @@ unsafe extern "C" {
         rank: u64,
     ) -> i32;
     fn synapse_parakeet_begin(raw: *mut c_void, mel: *const f32, rung: u64, valid: u64) -> i32;
+    fn synapse_parakeet_request_explicit_bytes(raw: *mut c_void, rung: u64) -> u64;
     fn synapse_parakeet_layer(raw: *mut c_void, layer: u64) -> i32;
     fn synapse_parakeet_finish(raw: *mut c_void, encoder: *mut f32, projected: *mut f32) -> i32;
 }
@@ -404,6 +476,47 @@ mod tests {
     use super::*;
     use safetensors::tensor::{serialize_to_file, Dtype, TensorView};
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn available() -> std::io::Result<u64> {
+        Ok(8_000_000_000)
+    }
+
+    #[test]
+    fn speech_memory_admission_parakeet_refuses_load_and_request_before_allocating() -> Result<()> {
+        let fixture = Fixture::new();
+        let path = fixture.0.join("weights");
+        // A half tensor becomes four resident bytes per value in the encoder.
+        fixture.write("weights", "encoder.weight", Dtype::F16, &[0, 0x3c], 1);
+        let low = || Ok(3);
+        let error = load_weights(&path, low).unwrap_err();
+        let refusal = error
+            .downcast_ref::<speech_memory::MemoryRefusal>()
+            .unwrap();
+        assert_eq!((refusal.needed_bytes, refusal.free_bytes), (4, 3));
+        assert_eq!(
+            load_weights(&path, available)?["encoder.weight"].data,
+            [1.0]
+        );
+
+        let rung = 128;
+        // A null context has no cached positions, just like a fresh model.
+        let explicit =
+            unsafe { synapse_parakeet_request_explicit_bytes(std::ptr::null_mut(), rung as u64) };
+        let error = admit_request(rung, explicit, low, || -> Result<()> {
+            panic!("a memory refusal must not enter the allocation path")
+        })
+        .unwrap_err();
+        let refusal = error
+            .downcast_ref::<speech_memory::MemoryRefusal>()
+            .unwrap();
+        assert!(refusal.needed_bytes > 256 << 20 && refusal.needed_bytes < 300 << 20);
+        assert_eq!(refusal.free_bytes, 3);
+        assert_eq!(
+            admit_request(rung, explicit, available, || Ok("transcribed"))?,
+            "transcribed"
+        );
+        Ok(())
+    }
 
     struct Fixture(std::path::PathBuf);
     impl Fixture {
@@ -447,7 +560,7 @@ mod tests {
         std::fs::write(fixture.0.join("model.safetensors.index.json"),
             br#"{"weight_map":{"encoder.weight":"encoder.safetensors","decoder.weight":"host.safetensors"}}"#).unwrap();
         let mut uploads = 0;
-        let loaded = load_weights(&fixture.0).unwrap();
+        let loaded = load_weights(&fixture.0, available).unwrap();
         let host = upload_weights(loaded, |name, tensor| {
             assert_eq!(name, "encoder.weight");
             assert_eq!(tensor.shape, [4]);
@@ -488,7 +601,7 @@ mod tests {
             .unwrap()
             .write_all(&[0])
             .unwrap();
-        let error = load_weights(&fixture.0).unwrap_err();
+        let error = load_weights(&fixture.0, available).unwrap_err();
         assert!(format!("{error:#}").contains("load safetensors"));
     }
 
@@ -499,7 +612,7 @@ mod tests {
         let path = fixture.0.join(blob);
         for (dtype, bits) in [(Dtype::F16, 0x3c00_u16), (Dtype::BF16, 0x3f80)] {
             fixture.write(blob, "encoder.weight", dtype, &bits.to_le_bytes(), 1);
-            let loaded = load_weights(&path).unwrap();
+            let loaded = load_weights(&path, available).unwrap();
             assert_eq!(loaded["encoder.weight"].data[0].to_bits(), 1_f32.to_bits());
         }
         fixture.write(
@@ -509,7 +622,7 @@ mod tests {
             &f32::NAN.to_le_bytes(),
             1,
         );
-        let error = load_weights(&path).unwrap_err();
+        let error = load_weights(&path, available).unwrap_err();
         assert!(error.to_string().contains("non-finite model weight"));
     }
 

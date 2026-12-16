@@ -1047,6 +1047,7 @@ async fn packing_test_serving(
                                     req_id: Some(req_id.clone()),
                                     code: "injected".into(),
                                     msg: "injected inference failure".into(),
+                                    memory_admission: None,
                                 };
                                 if write_json(&mut worker, &failed, max).await.is_err() {
                                     break;

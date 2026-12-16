@@ -222,6 +222,22 @@ static MPSGraphTensorData *run(PKContext *c, PKPlan *p, NSDictionary<NSString *,
     return result;
 }
 
+static BOOL needs_position_table(PKContext *c, NSUInteger rung) {
+    return !c.positions || c.positionsRung != rung;
+}
+
+uint64_t synapse_parakeet_request_explicit_bytes(void *raw, uint64_t rung) {
+    @autoreleasepool {
+        PKContext *c = (__bridge PKContext *)raw;
+        // The three subsampling masks and row mask total 8 * rung floats.
+        // Count their host and device copies, as well as a short rung's pair
+        // mask and any new positions table. A long rung stages one tile offset.
+        uint64_t mirrored = 8 * rung + (rung <= 1024 ? rung * rung : 0);
+        if (needs_position_table(c, rung)) mirrored += (2 * rung - 1) * 1024;
+        return (rung * 8 * 128 + 2 * mirrored + (rung > 1024)) * sizeof(float);
+    }
+}
+
 int32_t synapse_parakeet_begin(void *raw, const float *mel, uint64_t rung, uint64_t valid) {
     @autoreleasepool { @try {
         PKContext *c = (__bridge PKContext *)raw;
@@ -273,7 +289,7 @@ int32_t synapse_parakeet_begin(void *raw, const float *mel, uint64_t rung, uint6
         // only read it, so it is rebuilt only when the rung changes. Assigning
         // the new buffer after it is created releases the old one; if creation
         // fails, the old table stays tagged with its own rung and is not reused.
-        if (!c.positions || c.positionsRung != t) {
+        if (needs_position_table(c, t)) {
             NSMutableData *positions = [NSMutableData dataWithLength:(2*t-1)*1024*sizeof(float)];
             float *pos = positions.mutableBytes;
             for (NSUInteger i=0;i<2*t-1;i++) for (NSUInteger j=0;j<512;j++) {

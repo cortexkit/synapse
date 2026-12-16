@@ -68,7 +68,14 @@ impl Engine {
             synapse_parity::vulkan::arena_bytes(&plan) == required.min_device_local_bytes,
             "manifest_mismatch"
         );
-        let arena = Arena::new(prepared.device, &plan, required.min_device_local_bytes)?;
+        let (arena, memory_type_bits) = Arena::prepare(
+            prepared.device.clone(),
+            &plan,
+            required.min_device_local_bytes,
+        )?;
+        let arena = prepared
+            .device
+            .with_speech_budget(arena.driver_bytes, || arena.allocate(memory_type_bits))?;
         for (name, tensor) in &header.tensors {
             let mut bytes = data[tensor.data_offsets.0..tensor.data_offsets.1].to_vec();
             arena.transfer(&format!("weight:{name}"), &mut bytes, true)?;
@@ -123,25 +130,10 @@ impl Engine {
 
     #[cfg(test)]
     pub(crate) fn debug_device_heap_usage(&self) -> Option<u64> {
-        let device = &self.arena.device;
-        let extensions = unsafe {
-            device
-                .instance
-                .raw
-                .enumerate_device_extension_properties(device.physical)
-        }
-        .ok()?;
-        if !extensions.iter().any(|e|unsafe {std::ffi::CStr::from_ptr(e.extension_name.as_ptr())}==c"VK_EXT_memory_budget") {return None;}
-        let mut budget = ash::vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
-        let mut properties =
-            ash::vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut budget);
-        unsafe {
-            device
-                .instance
-                .raw
-                .get_physical_device_memory_properties2(device.physical, &mut properties)
-        };
-        Some(budget.heap_usage[device.heap_index as usize])
+        self.arena
+            .device
+            .speech_heap_budget()
+            .map(|(_, usage)| usage)
     }
 
     #[cfg(test)]
@@ -788,6 +780,8 @@ impl Engine {
         observe: bool,
         progress: &mut impl FnMut() -> Result<()>,
     ) -> Result<Output> {
+        // The device-local arena reserves the full workspace at LOAD. This
+        // request reuses those slices, so there is no new workspace to admit.
         let valid_encoder_frames = transcribe::with_validated_input(
             mel,
             mel_rows,

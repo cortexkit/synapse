@@ -29,8 +29,7 @@ pub(super) fn load_transcribe(
     max_frame: u32,
 ) -> WorkerResponse {
     use synapse_core::{
-        RuntimeConfig, TranscribeEngine, TranscribeRevision, ValidatedArtifact,
-        CUDA_TRANSCRIBE_KERNEL_REVISION,
+        RuntimeConfig, TranscribeRevision, ValidatedArtifact, CUDA_TRANSCRIBE_KERNEL_REVISION,
     };
     let result = (|| -> Result<_> {
         let profile = &synapse_engine_cuda::manifest::MANIFEST["profiles"]
@@ -48,9 +47,7 @@ pub(super) fn load_transcribe(
         runtime.values.insert("model_path".into(), path);
         let mut engine = synapse_engine_cuda::transcribe::OwnedCudaTranscribeEngine::default();
         let started = std::time::Instant::now();
-        let engine_model = engine
-            .load(&ValidatedArtifact { digest, format }, &runtime)
-            .map_err(|e| anyhow::anyhow!(e.message))?;
+        let engine_model = engine.load_checked(&ValidatedArtifact { digest, format }, &runtime)?;
         let model_ref = engine_model.model_id.clone();
         state.loaded = Some(super::LoadedModel {
             model_ref: model_ref.clone(),
@@ -80,6 +77,9 @@ pub(super) fn load_transcribe(
         Ok(loaded)
     })();
     result.unwrap_or_else(|e| {
+        if let Some(refusal) = e.downcast_ref::<synapse_core::SpeechMemoryRefusal>() {
+            return refusal.response(req_id);
+        }
         let message = e.to_string();
         let code = match message.as_str() {
             "transcribe_frame_limit"
@@ -155,6 +155,13 @@ pub(super) fn serve_transcribe<S: Read + Write>(
     match result {
         Ok((output, peak)) => write_transcription(stream, max_frame, &req_id, output, peak),
         Err(error) => {
+            if let Some(refusal) = error.downcast_ref::<synapse_core::SpeechMemoryRefusal>() {
+                return Ok(write_json_frame(
+                    stream,
+                    &refusal.response(req_id),
+                    max_frame,
+                )?);
+            }
             let message = error.to_string();
             let code = if message.starts_with("invalid_request") {
                 "invalid_request"

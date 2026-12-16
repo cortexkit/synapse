@@ -165,6 +165,7 @@ async fn packed_peer(legacy: bool, peer: Arc<Mutex<PackedPeer>>) -> Arc<AneServi
                                     req_id: Some(req_id.clone()),
                                     code: "shape_not_admitted".into(),
                                     msg: "nonresident dispatch".into(),
+                                    memory_admission: None,
                                 }
                             } else {
                                 if let WorkerRequest::EmbedPacked { passes, .. } = &request {

@@ -45,10 +45,9 @@ struct RequestDimensions {
 }
 
 impl RequestDimensions {
-    fn new(plan: &DecodePlan<'_>) -> Result<Self> {
-        let prompt_length = plan.input.prompt_ids.len();
+    fn new(capacity: usize, prompt_length: usize) -> Result<Self> {
         Ok(Self {
-            capacity: u32::try_from(plan.capacity)?,
+            capacity: u32::try_from(capacity)?,
             batch_capacity: prompt_length.min(PREFILL_CHUNK).next_power_of_two() as u32,
             prompt_length: u32::try_from(prompt_length)?,
         })
@@ -117,7 +116,7 @@ impl MetalDecoder {
         let hidden = self.config.dims.hidden as usize;
         let vocab = self.config.dims.vocab as usize;
         let plan = self.plan(input)?;
-        let dims = RequestDimensions::new(&plan)?;
+        let dims = RequestDimensions::new(plan.capacity, plan.input.prompt_ids.len())?;
         let batch_capacity = dims.batch_capacity as usize;
         let gpu = Handle::new(unsafe { synapse_qwen3_asr_create_request(self.gpu.ptr(), &dims) })?;
         let mut request = Request {
@@ -162,12 +161,12 @@ impl MetalDecoder {
         )
     }
 
-    pub(super) fn validate_prompt(
+    pub(super) fn request_bytes(
         &self,
         input: &synapse_core::AsrTranscribeRequest<'_>,
         span: std::ops::Range<usize>,
-    ) -> Result<()> {
-        super::validate_prompt(
+    ) -> Result<u64> {
+        let capacity = super::validate_prompt(
             input.prompt_ids,
             span,
             input.max_new_tokens,
@@ -176,7 +175,14 @@ impl MetalDecoder {
             self.config.audio_id,
             self.config.max_positions,
         )?;
-        Ok(())
+        let dims = RequestDimensions::new(capacity, input.prompt_ids.len())?;
+        // SAFETY: the inputs are initialized FFI structs with the same layout
+        // as the native types. Sizing reads them without allocating buffers.
+        let device = unsafe { synapse_qwen3_asr_request_bytes(&self.config.dims, &dims) };
+        let staging = u64::from(dims.batch_capacity)
+            * (u64::from(self.config.dims.hidden) + 4 * self.rope_frequencies.len() as u64)
+            * size_of::<u16>() as u64;
+        Ok(device + staging)
     }
 }
 
@@ -298,6 +304,8 @@ unsafe extern "C" {
         raw: *mut c_void,
         dims: *const RequestDimensions,
     ) -> *mut c_void;
+    fn synapse_qwen3_asr_request_bytes(d: *const Dimensions, dims: *const RequestDimensions)
+        -> u64;
     fn synapse_qwen3_asr_forward(
         raw: *mut c_void,
         ids: *const u32,
@@ -328,6 +336,31 @@ mod tests {
     }
 
     #[test]
+    fn speech_memory_admission_qwen_decoder_accounts_for_cache_and_prefill_gate() -> Result<()> {
+        let model: Dimensions = serde_json::from_value(serde_json::json!({
+            "hidden_size": 32,
+            "intermediate_size": 48,
+            "num_attention_heads": 4,
+            "num_key_value_heads": 2,
+            "head_dim": 8,
+            "num_hidden_layers": 3,
+            "vocab_size": 128,
+            "rms_norm_eps": 1e-6,
+        }))?;
+        // Three layers of key/value caches alone cost 196608 bytes in both cases.
+        // Only the larger prefill batch needs a separate f32 gate buffer.
+        for (prompt, bytes) in [(9, 208_448), (17, 225_856)] {
+            let request = RequestDimensions::new(1024, prompt)?;
+            // SAFETY: the initialized native structs are borrowed for sizing.
+            assert_eq!(
+                unsafe { synapse_qwen3_asr_request_bytes(&model, &request) },
+                bytes
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn qwen3_asr_native_request_dimensions_accept_long_form_shapes() -> Result<()> {
         const AUDIO: u32 = 151_676;
         const HIDDEN: usize = 2048;
@@ -355,7 +388,7 @@ mod tests {
                 AUDIO,
                 65_536,
             )?;
-            let mut dims = RequestDimensions::new(&plan)?;
+            let mut dims = RequestDimensions::new(plan.capacity, plan.input.prompt_ids.len())?;
             assert_eq!(dims.capacity, capacity);
             assert_eq!(dims.batch_capacity, 512);
             assert_eq!(dims.prompt_length as usize, ids.len());

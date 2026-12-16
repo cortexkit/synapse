@@ -111,8 +111,13 @@ impl Host {
             {
                 // This boundary hashes both derived weights before the Metal engine opens them.
                 Backend::Metal(
-                    crate::transcribe_host::MetalAsrTranscribeHost::load(source, &cache)
-                        .map_err(metal_error)?,
+                    crate::transcribe_host::MetalAsrTranscribeHost::load(
+                        source,
+                        &cache,
+                        &backend.lane_id(&entry.id),
+                        declaration.resident_device.bound_bytes,
+                    )
+                    .map_err(metal_error)?,
                 )
             }
             #[cfg(not(target_os = "macos"))]
@@ -182,6 +187,10 @@ impl Host {
                     ),
                     ("operation".into(), "transcribe".into()),
                     ("asr_revision".into(), declaration.revision.clone()),
+                    (
+                        synapse_core::ASR_RESIDENT_BOUND_BYTES.into(),
+                        declaration.resident_device.bound_bytes.to_string(),
+                    ),
                     (
                         "max_duration_ms".into(),
                         backend
@@ -337,19 +346,37 @@ fn decode_limit() -> WireOperationError {
     )
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 fn metal_error(error: synapse_core::AsrEngineError) -> WireOperationError {
     match error {
         synapse_core::AsrEngineError::ArtifactPoisoned => {
             poisoned("derived weights differ from their pins")
         }
         synapse_core::AsrEngineError::DecodeLimitReached => decode_limit(),
+        synapse_core::AsrEngineError::DeviceMemoryExhausted {
+            needed_bytes,
+            free_bytes,
+        } => {
+            let mut wire = WireOperationError::from_stable(
+                synapse_core::StableError::engine_crashed(Some(
+                    synapse_core::SPEECH_MEMORY_RETRY_AFTER_MS,
+                )),
+                error.to_string(),
+            );
+            wire.details = Some(
+                serde_json::json!({"reason": "device_memory_exhausted", "needed_bytes": needed_bytes, "free_bytes": free_bytes}),
+            );
+            wire
+        }
         _ => transient_model_load_error(error.to_string()),
     }
 }
 
 fn worker_error(error: WorkerHostError) -> WireOperationError {
     match &error {
+        WorkerHostError::DeviceMemoryExhausted { .. } => crate::worker_error::engine_error_to_wire(
+            error.to_engine_error(synapse_core::EngineErrorStage::Inference),
+        ),
         WorkerHostError::WorkerErr { code, .. } if code == "package_digest_mismatch" => {
             poisoned("worker refused Qwen3-ASR weight or manifest hash")
         }
@@ -469,6 +496,22 @@ fn check_cases(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speech_memory_admission_qwen_metal_maps_to_transient_wire_error() {
+        let wire = metal_error(synapse_core::AsrEngineError::DeviceMemoryExhausted {
+            needed_bytes: 42,
+            free_bytes: 41,
+        });
+        assert_eq!(wire.code, "engine_crashed");
+        assert_eq!(wire.retry_after_ms, Some(30_000));
+        assert_eq!(
+            wire.details,
+            Some(
+                serde_json::json!({"reason": "device_memory_exhausted", "needed_bytes": 42, "free_bytes": 41})
+            )
+        );
+    }
 
     #[test]
     fn catalog_qwen_asr_self_check_calls_the_direct_engine_for_all_three_cases() {

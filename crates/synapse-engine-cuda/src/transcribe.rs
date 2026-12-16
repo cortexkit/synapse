@@ -76,6 +76,7 @@ fn decode_weights(raw: &[u8]) -> Result<Vec<f32>> {
 #[cfg(all(feature = "cuda", not(target_os = "macos")))]
 mod enabled {
     use super::*;
+    use crate::speech_memory::{before_allocation, load_free_bytes};
     use anyhow::Context;
     use safetensors::{Dtype, SafeTensors};
     use std::{
@@ -109,6 +110,8 @@ mod enabled {
             valid: i32,
             rung: i32,
         ) -> i32;
+        fn synapse_parakeet_workspace(mel_rows: usize, valid: usize, rung: usize) -> usize;
+        fn synapse_parakeet_free_bytes(p: *mut c_void, free: *mut usize) -> i32;
         fn synapse_parakeet_layer(p: *mut c_void, layer: i32) -> i32;
         fn synapse_parakeet_finish(p: *mut c_void, encoder: *mut f32) -> i32;
         fn synapse_parakeet_predict(p: *mut c_void, token: i32, reset: i32) -> i32;
@@ -180,14 +183,27 @@ mod enabled {
             let p = context.0.as_ptr();
             // Safe slices and checked dimensions bound every native read/write.
             // The context owns all GPU allocations and the mutex prevents overlap.
+            let needed = unsafe { synapse_parakeet_workspace(request.mel_frames, valid, rung) };
+            before_allocation(
+                needed as u64,
+                || {
+                    let mut free = 0;
+                    checked(unsafe { synapse_parakeet_free_bytes(p, &mut free) })?;
+                    Ok(free as u64)
+                },
+                || {
+                    checked(unsafe {
+                        synapse_parakeet_begin(
+                            p,
+                            request.mel.as_ptr(),
+                            request.mel_frames as i32,
+                            request.valid_mel_frames as i32,
+                            rung as i32,
+                        )
+                    })
+                },
+            )?;
             unsafe {
-                checked(synapse_parakeet_begin(
-                    p,
-                    request.mel.as_ptr(),
-                    request.mel_frames as i32,
-                    request.valid_mel_frames as i32,
-                    rung as i32,
-                ))?;
                 for layer in 0..24 {
                     checked(synapse_parakeet_layer(p, layer))?;
                     progress()?;
@@ -312,75 +328,8 @@ mod enabled {
             artifact: &ValidatedArtifact,
             cfg: &RuntimeConfig,
         ) -> std::result::Result<LoadedModel, EngineError> {
-            let result = (|| {
-                let profile = crate::manifest::Profile::select(
-                    cfg.values.get("profile").map(String::as_str).unwrap_or(""),
-                    Some("transcribe"),
-                )?;
-                ensure!(
-                    profile.model["architecture"]["family"] == "parakeet_tdt",
-                    "model_unsupported"
-                );
-                let row = &crate::manifest::MANIFEST["profiles"][&profile.id];
-                super::validate_precision(row)?;
-                let max_ms = row["transcribe"]["max_duration_ms"]
-                    .as_u64()
-                    .context("invalid_max_encoder_frames")?;
-                let certified = (max_ms as usize * 16 / 160).div_ceil(8);
-                let maximum = cfg
-                    .values
-                    .get("max_encoder_frames")
-                    .map(|m| m.parse::<usize>())
-                    .transpose()?
-                    .unwrap_or(certified);
-                ensure!(
-                    maximum > 0 && maximum <= certified && maximum <= 8192,
-                    "invalid_max_encoder_frames"
-                );
-                let path = cfg
-                    .values
-                    .get("model_path")
-                    .or_else(|| cfg.values.get("artifact_path"))
-                    .context("artifact_invalid")?;
-                let path = profile.validate_header(Path::new(path), &artifact.digest)?;
-                profile.verify_package(&path)?;
-                crate::cuda::ensure_available()?;
-                let file = std::fs::File::open(path)?;
-                // Mapping is read-only and lives through all tensor uploads.
-                let mmap = unsafe { memmap2::Mmap::map(&file) }?;
-                let tensors = SafeTensors::deserialize(&mmap)?;
-                let expected = expected_shapes();
-                for (name, shape) in &expected {
-                    let view = tensors
-                        .tensor(name)
-                        .with_context(|| format!("missing tensor {name}"))?;
-                    ensure!(view.shape() == shape, "wrong shape for {name}");
-                    ensure!(view.dtype() == Dtype::F32, "wrong storage dtype for {name}");
-                }
-                let context = ContextHandle(
-                    NonNull::new(unsafe { synapse_parakeet_create() }).ok_or_else(native_error)?,
-                );
-                for name in expected.keys() {
-                    let view = tensors.tensor(name)?;
-                    let data = super::decode_weights(view.data())
-                        .with_context(|| format!("invalid tensor {name}"))?;
-                    let name = CString::new(name.as_str())?;
-                    checked(unsafe {
-                        synapse_parakeet_weight(
-                            context.0.as_ptr(),
-                            name.as_ptr(),
-                            data.as_ptr(),
-                            data.len(),
-                        )
-                    })?;
-                }
-                let model = LoadedModel {
-                    model_id: format!("cuda-transcribe-{}", artifact.digest),
-                };
-                self.loaded = Some((model.model_id.clone(), maximum, Mutex::new(context)));
-                Ok(model)
-            })();
-            result.map_err(|e| engine_error(EngineErrorStage::Load, e))
+            self.load_checked(artifact, cfg)
+                .map_err(|e| engine_error(EngineErrorStage::Load, e))
         }
         fn transcribe(
             &self,
@@ -398,6 +347,86 @@ mod enabled {
             {
                 self.loaded = None;
             }
+        }
+    }
+
+    impl OwnedCudaTranscribeEngine {
+        pub fn load_checked(
+            &mut self,
+            artifact: &ValidatedArtifact,
+            cfg: &RuntimeConfig,
+        ) -> Result<LoadedModel> {
+            let profile = crate::manifest::Profile::select(
+                cfg.values.get("profile").map(String::as_str).unwrap_or(""),
+                Some("transcribe"),
+            )?;
+            ensure!(
+                profile.model["architecture"]["family"] == "parakeet_tdt",
+                "model_unsupported"
+            );
+            let row = &crate::manifest::MANIFEST["profiles"][&profile.id];
+            super::validate_precision(row)?;
+            let max_ms = row["transcribe"]["max_duration_ms"]
+                .as_u64()
+                .context("invalid_max_encoder_frames")?;
+            let certified = (max_ms as usize * 16 / 160).div_ceil(8);
+            let maximum = cfg
+                .values
+                .get("max_encoder_frames")
+                .map(|m| m.parse::<usize>())
+                .transpose()?
+                .unwrap_or(certified);
+            ensure!(
+                maximum > 0 && maximum <= certified && maximum <= 8192,
+                "invalid_max_encoder_frames"
+            );
+            let path = cfg
+                .values
+                .get("model_path")
+                .or_else(|| cfg.values.get("artifact_path"))
+                .context("artifact_invalid")?;
+            let path = profile.validate_header(Path::new(path), &artifact.digest)?;
+            profile.verify_package(&path)?;
+            crate::cuda::ensure_available()?;
+            let file = std::fs::File::open(path)?;
+            // Mapping is read-only and lives through all tensor uploads.
+            let mmap = unsafe { memmap2::Mmap::map(&file) }?;
+            let tensors = SafeTensors::deserialize(&mmap)?;
+            let expected = expected_shapes();
+            let mut needed = 0;
+            for (name, shape) in &expected {
+                let view = tensors
+                    .tensor(name)
+                    .with_context(|| format!("missing tensor {name}"))?;
+                ensure!(view.shape() == shape, "wrong shape for {name}");
+                ensure!(view.dtype() == Dtype::F32, "wrong storage dtype for {name}");
+                needed += view.data().len() as u64;
+            }
+            let context = before_allocation(needed, load_free_bytes, || {
+                let context = ContextHandle(
+                    NonNull::new(unsafe { synapse_parakeet_create() }).ok_or_else(native_error)?,
+                );
+                for name in expected.keys() {
+                    let view = tensors.tensor(name)?;
+                    let data = super::decode_weights(view.data())
+                        .with_context(|| format!("invalid tensor {name}"))?;
+                    let name = CString::new(name.as_str())?;
+                    checked(unsafe {
+                        synapse_parakeet_weight(
+                            context.0.as_ptr(),
+                            name.as_ptr(),
+                            data.as_ptr(),
+                            data.len(),
+                        )
+                    })?;
+                }
+                Ok(context)
+            })?;
+            let model = LoadedModel {
+                model_id: format!("cuda-transcribe-{}", artifact.digest),
+            };
+            self.loaded = Some((model.model_id.clone(), maximum, Mutex::new(context)));
+            Ok(model)
         }
     }
 
