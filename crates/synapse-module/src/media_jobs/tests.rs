@@ -4,7 +4,7 @@ mod conformance;
 mod request_paths;
 mod results;
 
-async fn cleanup(root: PathBuf, state: Arc<ModuleState>) {
+pub(super) async fn cleanup(root: PathBuf, state: Arc<ModuleState>) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     // The inference task can hold the SQLite connection briefly after publishing
     // a terminal result. Wait for it before deleting files, including on Windows.
@@ -19,7 +19,7 @@ async fn cleanup(root: PathBuf, state: Arc<ModuleState>) {
     fs::remove_dir_all(root).unwrap();
 }
 use std::sync::atomic::{AtomicUsize, Ordering};
-const MODEL: &str = "parakeet-tdt-0.6b-v3";
+pub(super) const MODEL: &str = "parakeet-tdt-0.6b-v3";
 
 #[test]
 fn catalog_transcribe_runtime_config_names_cached_assets() {
@@ -80,7 +80,7 @@ fn catalog_transcribe_runtime_config_names_cached_assets() {
     fs::remove_dir_all(root).unwrap();
 }
 
-fn fixture(label: &str, installed: bool) -> (PathBuf, Arc<ModuleState>) {
+pub(super) fn fixture(label: &str, installed: bool) -> (PathBuf, Arc<ModuleState>) {
     let (root, mut state) = catalog_runtime_tests::isolated_catalog_state(label, false);
     let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
     #[cfg(target_os = "macos")]
@@ -121,16 +121,21 @@ fn fixture(label: &str, installed: bool) -> (PathBuf, Arc<ModuleState>) {
     startup(&state).unwrap();
     (root, state)
 }
-fn audio() -> Vec<u8> {
+pub(super) fn audio() -> Vec<u8> {
     cortexkit_role_media_conformance::fixtures::AudioFixture::Tone.wav()
 }
 fn media(bytes: &[u8]) -> Value {
     json!({"mime":"audio/wav","bytes":bytes.len(),"sha256":format!("{:x}",Sha256::digest(bytes)),"data":base64_encode(bytes)})
 }
-fn request(id: &str) -> Value {
+pub(super) fn request(id: &str) -> Value {
     json!({"client_job_id":id,"kind":"transcribe","model":MODEL,"input":{"audio":media(&audio())}})
 }
-async fn call(state: &Arc<ModuleState>, owner: &str, method: &str, params: Value) -> Answer<Value> {
+pub(super) async fn call(
+    state: &Arc<ModuleState>,
+    owner: &str,
+    method: &str,
+    params: Value,
+) -> Answer<Value> {
     match handle(state.clone(), Some(owner), method, params).await {
         HandlerOutcome::Response(body) => {
             cortexkit_role_media::wire::read_reply(&body).map_err(internal)
@@ -145,7 +150,7 @@ async fn call(state: &Arc<ModuleState>, owner: &str, method: &str, params: Value
         other => panic!("unexpected response {other:?}"),
     }
 }
-async fn done(state: &Arc<ModuleState>, id: &str) -> Value {
+pub(super) async fn done(state: &Arc<ModuleState>, id: &str) -> Value {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let v = call(state, "alice", "media.status", json!({"job_id":id}))
@@ -215,7 +220,11 @@ fn ane_fixture(label: &str) -> (PathBuf, Arc<ModuleState>) {
     (root, state)
 }
 
-async fn duration_request(state: &Arc<ModuleState>, id: &str, duration_ms: u32) -> Value {
+pub(super) async fn duration_request(
+    state: &Arc<ModuleState>,
+    id: &str,
+    duration_ms: u32,
+) -> Value {
     let samples = duration_ms * 16;
     let size = samples * 2;
     let mut wav = b"RIFF".to_vec();
@@ -361,11 +370,17 @@ async fn media_declaration_selection_and_five_states() {
     assert!(described
         .engines
         .iter()
+        .filter(|e| e.model.starts_with(MODEL))
         .all(|e| e.languages.as_ref() == Some(&languages)));
-    assert!(described.engines.iter().all(|e| e.local
-        && e.provider == "local"
-        && e.formats == ["audio/wav"]
-        && e.bias_limit.is_none()));
+    assert!(described
+        .engines
+        .iter()
+        .all(|e| e.local && e.provider == "local" && e.formats == ["audio/wav"]));
+    assert!(described
+        .engines
+        .iter()
+        .filter(|e| e.model.starts_with(MODEL))
+        .all(|e| e.bias_limit.is_none()));
     let selected = first(&state);
     assert_eq!(
         selected,

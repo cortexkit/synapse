@@ -78,7 +78,7 @@ pub(crate) fn ensure_host(
         |host, cases, phase| {
             phase("self_check");
             check_cases(&host.tokenizer, cases, |request| {
-                host.backend.transcribe(request)
+                host.backend.transcribe(request, None)
             })
         },
     )
@@ -198,17 +198,94 @@ impl Host {
         };
         Ok(Self { tokenizer, backend })
     }
+
+    pub(crate) fn transcribe_wav(
+        &mut self,
+        wav: &[u8],
+        terms: &[String],
+        language: Option<&str>,
+        lane: &str,
+    ) -> Result<qwen::ParsedTranscript, WireOperationError> {
+        transcribe_wav(wav, terms, language, &self.tokenizer, |request| {
+            self.backend.transcribe(request, Some(lane))
+        })
+    }
+
+    pub(crate) fn unload(&mut self) -> Result<(), WireOperationError> {
+        match &mut self.backend {
+            Backend::Worker(worker, _) => worker.shutdown_for_pause().map_err(worker_error),
+            #[cfg(target_os = "macos")]
+            Backend::Metal(_) => Ok(()), // The in-process engine retires on drop.
+        }
+    }
+}
+
+pub(crate) fn transcribe_wav(
+    wav: &[u8],
+    terms: &[String],
+    language: Option<&str>,
+    tokenizer: &Tokenizer,
+    transcribe: impl FnOnce(AsrTranscribeRequest<'_>) -> Result<Vec<u32>, WireOperationError>,
+) -> Result<qwen::ParsedTranscript, WireOperationError> {
+    let invalid = |error: synapse_speech::Error| artifact_invalid_error(error.to_string());
+    let audio = synapse_speech::decode_wav(wav).map_err(invalid)?;
+    let features = Frontend::new()
+        .process_samples(&audio.samples_16khz().map_err(invalid)?)
+        .map_err(invalid)?;
+    let terms = terms.iter().map(String::as_str).collect::<Vec<_>>();
+    let prompt = tokenizer
+        .render(PromptRequest {
+            terms: &terms,
+            prompt: None,
+            language,
+            audio_tokens: features.audio_tokens,
+            bias_limit: usize::MAX,
+        })
+        .map_err(invalid)?;
+    let cap = generation_cap(features.samples_16khz);
+    let ids = transcribe(AsrTranscribeRequest {
+        mel: &features.values,
+        mel_frames: features.mel_frames,
+        valid_mel_frames: features.valid_mel_frames,
+        prompt_ids: &prompt.ids,
+        span: AsrAudioSpan {
+            start: prompt.span.start,
+            len: prompt.span.len,
+        },
+        max_new_tokens: cap,
+        observe: false,
+        forced_ids: None,
+    })?;
+    if !reference::stopped(&ids, cap) {
+        return Err(decode_limit());
+    }
+    tokenizer.parse(&ids, language).map_err(|error| {
+        WireOperationError::from_stable(
+            synapse_core::StableError::engine_crashed(Some(1000)),
+            error.to_string(),
+        )
+    })
+}
+
+fn generation_cap(samples_16khz: usize) -> usize {
+    64 + (25 * samples_16khz).div_ceil(16_000)
 }
 
 impl Backend {
     fn transcribe(
         &mut self,
         request: AsrTranscribeRequest<'_>,
+        lane: Option<&str>,
     ) -> Result<Vec<u32>, WireOperationError> {
         match self {
             #[cfg(target_os = "macos")]
             Self::Metal(engine) => engine
-                .transcribe_prepared(request, |_| Ok(()))
+                .transcribe_prepared(request, |progress| {
+                    if let Some(lane) = lane {
+                        tracing::trace!(target: "synapse.media", lane_id = lane, ?progress, "speech engine progress");
+                    }
+                    Ok(())
+                })
                 .map(|out| out.tokens.ids)
                 .map_err(metal_error),
             Self::Worker(engine, loaded) => engine
@@ -225,7 +302,12 @@ impl Backend {
                         forced_ids: request.forced_ids.map(<[u32]>::to_vec),
                     },
                 )
-                .map(|out| out.tokens.ids)
+                .map(|out| {
+                    if let Some(lane) = lane {
+                        tracing::trace!(target: "synapse.media", lane_id = lane, longest_progress_interval_ms = out.progress_timing.longest_ms(), "speech engine progress summary");
+                    }
+                    out.tokens.ids
+                })
                 .map_err(worker_error),
         }
     }
@@ -317,7 +399,7 @@ fn check_cases(
                 bias_limit: usize::MAX,
             })
             .map_err(|error| artifact_invalid_error(error.to_string()))?;
-        let cap = 64 + (25 * features.samples_16khz).div_ceil(16_000);
+        let cap = generation_cap(features.samples_16khz);
         if prompt.ids != case.teacher.prompt_ids
             || prompt.span.start != case.teacher.span.start
             || prompt.span.len != case.teacher.span.len

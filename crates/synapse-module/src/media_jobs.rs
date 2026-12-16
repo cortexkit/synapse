@@ -14,6 +14,7 @@ fn base64_encode(bytes: &[u8]) -> String {
 }
 use std::io::{Read, Seek, SeekFrom, Write};
 
+mod asr;
 mod persistence;
 #[cfg(test)]
 mod tests;
@@ -40,6 +41,8 @@ pub(super) struct Runtime {
     runner: Mutex<Option<Arc<TestRunner>>>,
     #[cfg(test)]
     loader: Mutex<Option<Arc<TestLoader>>>,
+    #[cfg(test)]
+    asr_engine: Mutex<Option<Arc<asr::TestEngine>>>,
     #[cfg(test)]
     admission_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     #[cfg(test)]
@@ -114,6 +117,7 @@ fn clock_ms(state: &ModuleState) -> u64 {
 #[derive(Default)]
 struct Lane {
     host: Option<transcribe_host::TranscribeHost>,
+    asr: Option<catalog::qwen_asr::host::Host>,
     retry: Option<(Instant, Fault)>,
 }
 #[derive(Clone, Debug)]
@@ -203,7 +207,12 @@ fn string<'a>(v: &'a Value, field: &str) -> Answer<&'a str> {
     v[field].as_str().ok_or_else(|| invalid(field))
 }
 
-fn engine(model: &str, duration: u64, entry: &catalog::CatalogEntry) -> Engine {
+fn engine(
+    runtime: &RuntimeState,
+    model: &str,
+    entry: &catalog::CatalogEntry,
+    backend: &catalog::CatalogBackend,
+) -> Engine {
     let mut engine = Engine::new(
         Kind::Transcribe,
         "local".into(),
@@ -213,7 +222,12 @@ fn engine(model: &str, duration: u64, entry: &catalog::CatalogEntry) -> Engine {
         LatencyClass::Batch,
     )
     .with_max_input_bytes(UPLOAD_MAX)
-    .with_max_duration_ms(duration);
+    .with_max_duration_ms(backend.effective_max_duration_ms().unwrap_or(0));
+    if backend.asr.is_some() {
+        return engine
+            .with_languages(asr::languages(runtime, backend))
+            .with_bias_limit(asr::bias_limit());
+    }
     if let Some(languages) = &entry.languages {
         engine = engine.with_languages(languages.clone());
     }
@@ -231,29 +245,15 @@ fn engines(runtime: &RuntimeState) -> Vec<Engine> {
             .backends
             .iter()
             .filter(|b| {
-                b.asr.is_none()
-                    && catalog_lane_backend_reason(
-                        runtime,
-                        entry,
-                        b,
-                        synapse_core::Platform::current(),
-                    )
+                catalog_lane_backend_reason(runtime, entry, b, synapse_core::Platform::current())
                     .is_none()
             })
             .collect();
         if let Some(first) = runnable.first() {
-            engines.push(engine(
-                &entry.id,
-                first.effective_max_duration_ms().unwrap_or(0),
-                entry,
-            ));
+            engines.push(engine(runtime, &entry.id, entry, first));
         }
         for backend in runnable {
-            engines.push(engine(
-                &backend.lane_id(&entry.id),
-                backend.effective_max_duration_ms().unwrap_or(0),
-                entry,
-            ));
+            engines.push(engine(runtime, &backend.lane_id(&entry.id), entry, backend));
         }
     }
     engines
@@ -342,20 +342,11 @@ fn select(
         entry.backend(pinned)
     } else {
         entry.backends.iter().find(|b| {
-            b.asr.is_none()
-                && catalog_lane_backend_reason(
-                    &state.runtime,
-                    entry,
-                    b,
-                    synapse_core::Platform::current(),
-                )
+            catalog_lane_backend_reason(&state.runtime, entry, b, synapse_core::Platform::current())
                 .is_none()
         })
     }
     .ok_or_else(|| unsupported("model"))?;
-    if backend.asr.is_some() {
-        return Err(unsupported("model"));
-    }
     if catalog_lane_backend_reason(
         &state.runtime,
         entry,
@@ -381,7 +372,7 @@ async fn submit(state: Arc<ModuleState>, owner: &str, params: Value) -> Answer<V
         let (state, owner) = (state.clone(), owner.to_owned());
         blocking(move || admit_submission(&state, &owner, params)).await?
     };
-    let (id, entry, backend, guard, duration_failure) = match admitted {
+    let (id, entry, backend, guard, duration_failure, asr_options) = match admitted {
         Admission::Replay(id) => return Ok(json!({"job_id":id})),
         Admission::Job {
             id,
@@ -389,7 +380,8 @@ async fn submit(state: Arc<ModuleState>, owner: &str, params: Value) -> Answer<V
             backend,
             guard,
             duration_failure,
-        } => (id, entry, backend, guard, duration_failure),
+            asr_options,
+        } => (id, entry, backend, guard, duration_failure, asr_options),
     };
     let job_id = id.clone();
     tokio::spawn(async move {
@@ -397,6 +389,17 @@ async fn submit(state: Arc<ModuleState>, owner: &str, params: Value) -> Answer<V
         // Returning here drops the admission guards with the task.
         let Some(mut owner) = wait_for_lane(&state, &job_id, &lane).await else {
             return;
+        };
+        let asr = if let Some((options, duration_ms)) =
+            asr_options.filter(|_| duration_failure.is_none())
+        {
+            let Some(pass) = asr::wait(&state, &job_id, &backend, options, duration_ms).await
+            else {
+                return;
+            };
+            Some(pass)
+        } else {
+            None
         };
         let _ = tokio::task::spawn_blocking(move || {
             let cached = &mut *owner;
@@ -407,8 +410,10 @@ async fn submit(state: Arc<ModuleState>, owner: &str, params: Value) -> Answer<V
             let result = if let Some(error) = duration_failure {
                 Err(error)
             } else {
-                persistence::job_audio(&state, &job_id)
-                    .and_then(|bytes| run(&state, &entry, &backend, &bytes, cached, true))
+                persistence::job_audio(&state, &job_id).and_then(|bytes| match asr {
+                    Some(pass) => asr::run(&state, &entry, &backend, &bytes, cached, pass?),
+                    None => run(&state, &entry, &backend, &bytes, cached, true),
+                })
             };
             let _gate = state.runtime.media.gate.lock().expect("media gate");
             if let Err(error) = persistence::finish(&state, &job_id, result) {
@@ -425,6 +430,65 @@ type AdmissionGuard = (
     tokio::sync::OwnedRwLockReadGuard<()>,
 );
 
+// The caller holds catalog_disk. Removal must either precede the install check
+// or see this operation as a holder after the disk lock is released.
+fn guard_installed(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: &catalog::CatalogBackend,
+    lane: &str,
+) -> Answer<(AdmissionGuard, AdmissionLease)> {
+    let pause = lane_pause::admit(&state.runtime, lane).map_err(wire)?;
+    let serving = lane_serving_gate(&state.runtime, lane)
+        .try_read_owned()
+        .map_err(|_| fault("model_loading", None))?;
+    if current_catalog_install(state, entry, &backend.backend)
+        .map_err(wire)?
+        .is_none()
+    {
+        let mut error = fault("model_not_installed", None);
+        error.0["detail"]["download_op"] = json!("models.download");
+        return Err(error);
+    }
+    Ok(((pause, serving), AdmissionLease::new(&state.runtime, lane)))
+}
+
+fn check_self_check(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: &catalog::CatalogBackend,
+) -> Answer<()> {
+    let check = catalog_self_check_projection(state, entry, backend).map_err(wire)?;
+    if check["state"] == "failed" {
+        return Err(wire(catalog_self_check_failed(
+            entry,
+            backend,
+            check["check_id"].as_str().unwrap_or(""),
+            &check["reason"],
+        )));
+    }
+    Ok(())
+}
+
+impl Lane {
+    fn check_available(&mut self, lane: &str) -> Answer<()> {
+        if let Some((until, error)) = &self.retry {
+            if Instant::now() < *until {
+                return Err(error.clone());
+            }
+        }
+        self.retry = None;
+        if let Some(retry) = self
+            .host
+            .as_ref()
+            .and_then(|host| host.quarantine_retry_after_ms())
+        {
+            return Err(quarantined(lane, retry));
+        }
+        Ok(())
+    }
+}
+
 // Built once per submit and immediately destructured, so the size gap
 // between the variants costs nothing worth a heap allocation.
 #[allow(clippy::large_enum_variant)]
@@ -436,6 +500,7 @@ enum Admission {
         backend: catalog::CatalogBackend,
         guard: AdmissionGuard,
         duration_failure: Option<Fault>,
+        asr_options: Option<(asr::Options, f64)>,
     },
 }
 
@@ -475,46 +540,12 @@ fn admit_submission(state: &Arc<ModuleState>, owner: &str, params: Value) -> Ans
         let lane = backend.lane_id(&entry.id);
         // Choose the lane before checking pause, install or quarantine. None of
         // these transient states can redirect a catalog id to a different lane.
-        let pause = lane_pause::admit(&state.runtime, &lane).map_err(wire)?;
-        let serving = lane_serving_gate(&state.runtime, &lane)
-            .try_read_owned()
-            .map_err(|_| fault("model_loading", None))?;
-        if current_catalog_install(state, &entry, &backend.backend)
-            .map_err(wire)?
-            .is_none()
-        {
-            let mut e = fault("model_not_installed", None);
-            e.0["detail"]["download_op"] = json!("models.download");
-            return Err(e);
-        }
-        // Taken before the disk lock is released, so a removal either ran
-        // before the install check above or sees this submit as a holder.
-        let lease = AdmissionLease::new(&state.runtime, &lane);
-        (entry, backend, lane, (pause, serving), lease)
+        let (guard, lease) = guard_installed(state, &entry, &backend, &lane)?;
+        (entry, backend, lane, guard, lease)
     };
-    let check = catalog_self_check_projection(state, &entry, &backend).map_err(wire)?;
-    if check["state"] == "failed" {
-        return Err(wire(catalog_self_check_failed(
-            &entry,
-            &backend,
-            check["check_id"].as_str().unwrap_or(""),
-            &check["reason"],
-        )));
-    }
+    check_self_check(state, &entry, &backend)?;
     if let Ok(mut cached) = lane_cache(&state.runtime, &lane).try_lock() {
-        if let Some((until, error)) = &cached.retry {
-            if Instant::now() < *until {
-                return Err(error.clone());
-            }
-        }
-        cached.retry = None;
-        if let Some(retry) = cached
-            .host
-            .as_ref()
-            .and_then(|host| host.quarantine_retry_after_ms())
-        {
-            return Err(quarantined(&lane, retry));
-        }
+        cached.check_available(&lane)?;
     }
     let audio = input.audio.clone();
     objects::check_media(&audio).map_err(|e| Fault(serde_json::json!({"code":e.code,"message":e.code,"detail":{"class":"permanent","field":"audio"}})))?;
@@ -528,18 +559,23 @@ fn admit_submission(state: &Arc<ModuleState>, owner: &str, params: Value) -> Ans
     if !cortexkit_role_media::describe::mime_matches("audio/wav", &audio.mime) {
         return Err(unsupported("input.audio.mime"));
     }
-    if input.language.as_ref().is_some_and(|hint| {
-        entry.languages.as_ref().is_none_or(|languages| {
-            !languages
-                .iter()
-                .any(|language| cortexkit_role_media::describe::language_matches(language, hint))
-        })
-    }) {
-        return Err(unsupported("input.language"));
-    }
-    if input.bias.is_some() {
-        return Err(unsupported("input.bias"));
-    }
+    let asr_options = if backend.asr.is_some() {
+        Some(asr::Options::new(&state.runtime, &backend, input)?)
+    } else {
+        if input.language.as_ref().is_some_and(|hint| {
+            entry.languages.as_ref().is_none_or(|languages| {
+                !languages.iter().any(|language| {
+                    cortexkit_role_media::describe::language_matches(language, hint)
+                })
+            })
+        }) {
+            return Err(unsupported("input.language"));
+        }
+        if input.bias.is_some() {
+            return Err(unsupported("input.bias"));
+        }
+        None
+    };
     if inline.is_some() {
         // Refuse a full store before writing the staged file.
         persistence::capacity(state, audio.bytes)?;
@@ -566,8 +602,13 @@ fn admit_submission(state: &Arc<ModuleState>, owner: &str, params: Value) -> Ans
     if synapse_speech::valid_mel_frames(samples) == 0 {
         return Err(invalid("audio"));
     }
+    let timing_backend = if backend.asr.is_some() {
+        asr::resolve_companion(&state.runtime, &backend)?.1
+    } else {
+        &backend
+    };
     let profile =
-        transcribe_host::TranscribeProfile::pinned(backend.profile.as_deref().unwrap_or(""))
+        transcribe_host::TranscribeProfile::pinned(timing_backend.profile.as_deref().unwrap_or(""))
             .map_err(internal)?;
     let frames = synapse_speech::valid_encoder_frames(samples);
     let max_duration_ms = backend
@@ -627,6 +668,12 @@ fn admit_submission(state: &Arc<ModuleState>, owner: &str, params: Value) -> Ans
             backend,
             guard,
             duration_failure,
+            asr_options: asr_options.map(|options| {
+                (
+                    options,
+                    wav.sample_frames as f64 * 1000.0 / f64::from(wav.sample_rate),
+                )
+            }),
         })
     })();
     drop(lease);
@@ -647,8 +694,15 @@ async fn wait_for_lane(
     job: &str,
     lane: &str,
 ) -> Option<tokio::sync::OwnedMutexGuard<Lane>> {
+    wait_while_queued(state, job, lane_cache(&state.runtime, lane).lock_owned()).await
+}
+
+async fn wait_while_queued<T>(
+    state: &Arc<ModuleState>,
+    job: &str,
+    acquire: impl std::future::Future<Output = T>,
+) -> Option<T> {
     // Created once so the job keeps its place in the lock's queue.
-    let acquire = lane_cache(&state.runtime, lane).lock_owned();
     tokio::pin!(acquire);
     loop {
         let changed = state.runtime.media.changed.notified();
@@ -856,6 +910,11 @@ async fn observe_rerun(state: Arc<ModuleState>, owner: &str, params: Value) -> A
             let input = persistence::rerun_input(&state, &owner, &params)?;
             let _disk = state.runtime.catalog_disk.lock().expect("catalog disk");
             let (entry, backend) = select(&state, &input.lane)?;
+            // This rerun returns Parakeet token ids, frame positions and
+            // durations. ASR certification calls its own engine directly.
+            if backend.asr.is_some() {
+                return Err(unsupported("model"));
+            }
             if backend.fingerprint != input.fingerprint {
                 return Err(fault("object_mismatch", Some("job_id")));
             }
@@ -1079,6 +1138,9 @@ pub(super) async fn unload<G: Send + Sync + 'static>(
                 host.unload()
                     .map_err(|e| transient_model_load_error(e.to_string()))?;
             }
+            if let Some(mut host) = lane.asr.take() {
+                host.unload()?;
+            }
             lane.retry = None;
             Ok::<_, WireOperationError>(())
         })
@@ -1104,7 +1166,7 @@ pub(super) fn holders(
         .filter(|(id, _)| id.starts_with(&prefix))
     {
         match cache.try_lock() {
-            Ok(lane) if lane.host.is_none() => {}
+            Ok(lane) if lane.host.is_none() && lane.asr.is_none() => {}
             _ => holders.push(json!({"kind":"media_lane","lane_id":id})),
         }
     }

@@ -16,15 +16,17 @@ struct Control {
 
 struct LocalSubject {
     state: Arc<ModuleState>,
+    model: &'static str,
     control: Arc<(Mutex<Control>, Condvar)>,
     held: Mutex<Option<tokio::sync::OwnedMutexGuard<Lane>>>,
 }
 
 impl LocalSubject {
-    fn new(state: Arc<ModuleState>) -> Self {
+    fn new(state: Arc<ModuleState>, model: &'static str) -> Self {
         *state.runtime.media.clock.lock().unwrap() = Some(now_ms());
         Self {
             state,
+            model,
             control: Arc::default(),
             held: Mutex::default(),
         }
@@ -82,7 +84,7 @@ impl MediaSubject for LocalSubject {
         let mut params = request.params;
         // The only fixture-model translation is to the real local catalog id.
         if request.method == "media.submit" && params["model"] == "transcribe" {
-            params["model"] = json!(MODEL);
+            params["model"] = json!(self.model);
         }
         match handle(self.state.clone(), Some(principal), &request.method, params).await {
             HandlerOutcome::Response(body) => {
@@ -151,7 +153,9 @@ impl MediaSubject for LocalSubject {
     }
 
     async fn hold_engine(&self, _: &str) -> SubjectResult<()> {
-        let lane = catalog::lane_id(MODEL, &first(&self.state));
+        let (entry, backend) = select(&self.state, self.model)
+            .map_err(|error| SubjectError::new(error.0.to_string()))?;
+        let lane = backend.lane_id(&entry.id);
         let guard = lane_cache(&self.state.runtime, &lane).lock_owned().await;
         *self.held.lock().unwrap() = Some(guard);
         Ok(())
@@ -182,16 +186,29 @@ impl MediaSubject for LocalSubject {
 
 #[tokio::test]
 async fn media_published_transcribe_conformance_report() {
+    run_transcribe_conformance(MODEL).await;
+}
+
+#[tokio::test]
+async fn media_asr_published_transcribe_conformance_report() {
+    run_transcribe_conformance(catalog::qwen_asr::MODEL).await;
+}
+
+async fn run_transcribe_conformance(model: &'static str) {
+    use crate::media_jobs::asr::tests::{asr_fixture, heard_speech, preload_companion};
     use cortexkit_role_media_conformance::checks::{CASES, STREAM_REALTIME_CASES};
     let mut counts = [0; 3];
     for &name in CASES
         .iter()
         .filter(|name| !STREAM_REALTIME_CASES.contains(name))
     {
-        let (root, state) = fixture(name, true);
-        let subject = LocalSubject::new(state.clone());
+        let (root, state) = asr_fixture(&format!("{model}-{name}"), true);
+        if model == catalog::qwen_asr::MODEL {
+            preload_companion(&state, heard_speech).await;
+        }
+        let subject = LocalSubject::new(state.clone(), model);
         let outcome = cortexkit_role_media_conformance::run_case(&subject, name).await;
-        println!("MEDIA_CONFORMANCE {name}: {outcome:?}");
+        println!("MEDIA_CONFORMANCE {model} {name}: {outcome:?}");
         if let Outcome::Failed(reason) = &outcome {
             panic!("kit failure for {name}: {reason}");
         }

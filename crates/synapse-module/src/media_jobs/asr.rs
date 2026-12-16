@@ -1,0 +1,301 @@
+//! Qwen3-ASR serves text; its same-backend Parakeet lane supplies timing and
+//! speech detection. Both passes belong to one media job.
+use super::*;
+#[cfg(test)]
+use catalog::qwen_asr::host;
+use cortexkit_role_media::{
+    bias::{BiasApplied, BiasLimit, BiasUnit},
+    describe::language_matches,
+    jobs::{TranscribeInput, TranscribeOutput, Word},
+};
+use synapse_speech::qwen;
+
+#[cfg(test)]
+pub(super) mod tests;
+
+#[cfg(test)]
+pub(super) type TestEngine = dyn Fn(&str, synapse_core::AsrTranscribeRequest<'_>) -> Result<Vec<u32>, WireOperationError>
+    + Send
+    + Sync;
+
+pub(super) fn bias_limit() -> BiasLimit {
+    BiasLimit::new(BiasUnit::Phrase, qwen::NAME_LIST_LIMIT as u64)
+}
+
+pub(super) fn resolve_companion<'a>(
+    runtime: &'a RuntimeState,
+    backend: &catalog::CatalogBackend,
+) -> Answer<(&'a catalog::CatalogEntry, &'a catalog::CatalogBackend)> {
+    let companion = &backend.asr.as_ref().expect("Qwen3-ASR lane").companion;
+    runtime
+        .release_catalog
+        .entry(companion)
+        .and_then(|entry| Some((entry, entry.backend(&backend.backend)?)))
+        .ok_or_else(|| {
+            companion_failure(
+                fault("model_not_installed", None),
+                &catalog::lane_id(companion, &backend.backend),
+            )
+        })
+}
+
+pub(super) fn languages(runtime: &RuntimeState, backend: &catalog::CatalogBackend) -> Vec<String> {
+    resolve_companion(runtime, backend)
+        .ok()
+        .and_then(|(entry, _)| entry.languages.as_ref())
+        .into_iter()
+        .flatten()
+        .filter(|language| qwen::language_name(language).is_ok())
+        .cloned()
+        .collect()
+}
+
+pub(super) struct Options {
+    terms: Vec<String>,
+    bias_applied: Option<BiasApplied>,
+    language: Option<String>,
+}
+
+impl Options {
+    pub(super) fn new(
+        runtime: &RuntimeState,
+        backend: &catalog::CatalogBackend,
+        input: &TranscribeInput,
+    ) -> Answer<Self> {
+        let language = input.language.clone();
+        if language.as_ref().is_some_and(|hint| {
+            !languages(runtime, backend)
+                .iter()
+                .any(|code| language_matches(code, hint))
+        }) {
+            return Err(unsupported("input.language"));
+        }
+        let (terms, bias_applied) = if let Some(bias) = &input.bias {
+            let trimmed = qwen::trim_name_list(bias).map_err(|_| invalid("input.bias"))?;
+            let applied = BiasApplied::new(trimmed.kept.len(), trimmed.dropped.len(), false);
+            (
+                trimmed.kept.iter().map(|term| term.text.clone()).collect(),
+                Some(applied),
+            )
+        } else {
+            (Vec::new(), None)
+        };
+        Ok(Self {
+            terms,
+            bias_applied,
+            language,
+        })
+    }
+}
+
+pub(super) struct Pass {
+    companion: Companion,
+    options: Options,
+    duration_ms: f64,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+struct Companion {
+    id: String,
+    entry: catalog::CatalogEntry,
+    backend: catalog::CatalogBackend,
+    cached: tokio::sync::OwnedMutexGuard<Lane>,
+    _guard: AdmissionGuard,
+    _lease: AdmissionLease,
+}
+
+/// Acquire the regular Parakeet lane owner, then one execution permit for
+/// both engines. Until these are ready the job can still cancel or time out.
+pub(super) async fn wait(
+    state: &Arc<ModuleState>,
+    job: &str,
+    backend: &catalog::CatalogBackend,
+    options: Options,
+    duration_ms: f64,
+) -> Option<Answer<Pass>> {
+    let (entry, backend) = match resolve_companion(&state.runtime, backend) {
+        Ok((entry, backend)) => (entry.clone(), backend.clone()),
+        Err(error) => return Some(Err(error)),
+    };
+    let id = backend.lane_id(&entry.id);
+    let admission = blocking({
+        let (state, entry, backend, id) =
+            (state.clone(), entry.clone(), backend.clone(), id.clone());
+        move || {
+            let _disk = state.runtime.catalog_disk.lock().expect("catalog disk");
+            guard_installed(&state, &entry, &backend, &id)
+        }
+    })
+    .await;
+    let (_guard, _lease) = match admission {
+        Ok(guards) => guards,
+        Err(error) => return Some(Err(companion_failure(error, &id))),
+    };
+    let cached = wait_for_lane(state, job, &id).await?;
+    let permit =
+        wait_while_queued(state, job, state.runtime.execution.clone().acquire_owned()).await?;
+    Some(
+        permit
+            .map(|_permit| Pass {
+                companion: Companion {
+                    id,
+                    entry,
+                    backend,
+                    cached,
+                    _guard,
+                    _lease,
+                },
+                options,
+                duration_ms,
+                _permit,
+            })
+            .map_err(internal),
+    )
+}
+
+fn companion_failure(mut error: Fault, id: &str) -> Fault {
+    error.0["detail"]["companion_lane_id"] = json!(id);
+    error
+}
+
+impl Companion {
+    fn transcribe(
+        mut self,
+        state: &ModuleState,
+        audio: &[u8],
+    ) -> Answer<synapse_speech::Transcript> {
+        let lane = &self.id;
+        let result = (|| {
+            check_self_check(state, &self.entry, &self.backend)?;
+            self.cached.check_available(lane)?;
+            let check = catalog_transcribe_lane(&self.entry, &self.backend).map_err(wire)?;
+            ensure_host(state, &self.entry, &self.backend, &check, &mut self.cached)
+                .map_err(wire)?;
+            let host = self.cached.host.as_ref().expect("loaded companion");
+            // Timing comes from Parakeet's decoded words. The intermediate
+            // encoder and decoder outputs used for certification aren't needed.
+            let result = host.transcribe_self_check(audio, |progress| {
+                tracing::trace!(target: "synapse.media", lane_id = lane, ?progress, "speech engine progress");
+            }).map_err(|error| {
+                if let Some(retry) = host.quarantine_retry_after_ms() {
+                    return quarantined(lane, retry);
+                }
+                tracing::warn!(target: "synapse.media", lane_id = lane, %error, "speech companion failed");
+                match error {
+                    transcribe_host::TranscribeHostError::Audio(_) => invalid("audio"),
+                    error @ transcribe_host::TranscribeHostError::Worker(worker_host::WorkerHostError::DeviceMemoryExhausted { .. }) => {
+                        wire(worker_error::transcribe_load_error_to_wire(error))
+                    }
+                    _ => fault("engine_crashed", None),
+                }
+            })?;
+            tracing::trace!(target: "synapse.media", lane_id = lane, longest_progress_interval_ms = result.timing.longest_ms(), "speech engine progress summary");
+            if !result.transcript.no_speech && result.transcript.words.is_empty() {
+                return Err(fault("engine_empty_result", None));
+            }
+            Ok(result.transcript)
+        })();
+        result.map_err(|error| companion_failure(error, lane))
+    }
+}
+
+pub(super) fn run(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: &catalog::CatalogBackend,
+    audio: &[u8],
+    cached: &mut Lane,
+    pass: Pass,
+) -> Answer<Value> {
+    let Pass {
+        companion,
+        options,
+        duration_ms,
+        _permit,
+    } = pass;
+    let companion_id = companion.id.clone();
+    let timing = companion.transcribe(state, audio)?;
+    #[cfg(test)]
+    if !timing.no_speech {
+        // The published media conformance tests script complete results,
+        // including results larger than the real decoder's token budget.
+        let run = state.runtime.media.runner.lock().unwrap().clone();
+        if let Some(run) = run {
+            return checked_output(run(&backend.lane_id(&entry.id), audio)?);
+        }
+    }
+    let (mut output, language) = if timing.no_speech {
+        (
+            TranscribeOutput::new(String::new(), Vec::new(), true),
+            options.language,
+        )
+    } else {
+        let lane = backend.lane_id(&entry.id);
+        let parsed = transcribe(state, entry, backend, audio, cached, &options, &lane)?;
+        if parsed.text.trim().is_empty() {
+            // Parakeet heard speech. An empty ASR continuation is a failure,
+            // not a silence verdict or permission to serve Parakeet's text.
+            return Err(fault("engine_empty_result", None));
+        }
+        let words = qwen::align_words(&parsed.text, &timing.words, duration_ms)
+            .map_err(|_| companion_failure(fault("engine_empty_result", None), &companion_id))?
+            .into_iter()
+            .map(|w| Word::new(w.word, w.start_ms as u64, w.end_ms as u64))
+            .collect();
+        (
+            TranscribeOutput::new(parsed.text, words, false),
+            parsed.language,
+        )
+    };
+    if let Some(language) = language {
+        output = output.with_language(language);
+    }
+    if let Some(applied) = options.bias_applied {
+        output = output.with_bias_applied(applied);
+    }
+    checked_output(serde_json::to_value(output).map_err(internal)?)
+}
+
+fn transcribe(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: &catalog::CatalogBackend,
+    audio: &[u8],
+    cached: &mut Lane,
+    options: &Options,
+    lane: &str,
+) -> Answer<qwen::ParsedTranscript> {
+    let error = |e: WireOperationError| {
+        if e.details
+            .as_ref()
+            .is_some_and(|d| d["reason"] == "decode_limit_reached")
+        {
+            fault("decode_limit_reached", None)
+        } else {
+            wire(e)
+        }
+    };
+    #[cfg(test)]
+    {
+        let engine = state.runtime.media.asr_engine.lock().unwrap().clone();
+        if let Some(engine) = engine {
+            return host::transcribe_wav(
+                audio,
+                &options.terms,
+                options.language.as_deref(),
+                qwen::Tokenizer::pinned(),
+                |request| engine(lane, request),
+            )
+            .map_err(error);
+        }
+    }
+    if cached.asr.is_none() {
+        cached.asr = Some(catalog::qwen_asr::ensure_host(state, entry, backend).map_err(wire)?);
+    }
+    cached
+        .asr
+        .as_mut()
+        .expect("loaded Qwen3-ASR host")
+        .transcribe_wav(audio, &options.terms, options.language.as_deref(), lane)
+        .map_err(error)
+}
