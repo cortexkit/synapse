@@ -37,6 +37,24 @@ pub struct LoadMemory {
     pub device_weight_bytes: u64,
 }
 
+#[repr(C)]
+struct RequestDimensions {
+    capacity: u32,
+    batch_capacity: u32,
+    prompt_length: u32,
+}
+
+impl RequestDimensions {
+    fn new(plan: &DecodePlan<'_>) -> Result<Self> {
+        let prompt_length = plan.input.prompt_ids.len();
+        Ok(Self {
+            capacity: u32::try_from(plan.capacity)?,
+            batch_capacity: prompt_length.min(PREFILL_CHUNK).next_power_of_two() as u32,
+            prompt_length: u32::try_from(prompt_length)?,
+        })
+    }
+}
+
 impl MetalDecoder {
     /// Upload the decoder subset of the artifacts returned by the quantizer's
     /// verified ASR load boundary. `config_directory` holds the installed model's
@@ -99,24 +117,17 @@ impl MetalDecoder {
         let hidden = self.config.dims.hidden as usize;
         let vocab = self.config.dims.vocab as usize;
         let plan = self.plan(input)?;
-        let batch_capacity = plan
-            .input
-            .prompt_ids
-            .len()
-            .min(PREFILL_CHUNK)
-            .next_power_of_two();
-        let gpu = Handle::new(unsafe {
-            synapse_qwen3_asr_request(
-                self.gpu.ptr(),
-                u32::try_from(plan.capacity)?,
-                batch_capacity as u32,
-            )
-        })?;
+        let dims = RequestDimensions::new(&plan)?;
+        let batch_capacity = dims.batch_capacity as usize;
+        let gpu = Handle::new(unsafe { synapse_qwen3_asr_create_request(self.gpu.ptr(), &dims) })?;
         let mut request = Request {
             gpu,
             hidden,
             vocab,
             rope_frequencies: &self.rope_frequencies,
+            audio: vec![0; batch_capacity * hidden],
+            cosines: vec![0; batch_capacity * self.rope_frequencies.len() * 2],
+            sines: vec![0; batch_capacity * self.rope_frequencies.len() * 2],
             position: 0,
         };
         let mut first = None;
@@ -174,39 +185,38 @@ struct Request<'a> {
     hidden: usize,
     vocab: usize,
     rope_frequencies: &'a [f32],
+    audio: Vec<u16>,
+    cosines: Vec<u16>,
+    sines: Vec<u16>,
     position: usize,
 }
 
 impl Request<'_> {
     fn forward(&mut self, input: Chunk<'_>, read_logits: bool) -> Result<Option<DecodePosition>> {
-        let mut audio = Vec::new();
         let (ids, audio_ptr, batch) = match input {
             Chunk::Tokens(ids) => (ids.as_ptr(), ptr::null(), ids.len()),
             Chunk::Audio(rows) => {
-                audio.reserve_exact(rows.len());
-                for &value in rows {
+                for (dst, &value) in self.audio[..rows.len()].iter_mut().zip(rows) {
                     let encoded = f16::from_f32(value);
                     ensure!(
                         encoded.is_finite(),
                         "ASR encoder vector is not finite in f16"
                     );
-                    audio.push(encoded.to_bits());
+                    *dst = encoded.to_bits();
                 }
-                (ptr::null(), audio.as_ptr(), rows.len() / self.hidden)
+                (ptr::null(), self.audio.as_ptr(), rows.len() / self.hidden)
             }
         };
         // The ASR model repeats each unpadded token index on all three rotary
         // position axes, including audio slots, so one index supplies every angle.
         // Stride by a full head to preserve alignment between Metal rows.
         let half_head = self.rope_frequencies.len();
-        let mut cosines = vec![0; batch * half_head * 2];
-        let mut sines = vec![0; batch * half_head * 2];
         for row in 0..batch {
             for (dim, &frequency) in self.rope_frequencies.iter().enumerate() {
                 let (sin, cos) = (((self.position + row) as f32) * frequency).sin_cos();
                 let i = row * half_head * 2 + dim;
-                cosines[i] = f16::from_f32(cos).to_bits();
-                sines[i] = f16::from_f32(sin).to_bits();
+                self.cosines[i] = f16::from_f32(cos).to_bits();
+                self.sines[i] = f16::from_f32(sin).to_bits();
             }
         }
         check(unsafe {
@@ -215,8 +225,8 @@ impl Request<'_> {
                 ids,
                 audio_ptr,
                 batch as u32,
-                cosines.as_ptr(),
-                sines.as_ptr(),
+                self.cosines.as_ptr(),
+                self.sines.as_ptr(),
                 i32::from(read_logits),
             )
         })?;
@@ -284,10 +294,9 @@ unsafe extern "C" {
         bytes: *const u8,
         size: usize,
     ) -> i32;
-    fn synapse_qwen3_asr_request(
+    fn synapse_qwen3_asr_create_request(
         raw: *mut c_void,
-        capacity: u32,
-        batch_capacity: u32,
+        dims: *const RequestDimensions,
     ) -> *mut c_void;
     fn synapse_qwen3_asr_forward(
         raw: *mut c_void,
@@ -308,4 +317,53 @@ unsafe extern "C" {
     fn synapse_qwen3_asr_rss() -> u64;
     fn synapse_qwen3_asr_error() -> *const c_char;
     fn synapse_qwen3_asr_free(raw: *mut c_void);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe extern "C" {
+        fn synapse_qwen3_asr_validate_request(dims: *const RequestDimensions) -> i32;
+    }
+
+    #[test]
+    fn qwen3_asr_native_request_dimensions_accept_long_form_shapes() -> Result<()> {
+        const AUDIO: u32 = 151_676;
+        const HIDDEN: usize = 2048;
+        // Use the fixture prompts for 120 s and 570 s and the 600 s prompt
+        // from the memory test. No model or GPU is needed to validate the sizes.
+        for (start, rows, cap, capacity) in [
+            (9, 1560, 3064, 5120),
+            (1000, 7410, 14314, 23552),
+            (110, 7800, 15064, 23552),
+        ] {
+            let span = start..start + rows;
+            let mut ids = vec![1; span.end + 6];
+            ids[span.clone()].fill(AUDIO);
+            let vectors = vec![0.0; rows * HIDDEN];
+            let plan = DecodePlan::new(
+                DecodeInput {
+                    prompt_ids: &ids,
+                    audio_span: span,
+                    encoder_vectors: &vectors,
+                    max_new_tokens: cap,
+                    forced_ids: None,
+                },
+                HIDDEN,
+                151_936,
+                AUDIO,
+                65_536,
+            )?;
+            let mut dims = RequestDimensions::new(&plan)?;
+            assert_eq!(dims.capacity, capacity);
+            assert_eq!(dims.batch_capacity, 512);
+            assert_eq!(dims.prompt_length as usize, ids.len());
+            check(unsafe { synapse_qwen3_asr_validate_request(&dims) })?;
+            dims.batch_capacity += 1;
+            let error = check(unsafe { synapse_qwen3_asr_validate_request(&dims) }).unwrap_err();
+            assert!(error.to_string().contains("batch_capacity=513"), "{error}");
+        }
+        Ok(())
+    }
 }

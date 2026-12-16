@@ -5,13 +5,22 @@
 #include <stdio.h>
 #include <string.h>
 
-// Match PREFILL_CHUNK and the largest template in decoder.metal.
-#define ASR_BATCH 16
+// Match PREFILL_CHUNK, the matvec templates, and the Metal tile sizes.
+#define ASR_BATCH 512
+#define ASR_MATVEC_BATCH 16
+#define ASR_PROJECTION_COLS 16
+#define ASR_ATTENTION_KEYS 256
+#define ASR_ATTENTION_ROWS 64
+#define ASR_HEAD_DIM 128
 
 typedef struct {
     uint32_t hidden, intermediate, query_heads, kv_heads, head_dim, layers, vocab;
     float epsilon;
 } AsrDimensions;
+
+typedef struct {
+    uint32_t capacity, batch_capacity, prompt_length;
+} AsrRequestDimensions;
 
 // Match the upload order in model.rs. Each layer has seven Q8 projections
 // followed by four f16 norms; final norm, head and embedding follow all layers.
@@ -25,7 +34,8 @@ enum {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
     NSMutableArray<id<MTLBuffer>> *weights;
-    id<MTLComputePipelineState> rms, qkv, qk, attention, projection, residual, mlp, head, gather;
+    id<MTLComputePipelineState> rms, qkv, qk, attention_partial, attention_combine;
+    id<MTLComputePipelineState> projection, prefill, residual, mlp, head, gather;
     uint64_t weight_bytes, device_bytes_before;
 }
 @end
@@ -35,9 +45,10 @@ enum {
 @interface AsrRequest : NSObject {
 @public
     AsrWeights *model;
-    uint32_t capacity, position, batch_capacity;
+    uint32_t capacity, position, batch_capacity, prompt_length;
     NSMutableArray<id<MTLBuffer>> *keys, *values;
-    id<MTLBuffer> rows, next, norm, query, key, context, scores, mlp_out, logits, last_norm;
+    id<MTLBuffer> rows, next, norm, query, key, context, partials, mlp_out, prefill_gate, logits, last_norm;
+    id<MTLBuffer> input, cosines, sines;
 }
 @end
 @implementation AsrRequest
@@ -66,6 +77,10 @@ void *synapse_qwen3_asr_load(const AsrDimensions *dimensions, const uint8_t *lib
         @try {
             AsrWeights *model = [AsrWeights new];
             model->d = *dimensions;
+            if (model->d.head_dim != ASR_HEAD_DIM) {
+                fail(@"unsupported Qwen3-ASR Metal attention head width");
+                return NULL;
+            }
             model->device = MTLCreateSystemDefaultDevice();
             model->device_bytes_before = model->device.currentAllocatedSize;
             model->queue = [model->device newCommandQueue];
@@ -82,10 +97,11 @@ void *synapse_qwen3_asr_load(const AsrDimensions *dimensions, const uint8_t *lib
                 return NULL;
             }
             NSArray<NSString *> *names = @[@"asr_rmsnorm", @"asr_qkv_matvec_batch", @"asr_qk_norm_rope",
-                @"asr_attention", @"asr_matvec_residual_batch", @"asr_residual_rmsnorm",
-                @"asr_gate_up_swiglu_batch", @"asr_lm_head", @"asr_gather"];
+                @"asr_attention_partial", @"asr_attention_combine", @"asr_matvec_residual_batch",
+                @"asr_prefill_project", @"asr_residual_rmsnorm", @"asr_gate_up_swiglu_batch", @"asr_lm_head", @"asr_gather"];
             id<MTLComputePipelineState> __strong *slots[] = {&model->rms, &model->qkv, &model->qk,
-                &model->attention, &model->projection, &model->residual, &model->mlp, &model->head, &model->gather};
+                &model->attention_partial, &model->attention_combine, &model->projection, &model->prefill,
+                &model->residual, &model->mlp, &model->head, &model->gather};
             for (NSUInteger i = 0; i < names.count; ++i) {
                 id<MTLFunction> function = [library newFunctionWithName:names[i]];
                 *slots[i] = function == nil ? nil : [model->device newComputePipelineStateWithFunction:function error:&error];
@@ -151,20 +167,45 @@ static id<MTLBuffer> temporary(AsrWeights *model, size_t bytes) {
     return [model->device newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
 }
 
-void *synapse_qwen3_asr_request(void *raw, uint32_t capacity, uint32_t batch_capacity) {
+static uint32_t split_count(uint32_t positions) {
+    return (positions - 1) / ASR_ATTENTION_KEYS + 1;
+}
+
+int synapse_qwen3_asr_validate_request(const AsrRequestDimensions *dims) {
+    @autoreleasepool {
+        if (dims->capacity == 0) {
+            return fail(@"Qwen3-ASR KV capacity=0 must be positive");
+        }
+        if (dims->prompt_length == 0 || dims->prompt_length > dims->capacity) {
+            return fail([NSString stringWithFormat:@"Qwen3-ASR prompt_length=%u must be in 1..%u (KV capacity)",
+                         dims->prompt_length, dims->capacity]);
+        }
+        if (dims->batch_capacity == 0 || dims->batch_capacity > ASR_BATCH) {
+            return fail([NSString stringWithFormat:@"Qwen3-ASR batch_capacity=%u must be in 1..%u",
+                         dims->batch_capacity, (unsigned)ASR_BATCH]);
+        }
+        return 0;
+    }
+}
+
+void *synapse_qwen3_asr_create_request(void *raw, const AsrRequestDimensions *dims) {
     @autoreleasepool {
         @try {
+            if (synapse_qwen3_asr_validate_request(dims) != 0) return NULL;
             AsrWeights *model = (__bridge AsrWeights *)raw;
             AsrDimensions d = model->d;
-            if (model->weights.count != (size_t)d.layers * LAYER_WEIGHTS + 3 ||
-                capacity == 0 || batch_capacity == 0 || batch_capacity > ASR_BATCH) {
-                fail(@"invalid Qwen3-ASR request dimensions or missing weights");
+            NSUInteger expected = (NSUInteger)d.layers * LAYER_WEIGHTS + 3;
+            if (model->weights.count != expected) {
+                fail([NSString stringWithFormat:@"Qwen3-ASR loaded %lu weight buffers, expected %lu",
+                      (unsigned long)model->weights.count, (unsigned long)expected]);
                 return NULL;
             }
+            uint32_t capacity = dims->capacity, batch_capacity = dims->batch_capacity, prompt_length = dims->prompt_length;
             AsrRequest *r = [AsrRequest new];
             r->model = model;
             r->capacity = capacity;
             r->batch_capacity = batch_capacity;
+            r->prompt_length = prompt_length;
             r->keys = [NSMutableArray new];
             r->values = [NSMutableArray new];
             size_t cache_bytes = (size_t)capacity * d.kv_heads * d.head_dim * 2;
@@ -186,12 +227,25 @@ void *synapse_qwen3_asr_request(void *raw, uint32_t capacity, uint32_t batch_cap
             r->query = temporary(model, query_bytes);
             r->key = temporary(model, (size_t)batch_capacity * d.kv_heads * d.head_dim * 2);
             r->context = temporary(model, query_bytes);
-            r->scores = temporary(model, (size_t)batch_capacity * d.query_heads * capacity * sizeof(float));
+            // Reuse a window of split states across prefill rows and layers.
+            // Incremental steps need more splits, but only one row of them.
+            size_t partials = MAX(MIN(batch_capacity, ASR_ATTENTION_ROWS) * split_count(prompt_length), split_count(capacity));
+            r->partials = temporary(model, partials * d.query_heads * (d.head_dim + 2) * sizeof(float));
             r->mlp_out = temporary(model, (size_t)batch_capacity * d.intermediate * 2);
+            if (batch_capacity > ASR_MATVEC_BATCH) {
+                r->prefill_gate = temporary(model, (size_t)batch_capacity * d.intermediate * sizeof(float));
+                if (!r->prefill_gate) {
+                    fail(@"failed to allocate Qwen3-ASR prefill gate output");
+                    return NULL;
+                }
+            }
             r->last_norm = temporary(model, d.hidden * 2);
             r->logits = [model->device newBufferWithLength:(size_t)d.vocab * sizeof(float) options:MTLResourceStorageModeShared];
+            r->input = [model->device newBufferWithLength:MAX(row_bytes, batch_capacity * sizeof(uint32_t)) options:MTLResourceStorageModeShared];
+            r->cosines = [model->device newBufferWithLength:(size_t)batch_capacity * d.head_dim * 2 options:MTLResourceStorageModeShared];
+            r->sines = [model->device newBufferWithLength:(size_t)batch_capacity * d.head_dim * 2 options:MTLResourceStorageModeShared];
             if (!r->rows || !r->next || !r->norm || !r->query || !r->key || !r->context ||
-                !r->scores || !r->mlp_out || !r->last_norm || !r->logits) {
+                !r->partials || !r->mlp_out || !r->last_norm || !r->logits || !r->input || !r->cosines || !r->sines) {
                 fail(@"failed to allocate Qwen3-ASR activations");
                 return NULL;
             }
@@ -216,14 +270,33 @@ static void dispatch(id<MTLComputeCommandEncoder> e, NSUInteger threads, NSUInte
 }
 
 static void rmsnorm(id<MTLCommandBuffer> command, AsrRequest *r, NSUInteger offset,
-                    id<MTLBuffer> output, NSUInteger out_offset, id<MTLBuffer> weight) {
+                    id<MTLBuffer> output, id<MTLBuffer> weight, uint32_t batch) {
     id<MTLComputeCommandEncoder> e = begin(command, r->model->rms);
     [e setBuffer:r->rows offset:offset atIndex:0];
-    [e setBuffer:output offset:out_offset atIndex:1];
+    [e setBuffer:output offset:0 atIndex:1];
     [e setBuffer:weight offset:0 atIndex:2];
     struct { uint32_t width; float epsilon; } config = {r->model->d.hidden, r->model->d.epsilon};
     [e setBytes:&config length:sizeof(config) atIndex:3];
-    dispatch(e, 32, 32);
+    dispatch(e, batch * 32, 256);
+}
+
+// Match PrefillOutput in prefill.metal.h.
+typedef enum { STORE_HALF, STORE_VALUE, ADD_RESIDUAL, STORE_GATE, APPLY_SWIGLU } PrefillOutput;
+
+static void prefill_project(id<MTLCommandBuffer> command, AsrRequest *r, id<MTLBuffer> input,
+                            id<MTLBuffer> output, id<MTLBuffer> weight, id<MTLBuffer> residual,
+                            uint32_t input_width, uint32_t output_width, uint32_t batch, PrefillOutput mode) {
+    id<MTLComputeCommandEncoder> e = begin(command, r->model->prefill);
+    [e setBuffer:input offset:0 atIndex:0];
+    [e setBuffer:weight offset:0 atIndex:1];
+    [e setBuffer:output offset:0 atIndex:2];
+    [e setBuffer:residual offset:0 atIndex:3];
+    [e setBuffer:r->prefill_gate offset:0 atIndex:4];
+    uint32_t config[] = {input_width, output_width, batch, mode, r->model->d.head_dim, r->capacity, r->position};
+    [e setBytes:config length:sizeof(config) atIndex:5];
+    uint32_t groups = (output_width + ASR_PROJECTION_COLS - 1) / ASR_PROJECTION_COLS;
+    [e dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    [e endEncoding];
 }
 
 static void qkv(id<MTLCommandBuffer> command, AsrRequest *r, NSUInteger layer, uint32_t batch) {
@@ -231,6 +304,12 @@ static void qkv(id<MTLCommandBuffer> command, AsrRequest *r, NSUInteger layer, u
     AsrDimensions d = m->d;
     NSUInteger w = layer * LAYER_WEIGHTS;
     uint32_t qw = d.query_heads * d.head_dim, kvw = d.kv_heads * d.head_dim;
+    if (batch > ASR_MATVEC_BATCH) {
+        prefill_project(command, r, r->norm, r->query, m->weights[w + Q], r->rows, d.hidden, qw, batch, STORE_HALF);
+        prefill_project(command, r, r->norm, r->key, m->weights[w + K], r->rows, d.hidden, kvw, batch, STORE_HALF);
+        prefill_project(command, r, r->norm, r->values[layer], m->weights[w + V], r->rows, d.hidden, kvw, batch, STORE_VALUE);
+        return;
+    }
     id<MTLComputeCommandEncoder> e = begin(command, m->qkv);
     [e setBuffer:r->norm offset:0 atIndex:0];
     [e setBuffer:r->query offset:0 atIndex:1];
@@ -241,53 +320,67 @@ static void qkv(id<MTLCommandBuffer> command, AsrRequest *r, NSUInteger layer, u
     [e setBuffer:m->weights[w + V] offset:0 atIndex:6];
     uint32_t config[] = {d.hidden, qw, kvw, d.head_dim, r->capacity, r->position, batch};
     [e setBytes:config length:sizeof(config) atIndex:7];
-    dispatch(e, (qw + 2 * kvw) * 32, 256);
+    dispatch(e, (qw + 2 * kvw) / 4 * 32, 256);
 }
 
-static void rotary(id<MTLCommandBuffer> command, AsrRequest *r, NSUInteger layer, uint32_t row,
-                   id<MTLBuffer> cosines, id<MTLBuffer> sines) {
+static void rotary(id<MTLCommandBuffer> command, AsrRequest *r, NSUInteger layer, uint32_t batch) {
     AsrWeights *m = r->model;
     AsrDimensions d = m->d;
     NSUInteger w = layer * LAYER_WEIGHTS;
-    NSUInteger head_offset = (NSUInteger)row * d.head_dim * 2;
     id<MTLComputeCommandEncoder> e = begin(command, m->qk);
-    [e setBuffer:r->query offset:head_offset * d.query_heads atIndex:0];
-    [e setBuffer:r->key offset:head_offset * d.kv_heads atIndex:1];
+    [e setBuffer:r->query offset:0 atIndex:0];
+    [e setBuffer:r->key offset:0 atIndex:1];
     [e setBuffer:m->weights[w + Q_NORM] offset:0 atIndex:2];
     [e setBuffer:m->weights[w + K_NORM] offset:0 atIndex:3];
-    [e setBuffer:cosines offset:head_offset atIndex:4];
-    [e setBuffer:sines offset:head_offset atIndex:5];
+    [e setBuffer:r->cosines offset:0 atIndex:4];
+    [e setBuffer:r->sines offset:0 atIndex:5];
     [e setBuffer:r->keys[layer] offset:0 atIndex:6];
     struct { uint32_t query_heads, kv_heads, head_dim; float epsilon; uint32_t capacity, position; } config = {
-        d.query_heads, d.kv_heads, d.head_dim, d.epsilon, r->capacity, r->position + row
+        d.query_heads, d.kv_heads, d.head_dim, d.epsilon, r->capacity, r->position
     };
     [e setBytes:&config length:sizeof(config) atIndex:7];
-    dispatch(e, d.query_heads * 32, 256);
+    dispatch(e, batch * d.query_heads * 32, 256);
 }
 
-static void attend(id<MTLCommandBuffer> command, AsrRequest *r, NSUInteger layer, uint32_t row) {
-    AsrDimensions d = r->model->d;
-    NSUInteger q_offset = (NSUInteger)row * d.head_dim * d.query_heads * 2;
-    id<MTLComputeCommandEncoder> e = begin(command, r->model->attention);
-    [e setBuffer:r->query offset:q_offset atIndex:0];
-    [e setBuffer:r->keys[layer] offset:0 atIndex:1];
-    [e setBuffer:r->values[layer] offset:0 atIndex:2];
-    [e setBuffer:r->context offset:q_offset atIndex:3];
-    [e setBuffer:r->scores offset:(NSUInteger)row * r->capacity * d.query_heads * sizeof(float) atIndex:4];
-    uint32_t config[] = {d.query_heads, d.kv_heads, d.head_dim, r->capacity, r->position + row};
-    [e setBytes:config length:sizeof(config) atIndex:5];
-    dispatch(e, d.query_heads * 32, 256);
+static void attend(id<MTLCommandBuffer> command, AsrRequest *r, NSUInteger layer, uint32_t batch) {
+    AsrWeights *m = r->model;
+    AsrDimensions d = m->d;
+    for (uint32_t row = 0; row < batch; row += ASR_ATTENTION_ROWS) {
+        uint32_t rows = MIN(batch - row, ASR_ATTENTION_ROWS);
+        uint32_t splits = split_count(r->position + row + rows);
+        uint32_t config[] = {d.query_heads, d.kv_heads, r->capacity, r->position, row, rows, splits};
+        id<MTLComputeCommandEncoder> e = begin(command, m->attention_partial);
+        [e setBuffer:r->query offset:0 atIndex:0];
+        [e setBuffer:r->keys[layer] offset:0 atIndex:1];
+        [e setBuffer:r->values[layer] offset:0 atIndex:2];
+        [e setBuffer:r->partials offset:0 atIndex:3];
+        [e setBytes:config length:sizeof(config) atIndex:4];
+        [e dispatchThreadgroups:MTLSizeMake(rows, d.query_heads, splits) threadsPerThreadgroup:MTLSizeMake(ASR_ATTENTION_KEYS, 1, 1)];
+        [e endEncoding];
+
+        e = begin(command, m->attention_combine);
+        [e setBuffer:r->partials offset:0 atIndex:0];
+        [e setBuffer:r->context offset:0 atIndex:1];
+        [e setBytes:config length:sizeof(config) atIndex:2];
+        [e dispatchThreadgroups:MTLSizeMake(rows, d.query_heads, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+        [e endEncoding];
+    }
 }
 
 static void project(id<MTLCommandBuffer> command, AsrRequest *r, id<MTLBuffer> input,
                     id<MTLBuffer> residual, id<MTLBuffer> output, id<MTLBuffer> weight,
                     uint32_t input_width, BOOL add_residual, uint32_t batch) {
+    uint32_t output_width = r->model->d.hidden;
+    if (batch > ASR_MATVEC_BATCH) {
+        prefill_project(command, r, input, output, weight, residual, input_width, output_width,
+                        batch, add_residual ? ADD_RESIDUAL : STORE_HALF);
+        return;
+    }
     id<MTLComputeCommandEncoder> e = begin(command, r->model->projection);
     [e setBuffer:input offset:0 atIndex:0];
     [e setBuffer:residual offset:0 atIndex:1];
     [e setBuffer:output offset:0 atIndex:2];
     [e setBuffer:weight offset:0 atIndex:3];
-    uint32_t output_width = r->model->d.hidden;
     uint32_t config[] = {input_width, output_width, add_residual, batch};
     [e setBytes:config length:sizeof(config) atIndex:4];
     dispatch(e, ((output_width + 3) / 4) * 32, 256);
@@ -296,25 +389,27 @@ static void project(id<MTLCommandBuffer> command, AsrRequest *r, id<MTLBuffer> i
 static void feed_forward(id<MTLCommandBuffer> command, AsrRequest *r, NSUInteger w, uint32_t batch) {
     AsrWeights *m = r->model;
     uint32_t hidden = m->d.hidden, intermediate = m->d.intermediate;
-    for (uint32_t row = 0; row < batch; ++row) {
-        NSUInteger offset = (NSUInteger)row * hidden * 2;
-        id<MTLComputeCommandEncoder> e = begin(command, m->residual);
-        [e setBuffer:r->next offset:offset atIndex:0];
-        [e setBuffer:r->rows offset:offset atIndex:1];
-        [e setBuffer:r->norm offset:offset atIndex:2];
-        [e setBuffer:m->weights[w + POST_NORM] offset:0 atIndex:3];
-        struct { uint32_t width; float epsilon; } config = {hidden, m->d.epsilon};
-        [e setBytes:&config length:sizeof(config) atIndex:4];
-        dispatch(e, 32, 32);
+    id<MTLComputeCommandEncoder> e = begin(command, m->residual);
+    [e setBuffer:r->next offset:0 atIndex:0];
+    [e setBuffer:r->rows offset:0 atIndex:1];
+    [e setBuffer:r->norm offset:0 atIndex:2];
+    [e setBuffer:m->weights[w + POST_NORM] offset:0 atIndex:3];
+    struct { uint32_t width; float epsilon; } norm = {hidden, m->d.epsilon};
+    [e setBytes:&norm length:sizeof(norm) atIndex:4];
+    dispatch(e, batch * 32, 256);
+    if (batch > ASR_MATVEC_BATCH) {
+        prefill_project(command, r, r->norm, r->mlp_out, m->weights[w + GATE], r->rows, hidden, intermediate, batch, STORE_GATE);
+        prefill_project(command, r, r->norm, r->mlp_out, m->weights[w + UP], r->rows, hidden, intermediate, batch, APPLY_SWIGLU);
+    } else {
+        e = begin(command, m->mlp);
+        [e setBuffer:r->norm offset:0 atIndex:0];
+        [e setBuffer:r->mlp_out offset:0 atIndex:1];
+        [e setBuffer:m->weights[w + GATE] offset:0 atIndex:2];
+        [e setBuffer:m->weights[w + UP] offset:0 atIndex:3];
+        uint32_t config[] = {hidden, intermediate, 0, batch};
+        [e setBytes:config length:sizeof(config) atIndex:4];
+        dispatch(e, ((intermediate + 3) / 4) * 32, 256);
     }
-    id<MTLComputeCommandEncoder> e = begin(command, m->mlp);
-    [e setBuffer:r->norm offset:0 atIndex:0];
-    [e setBuffer:r->mlp_out offset:0 atIndex:1];
-    [e setBuffer:m->weights[w + GATE] offset:0 atIndex:2];
-    [e setBuffer:m->weights[w + UP] offset:0 atIndex:3];
-    uint32_t config[] = {hidden, intermediate, 0, batch};
-    [e setBytes:config length:sizeof(config) atIndex:4];
-    dispatch(e, ((intermediate + 3) / 4) * 32, 256);
     project(command, r, r->mlp_out, r->next, r->rows, m->weights[w + DOWN], intermediate, YES, batch);
 }
 
@@ -326,46 +421,45 @@ int synapse_qwen3_asr_forward(void *raw, const uint32_t *ids, const uint16_t *au
             AsrWeights *m = r->model;
             AsrDimensions d = m->d;
             if ((ids == NULL) == (audio == NULL) || batch == 0 || batch > ASR_BATCH ||
-                r->position + batch > r->capacity || batch > r->batch_capacity) {
+                r->position + batch > r->capacity || batch > r->batch_capacity ||
+                (batch > 1 && r->position + batch > r->prompt_length)) {
                 return fail(@"invalid Qwen3-ASR input chunk");
             }
             size_t rope_bytes = (size_t)batch * d.head_dim * 2;
-            id<MTLBuffer> cos_buffer = [m->device newBufferWithBytes:cosines length:rope_bytes options:MTLResourceStorageModeShared];
-            id<MTLBuffer> sin_buffer = [m->device newBufferWithBytes:sines length:rope_bytes options:MTLResourceStorageModeShared];
+            // The previous forward call completed before these shared staging
+            // buffers can be reused by the CPU.
+            memcpy(r->cosines.contents, cosines, rope_bytes);
+            memcpy(r->sines.contents, sines, rope_bytes);
             id<MTLCommandBuffer> command = [m->queue commandBuffer];
-            if (!cos_buffer || !sin_buffer || !command) return fail(@"failed to allocate Qwen3-ASR chunk buffers");
+            if (!command) return fail(@"failed to allocate Qwen3-ASR command buffer");
             NSUInteger tail = (NSUInteger)d.layers * LAYER_WEIGHTS;
             if (ids != NULL) {
+                memcpy(r->input.contents, ids, batch * sizeof(uint32_t));
                 id<MTLComputeCommandEncoder> e = begin(command, m->gather);
                 [e setBuffer:m->weights[tail + 2] offset:0 atIndex:0];
-                [e setBytes:ids length:batch * sizeof(uint32_t) atIndex:1];
+                [e setBuffer:r->input offset:0 atIndex:1];
                 [e setBuffer:r->rows offset:0 atIndex:2];
                 [e setBytes:&d.hidden length:sizeof(d.hidden) atIndex:3];
                 dispatch(e, (NSUInteger)batch * d.hidden, 256);
             } else {
                 size_t bytes = (size_t)d.hidden * batch * 2;
-                id<MTLBuffer> source = [m->device newBufferWithBytes:audio length:bytes options:MTLResourceStorageModeShared];
+                memcpy(r->input.contents, audio, bytes);
                 id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
-                if (!source || !blit) return fail(@"failed to stage Qwen3-ASR encoder vectors");
-                [blit copyFromBuffer:source sourceOffset:0 toBuffer:r->rows destinationOffset:0 size:bytes];
+                if (!blit) return fail(@"failed to stage Qwen3-ASR encoder vectors");
+                [blit copyFromBuffer:r->input sourceOffset:0 toBuffer:r->rows destinationOffset:0 size:bytes];
                 [blit endEncoding];
             }
             for (NSUInteger layer = 0; layer < d.layers; ++layer) {
                 NSUInteger w = layer * LAYER_WEIGHTS;
-                for (uint32_t row = 0; row < batch; ++row) {
-                    NSUInteger offset = (NSUInteger)row * d.hidden * 2;
-                    rmsnorm(command, r, offset, r->norm, offset, m->weights[w + INPUT_NORM]);
-                }
+                rmsnorm(command, r, 0, r->norm, m->weights[w + INPUT_NORM], batch);
                 qkv(command, r, layer, batch);
-                for (uint32_t row = 0; row < batch; ++row) rotary(command, r, layer, row, cos_buffer, sin_buffer);
-                // Every position reads only the prefix through itself, even though
-                // the later positions of this chunk have already written K and V.
-                for (uint32_t row = 0; row < batch; ++row) attend(command, r, layer, row);
+                rotary(command, r, layer, batch);
+                attend(command, r, layer, batch);
                 project(command, r, r->context, r->rows, r->next, m->weights[w + O], d.query_heads * d.head_dim, NO, batch);
                 feed_forward(command, r, w, batch);
             }
             if (read_logits) {
-                rmsnorm(command, r, (NSUInteger)(batch - 1) * d.hidden * 2, r->last_norm, 0, m->weights[tail]);
+                rmsnorm(command, r, (NSUInteger)(batch - 1) * d.hidden * 2, r->last_norm, m->weights[tail], 1);
                 id<MTLComputeCommandEncoder> e = begin(command, m->head);
                 [e setBuffer:r->last_norm offset:0 atIndex:0];
                 [e setBuffer:r->logits offset:0 atIndex:1];

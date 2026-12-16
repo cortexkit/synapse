@@ -22,7 +22,7 @@ const FIXTURES: &str = "../../bench/parity/fixtures/qwen3-asr-1.7b";
 const PROFILE: &str = include_str!("../../../bench/parity/reference/qwen3-asr-quant-profile.json");
 const INDEX: &str = include_str!("../../../bench/parity/fixtures/qwen3-asr-1.7b/reference.json");
 const AUDIO_PAD: u32 = 151676;
-const PREFILL_CHUNK: usize = 16;
+const PREFILL_CHUNK: usize = 512;
 
 #[derive(Deserialize)]
 struct Profile {
@@ -317,6 +317,57 @@ fn log_stage_timing(engine: &MetalAsrEngine, id: &str, positions: usize) -> Resu
         timing.encoder.as_secs_f64() * 1_000.0,
         timing.prefill.as_secs_f64() * 1_000.0,
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a Metal GPU and the pinned public reference, teacher, and weight files"]
+fn qwen3_asr_metal_stage_profile() -> Result<()> {
+    let mut gate = Gate::load()?;
+    let cases =
+        env::var("SYNAPSE_ASR_CASES").context("set SYNAPSE_ASR_CASES for stage profiling")?;
+    for id in cases.split(',') {
+        let (baseline, teacher, mel) = gate.fixture(id)?;
+        let request = teacher.request(&baseline, &mel);
+        let prompt = request.prompt_ids.len();
+        let incremental = teacher.generated_ids.len() - 1;
+        let cuts = [incremental / 3, 2 * incremental / 3];
+        let mut prefilled = None;
+        let mut samples = [(0, Duration::ZERO); 4];
+        let output = gate.engine.transcribe_asr(request, &mut |event| {
+            match event {
+                AsrProgress::Prefill { positions } if positions == prompt => {
+                    prefilled = Some(Instant::now());
+                }
+                AsrProgress::Decode { positions } => {
+                    let elapsed = prefilled.expect("decode must follow prefill").elapsed();
+                    for (i, &cut) in cuts.iter().enumerate() {
+                        if positions - 1 <= cut {
+                            samples[i + 1] = (positions - 1, elapsed);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+        ensure!(output.tokens.ids.len() == incremental + 1);
+        log_stage_timing(&gate.engine, id, output.tokens.ids.len())?;
+        let timing = gate.engine.stage_timing().context("missing stage timing")?;
+        samples[3] = (incremental, timing.decode);
+        for (i, label) in ["early", "middle", "late"].into_iter().enumerate() {
+            let (start, before) = samples[i];
+            let (end, after) = samples[i + 1];
+            ensure!(end > start, "not enough decode callbacks to profile {id}");
+            let per_token = (after - before).as_secs_f64() * 1_000.0 / (end - start) as f64;
+            eprintln!(
+                "timing={id} window={label} kv_positions={}..={} incremental_tokens={} decode_ms_per_token={per_token:.2}",
+                prompt + start + 1,
+                prompt + end,
+                end - start,
+            );
+        }
+    }
     Ok(())
 }
 

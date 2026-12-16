@@ -9,6 +9,8 @@ fn main() {
         "src/qwen3_asr/driver.m",
         "src/qwen3_asr/encoder.m",
         "src/qwen3_asr/decoder.metal",
+        "src/qwen3_asr/attention.metal.h",
+        "src/qwen3_asr/prefill.metal.h",
     ] {
         println!("cargo:rerun-if-changed={source}");
     }

@@ -5,6 +5,9 @@ constant uint Q8_BLOCK_BYTES = 34;
 constant uint Q8_BLOCK_ELEMENTS = 32;
 constant uint ASR_SIMD_WIDTH = 32;
 
+#include "prefill.metal.h"
+#include "attention.metal.h"
+
 struct ResidualNormConfig {
     uint width;
     float epsilon;
@@ -25,16 +28,6 @@ struct QkConfig {
     uint capacity;
     uint position;
 };
-
-struct AttentionConfig {
-    uint query_heads;
-    uint kv_heads;
-    uint head_dim;
-    uint capacity;
-    uint position;
-};
-
-
 
 inline float asr_pack_sum(float partial, uint group) {
     float value = 0.0f;
@@ -73,8 +66,8 @@ kernel void asr_rmsnorm(
     constant NormConfig &config [[buffer(3)]],
     uint tid [[thread_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]]) {
-    if (tid >= ASR_SIMD_WIDTH) return;
-    rmsnorm_body_simd(input, output, weight, config, lane);
+    uint offset = tid / ASR_SIMD_WIDTH * config.width;
+    rmsnorm_body_simd(input + offset, output + offset, weight, config, lane);
 }
 
 
@@ -90,8 +83,13 @@ kernel void asr_qk_norm_rope(
     constant QkConfig &config [[buffer(7)]],
     uint gid [[thread_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]]) {
-    uint head = gid / ASR_SIMD_WIDTH;
+    uint row = gid / ASR_SIMD_WIDTH / config.query_heads;
+    uint head = gid / ASR_SIMD_WIDTH % config.query_heads;
     uint half_dim = config.head_dim / 2;
+    query += row * config.query_heads * config.head_dim;
+    key += row * config.kv_heads * config.head_dim;
+    rope_cos += row * config.head_dim;
+    rope_sin += row * config.head_dim;
     if (head < config.query_heads) {
         uint start = head * config.head_dim;
         float inv = 0.0f;
@@ -148,102 +146,12 @@ kernel void asr_qk_norm_rope(
             half second_rotated = (half)((half)(second * cosine) + (half)(first * sine));
             key[start + i] = first_rotated;
             key[start + half_dim + i] = second_rotated;
-            uint cache_start = (head * config.capacity + config.position) * config.head_dim;
+            uint cache_start = (head * config.capacity + config.position + row) * config.head_dim;
             key_cache[cache_start + i] = first_rotated;
             key_cache[cache_start + half_dim + i] = second_rotated;
         }
     }
 }
-
-kernel void asr_attention(
-    const device half *query [[buffer(0)]],
-    const device half *key_cache [[buffer(1)]],
-    const device half *value_cache [[buffer(2)]],
-    device half *output [[buffer(3)]],
-    device float *scores [[buffer(4)]],
-    constant AttentionConfig &config [[buffer(5)]],
-    uint gid [[thread_position_in_grid]]) {
-    uint query_head = gid / ASR_SIMD_WIDTH;
-    uint lane = gid % ASR_SIMD_WIDTH;
-    if (query_head >= config.query_heads) return;
-    uint head_dim = config.head_dim;
-    uint group = config.query_heads / config.kv_heads;
-    uint kv_head = query_head / group;
-    uint q_start = query_head * head_dim;
-    uint score_start = query_head * config.capacity;
-    float scale = 1.0f / sqrt((float)head_dim);
-
-    // Each lane owns independent KV positions and computes each QK dot in the
-    // reference serial order. Parallelizing across positions cannot change a
-    // dot product's accumulation order; only the cheap softmax reductions stay
-    // serial on lane zero below.
-    for (uint position = lane; position <= config.position; position += ASR_SIMD_WIDTH) {
-        float score = 0.0f;
-        uint key_start = (kv_head * config.capacity + position) * head_dim;
-        if ((head_dim & 3u) == 0u) {
-            // One wide half4 load per four elements; the f32 accumulation
-            // still adds each product in the original ascending serial order,
-            // so the dot result is bit-identical to the scalar loop.
-            for (uint i = 0; i < head_dim; i += 4) {
-                half4 q4 = *reinterpret_cast<const device half4 *>(query + q_start + i);
-                half4 k4 = *reinterpret_cast<const device half4 *>(key_cache + key_start + i);
-                score += (float)q4.x * (float)k4.x;
-                score += (float)q4.y * (float)k4.y;
-                score += (float)q4.z * (float)k4.z;
-                score += (float)q4.w * (float)k4.w;
-            }
-        } else {
-            for (uint i = 0; i < head_dim; ++i) {
-                score += (float)query[q_start + i] * (float)key_cache[key_start + i];
-            }
-        }
-        scores[score_start + position] = score * scale;
-    }
-    simdgroup_barrier(mem_flags::mem_device);
-
-    float maximum = -3.402823466e+38f;
-    float denominator = 0.0f;
-    if (lane == 0) {
-        for (uint position = 0; position <= config.position; ++position) {
-            maximum = max(maximum, scores[score_start + position]);
-        }
-        for (uint position = 0; position <= config.position; ++position) {
-            denominator += exp(scores[score_start + position] - maximum);
-        }
-    }
-    maximum = simd_broadcast(maximum, 0);
-    denominator = simd_broadcast(denominator, 0);
-    if (head_dim == ASR_SIMD_WIDTH * 4) {
-        float result0 = 0.0f;
-        float result1 = 0.0f;
-        float result2 = 0.0f;
-        float result3 = 0.0f;
-        for (uint position = 0; position <= config.position; ++position) {
-            uint value_start = (kv_head * config.capacity + position) * head_dim + lane;
-            half probability = (half)(exp(scores[score_start + position] - maximum) / denominator);
-            result0 += (float)probability * (float)value_cache[value_start];
-            result1 += (float)probability * (float)value_cache[value_start + ASR_SIMD_WIDTH];
-            result2 += (float)probability * (float)value_cache[value_start + ASR_SIMD_WIDTH * 2];
-            result3 += (float)probability * (float)value_cache[value_start + ASR_SIMD_WIDTH * 3];
-        }
-        output[q_start + lane] = (half)result0;
-        output[q_start + lane + ASR_SIMD_WIDTH] = (half)result1;
-        output[q_start + lane + ASR_SIMD_WIDTH * 2] = (half)result2;
-        output[q_start + lane + ASR_SIMD_WIDTH * 3] = (half)result3;
-    } else {
-        for (uint i = lane; i < head_dim; i += ASR_SIMD_WIDTH) {
-            float result = 0.0f;
-            for (uint position = 0; position <= config.position; ++position) {
-                uint value_index = (kv_head * config.capacity + position) * head_dim + i;
-                half probability = (half)(exp(scores[score_start + position] - maximum) / denominator);
-                result += (float)probability * (float)value_cache[value_index];
-            }
-            output[q_start + i] = (half)result;
-        }
-    }
-}
-
-
 
 kernel void asr_residual_rmsnorm(
     device half *projection [[buffer(0)]],
@@ -253,7 +161,10 @@ kernel void asr_residual_rmsnorm(
     constant ResidualNormConfig &config [[buffer(4)]],
     uint tid [[thread_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]]) {
-    if (tid >= ASR_SIMD_WIDTH) return;
+    uint offset = tid / ASR_SIMD_WIDTH * config.width;
+    projection += offset;
+    residual += offset;
+    normalized += offset;
     // Lane zero keeps the residual-add sum-of-squares in the original
     // ascending element order; no single reduction is split. The independent
     // per-element residual store and normalize outputs are then divided across
@@ -282,7 +193,7 @@ kernel void asr_residual_rmsnorm(
         inv = rsqrt(sum / (float)config.width + config.epsilon);
     }
     // Lane zero's reads all retire before any lane republishes projection.
-    threadgroup_barrier(mem_flags::mem_device);
+    simdgroup_barrier(mem_flags::mem_device);
     // Only lane zero holds a non-zero inverse norm, so the maximum is an exact
     // bit-preserving broadcast.
     inv = simd_max(inv);
@@ -400,9 +311,11 @@ inline void asr_qkv_matvec_batch_body(
 ) {
     uint batch = config.batch;
     uint lane = gid % ASR_SIMD_WIDTH;
-    uint row = gid / ASR_SIMD_WIDTH;
     uint group = lane / 8;
     uint sub_lane = lane % 8;
+    // Head widths are multiples of four, so every simdgroup reaches the
+    // same Q, K, or V branch while its four packs write distinct outputs.
+    uint row = (gid / ASR_SIMD_WIDTH) * 4 + group;
     uint total_rows = config.query_width + 2 * config.kv_width;
     if (row >= total_rows) return;
     if (row < config.query_width) {

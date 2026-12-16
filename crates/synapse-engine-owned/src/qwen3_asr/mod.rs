@@ -20,9 +20,8 @@ pub use engine::{MetalAsrEngine, MetalAsrStageTiming};
 #[cfg(target_os = "macos")]
 pub use metal::{LoadMemory, MetalDecoder};
 
-// Match ASR_BATCH in the native driver. The existing projection kernels share
-// weight reads across at most 16 positions, below the 512-position prefill limit.
-const PREFILL_CHUNK: usize = 16;
+// Match ASR_BATCH in the native driver.
+const PREFILL_CHUNK: usize = 512;
 const KV_ALIGNMENT: usize = 1024;
 const MAX_MEL_FRAMES: usize = 60_000;
 const ENCODER_GROUP_LAYERS: usize = 4;
@@ -217,7 +216,8 @@ fn continuation(
     mut step: impl FnMut(usize, u32) -> Result<DecodePosition>,
     progress: &mut impl FnMut(DecodeProgress) -> Result<()>,
 ) -> Result<Vec<DecodePosition>> {
-    let mut trace = vec![first];
+    let mut trace = Vec::with_capacity(forced_ids.map_or(max_new_tokens, |ids| ids.len() + 1));
+    trace.push(first);
     progress(DecodeProgress::Decode { positions: 1 })?;
     if let Some(ids) = forced_ids {
         for (i, &id) in ids.iter().enumerate() {

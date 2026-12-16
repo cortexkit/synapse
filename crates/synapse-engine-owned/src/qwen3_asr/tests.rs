@@ -53,6 +53,7 @@ fn qwen3_asr_prefill_inserts_only_encoder_rows_and_keeps_absolute_positions() {
     )
     .unwrap();
     let mut rows = Vec::new();
+    let mut audio_chunks = Vec::new();
     let mut end = 0;
     let mut final_chunks = 0;
     for (pos, chunk, last) in plan.chunks(HIDDEN) {
@@ -66,6 +67,7 @@ fn qwen3_asr_prefill_inserts_only_encoder_rows_and_keeps_absolute_positions() {
             Chunk::Audio(slice) => {
                 assert!((3..516).contains(&pos));
                 assert!(slice.len() <= 512 * HIDDEN);
+                audio_chunks.push(slice.len() / HIDDEN);
                 rows.extend_from_slice(slice);
                 end += slice.len() / HIDDEN;
             }
@@ -74,6 +76,7 @@ fn qwen3_asr_prefill_inserts_only_encoder_rows_and_keeps_absolute_positions() {
         final_chunks += usize::from(last);
     }
     assert_eq!(final_chunks, 1);
+    assert_eq!(audio_chunks, [512, 1]);
     assert_eq!(end, prompt.len());
     assert_eq!(rows, vectors);
 }
