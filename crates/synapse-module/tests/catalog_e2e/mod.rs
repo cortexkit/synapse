@@ -726,10 +726,13 @@ async fn compiled_catalog_listing_is_frozen_sorted_and_filters_intersect() {
         for (backend, declared) in listed.iter().zip(declared) {
             let name = declared["backend"].as_str().unwrap();
             assert_eq!(backend["backend"], name);
-            assert_eq!(
-                backend["lane_id"],
-                format!("{}-{name}", row["id"].as_str().unwrap())
-            );
+            // A named variant (such as the 16-bit Metal reranker) is a second lane on
+            // the same backend; its id carries the variant after the backend.
+            let lane_id = match declared["variant"].as_str() {
+                Some(variant) => format!("{}-{name}-{variant}", row["id"].as_str().unwrap()),
+                None => format!("{}-{name}", row["id"].as_str().unwrap()),
+            };
+            assert_eq!(backend["lane_id"], lane_id);
             assert_eq!(backend["fingerprint"], declared["fingerprint"]);
             assert_eq!(backend["runnable"], name == "metal");
             assert_eq!(backend["installed"], false);
