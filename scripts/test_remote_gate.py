@@ -168,7 +168,7 @@ class PreflightPlanTests(unittest.TestCase):
         native = PREFLIGHT["macos_commands"]()
         self.assertIn(["xcrun", "--find", "metal"], native)
         self.assertIn(["cargo", "clippy", "--locked", "-p", "synapse-module", "-p", "synapse-engine-owned",
-                       "--all-targets", "--", "-D", "warnings"], native)
+                       "-p", "synapse-worker-ane-direct", "--all-targets", "--", "-D", "warnings"], native)
         self.assertIn(["cargo", "test", "--locked", "-p", "synapse-engine-owned", "--lib"], native)
 
 

@@ -105,8 +105,8 @@ fn host_timing_does_not_change_decoded_bytes() {
         serde_json::to_vec(&(off.triples, off.trace)).unwrap(),
         serde_json::to_vec(&(on.triples, on.trace)).unwrap()
     );
-    assert!(joint.timing.predictor > Default::default());
-    assert!(joint.timing.joint > Default::default());
+    assert!(joint.timing.predictor > std::time::Duration::ZERO);
+    assert!(joint.timing.joint > std::time::Duration::ZERO);
     assert_eq!(joint.timing.predictor_calls(), 3);
 }
 
