@@ -290,7 +290,7 @@ impl Backend {
             Self::Metal(engine) => engine
                 .transcribe_prepared(request, |progress| {
                     if let Some(lane) = lane {
-                        tracing::trace!(target: "synapse.media", lane_id = lane, ?progress, "speech engine progress");
+                        tracing::trace!(target: "media", lane_id = lane, ?progress, "speech engine progress");
                     }
                     Ok(())
                 })
@@ -312,7 +312,7 @@ impl Backend {
                 )
                 .map(|out| {
                     if let Some(lane) = lane {
-                        tracing::trace!(target: "synapse.media", lane_id = lane, longest_progress_interval_ms = out.progress_timing.longest_ms(), "speech engine progress summary");
+                        tracing::trace!(target: "media", lane_id = lane, longest_progress_interval_ms = out.progress_timing.longest_ms(), "speech engine progress summary");
                     }
                     out.tokens.ids
                 })

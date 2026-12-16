@@ -178,12 +178,10 @@ async fn media_engine_crash_warns_with_original_error_lane_and_audio_length() {
         assert_eq!(error.0, fault("engine_crashed", None).0);
         let captured = String::from_utf8(bytes.lock().unwrap().clone()).unwrap();
         assert!(
-            captured
-                .lines()
-                .any(|line| line.contains("WARN synapse.media:")
-                    && line.contains(&format!("lane_id={lane_id}"))
-                    && line.contains("audio_duration_ms=251")
-                    && line.contains("worker returned device_failure: fixture queue wait failed")),
+            captured.lines().any(|line| line.contains("WARN media:")
+                && line.contains(&format!("lane_id={lane_id}"))
+                && line.contains("audio_duration_ms=251")
+                && line.contains("worker returned device_failure: fixture queue wait failed")),
             "missing speech engine warning: {captured}"
         );
     })

@@ -175,12 +175,12 @@ impl Companion {
             // Timing comes from Parakeet's decoded words. The intermediate
             // encoder and decoder outputs used for certification aren't needed.
             let result = host.transcribe_self_check(audio, |progress| {
-                tracing::trace!(target: "synapse.media", lane_id = lane, ?progress, "speech engine progress");
+                tracing::trace!(target: "media", lane_id = lane, ?progress, "speech engine progress");
             }).map_err(|error| {
                 if let Some(retry) = host.quarantine_retry_after_ms() {
                     return quarantined(lane, retry);
                 }
-                tracing::warn!(target: "synapse.media", lane_id = lane, %error, "speech companion failed");
+                tracing::warn!(target: "media", lane_id = lane, %error, "speech companion failed");
                 match error {
                     transcribe_host::TranscribeHostError::Audio(_) => invalid("audio"),
                     error @ transcribe_host::TranscribeHostError::Worker(worker_host::WorkerHostError::DeviceMemoryExhausted { .. }) => {
@@ -189,7 +189,7 @@ impl Companion {
                     _ => fault("engine_crashed", None),
                 }
             })?;
-            tracing::trace!(target: "synapse.media", lane_id = lane, longest_progress_interval_ms = result.timing.longest_ms(), "speech engine progress summary");
+            tracing::trace!(target: "media", lane_id = lane, longest_progress_interval_ms = result.timing.longest_ms(), "speech engine progress summary");
             if !result.transcript.no_speech && result.transcript.words.is_empty() {
                 return Err(fault("engine_empty_result", None));
             }

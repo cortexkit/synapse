@@ -83,10 +83,10 @@ pub(super) fn sweep(state: &ModuleState) {
 
         match lane.retire() {
             Ok(()) => {
-                tracing::info!(target: "synapse.lifecycle", lane_id = %id, idle_ms = idle.as_millis() as u64, "released idle speech host")
+                tracing::info!(target: "lifecycle", lane_id = %id, idle_ms = idle.as_millis() as u64, "released idle speech host")
             }
             Err(error) => {
-                tracing::warn!(target: "synapse.lifecycle", lane_id = %id, code = %error.code, error = %error.message, "idle speech host shutdown failed")
+                tracing::warn!(target: "lifecycle", lane_id = %id, code = %error.code, error = %error.message, "idle speech host shutdown failed")
             }
         }
     }

@@ -771,7 +771,7 @@ pub(crate) fn start_catalog_revalidation(state: Arc<ModuleState>) {
         let lanes = match catalog_lanes_needing_revalidation(&state) {
             Ok(lanes) => lanes,
             Err(error) => {
-                tracing::warn!(target: "synapse.catalog", error = %error.message,
+                tracing::warn!(target: "catalog", error = %error.message,
                     "catalog revalidation skipped: could not list lanes");
                 diagnostics_findings::refresh(&state);
                 return;
@@ -779,12 +779,12 @@ pub(crate) fn start_catalog_revalidation(state: Arc<ModuleState>) {
         };
         for (entry, backend) in lanes {
             let lane = backend.lane_id(&entry.id);
-            tracing::info!(target: "synapse.catalog", model_id = %lane,
+            tracing::info!(target: "catalog", model_id = %lane,
                 "catalog self-check scheduled: no result for the current key");
             match revalidate_catalog_lane(state.clone(), entry, backend).await {
-                Ok(()) => tracing::info!(target: "synapse.catalog", model_id = %lane,
+                Ok(()) => tracing::info!(target: "catalog", model_id = %lane,
                     "catalog self-check passed at startup"),
-                Err(error) => tracing::warn!(target: "synapse.catalog", model_id = %lane,
+                Err(error) => tracing::warn!(target: "catalog", model_id = %lane,
                     code = %error.code, error = %error.message,
                     "catalog self-check at startup did not pass"),
             }

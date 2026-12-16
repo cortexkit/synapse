@@ -799,7 +799,7 @@ fn run(
                     .ok()
                     .map(|wav| wav.duration_ms());
                 tracing::warn!(
-                    target: "synapse.media",
+                    target: "media",
                     lane_id = %catalog::lane_id(&entry.id, &backend.backend),
                     audio_bytes = audio.len(),
                     audio_duration_ms,
