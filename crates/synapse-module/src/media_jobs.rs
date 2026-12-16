@@ -16,6 +16,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 
 mod asr;
 mod persistence;
+mod residency;
 #[cfg(test)]
 mod tests;
 
@@ -32,6 +33,7 @@ const PAGE: usize = 512 * 1024;
 pub(super) struct Runtime {
     gate: Mutex<()>,
     lanes: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<Lane>>>>,
+    last_finished: residency::LastFinished,
     /// Signalled when a queued job is cancelled or passes its deadline.
     changed: tokio::sync::Notify,
     /// Submits per lane that passed the install check but have not yet
@@ -269,15 +271,19 @@ pub(super) fn start_maintenance(state: &Arc<ModuleState>) {
             let Some(state) = state.upgrade() else {
                 break;
             };
-            let _ = tokio::task::spawn_blocking(move || {
-                let _gate = state.runtime.media.gate.lock().expect("media gate");
-                if let Err(error) = persistence::sweep(&state, clock_ms(&state)) {
-                    tracing::warn!(error=%error.0,"media retention sweep failed");
-                }
-            })
-            .await;
+            let _ = tokio::task::spawn_blocking(move || maintain(&state)).await;
         }
     });
+}
+
+fn maintain(state: &ModuleState) {
+    {
+        let _gate = state.runtime.media.gate.lock().expect("media gate");
+        if let Err(error) = persistence::sweep(state, clock_ms(state)) {
+            tracing::warn!(error=%error.0,"media retention sweep failed");
+        }
+    }
+    residency::sweep(state);
 }
 
 pub(super) fn startup(state: &ModuleState) -> Result<(), ModuleError> {
@@ -419,6 +425,7 @@ async fn submit(state: Arc<ModuleState>, owner: &str, params: Value) -> Answer<V
             if let Err(error) = persistence::finish(&state, &job_id, result) {
                 tracing::error!(error = %error.0, "media job completion failed");
             }
+            residency::finished(&state.runtime, lane, &backend);
         })
         .await;
     });
@@ -878,7 +885,9 @@ pub(super) async fn revalidate(
     let mut cached = lane_cache(&state.runtime, &lane).lock_owned().await;
     tokio::task::spawn_blocking(move || {
         let _guards = (pause, serving);
-        ensure_host(&state, &entry, &backend, &check, &mut cached)
+        let result = ensure_host(&state, &entry, &backend, &check, &mut cached);
+        residency::finished(&state.runtime, lane, &backend);
+        result
     })
     .await
     .map_err(|error| transient_model_load_error(format!("speech revalidation: {error}")))?
@@ -936,7 +945,8 @@ async fn observe_rerun(state: Arc<ModuleState>, owner: &str, params: Value) -> A
     };
     // The detached task owns the upload and lane guards even if the caller stops waiting.
     tokio::spawn(async move {
-        let lock = lane_cache(&state.runtime, &backend.lane_id(&entry.id));
+        let lane = backend.lane_id(&entry.id);
+        let lock = lane_cache(&state.runtime, &lane);
         let mut cached = lock.lock_owned().await;
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
@@ -945,7 +955,9 @@ async fn observe_rerun(state: Arc<ModuleState>, owner: &str, params: Value) -> A
             }))
             .unwrap_or_else(|_| Err(fault("engine_crashed", None)));
             let _gate = state.runtime.media.gate.lock().expect("media gate");
-            persistence::delete_rerun(&state, &object)?;
+            let cleanup = persistence::delete_rerun(&state, &object);
+            residency::finished(&state.runtime, lane, &backend);
+            cleanup?;
             result
         })
         .await
@@ -1099,6 +1111,21 @@ fn quarantined(lane: &str, retry: u64) -> Fault {
     e.0["detail"]["retry_after_ms"] = json!(retry);
     e
 }
+
+impl Lane {
+    fn retire(&mut self) -> Result<(), WireOperationError> {
+        if let Some(mut host) = self.host.take() {
+            host.unload()
+                .map_err(|e| transient_model_load_error(e.to_string()))?;
+        }
+        if let Some(mut host) = self.asr.take() {
+            host.unload()?;
+        }
+        self.retry = None;
+        Ok(())
+    }
+}
+
 /// `held` stays alive until every blocking unload has finished, so a caller's
 /// lane guards outlive it even if the caller stops waiting.
 pub(super) async fn unload<G: Send + Sync + 'static>(
@@ -1134,15 +1161,7 @@ pub(super) async fn unload<G: Send + Sync + 'static>(
         // until the old host has retired, so no new host can load beside it.
         tokio::task::spawn_blocking(move || {
             let _held = held;
-            if let Some(mut host) = lane.host.take() {
-                host.unload()
-                    .map_err(|e| transient_model_load_error(e.to_string()))?;
-            }
-            if let Some(mut host) = lane.asr.take() {
-                host.unload()?;
-            }
-            lane.retry = None;
-            Ok::<_, WireOperationError>(())
+            lane.retire()
         })
         .await
         .map_err(|e| transient_model_load_error(e.to_string()))??;
