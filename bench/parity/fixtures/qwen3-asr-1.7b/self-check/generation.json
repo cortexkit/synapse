@@ -1,0 +1,44 @@
+{
+  "attention": "eager",
+  "audio": {
+    "biased": {
+      "audio_sha256": "3122761149a98fa2018e0a9f3fa9cdd2278e229f27b49873ef2a96a1e2db3294",
+      "case_id": "single-name-8555-292519-0002",
+      "recording": "c30e19178882444449157076ea9a8f69e9613f23dba73bf482d1606a2cf2124c",
+      "source_audio_sha256": "bba7ad2f1e026db874fca0d6b8b599d104ada897478992868d4596497f5f6b3a",
+      "wav_sha256": "5f1817b354385cef61656ace1ec8ced7052c15b22d6a07517b0bac7bad695f88"
+    },
+    "hinted": {
+      "audio_sha256": "7efb7adf5cf8b64c60686467d0a29f0b88cfa07f156dbc01630af0ea53178c3e",
+      "case_id": "librispeech-test-clean-1188-133604-0030",
+      "recording": "36f787224102e3d2f99eab91a9889114cb29da16d8ebe19d732b4110c9e6ba33",
+      "source_audio_sha256": "6c568a355c878517157dac880701f60b1b85e5c6215aff31519408e24c1d7c5f",
+      "wav_sha256": "bf0a84571b50203a06af0900b0a8be0719b2d50e8801f56661d03ee0ed5956e6"
+    },
+    "near-silence": {
+      "audio_sha256": "7a99c7def43f0ffe8ecc83e0373506c8ebf7f841a218797e0c1259f29fa6c4fb",
+      "case_id": "near-silence-00",
+      "recording": "83073a3628c3f1d3cfe9896dd27370a2ef465185ed5f979155aeff0668ccd1d3",
+      "source_audio_sha256": null,
+      "wav_sha256": "26fd1b6aa0a5ceb4f44b7d47f5b1735161fbb0cef03b3804857fd37a8d32fc78"
+    }
+  },
+  "corpus_sha256": "8e5a4f2bd7190562c782d0e67bb2d997c610cbc77b261251d32cbd10cc519198",
+  "fp32_generator_sha256": "c83e13cb02e7621986310ca13232b617492c4f357d88fde8d635a8dd011591bb",
+  "hinted_teacher_sha256": "dc1bf869bbe608697ddb84a65938cbeaff771b82027a0990237d07d8f7759224",
+  "packages": {
+    "accelerate": "1.12.0",
+    "librosa": "0.11.0",
+    "numpy": "2.2.6",
+    "pyarrow": "21.0.0",
+    "qwen-asr": "0.0.6",
+    "soundfile": "0.13.1",
+    "torch": "2.9.1+cpu",
+    "transformers": "4.57.6"
+  },
+  "parity_manifest_sha256": "66ada73bafad8ab8063a3111666f27f8fa6940a645d84debc828dda0ed1b51ba",
+  "platform": "x86_64",
+  "python": "3.13.5",
+  "q8_generator_sha256": "e1bee001b270fcc15e9e4c3befaa9ec069b98f268de4b654e9281679fd3c5633",
+  "revision": "6819f2fc9cf1ffa971e9bda7d9183c5fe2787842"
+}

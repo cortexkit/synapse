@@ -48,7 +48,8 @@ clap = { workspace = true }
 synapse-core = { path = "../synapse-core" }
 synapse-store = { path = "../synapse-store" }
 synapse-worker-host = { path = "../synapse-worker-host" }
-synapse-speech = { path = "../synapse-speech" }
+synapse-speech = { path = "../synapse-speech", features = ["qwen"] }
+synapse-quant = { path = "../synapse-quant" }
 synapse-certify = { path = "../synapse-certify" }
 synapse-opctl = { path = "../synapse-opctl" }
 synapse-parity = { path = "../../bench/parity" }

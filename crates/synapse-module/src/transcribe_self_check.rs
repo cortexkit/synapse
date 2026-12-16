@@ -15,7 +15,11 @@ pub(super) fn key(state: &ModuleState, lane: &Lane) -> Result<(String, Value), W
     let revision = format!(
         "{}:{}",
         lane.profile,
-        synapse_certify::self_check::speech::revision()
+        if lane.catalog_id == catalog::qwen_asr::MODEL {
+            synapse_certify::self_check::qwen_asr::revision()
+        } else {
+            synapse_certify::self_check::speech::revision()
+        }
     );
     let id = catalog_self_check_id(
         &lane.catalog_id,
@@ -107,55 +111,25 @@ fn ensure_using(
     state: &ModuleState,
     lane: &Lane,
     load: impl FnOnce() -> Result<TranscribeHost, TranscribeHostError>,
-    mut phase: impl FnMut(&'static str),
+    phase: impl FnMut(&'static str),
     references: impl FnOnce(
         &str,
     )
         -> synapse_certify::Result<Vec<synapse_certify::self_check::speech::Case>>,
 ) -> Result<TranscribeHost, WireOperationError> {
-    let model_id = catalog::lane_id(&lane.catalog_id, &lane.backend);
-    let _guard = catalog_lane_lock(&state.runtime, &model_id).blocking_lock_owned();
-    let (id, key) = key(state, lane)?;
-    let saved = projection(state, lane)?;
-    if saved["state"] == "failed" {
-        return Err(failed(
-            lane,
-            &id,
-            saved["reason"].as_str().unwrap_or("reference mismatch"),
-        ));
-    }
-    let cached = saved["state"] == "passed" && wall_ms(state, lane)?.is_some();
-    let generation = if cached {
-        None
-    } else {
-        Some(catalog_check_generation(state, &id, &key)?)
-    };
-    let references = match references(&lane.profile) {
-        Ok(references) => references,
-        Err(error) => {
-            let reason = error.to_string();
-            let generation = match generation {
-                Some(generation) => generation,
-                None => catalog_check_generation(state, &id, &key)?,
-            };
-            if !catalog_complete_check(state, &id, generation, "failed", Some(&reason))? {
-                return Err(crashed("speech self-check generation changed"));
+    ensure_direct(
+        state,
+        lane,
+        || references(&lane.profile),
+        || {
+            let host = load().map_err(transcribe_load_error_to_wire)?;
+            if host.profile().id != lane.profile {
+                return Err(crashed("self-check host profile differs from lane"));
             }
-            return Err(failed(lane, &id, &reason));
-        }
-    };
-    let mut elapsed_ms = None;
-    let execution = (|| {
-        phase("loading");
-        // Loading a worker host validates its reported transcription revisions.
-        let host = load().map_err(transcribe_load_error_to_wire)?;
-        if host.profile().id != lane.profile {
-            return Err(crashed("self-check host profile differs from lane"));
-        }
-        if cached {
-            return Ok((host, None));
-        }
-        let mismatch = {
+            Ok(host)
+        },
+        phase,
+        |host, references, phase| {
             let frames = references
                 .iter()
                 .map(|c| c.valid_encoder_frames)
@@ -178,10 +152,9 @@ fn ensure_using(
             phase("self_check");
             let start = Instant::now();
             let mut mismatch = None;
-            for case in &references {
+            for case in references {
                 let result = admission.transcribe(&case.wav);
-                // The ceiling includes WAV decode, frontend, engine and words,
-                // but starts only after load/revision and shape admission.
+                // Count work after load and shape admission, including audio preparation.
                 if start.elapsed() > Duration::from_millis(2000) {
                     return Err(crashed("speech self-check exceeded 2000 ms"));
                 }
@@ -201,9 +174,65 @@ fn ensure_using(
                     break;
                 }
             }
-            elapsed_ms = Some(u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX));
-            mismatch
-        };
+            Ok((start.elapsed(), mismatch))
+        },
+    )
+}
+
+/// Share persistent state and the lane lock across speech engines. Callers load
+/// their engines without a served job and check each engine's own output.
+pub(crate) fn ensure_direct<T, C>(
+    state: &ModuleState,
+    lane: &Lane,
+    references: impl FnOnce() -> synapse_certify::Result<C>,
+    load: impl FnOnce() -> Result<T, WireOperationError>,
+    mut phase: impl FnMut(&'static str),
+    check: impl FnOnce(
+        &mut T,
+        &C,
+        &mut dyn FnMut(&'static str),
+    ) -> Result<(Duration, Option<String>), WireOperationError>,
+) -> Result<T, WireOperationError> {
+    let model_id = catalog::lane_id(&lane.catalog_id, &lane.backend);
+    let _guard = catalog_lane_lock(&state.runtime, &model_id).blocking_lock_owned();
+    let (id, key) = key(state, lane)?;
+    let saved = projection(state, lane)?;
+    if saved["state"] == "failed" {
+        return Err(failed(
+            lane,
+            &id,
+            saved["reason"].as_str().unwrap_or("reference mismatch"),
+        ));
+    }
+    let cached = saved["state"] == "passed" && wall_ms(state, lane)?.is_some();
+    let generation = if cached {
+        None
+    } else {
+        Some(catalog_check_generation(state, &id, &key)?)
+    };
+    let references = match references() {
+        Ok(references) => references,
+        Err(error) => {
+            let reason = error.to_string();
+            let generation = match generation {
+                Some(generation) => generation,
+                None => catalog_check_generation(state, &id, &key)?,
+            };
+            if !catalog_complete_check(state, &id, generation, "failed", Some(&reason))? {
+                return Err(crashed("speech self-check generation changed"));
+            }
+            return Err(failed(lane, &id, &reason));
+        }
+    };
+    let mut elapsed_ms = None;
+    let execution = (|| {
+        phase("loading");
+        let mut host = load()?;
+        if cached {
+            return Ok((host, None));
+        }
+        let (elapsed, mismatch) = check(&mut host, &references, &mut phase)?;
+        elapsed_ms = Some(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
         Ok((host, mismatch))
     })();
     match execution {

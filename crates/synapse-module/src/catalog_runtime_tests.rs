@@ -98,6 +98,13 @@ fn every_release_catalog_lane_meets_its_engine_and_client_contract() {
     let mut lanes = 0;
     for entry in &state.runtime.release_catalog.models {
         for backend in &entry.backends {
+            if let Some(asr) = &backend.asr {
+                let lane = catalog_transcribe_lane(entry, backend).unwrap();
+                assert_eq!(lane.fingerprint, asr.fingerprint(backend).0);
+                assert_eq!(lane.engine_identity["asr_revision"], asr.revision);
+                lanes += 1;
+                continue;
+            }
             let spec = catalog_lane_spec(&state, entry, backend, false).unwrap();
             let lane = backend.lane_id(&entry.id);
             assert_eq!(
@@ -132,7 +139,7 @@ fn every_release_catalog_lane_meets_its_engine_and_client_contract() {
             lanes += 1;
         }
     }
-    assert_eq!(lanes, 19, "every declared catalog lane must be checked");
+    assert_eq!(lanes, 22, "every declared catalog lane must be checked");
     drop(state);
     fs::remove_dir_all(root).unwrap();
 }
@@ -981,7 +988,7 @@ async fn catalog_no_accelerator_lists_every_entry_and_refuses_downloads() {
         models_catalog(state.clone(), json!({})).await,
         "models.catalog",
     );
-    assert_eq!(result["models"].as_array().unwrap().len(), 5);
+    assert_eq!(result["models"].as_array().unwrap().len(), 6);
     for row in result["models"].as_array().unwrap() {
         assert_eq!(row["download_bytes"], 0);
         assert_eq!(row["install_state"], "not_installed");
@@ -1081,26 +1088,8 @@ fn catalog_self_check_generation_fences_late_completion_and_projects_mirrors() {
 /// consumer gating on `certified` would never load it), but must not
 /// auto-load a fresh install that never passed.
 #[test]
-fn startup_revalidates_only_lanes_that_passed_under_an_earlier_key() {
+fn catalog_startup_revalidates_only_lanes_that_passed_under_an_earlier_key() {
     let (root, state) = isolated_catalog_state("revalidate-after-os-update", true);
-    let entry = state
-        .runtime
-        .release_catalog
-        .entry("gte-modernbert-base")
-        .unwrap()
-        .clone();
-    let backend = entry.backend("metal").unwrap().clone();
-    state
-        .store
-        .sqlite()
-        .with_conn_fenced(|tx| {
-            tx.execute(
-                "INSERT INTO catalog_installs VALUES (?1,?2,?3)",
-                rusqlite::params![entry.id, entry.manifest_digest(), backend.backend],
-            )?;
-            Ok(())
-        })
-        .unwrap();
     let selected = |state: &ModuleState| {
         catalog_lanes_needing_revalidation(state)
             .unwrap()
@@ -1108,25 +1097,35 @@ fn startup_revalidates_only_lanes_that_passed_under_an_earlier_key() {
             .map(|(entry, backend)| backend.lane_id(&entry.id))
             .collect::<Vec<_>>()
     };
-    assert!(
-        selected(&state).is_empty(),
-        "a fresh install that never passed loads on first use, not at startup"
-    );
-    // The same lane passed before the OS update, under the old build.
-    let (id, key) = catalog_self_check_key(&state, &entry, &backend).unwrap();
-    let mut old_key = key.clone();
-    old_key["os_build"] = json!("previous-os-build");
-    let old_id = format!("{id}-previous-os-build");
-    let generation = catalog_check_generation(&state, &old_id, &old_key).unwrap();
-    assert!(catalog_complete_check(&state, &old_id, generation, "passed", None).unwrap());
-    assert_eq!(
-        selected(&state),
-        vec!["gte-modernbert-base-metal".to_string()]
-    );
-    // Once it passes under the current key, there is nothing left to do.
-    let generation = catalog_check_generation(&state, &id, &key).unwrap();
-    assert!(catalog_complete_check(&state, &id, generation, "passed", None).unwrap());
-    assert!(selected(&state).is_empty());
+    for model in ["gte-modernbert-base", catalog::qwen_asr::MODEL] {
+        let entry = state.runtime.release_catalog.entry(model).unwrap();
+        let backend = entry.backend("metal").unwrap();
+        state
+            .store
+            .sqlite()
+            .with_conn_fenced(|tx| {
+                tx.execute(
+                    "INSERT INTO catalog_installs VALUES (?1,?2,?3)",
+                    rusqlite::params![entry.id, entry.manifest_digest(), backend.backend],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(
+            selected(&state).is_empty(),
+            "fresh installs load on first use"
+        );
+        let (id, key) = catalog_self_check_key(&state, entry, backend).unwrap();
+        let mut old_key = key.clone();
+        old_key["os_build"] = json!("previous-os-build");
+        let old_id = format!("{id}-previous-os-build");
+        let generation = catalog_check_generation(&state, &old_id, &old_key).unwrap();
+        assert!(catalog_complete_check(&state, &old_id, generation, "passed", None).unwrap());
+        assert_eq!(selected(&state), vec![format!("{model}-metal")]);
+        let generation = catalog_check_generation(&state, &id, &key).unwrap();
+        assert!(catalog_complete_check(&state, &id, generation, "passed", None).unwrap());
+        assert!(selected(&state).is_empty());
+    }
     drop(state);
     fs::remove_dir_all(root).unwrap();
 }

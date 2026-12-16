@@ -188,11 +188,13 @@ class ProducerTests(unittest.TestCase):
         checks = matrix.release_checks(matrix.ROOT)
         # A lane variant certifies as its own cell but races under its model id,
         # which serves the preferred variant, so compare by model.
-        certified = {model['id'] for model, _ in checks.catalog_lanes(matrix.ROOT).values()}
+        lanes = checks.catalog_lanes(matrix.ROOT).values()
+        certified = {model['id'] for model, _ in lanes}
+        speech = {model['id'] for model, _ in lanes if model['task'] == 'transcribe'}
         raced = {model for _, model in checks.benchmark_cells(matrix.ROOT)}
-        self.assertIn('parakeet-tdt-0.6b-v3', certified)
-        self.assertNotIn('parakeet-tdt-0.6b-v3', raced)
-        self.assertEqual(certified - raced, {'parakeet-tdt-0.6b-v3'})
+        self.assertTrue({'parakeet-tdt-0.6b-v3', 'qwen3-asr-1.7b'} <= speech)
+        self.assertTrue(speech.isdisjoint(raced))
+        self.assertEqual(certified - raced, speech)
 
     def test_full_row_shared_files_and_precision_label(self):
         manifest = matrix.load(matrix.ROOT / 'bench/parity/models.json')

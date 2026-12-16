@@ -11,6 +11,8 @@ crates/synapse-certify/src/self_check/*.json text eol=lf
 # Published event samples that readers pin by SHA256SUMS; a test regenerates
 # them byte for byte.
 crates/synapse-module/tests/samples/** text eol=lf
+# Speech parser fixtures pinned by byte length and SHA-256 in the qwen tests.
+crates/synapse-speech/tests/fixtures/** text eol=lf
 # Sealed byte-for-byte copies of pinned model files (the speech crate embeds the
 # tokenizer and checks its SHA-256 at load). Never convert line endings.
 crates/synapse-speech/assets/** -text

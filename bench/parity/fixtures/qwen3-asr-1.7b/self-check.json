@@ -1,0 +1,29 @@
+{
+  "schema": "synapse-qwen3-asr-self-check-v1",
+  "tau": 0.1,
+  "public_teacher_sha256": "7e73890b33e3e03e363b05c4c1597c6a7b85ae56cfd3b397bbbb54a9451b8299",
+  "hinted_generation_sha256": "81e5862d13efc0477cb04b5a57f85a972115d5a6533ffcc01699026b7117c4c3",
+  "cases": [
+    {
+      "id": "single-name-8555-292519-0002",
+      "wav_sha256": "5f1817b354385cef61656ace1ec8ced7052c15b22d6a07517b0bac7bad695f88",
+      "teacher_sha256": "6d9b364f4d96ed5fed5b2cf25a9a3df7805d4888b3939c81949dc71a65c1eb02",
+      "language_hint": null,
+      "terms": ["VENICE", "Patrick", "Steam", "Silverstein", "Goibibo", "Maddie", "Teradyne", "Gruza", "Baron", "RLX Technology", "Lorenzo", "Chao", "Molasses", "MBS", "Atellica CI 1900", "Delta", "Sony", "Brian", "Neill", "Tsang", "Goldman Sachs", "Hanayo", "Pineda", "ir.relxtech.com", "Chau", "Pablo", "Lars", "Rosa", "NASDAQ", "Husqvarna"]
+    },
+    {
+      "id": "librispeech-test-clean-1188-133604-0030-hint-en",
+      "wav_sha256": "bf0a84571b50203a06af0900b0a8be0719b2d50e8801f56661d03ee0ed5956e6",
+      "teacher_sha256": "dc1bf869bbe608697ddb84a65938cbeaff771b82027a0990237d07d8f7759224",
+      "language_hint": "en",
+      "terms": []
+    },
+    {
+      "id": "near-silence-00",
+      "wav_sha256": "26fd1b6aa0a5ceb4f44b7d47f5b1735161fbb0cef03b3804857fd37a8d32fc78",
+      "teacher_sha256": "ade825d32f693622d96c889260b8af918c728a016208b1d5fc63123975a595a9",
+      "language_hint": null,
+      "terms": ["eVTOL", "Jeffreys", "Kate", "Ninety One", "Juliana", "Andres", "Ririek", "Axenova", "Garcia", "Wijanarko", "Goibibo", "Mikhail", "LMS", "Otelo", "Cooper", "Ocwen", "HPC", "Jochen", "ARIES", "LFAB", "Virgin 2", "Harbaugh", "Avior Capital Markets", "Falko", "Honda", "Gruza", "Simon", "Samsung", "Arco", "Miriam"]
+    }
+  ]
+}

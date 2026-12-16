@@ -415,6 +415,21 @@ pub(crate) fn catalog_lane_backend_reason(
             details: String::new(),
         });
     }
+    if let Some(asr) = &backend.asr {
+        let Some(companion) = runtime.release_catalog.entry(&asr.companion) else {
+            return Some(CatalogLaneRefusal {
+                code: "probe_failed",
+                details: "missing Parakeet companion".into(),
+            });
+        };
+        let Some(companion_backend) = companion.backend(&backend.backend) else {
+            return Some(CatalogLaneRefusal {
+                code: "probe_failed",
+                details: "missing same-backend Parakeet companion".into(),
+            });
+        };
+        return catalog_lane_backend_reason(runtime, companion, companion_backend, platform);
+    }
     if entry.task != "transcribe" || !matches!(backend.backend.as_str(), "cuda" | "vulkan") {
         return None;
     }
@@ -524,22 +539,43 @@ pub(crate) fn catalog_entry_complete(
     state: &ModuleState,
     entry: &catalog::CatalogEntry,
 ) -> Result<bool, WireOperationError> {
-    use store::CatalogBlobCache;
     for backend in entry.backends.iter().filter(|b| {
         catalog_lane_backend_reason(&state.runtime, entry, b, synapse_core::Platform::current())
             .is_none()
     }) {
-        if current_catalog_install(state, entry, &backend.backend)?.is_none() {
+        if !catalog_install_complete(state, entry, &backend.backend)? {
             return Ok(false);
         }
-        for (_, file) in entry.backend_named_files(&backend.backend) {
-            if CatalogCache(&state.model_cache)
-                .blob_size(&file.sha256)
-                .map_err(catalog_store_error)?
-                != Some(file.size_bytes)
-            {
+        if let Some(asr) = &backend.asr {
+            let companion = state
+                .runtime
+                .release_catalog
+                .entry(&asr.companion)
+                .ok_or_else(|| catalog_unknown(&asr.companion))?;
+            if !catalog_install_complete(state, companion, &backend.backend)? {
                 return Ok(false);
             }
+        }
+    }
+    Ok(true)
+}
+
+pub(crate) fn catalog_install_complete(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: &str,
+) -> Result<bool, WireOperationError> {
+    use store::CatalogBlobCache;
+    if current_catalog_install(state, entry, backend)?.is_none() {
+        return Ok(false);
+    }
+    for (_, file) in entry.backend_named_files(backend) {
+        if CatalogCache(&state.model_cache)
+            .blob_size(&file.sha256)
+            .map_err(catalog_store_error)?
+            != Some(file.size_bytes)
+        {
+            return Ok(false);
         }
     }
     Ok(true)
@@ -631,7 +667,9 @@ pub(crate) async fn models_catalog(state: Arc<ModuleState>, params: Value) -> Ha
                 }
                 backends.push(row);
             }
-            rows.push(json!({"id":entry.id,"task":entry.task,"name":entry.name,"description":entry.description,"default_for_task":entry.default_for_task,"upstream":entry.upstream,"manifest_digest":manifest,"download_bytes":entry.download_bytes(&runnable),"install_state":install_state,"backends":backends}));
+            let download_bytes =
+                crate::catalog_downloads::catalog_download_bytes(&state, entry, &runnable)?;
+            rows.push(json!({"id":entry.id,"task":entry.task,"name":entry.name,"description":entry.description,"default_for_task":entry.default_for_task,"upstream":entry.upstream,"manifest_digest":manifest,"download_bytes":download_bytes,"install_state":install_state,"backends":backends}));
         }
         rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
         Ok::<_, WireOperationError>(
@@ -647,6 +685,10 @@ pub(crate) async fn models_catalog(state: Arc<ModuleState>, params: Value) -> Ha
 pub(crate) fn sync_installed_catalog_slots(state: &ModuleState) -> Result<(), WireOperationError> {
     for entry in &state.runtime.release_catalog.models {
         for backend in &entry.backends {
+            if backend.asr.is_some() {
+                // ASR owns a direct speech host, not a legacy Parakeet or embedding slot.
+                continue;
+            }
             if catalog_lane_backend_reason(
                 &state.runtime,
                 entry,
@@ -758,6 +800,19 @@ pub(crate) async fn revalidate_catalog_lane(
     entry: catalog::CatalogEntry,
     backend: catalog::CatalogBackend,
 ) -> Result<(), WireOperationError> {
+    if backend.asr.is_some() {
+        let id = backend.lane_id(&entry.id);
+        let pause = lane_pause::admit(&state.runtime, &id)?;
+        let serving = lane_serving_gate(&state.runtime, &id)
+            .try_read_owned()
+            .map_err(|_| transient_model_load_error("ASR lane is busy; revalidation skipped"))?;
+        return tokio::task::spawn_blocking(move || {
+            let _guards = (pause, serving);
+            catalog::qwen_asr::ensure_host(&state, &entry, &backend).map(|_| ())
+        })
+        .await
+        .map_err(|error| transient_model_load_error(format!("ASR revalidation: {error}")))?;
+    }
     if entry.task == "transcribe" {
         return media_jobs::revalidate(state, entry, backend).await;
     }
@@ -810,16 +865,21 @@ pub(crate) fn catalog_transcribe_lane(
     backend: &catalog::CatalogBackend,
 ) -> Result<transcribe_self_check::Lane, WireOperationError> {
     let profile = backend.profile.as_deref().expect("transcribe profile");
-    let config = CatalogProfile::load(profile)
-        .and_then(|p| p.transcribe_config())
-        .map_err(|error| artifact_invalid_error(error.to_string()))?;
+    let engine_identity = if let Some(asr) = &backend.asr {
+        json!({"engine":backend.engine,"asr_revision":asr.revision})
+    } else {
+        let config = CatalogProfile::load(profile)
+            .and_then(|p| p.transcribe_config())
+            .map_err(|error| artifact_invalid_error(error.to_string()))?;
+        serde_json::to_value(config.identity).expect("identity")
+    };
     Ok(transcribe_self_check::Lane {
         catalog_id: entry.id.clone(),
         backend: backend.backend.clone(),
         profile: profile.into(),
         fingerprint: backend.fingerprint.clone(),
         manifest_digest: entry.manifest_digest(),
-        engine_identity: serde_json::to_value(config.identity).expect("identity"),
+        engine_identity,
     })
 }
 

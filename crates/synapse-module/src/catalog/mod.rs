@@ -29,6 +29,7 @@ use sha2::{Digest, Sha256};
 
 pub(crate) mod download_client;
 pub(crate) mod package;
+pub(crate) mod qwen_asr;
 
 #[cfg(test)]
 mod package_tests;
@@ -140,6 +141,8 @@ pub(crate) struct CatalogBackend {
     pub normalize: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dims: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asr: Option<qwen_asr::Declaration>,
     pub fingerprint: String,
 }
 
@@ -615,6 +618,9 @@ pub(crate) fn validate_schema(catalog: &Catalog) -> Result<(), CatalogError> {
             });
         }
     }
+    for entry in &catalog.models {
+        qwen_asr::validate_companions(catalog, entry)?;
+    }
     Ok(())
 }
 
@@ -795,6 +801,10 @@ fn profile_manifest(
 
 fn validate_profile_files(entry: &CatalogEntry) -> Result<(), CatalogError> {
     for backend in &entry.backends {
+        if backend.asr.is_some() {
+            qwen_asr::validate_source_pins(entry, backend)?;
+            continue;
+        }
         let Some(profile) = backend.profile.as_deref() else {
             continue;
         };
@@ -826,6 +836,9 @@ fn validate_profile_files(entry: &CatalogEntry) -> Result<(), CatalogError> {
 }
 
 fn validate_backend(id: &str, task: &str, row: &CatalogBackend) -> Result<(), CatalogError> {
+    if row.asr.is_some() || row.family.as_deref() == Some("qwen3-asr") {
+        return qwen_asr::validate_backend(id, task, row);
+    }
     let backend = row.backend.clone();
     if !ALLOWED_ENGINES.contains(&row.engine.as_str()) {
         return Err(CatalogError::UnknownEngine {
@@ -1153,7 +1166,7 @@ const FROZEN_MAX_TOKENS: u64 = 8192;
 
 /// What this release ships. Changing any value here is a release decision
 /// that needs new evidence records for the affected backends.
-const FROZEN_ENTRIES: [FrozenEntry; 5] = [
+const FROZEN_ENTRIES: [FrozenEntry; 6] = [
     FrozenEntry {
         id: "gte-modernbert-base",
         hf_repo: "Alibaba-NLP/gte-modernbert-base",
@@ -1344,6 +1357,32 @@ const FROZEN_ENTRIES: [FrozenEntry; 5] = [
                 normalize: None,
                 dims: None,
             },
+        ],
+    },
+    FrozenEntry {
+        id: "qwen3-asr-1.7b",
+        hf_repo: "Qwen/Qwen3-ASR-1.7B",
+        revision: "7278e1e70fe206f11671096ffdd38061171dd6e5",
+        default_for_task: false,
+        backends: &[
+            qwen_asr::frozen_backend(
+                "metal",
+                "owned-metal",
+                "qwen3-asr-1.7b.owned-metal",
+                "explicit",
+            ),
+            qwen_asr::frozen_backend(
+                "cuda",
+                "owned-cuda",
+                "qwen3-asr-1.7b.owned-cuda",
+                "supervised",
+            ),
+            qwen_asr::frozen_backend(
+                "vulkan",
+                "owned-vulkan",
+                "qwen3-asr-1.7b.owned-vulkan",
+                "supervised",
+            ),
         ],
     },
     FrozenEntry {
@@ -2382,6 +2421,8 @@ mod tests {
         for certified in [1, 81_850, 600_000] {
             let mut doc = compiled_value();
             doc["models"][index]["backends"][0]["certified_max_duration_ms"] = json!(certified);
+            let asr_index = compiled_entry_index(qwen_asr::MODEL);
+            doc["models"][asr_index]["backends"][0]["certified_max_duration_ms"] = json!(certified);
             let catalog = schema(&doc).unwrap();
             assert_eq!(
                 catalog.models[index].backends[0].effective_max_duration_ms(),
@@ -2477,7 +2518,7 @@ mod tests {
     }
 
     #[test]
-    fn compiled_catalog_declares_the_five_frozen_entries() {
+    fn compiled_catalog_declares_the_six_frozen_entries() {
         let catalog = compiled_catalog().unwrap();
         let ids: Vec<&str> = catalog
             .models
@@ -2491,7 +2532,8 @@ mod tests {
                 "gte-reranker-modernbert-base",
                 "qwen3-embedding-0.6b",
                 "qwen3-reranker-0.6b",
-                "parakeet-tdt-0.6b-v3"
+                "parakeet-tdt-0.6b-v3",
+                "qwen3-asr-1.7b"
             ]
         );
         for id in [
@@ -2567,7 +2609,7 @@ mod tests {
                 .iter()
                 .map(|entry| entry.backends.len())
                 .sum::<usize>(),
-            19
+            22
         );
         for entry in &catalog.models {
             for backend in &entry.backends {
@@ -2583,7 +2625,7 @@ mod tests {
     }
 
     #[test]
-    fn release_rejects_id_sets_other_than_the_frozen_five() {
+    fn release_rejects_id_sets_other_than_the_frozen_set() {
         let missing = release_error(|doc| {
             // Remove an entry that is no task's default, so the general schema's
             // one-default-per-task check passes and the frozen id set is tested.
@@ -2721,6 +2763,21 @@ mod tests {
                 "parakeet-tdt-0.6b-v3",
                 "vulkan",
                 "2db5308d1a3612e99e9e507c4ffe2fe85096cf8f8eeea5d6e15a8e0de85b9393",
+            ),
+            (
+                "qwen3-asr-1.7b",
+                "metal",
+                "07ab7eb59d97e2fdccb5dd54d37741bc94c5c6d30a29025af96612556b007c3d",
+            ),
+            (
+                "qwen3-asr-1.7b",
+                "cuda",
+                "b79b9b809b3650744d6fbc7a31117a3c42dbdc20fbdd36b8cb3b5bd05f4fdda8",
+            ),
+            (
+                "qwen3-asr-1.7b",
+                "vulkan",
+                "0f6f2cd2ceecbb7ea2bf972fff65e9aa56b06538c70a8b4576f06a19eebad0b4",
             ),
         ];
         assert_eq!(

@@ -3536,6 +3536,7 @@ dependencies = [
  "synapse-native-probe",
  "synapse-opctl",
  "synapse-parity",
+ "synapse-quant",
  "synapse-speech",
  "synapse-store",
  "synapse-worker-host",

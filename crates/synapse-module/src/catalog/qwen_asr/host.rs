@@ -1,0 +1,421 @@
+//! Catalog-installed ASR artifacts and quiet direct first-load verification.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
+};
+
+use cortexkit_role_media::bias::{Bias, BiasTerm};
+use sha2::{Digest, Sha256};
+use synapse_certify::self_check::qwen_asr as reference;
+use synapse_core::{
+    AsrAudioSpan, AsrTranscribeRequest, LoadedModel, RuntimeConfig, ValidatedArtifact,
+    QWEN3_ASR_FORMAT,
+};
+use synapse_quant::{
+    q8asr::load_verified_asr_artifacts, q8ingest::Q8IngestRegistry, ArtifactError,
+};
+use synapse_speech::qwen::{self, Frontend, PromptRequest, Tokenizer};
+use synapse_worker_host::worker_host::{
+    AsrTranscribeInput, WorkerEngine, WorkerHostConfig, WorkerHostError,
+};
+
+use super::{CatalogBackend, CatalogEntry};
+use crate::{
+    artifact_invalid_error,
+    catalog_runtime::{
+        catalog_transcribe_lane, catalog_wire_error, current_catalog_install,
+        validate_catalog_lane_fingerprint,
+    },
+    resolve_worker_binary_sibling, sha256_file, sha256_hex, transcribe_self_check,
+    transient_model_load_error, worker_binary_env_var, worker_runtime_dir_env_var, ModuleState,
+    WireOperationError,
+};
+
+pub(crate) struct Host {
+    tokenizer: Tokenizer,
+    backend: Backend,
+}
+
+enum Backend {
+    #[cfg(target_os = "macos")]
+    Metal(crate::transcribe_host::MetalAsrTranscribeHost),
+    Worker(WorkerEngine, LoadedModel),
+}
+
+pub(crate) fn ensure_host(
+    state: &ModuleState,
+    entry: &CatalogEntry,
+    backend: &CatalogBackend,
+) -> Result<Host, WireOperationError> {
+    let lane = catalog_transcribe_lane(entry, backend)?;
+    transcribe_self_check::ensure_direct(
+        state,
+        &lane,
+        reference::load,
+        || {
+            // Keep removal from sweeping the source package during derivation and LOAD.
+            let _disk = state
+                .runtime
+                .catalog_disk
+                .lock()
+                .expect("catalog disk lock");
+            if current_catalog_install(state, entry, &backend.backend)?.is_none() {
+                return Err(catalog_wire_error(
+                    "model_not_installed",
+                    serde_json::json!({"model_id":backend.lane_id(&entry.id)}),
+                    "Qwen3-ASR lane is not installed",
+                ));
+            }
+            let source =
+                super::super::package::assemble_source_package(entry, backend, &state.model_cache)?;
+            Host::load(state, entry, backend, &source)
+        },
+        |_| {},
+        |host, cases, phase| {
+            phase("self_check");
+            check_cases(&host.tokenizer, cases, |request| {
+                host.backend.transcribe(request)
+            })
+        },
+    )
+}
+
+impl Host {
+    fn load(
+        state: &ModuleState,
+        entry: &CatalogEntry,
+        backend: &CatalogBackend,
+        source: &Path,
+    ) -> Result<Self, WireOperationError> {
+        let declaration = backend
+            .asr
+            .as_ref()
+            .ok_or_else(|| artifact_invalid_error("missing Qwen3-ASR declaration"))?;
+        validate_catalog_lane_fingerprint(entry, backend, &declaration.fingerprint(backend))?;
+        let read = |name| {
+            fs::read(source.join(name)).map_err(|error| artifact_invalid_error(error.to_string()))
+        };
+        let tokenizer = Tokenizer::from_pinned_bytes(&read("vocab.json")?, &read("merges.txt")?)
+            .map_err(|error| artifact_invalid_error(error.to_string()))?;
+        let cache = state.model_cache.root().join("qwen3-asr-derived");
+        let backend = if backend.backend == "metal" {
+            #[cfg(target_os = "macos")]
+            {
+                // This boundary hashes both derived weights before the Metal engine opens them.
+                Backend::Metal(
+                    crate::transcribe_host::MetalAsrTranscribeHost::load(source, &cache)
+                        .map_err(metal_error)?,
+                )
+            }
+            #[cfg(not(target_os = "macos"))]
+            return Err(artifact_invalid_error("the Metal ASR lane requires macOS"));
+        } else {
+            let mut registry = Q8IngestRegistry::default();
+            let verified =
+                load_verified_asr_artifacts(source, &cache, &mut registry).map_err(|error| {
+                    if matches!(
+                        error.downcast_ref::<ArtifactError>(),
+                        Some(ArtifactError::ArtifactPoisoned)
+                    ) {
+                        poisoned("derived weights differ from their pins")
+                    } else {
+                        artifact_invalid_error(error.to_string())
+                    }
+                })?;
+            let directory =
+                verified.q8.object_path.parent().ok_or_else(|| {
+                    artifact_invalid_error("Qwen3-ASR artifact directory missing")
+                })?;
+            if sha256_file(&verified.q8.metadata_path).ok().as_deref()
+                != declaration.lineage_digest.strip_prefix("sha256:")
+            {
+                return Err(poisoned("Qwen3-ASR tensor lineage differs from its pin"));
+            }
+            let bytes =
+                serde_json::to_vec(&declaration.load_manifest()).expect("typed ASR manifest");
+            let digest = sha256_hex(&bytes);
+            let manifest = directory.join(format!("load-{digest}.json"));
+            if fs::read(&manifest).ok().as_deref() != Some(bytes.as_slice()) {
+                // Publish atomically: a different ASR lane can reload the same
+                // immutable manifest if its worker connection is replaced.
+                let staging = directory.join(format!(".load-{}.tmp", std::process::id()));
+                let published =
+                    fs::write(&staging, &bytes).and_then(|_| fs::rename(&staging, &manifest));
+                if let Err(error) = published {
+                    let _ = fs::remove_file(staging);
+                    return Err(artifact_invalid_error(error.to_string()));
+                }
+            }
+            let lane = backend.lane_id(&entry.id);
+            let binary = std::env::var_os(worker_binary_env_var(&backend.engine))
+                .map(Into::into)
+                .or_else(|| resolve_worker_binary_sibling(&backend.engine))
+                .ok_or_else(|| transient_model_load_error("Qwen3-ASR worker binary unavailable"))?;
+            let runtime_dir = std::env::var_os(worker_runtime_dir_env_var(&backend.engine))
+                .map(Into::into)
+                .unwrap_or_else(|| std::env::temp_dir().join("synapse-workers"));
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let mut config = WorkerHostConfig::new(binary, runtime_dir);
+            config.worker_id = format!("synapse-{lane}-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+            config.model_id = Some(lane.clone());
+            config.catalog_lane = Some(lane);
+            config.worker_forward_lines_per_sec = state.runtime.log.worker_forward_lines_per_sec;
+            config.isolate_crash_key_by_worker_id = true;
+            let worker = WorkerEngine::new(config).map_err(worker_error)?;
+            let spec = RuntimeConfig {
+                values: BTreeMap::from([
+                    (
+                        "artifact_path".into(),
+                        manifest.to_string_lossy().into_owned(),
+                    ),
+                    (
+                        "profile".into(),
+                        backend.profile.clone().expect("ASR profile"),
+                    ),
+                    ("operation".into(), "transcribe".into()),
+                    ("asr_revision".into(), declaration.revision.clone()),
+                    (
+                        "max_duration_ms".into(),
+                        backend
+                            .effective_max_duration_ms()
+                            .expect("ASR duration")
+                            .to_string(),
+                    ),
+                ]),
+            };
+            let artifact = ValidatedArtifact {
+                format: QWEN3_ASR_FORMAT.into(),
+                digest: format!("sha256:{digest}"),
+            };
+            let loaded = worker
+                .load_transcribe(&artifact, &spec)
+                .map_err(worker_error)?;
+            Backend::Worker(worker, loaded)
+        };
+        Ok(Self { tokenizer, backend })
+    }
+}
+
+impl Backend {
+    fn transcribe(
+        &mut self,
+        request: AsrTranscribeRequest<'_>,
+    ) -> Result<Vec<u32>, WireOperationError> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Metal(engine) => engine
+                .transcribe_prepared(request, |_| Ok(()))
+                .map(|out| out.tokens.ids)
+                .map_err(metal_error),
+            Self::Worker(engine, loaded) => engine
+                .asr_transcribe_with_frames(
+                    loaded,
+                    AsrTranscribeInput {
+                        mel: request.mel.to_vec(),
+                        mel_frames: request.mel_frames,
+                        valid_mel_frames: request.valid_mel_frames,
+                        observe: request.observe,
+                        prompt_ids: request.prompt_ids.to_vec(),
+                        span: request.span,
+                        max_new_tokens: request.max_new_tokens,
+                        forced_ids: request.forced_ids.map(<[u32]>::to_vec),
+                    },
+                )
+                .map(|out| out.tokens.ids)
+                .map_err(worker_error),
+        }
+    }
+}
+
+fn poisoned(message: &str) -> WireOperationError {
+    catalog_wire_error(
+        "artifact_invalid",
+        serde_json::json!({"reason":"artifact_poisoned"}),
+        message,
+    )
+}
+
+fn decode_limit() -> WireOperationError {
+    catalog_wire_error(
+        "artifact_invalid",
+        serde_json::json!({"reason":"decode_limit_reached"}),
+        "Qwen3-ASR did not stop within the generation cap",
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn metal_error(error: synapse_core::AsrEngineError) -> WireOperationError {
+    match error {
+        synapse_core::AsrEngineError::ArtifactPoisoned => {
+            poisoned("derived weights differ from their pins")
+        }
+        synapse_core::AsrEngineError::DecodeLimitReached => decode_limit(),
+        _ => transient_model_load_error(error.to_string()),
+    }
+}
+
+fn worker_error(error: WorkerHostError) -> WireOperationError {
+    match &error {
+        WorkerHostError::WorkerErr { code, .. } if code == "package_digest_mismatch" => {
+            poisoned("worker refused Qwen3-ASR weight or manifest hash")
+        }
+        WorkerHostError::WorkerErr { code, .. } if code == "decode_limit_reached" => decode_limit(),
+        _ => transient_model_load_error(error.to_string()),
+    }
+}
+
+fn check_cases(
+    tokenizer: &Tokenizer,
+    cases: &[reference::Case],
+    mut transcribe: impl FnMut(AsrTranscribeRequest<'_>) -> Result<Vec<u32>, WireOperationError>,
+) -> Result<(Duration, Option<String>), WireOperationError> {
+    let start = Instant::now();
+    let frontend = Frontend::new();
+    for case in cases {
+        let mismatch = |reason: &str| Ok((start.elapsed(), Some(format!("{}: {reason}", case.id))));
+        let audio = synapse_speech::decode_wav(case.wav)
+            .map_err(|error| artifact_invalid_error(error.to_string()))?;
+        let samples = audio
+            .samples_16khz()
+            .map_err(|error| artifact_invalid_error(error.to_string()))?;
+        let mut hash = Sha256::new();
+        samples
+            .iter()
+            .for_each(|sample| hash.update(sample.to_le_bytes()));
+        if format!("{:x}", hash.finalize()) != case.teacher.audio_sha256 {
+            return mismatch("WAV samples differ from teacher input");
+        }
+        let features = frontend
+            .process_samples(&samples)
+            .map_err(|error| artifact_invalid_error(error.to_string()))?;
+        let bias = Bias::new(
+            case.terms
+                .iter()
+                .map(|term| BiasTerm::new(term.clone(), 1.0))
+                .collect(),
+        );
+        let trimmed = qwen::trim_name_list(&bias)
+            .map_err(|error| artifact_invalid_error(error.to_string()))?;
+        if !trimmed.dropped.is_empty() {
+            return mismatch("sealed name list exceeds the lane limit");
+        }
+        let terms = trimmed
+            .kept
+            .iter()
+            .map(|term| term.text.as_str())
+            .collect::<Vec<_>>();
+        let prompt = tokenizer
+            .render(PromptRequest {
+                terms: &terms,
+                prompt: None,
+                language: case.language_hint.as_deref(),
+                audio_tokens: features.audio_tokens,
+                bias_limit: usize::MAX,
+            })
+            .map_err(|error| artifact_invalid_error(error.to_string()))?;
+        let cap = 64 + (25 * features.samples_16khz).div_ceil(16_000);
+        if prompt.ids != case.teacher.prompt_ids
+            || prompt.span.start != case.teacher.span.start
+            || prompt.span.len != case.teacher.span.len
+            || cap != case.teacher.cap
+        {
+            return mismatch(
+                "rendered prompt, audio span or generation cap differs from the teacher",
+            );
+        }
+        let request = AsrTranscribeRequest {
+            mel: &features.values,
+            mel_frames: features.mel_frames,
+            valid_mel_frames: features.valid_mel_frames,
+            prompt_ids: &prompt.ids,
+            span: AsrAudioSpan {
+                start: prompt.span.start,
+                len: prompt.span.len,
+            },
+            max_new_tokens: cap,
+            observe: false,
+            forced_ids: None,
+        };
+        let generated = match transcribe(request) {
+            Ok(ids) => ids,
+            Err(error)
+                if error
+                    .details
+                    .as_ref()
+                    .is_some_and(|d| d["reason"] == "decode_limit_reached") =>
+            {
+                return mismatch("engine reached the decode cap without stopping");
+            }
+            Err(error) => return Err(error),
+        };
+        if !reference::stopped(&generated, cap) {
+            return mismatch("engine did not return a valid stopped continuation");
+        }
+        let Ok(parsed) = tokenizer.parse(&generated, case.language_hint.as_deref()) else {
+            return mismatch("invalid generated transcript");
+        };
+        if case.near_silence {
+            if reference::has_listed_name(&parsed.text, &case.terms) {
+                return mismatch("engine emitted a listed name on near-silence");
+            }
+        } else if parsed.text != case.teacher.text
+            || parsed.language.as_deref()
+                != case
+                    .teacher
+                    .language
+                    .as_deref()
+                    .and_then(qwen::language_code)
+        {
+            return mismatch("parsed text or language differs from the reference");
+        }
+    }
+    Ok((start.elapsed(), None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_qwen_asr_self_check_calls_the_direct_engine_for_all_three_cases() {
+        let tokenizer = Tokenizer::pinned();
+        let cases = reference::load().unwrap();
+        let mut calls = 0;
+        let (_, mismatch) = check_cases(tokenizer, &cases, |request| {
+            assert!(!request.observe);
+            assert!(request.forced_ids.is_none());
+            assert_eq!(request.mel.len(), request.mel_frames * 128);
+            calls += 1;
+            Ok(match calls {
+                1 => vec![11528, 6364, 151704, 58929, 558, 13, 151645],
+                2 => vec![1519, 8788, 1105, 2176, 13, 151645],
+                3 => vec![11528, 2240, 151704, 151645],
+                _ => panic!("unexpected additional direct ASR call"),
+            })
+        })
+        .unwrap();
+        assert_eq!(mismatch, None);
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn catalog_qwen_asr_self_check_refuses_name_on_near_silence() {
+        let tokenizer = Tokenizer::pinned();
+        let cases = reference::load().unwrap();
+        let (_, mismatch) = check_cases(tokenizer, &cases[2..], |_| {
+            let mut ids = vec![11528, 2240, 151704];
+            ids.extend(tokenizer.encode("Honda!").unwrap());
+            ids.push(151645);
+            Ok(ids)
+        })
+        .unwrap();
+        assert_eq!(
+            mismatch.as_deref(),
+            Some("near-silence-00: engine emitted a listed name on near-silence")
+        );
+    }
+}

@@ -86,6 +86,11 @@ fn catalog_certified_duration_does_not_change_lane_identity_or_installed_bytes()
         }
         assert_eq!(entry.manifest_digest(), uncapped.manifest_digest());
         for (backend, original) in entry.backends.iter().zip(&uncapped.backends) {
+            if let Some(asr) = &backend.asr {
+                assert_eq!(asr.fingerprint(backend), asr.fingerprint(original));
+                lanes += 1;
+                continue;
+            }
             let capped = catalog_lane_spec(&state, entry, backend, false).unwrap();
             let original = catalog_lane_spec(&state, &uncapped, original, false).unwrap();
             assert_eq!(capped.numeric_profile_id, original.numeric_profile_id);
@@ -93,7 +98,7 @@ fn catalog_certified_duration_does_not_change_lane_identity_or_installed_bytes()
             lanes += 1;
         }
     }
-    assert_eq!(lanes, 19);
+    assert_eq!(lanes, 22);
     drop(state);
     fs::remove_dir_all(root).unwrap();
 }
@@ -166,9 +171,12 @@ async fn catalog_transcribe_list_and_catalog_publish_duration_not_token_advice()
         "models.catalog",
     );
     let rows = catalog["models"].as_array().unwrap();
-    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.len(), 2);
     assert_eq!(catalog["catalog_revision"], 2);
-    for row in rows[0]["backends"].as_array().unwrap() {
+    for row in rows
+        .iter()
+        .flat_map(|entry| entry["backends"].as_array().unwrap())
+    {
         assert_eq!(
             row["max_duration_ms"],
             if row["backend"] == "ane" {

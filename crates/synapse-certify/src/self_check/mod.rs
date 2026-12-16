@@ -3,6 +3,7 @@ use crate::{refuse, Result};
 use serde_json::Value;
 use synapse_parity::{canonical::sha256_hex, evaluator::FixtureSet, manifest::Manifest};
 
+pub mod qwen_asr;
 pub mod speech;
 
 // These cases exercise short input and both sides of the 128-token shape boundary

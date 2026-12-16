@@ -9,7 +9,202 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use super::CatalogFile;
 use crate::catalog_runtime_tests::isolated_catalog_state;
 use crate::tests::response_result;
-use crate::{models_download, sha256_file, sha256_hex, store};
+use crate::{
+    current_catalog_install, models_catalog, models_download, sha256_file, sha256_hex, store,
+};
+
+const ASR: &str = "qwen3-asr-1.7b";
+const PARAKEET: &str = "parakeet-tdt-0.6b-v3";
+
+#[test]
+fn catalog_qwen_asr_pins_all_three_backends_without_changing_the_default() {
+    let catalog = super::compiled_catalog().unwrap();
+    let entry = catalog.entry(ASR).unwrap();
+    assert!(!entry.default_for_task);
+    assert!(catalog.entry(PARAKEET).unwrap().default_for_task);
+    assert_eq!(
+        entry
+            .backends
+            .iter()
+            .map(|b| b.backend.as_str())
+            .collect::<Vec<_>>(),
+        ["metal", "cuda", "vulkan"]
+    );
+    for backend in &entry.backends {
+        let declaration = backend.asr.as_ref().unwrap();
+        assert_eq!(declaration.companion, PARAKEET);
+        assert!(catalog
+            .entry(PARAKEET)
+            .unwrap()
+            .backend(&backend.backend)
+            .is_some());
+        assert_eq!(
+            entry
+                .backend_named_files(&backend.backend)
+                .filter(|(_, file)| file.role == "model")
+                .count(),
+            2
+        );
+        // The native Vulkan worker reported this digest for the compact manifest.
+        assert_eq!(
+            sha256_hex(&serde_json::to_vec(&declaration.load_manifest()).unwrap()),
+            "1186e2204c72f022c01a04feda8343d9325f97e955c88b8db8f86b5f8a44e2f5"
+        );
+    }
+}
+
+#[tokio::test]
+async fn catalog_qwen_asr_fresh_download_installs_same_backend_companion_and_counts_both() {
+    let (root, mut state) = isolated_catalog_state("asr-with-companion", true);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
+    runtime.hf_endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let mut responses = BTreeMap::new();
+    let mut asr_total = 0;
+    let mut combined = 0;
+    for entry in runtime
+        .release_catalog
+        .models
+        .iter_mut()
+        .filter(|e| matches!(e.id.as_str(), ASR | PARAKEET))
+    {
+        for file in &mut entry.files {
+            let body = format!("{}/{}", entry.id, file.path);
+            file.sha256 = sha256_hex(body.as_bytes());
+            file.size_bytes = body.len() as u64;
+            combined += file.size_bytes;
+            if entry.id == ASR {
+                asr_total += file.size_bytes;
+            }
+            responses.insert(
+                format!(
+                    "/{}/resolve/{}/{}",
+                    entry.upstream.hf_repo, entry.upstream.revision, file.path
+                ),
+                body,
+            );
+        }
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let requests = seen.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = [0; 4096];
+            let n = stream.read(&mut buffer).await.unwrap();
+            let wire = std::str::from_utf8(&buffer[..n]).unwrap();
+            let path = wire.split_whitespace().nth(1).unwrap();
+            let body = &responses[path];
+            requests.lock().unwrap().push(path.to_owned());
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).await.unwrap();
+        }
+    });
+    let accepted = response_result(
+        models_download(state.clone(), json!({"catalog_id":ASR})).await,
+        "models.download",
+    );
+    assert_eq!(accepted["download_bytes"], combined);
+    let job = accepted["job_id"].as_str().unwrap();
+    wait_for_asr_download(&state, job, Duration::from_secs(15)).await;
+    for id in [ASR, PARAKEET] {
+        let entry = state.runtime.release_catalog.entry(id).unwrap();
+        let installs = state.store.catalog_installs(id).unwrap();
+        assert_eq!(
+            installs.len(),
+            1,
+            "{id} should install only the selected backend"
+        );
+        assert!(current_catalog_install(&state, entry, "metal")
+            .unwrap()
+            .is_some());
+        assert_eq!(installs[0].members.len(), entry.files.len());
+        for file in &entry.files {
+            assert_eq!(
+                sha256_file(&state.model_cache.blob_path(&file.sha256)).unwrap(),
+                file.sha256
+            );
+        }
+    }
+    assert_eq!(seen.lock().unwrap().len(), 13);
+    let row = response_result(
+        models_catalog(state.clone(), json!({"query":ASR})).await,
+        "models.catalog",
+    );
+    assert_eq!(row["models"][0]["download_bytes"], asr_total);
+    server.abort();
+    let _ = server.await;
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+async fn wait_for_asr_download(state: &Arc<crate::ModuleState>, job: &str, limit: Duration) {
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        let record = state.store.get_job(job).unwrap().unwrap();
+        if !store::is_download_non_terminal(&record.state) {
+            assert_eq!(record.state, "committed", "{record:?}");
+            if Arc::strong_count(state) == 1 {
+                return;
+            }
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{record:?}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "downloads real pinned checkpoints and runs the Metal GPU"]
+async fn catalog_qwen_asr_cold_download_reaches_first_metal_load() {
+    assert_eq!(
+        std::env::var("SYNAPSE_ASR_COLD_DOWNLOAD").as_deref(),
+        Ok("1")
+    );
+    let (root, mut state) = isolated_catalog_state("asr-cold-load", true);
+    let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
+    runtime.hf_endpoint = crate::default_hf_endpoint();
+    let accepted = response_result(
+        models_download(state.clone(), json!({"catalog_id":ASR})).await,
+        "models.download",
+    );
+    wait_for_asr_download(
+        &state,
+        accepted["job_id"].as_str().unwrap(),
+        Duration::from_secs(1200),
+    )
+    .await;
+    let entry = state.runtime.release_catalog.entry(ASR).unwrap().clone();
+    let backend = entry.backend("metal").unwrap().clone();
+    let lane = crate::catalog_transcribe_lane(&entry, &backend).unwrap();
+    assert_eq!(
+        crate::transcribe_self_check::projection(&state, &lane).unwrap()["state"],
+        "pending"
+    );
+    let load_state = state.clone();
+    tokio::task::spawn_blocking(move || {
+        // Keeping the source cache cold until this call proves LOAD needs no
+        // fixture checkpoint path or external pre-derived engine package.
+        assert!(!load_state
+            .model_cache
+            .root()
+            .join("qwen3-asr-derived")
+            .exists());
+        super::qwen_asr::ensure_host(&load_state, &entry, &backend).map(|_| ())
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        crate::transcribe_self_check::projection(&state, &lane).unwrap()["state"],
+        "passed"
+    );
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
 
 #[tokio::test]
 async fn catalog_multishard_download_installs_only_pins_and_checks_every_file() {

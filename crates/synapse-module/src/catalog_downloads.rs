@@ -86,6 +86,13 @@ pub(crate) fn download_status_payload(
     kind: bool,
 ) -> Value {
     let mut value = json!({"job_id":record.job_id,"state":record.state});
+    if let Some(bytes) = record
+        .params_json
+        .as_ref()
+        .and_then(|params| params["download_bytes"].as_u64())
+    {
+        value["download_bytes"] = json!(bytes);
+    }
     if kind {
         value["kind"] = json!(store::DOWNLOAD_JOB_KIND);
     }
@@ -134,6 +141,10 @@ pub(crate) async fn models_download(state: Arc<ModuleState>, params: Value) -> H
                 )
                 .is_none()
             }) {
+                if let Some(asr) = &backend.asr {
+                    validate_catalog_lane_fingerprint(entry, backend, &asr.fingerprint(backend))?;
+                    continue;
+                }
                 let profile =
                     CatalogProfile::load(backend.profile.as_deref().expect("speech profile"))
                         .map_err(|error| artifact_invalid_error(error.to_string()))?;
@@ -154,7 +165,43 @@ pub(crate) async fn models_download(state: Arc<ModuleState>, params: Value) -> H
             .filter(|k| !k.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| format!("models.download:{}:{}", entry.id, entry.manifest_digest()));
-        state.store.admit_download_job(&store::DownloadJobRequest { request_key:&request_key, request_digest:&catalog_request_digest(entry), module_generation:state.module_generation, params_json:&json!({"catalog_id":entry.id,"manifest_digest":entry.manifest_digest()}), now_ms:now_ms(), result_retention_ttl_ms:state.runtime.jobs.result_retention_ttl_ms, entry_complete:catalog_entry_complete(&state,entry)? }).map_err(|e| match e { SynapseStoreError::IdempotencyConflict { .. } => WireOperationError::from_stable(StableError::idempotency_conflict(),e.to_string()), _ => catalog_store_error(e) })
+        let mut job_params =
+            json!({"catalog_id":entry.id,"manifest_digest":entry.manifest_digest()});
+        if entry.backends.iter().any(|b| b.asr.is_some()) {
+            let runnable = entry
+                .backends
+                .iter()
+                .filter(|b| {
+                    catalog_lane_backend_reason(
+                        &state.runtime,
+                        entry,
+                        b,
+                        synapse_core::Platform::current(),
+                    )
+                    .is_none()
+                })
+                .map(|b| b.backend.as_str())
+                .collect::<Vec<_>>();
+            job_params["download_bytes"] = json!(catalog_download_bytes(&state, entry, &runnable)?);
+        }
+        state
+            .store
+            .admit_download_job(&store::DownloadJobRequest {
+                request_key: &request_key,
+                request_digest: &catalog_request_digest(entry),
+                module_generation: state.module_generation,
+                params_json: &job_params,
+                now_ms: now_ms(),
+                result_retention_ttl_ms: state.runtime.jobs.result_retention_ttl_ms,
+                entry_complete: catalog_entry_complete(&state, entry)?,
+            })
+            .map_err(|e| match e {
+                SynapseStoreError::IdempotencyConflict { .. } => WireOperationError::from_stable(
+                    StableError::idempotency_conflict(),
+                    e.to_string(),
+                ),
+                _ => catalog_store_error(e),
+            })
     })();
     match admitted {
         Ok(admission) => {
@@ -380,6 +427,48 @@ async fn catalog_download_blocking<T: Send + 'static>(
         )
     })?
 }
+// Select companions by the primary lane's backend, not by the companion's
+// default backend order (which can include ANE on Apple platforms).
+fn download_targets<'a>(
+    state: &'a ModuleState,
+    entry: &'a catalog::CatalogEntry,
+    runnable: &[&str],
+) -> Result<Vec<(&'a catalog::CatalogEntry, String)>, WireOperationError> {
+    let mut targets = Vec::new();
+    for &backend in runnable {
+        targets.push((entry, backend.into()));
+        if let Some(asr) = entry.backend(backend).and_then(|b| b.asr.as_ref()) {
+            let companion = state
+                .runtime
+                .release_catalog
+                .entry(&asr.companion)
+                .ok_or_else(|| catalog_unknown(&asr.companion))?;
+            if !crate::catalog_runtime::catalog_install_complete(state, companion, backend)? {
+                targets.push((companion, backend.into()));
+            }
+        }
+    }
+    Ok(targets)
+}
+
+pub(crate) fn catalog_download_bytes(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    runnable: &[&str],
+) -> Result<u64, WireOperationError> {
+    if !entry.backends.iter().any(|b| b.asr.is_some()) {
+        return Ok(entry.download_bytes(runnable));
+    }
+    let targets = download_targets(state, entry, runnable)?;
+    let mut seen = BTreeSet::new();
+    Ok(targets
+        .iter()
+        .flat_map(|(entry, backend)| entry.backend_named_files(backend))
+        .filter(|(_, file)| seen.insert(&file.sha256))
+        .map(|(_, file)| file.size_bytes)
+        .sum())
+}
+
 async fn fetch_catalog_download(
     state: &Arc<ModuleState>,
     record: &JobRecord,
@@ -398,42 +487,7 @@ async fn fetch_catalog_download(
                     .and_then(|p| p["catalog_id"].as_str())
                     .unwrap_or(""),
             )
-            .ok_or_else(|| catalog_unknown("download entry"))?
-            .clone();
-        let manifest = entry.manifest_digest();
-        let targets = entry
-            .backends
-            .iter()
-            .filter(|b| {
-                catalog_lane_backend_reason(
-                    &plan_state.runtime,
-                    &entry,
-                    b,
-                    synapse_core::Platform::current(),
-                )
-                .is_none()
-            })
-            .map(|b| b.backend.clone())
-            .collect::<BTreeSet<_>>();
-        let files = entry
-            .files
-            .iter()
-            .filter(|f| f.backends.iter().any(|b| targets.contains(b)))
-            .cloned()
-            .collect::<Vec<_>>();
-        let mut planned = BTreeSet::new();
-        let total = files
-            .iter()
-            .filter(|f| {
-                planned.insert(f.sha256.clone())
-                    && CatalogCache(&plan_state.model_cache)
-                        .blob_size(&f.sha256)
-                        .ok()
-                        .flatten()
-                        != Some(f.size_bytes)
-            })
-            .map(|f| f.size_bytes)
-            .sum::<u64>();
+            .ok_or_else(|| catalog_unknown("download entry"))?;
         // Cancellation deletes staging under the publish fence. Check that the
         // job is still live and create staging under the same fence, so a
         // cancel that lands before this task starts cannot be followed by a
@@ -453,6 +507,61 @@ async fn fetch_catalog_download(
         {
             return Ok(None);
         }
+        let runnable = entry
+            .backends
+            .iter()
+            .filter(|b| {
+                catalog_lane_backend_reason(
+                    &plan_state.runtime,
+                    entry,
+                    b,
+                    synapse_core::Platform::current(),
+                )
+                .is_none()
+            })
+            .map(|b| b.backend.as_str())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let targets = download_targets(&plan_state, entry, &runnable)?;
+        let mut installs = Vec::new();
+        let mut files = Vec::new();
+        let mut planned = BTreeSet::new();
+        for (target, backend) in targets {
+            let members = target
+                .backend_named_files(&backend)
+                .map(|(_, file)| {
+                    if planned.insert(file.sha256.clone()) {
+                        files.push((target.upstream.clone(), file.clone()));
+                    }
+                    store::CatalogInstallMember {
+                        path: file.path.clone(),
+                        digest: file.sha256.clone(),
+                    }
+                })
+                .collect();
+            installs.push(store::CatalogInstallRecord {
+                catalog_id: target.id.clone(),
+                manifest_digest: target.manifest_digest(),
+                backend,
+                members,
+            });
+        }
+        if !entry.backends.iter().any(|b| b.asr.is_some()) {
+            // Legacy downloads have always fetched files in manifest order.
+            files.sort_by_key(|(_, file)| entry.files.iter().position(|f| f.path == file.path));
+        }
+        let total = files
+            .iter()
+            .filter(|(_, file)| {
+                CatalogCache(&plan_state.model_cache)
+                    .blob_size(&file.sha256)
+                    .ok()
+                    .flatten()
+                    != Some(file.size_bytes)
+            })
+            .map(|(_, file)| file.size_bytes)
+            .sum::<u64>();
         plan_state
             .runtime
             .download_bytes
@@ -462,15 +571,15 @@ async fn fetch_catalog_download(
         let staging = catalog_staging(&plan_state.model_cache, &plan_record.job_id);
         fs::create_dir_all(&staging)
             .map_err(|e| download_error("", "storage_full", None, e.to_string()))?;
-        Ok(Some((entry, manifest, targets, files, staging)))
+        Ok(Some((installs, files, staging)))
     })
     .await?;
-    let Some((entry, manifest, targets, files, staging)) = planned else {
+    let Some((installs, files, staging)) = planned else {
         return Ok(());
     };
     let client = catalog::download_client::build()
         .map_err(|e| download_error("", "network", None, e.to_string()))?;
-    for file in &files {
+    for (upstream, file) in &files {
         let reuse_state = state.clone();
         let reuse_record = record.clone();
         let reuse_file = file.clone();
@@ -535,8 +644,8 @@ async fn fetch_catalog_download(
         }
         let source = huggingface_resolve_url(
             &state.runtime.hf_endpoint,
-            &entry.upstream.hf_repo,
-            &entry.upstream.revision,
+            &upstream.hf_repo,
+            &upstream.revision,
             &file.path,
         )
         .map_err(artifact_invalid_error)?;
@@ -692,21 +801,6 @@ async fn fetch_catalog_download(
             .catalog_disk
             .lock()
             .expect("catalog disk lock");
-        let installs = targets
-            .iter()
-            .map(|b| store::CatalogInstallRecord {
-                catalog_id: entry.id.clone(),
-                manifest_digest: manifest.clone(),
-                backend: b.clone(),
-                members: entry
-                    .backend_named_files(b)
-                    .map(|(_, f)| store::CatalogInstallMember {
-                        path: f.path.clone(),
-                        digest: f.sha256.clone(),
-                    })
-                    .collect(),
-            })
-            .collect::<Vec<_>>();
         if let store::DownloadTransition::Applied { .. } = commit_state
             .store
             .commit_download_job(&commit_record.job_id, &installs, now_ms())

@@ -677,6 +677,7 @@ async fn compiled_catalog_listing_is_frozen_sorted_and_filters_intersect() {
             "gte-modernbert-base",
             "gte-reranker-modernbert-base",
             "parakeet-tdt-0.6b-v3",
+            "qwen3-asr-1.7b",
             "qwen3-embedding-0.6b",
             "qwen3-reranker-0.6b"
         ]
@@ -725,14 +726,14 @@ async fn compiled_catalog_listing_is_frozen_sorted_and_filters_intersect() {
         assert_eq!(listed.len(), declared.len(), "{}", row["id"]);
         for (backend, declared) in listed.iter().zip(declared) {
             let name = declared["backend"].as_str().unwrap();
+            let selector = declared["variant"]
+                .as_str()
+                .map_or_else(|| name.to_owned(), |variant| format!("{name}-{variant}"));
             assert_eq!(backend["backend"], name);
-            // A named variant (such as the 16-bit Metal reranker) is a second lane on
-            // the same backend; its id carries the variant after the backend.
-            let lane_id = match declared["variant"].as_str() {
-                Some(variant) => format!("{}-{name}-{variant}", row["id"].as_str().unwrap()),
-                None => format!("{}-{name}", row["id"].as_str().unwrap()),
-            };
-            assert_eq!(backend["lane_id"], lane_id);
+            assert_eq!(
+                backend["lane_id"],
+                format!("{}-{selector}", row["id"].as_str().unwrap())
+            );
             assert_eq!(backend["fingerprint"], declared["fingerprint"]);
             assert_eq!(backend["runnable"], name == "metal");
             assert_eq!(backend["installed"], false);
@@ -757,10 +758,20 @@ async fn compiled_catalog_listing_is_frozen_sorted_and_filters_intersect() {
             }
         }
         // Download bytes count only files a runnable backend would fetch.
-        let total: u64 = entry["files"]
-            .as_array()
-            .unwrap()
-            .iter()
+        let files = if row["id"] == "qwen3-asr-1.7b" {
+            let companion = compiled["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["id"] == "parakeet-tdt-0.6b-v3")
+                .unwrap();
+            vec![&entry["files"], &companion["files"]]
+        } else {
+            vec![&entry["files"]]
+        };
+        let total: u64 = files
+            .into_iter()
+            .flat_map(|files| files.as_array().unwrap().iter())
             .filter(|f| {
                 f["backends"]
                     .as_array()
@@ -787,6 +798,7 @@ async fn compiled_catalog_listing_is_frozen_sorted_and_filters_intersect() {
                 "gte-modernbert-base",
                 "gte-reranker-modernbert-base",
                 "parakeet-tdt-0.6b-v3",
+                "qwen3-asr-1.7b",
                 "qwen3-embedding-0.6b",
             ],
         ),
@@ -800,7 +812,7 @@ async fn compiled_catalog_listing_is_frozen_sorted_and_filters_intersect() {
         (
             107,
             serde_json::json!({"task":"transcribe"}),
-            vec!["parakeet-tdt-0.6b-v3"],
+            vec!["parakeet-tdt-0.6b-v3", "qwen3-asr-1.7b"],
         ),
         (
             106,
@@ -1876,7 +1888,7 @@ async fn catalog_unavailable_backend_is_listed_but_never_downloaded() {
         serde_json::from_str(include_str!("../../src/catalog/models.json")).unwrap();
     let mut h = CatalogHarness::start_catalog("ok", None, catalog, BTreeMap::new(), "", None).await;
     let listing = h.call("models.catalog", serde_json::json!({})).await;
-    assert_eq!(listing["models"].as_array().unwrap().len(), 5);
+    assert_eq!(listing["models"].as_array().unwrap().len(), 6);
     for entry in listing["models"].as_array().unwrap() {
         assert_eq!(entry["install_state"], "not_installed");
         for backend in entry["backends"].as_array().unwrap() {

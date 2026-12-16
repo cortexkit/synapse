@@ -231,7 +231,13 @@ fn engines(runtime: &RuntimeState) -> Vec<Engine> {
             .backends
             .iter()
             .filter(|b| {
-                catalog_lane_backend_reason(runtime, entry, b, synapse_core::Platform::current())
+                b.asr.is_none()
+                    && catalog_lane_backend_reason(
+                        runtime,
+                        entry,
+                        b,
+                        synapse_core::Platform::current(),
+                    )
                     .is_none()
             })
             .collect();
@@ -336,11 +342,20 @@ fn select(
         entry.backend(pinned)
     } else {
         entry.backends.iter().find(|b| {
-            catalog_lane_backend_reason(&state.runtime, entry, b, synapse_core::Platform::current())
+            b.asr.is_none()
+                && catalog_lane_backend_reason(
+                    &state.runtime,
+                    entry,
+                    b,
+                    synapse_core::Platform::current(),
+                )
                 .is_none()
         })
     }
     .ok_or_else(|| unsupported("model"))?;
+    if backend.asr.is_some() {
+        return Err(unsupported("model"));
+    }
     if catalog_lane_backend_reason(
         &state.runtime,
         entry,

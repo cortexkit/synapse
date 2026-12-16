@@ -24,7 +24,7 @@ pub(crate) fn assemble_source_package(
     assemble_verified_files(entry, backend, cache)
 }
 
-fn validate_source_pins(
+pub(super) fn validate_source_pins(
     entry: &CatalogEntry,
     backend: &CatalogBackend,
 ) -> Result<(), WireOperationError> {
