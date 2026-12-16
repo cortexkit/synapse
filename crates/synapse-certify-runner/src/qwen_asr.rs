@@ -346,7 +346,9 @@ async fn served(
         input["bias"] =
             json!({"terms":terms.iter().map(|term| json!({"text":term})).collect::<Vec<_>>()});
     }
-    let reply = catalog::bounded(
+    // Same submit path as Parakeet: a cold candidate answers `model_loading`
+    // while it loads, which is retried until the row deadline.
+    let reply = transcribe::request_with_retry(
         client,
         "media.submit",
         json!({
@@ -362,6 +364,12 @@ async fn served(
         } else {
             Err(refuse("over-limit ASR audio was admitted"))
         };
+    }
+    if reply.get("error").is_some() {
+        return Err(refuse(format!(
+            "in-limit ASR audio was refused: {}",
+            reply["error"]
+        )));
     }
     let output =
         transcribe::result(client, string(&reply, "job_id")?, 8 * 1024 * 1024, deadline).await?;
@@ -616,3 +624,6 @@ pub(crate) async fn run(
     std::io::Write::write_all(&mut file, &bytes).map_err(err)?;
     serde_json::to_value(record).map_err(err)
 }
+
+#[cfg(test)]
+mod tests;

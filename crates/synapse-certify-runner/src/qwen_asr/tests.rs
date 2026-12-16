@@ -1,0 +1,85 @@
+use super::*;
+use std::collections::VecDeque;
+use std::time::Duration;
+
+struct Stub {
+    replies: VecDeque<Value>,
+    calls: Vec<String>,
+}
+
+impl Client for Stub {
+    async fn request(&mut self, method: &str, _params: Value) -> Result<Value> {
+        self.calls.push(method.into());
+        Ok(self.replies.pop_front().expect("unexpected request"))
+    }
+}
+
+fn pin() -> Pin {
+    Pin {
+        lane_id: "qwen3-asr-1.7b-metal".into(),
+        fingerprint: "pinned".into(),
+        engine_revision: "rev".into(),
+        limits: parity::Limits {
+            duration_ms: 600_000,
+            resident_device_bytes: 1,
+            resident_host_bytes: 1,
+            peak_device_bytes: 1,
+        },
+    }
+}
+
+#[tokio::test]
+async fn served_submission_waits_out_a_cold_lane() {
+    let loading = json!({"error":{"code":"model_loading","class":"transient","retry_after_ms":1}});
+    let mut client = Stub {
+        replies: VecDeque::from([
+            loading,
+            json!({"job_id":"job"}),
+            json!({"status":"done"}),
+            json!({"text":"Venice.","words":[],"no_speech":false}),
+        ]),
+        calls: vec![],
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let output = served(
+        &mut client,
+        &pin(),
+        "clip",
+        &json!({}),
+        &json!({"terms":[]}),
+        deadline,
+    )
+    .await
+    .unwrap();
+    assert_eq!(output["text"], "Venice.");
+    assert_eq!(
+        client.calls,
+        [
+            "media.submit",
+            "media.submit",
+            "media.status",
+            "media.result"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn served_in_limit_refusal_names_the_error() {
+    let refused = json!({"error":{"code":"unsupported","class":"permanent","detail":{"field":"input.language"}}});
+    let mut client = Stub {
+        replies: VecDeque::from([refused]),
+        calls: vec![],
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let error = served(
+        &mut client,
+        &pin(),
+        "clip",
+        &json!({}),
+        &json!({"terms":[]}),
+        deadline,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("unsupported"), "{error}");
+}

@@ -50,7 +50,7 @@ async fn call(
     Ok(value)
 }
 
-async fn request_with_retry(
+pub(crate) async fn request_with_retry(
     client: &mut impl Client,
     method: &str,
     params: Value,
