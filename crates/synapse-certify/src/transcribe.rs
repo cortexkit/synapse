@@ -16,11 +16,16 @@ use synapse_parity::{
 pub enum CertificationRecord {
     Legacy(Record),
     Transcribe(TranscribeRecord),
+    QuantizedTranscribe(crate::qwen_asr::Record),
 }
 impl<'de> Deserialize<'de> for CertificationRecord {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         let value = serde_json::Value::deserialize(deserializer)?;
-        if value["operation"] == "transcribe" {
+        if value["schema"] == crate::qwen_asr::SCHEMA {
+            serde_json::from_value(value)
+                .map(Self::QuantizedTranscribe)
+                .map_err(serde::de::Error::custom)
+        } else if value["operation"] == "transcribe" {
             serde_json::from_value(value)
                 .map(Self::Transcribe)
                 .map_err(serde::de::Error::custom)
@@ -36,12 +41,14 @@ impl CertificationRecord {
         match self {
             Self::Legacy(r) => (&r.row_id, r.cell_key(), &r.source_commit),
             Self::Transcribe(r) => (&r.row_id, &r.model, &r.source_commit),
+            Self::QuantizedTranscribe(r) => (&r.row_id, &r.model, &r.source_commit),
         }
     }
     pub fn validate(&self, checkout: &Path, assets: &Path, catalog: &Catalog) -> Result<()> {
         match self {
             Self::Legacy(r) => crate::validate_record(r, checkout, assets, catalog),
             Self::Transcribe(r) => validate_record(r, checkout, assets, catalog),
+            Self::QuantizedTranscribe(r) => r.validate(assets, catalog),
         }
     }
 }

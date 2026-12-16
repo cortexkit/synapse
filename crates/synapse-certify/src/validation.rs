@@ -248,7 +248,7 @@ pub fn validate_checkout(
             // cannot obscure the named schema refusal.
             let value: serde_json::Value =
                 serde_json::from_slice(&bytes).map_err(|error| refuse(error.to_string()))?;
-            if value["schema"] != RECORD_SCHEMA {
+            if value["schema"] != RECORD_SCHEMA && value["schema"] != crate::qwen_asr::SCHEMA {
                 return Err(refuse("record_schema_mismatch"));
             }
             let record: CertificationRecord =

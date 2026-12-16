@@ -18,7 +18,9 @@ async fn certify_observation_query_refuses_when_disabled() {
     let profile = test_machine_profile("certify-disabled-os");
     store.observe_profile(&profile, 10, 1).unwrap();
     let state = test_module_state(store, profile);
-    let HandlerOutcome::Error { code, .. } = certify_observations::handle(state).await else {
+    let HandlerOutcome::Error { code, .. } =
+        certify_observations::handle(state, serde_json::json!({})).await
+    else {
         panic!("disabled observation must refuse");
     };
     assert_eq!(code, "certify_observation_disabled");

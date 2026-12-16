@@ -21,6 +21,7 @@ BOUND_ROWS = {
                     'ck-synapse-worker-cuda': {'cuda-windows-nvidia'},
                     'ck-synapse-worker-vulkan': {'vulkan-windows-amd', 'vulkan-windows-nvidia'}},
 }
+QWEN_ASR = 'qwen3-asr-1.7b'
 
 
 def require(ok, message):
@@ -70,6 +71,9 @@ def transcribe_record(root, record):
     lane = next((b for b in model['backends'] if b['backend'] == backend), None)
     if lane is None:
         raise ValueError('speech catalog lane missing')
+    if r['model'] == QWEN_ASR:
+        quantized_transcribe_record(root, r, lane)
+        return
     require(r['fingerprint'] == lane['fingerprint'] and
             r['profile_id'] == r['model'] + '.' + lane['engine'], 'speech catalog pin mismatch')
     profile = load(root / 'bench/parity/models.json')['profiles'][r['profile_id']]
@@ -121,6 +125,37 @@ def transcribe_record(root, record):
                 refusal['worker_requests'] == refusal['shape_admissions'] == 0, 'speech expected refusal failed')
     rerun = r['observe_rerun']
     require(rerun['bit_identical'] is True and rerun['fixture_ids'], 'speech observe rerun missing')
+
+
+def quantized_transcribe_record(root, record, lane):
+    """Check identity before the extracted release binary regrades the measurements."""
+    r = record
+    require(r['schema'] == 4 and r['operation'] == 'transcribe' and
+            r['family'] == 'qwen3-asr' and r['precision_class'] == 'quantized' and
+            'status' not in r, 'Qwen3-ASR record class mismatch')
+    require(r['lane_id'] == QWEN_ASR + '-' + lane['backend'] and
+            r['fingerprint'] == lane['fingerprint'] and
+            r['engine_revision'] == lane['asr']['revision'], 'Qwen3-ASR catalog pin mismatch')
+    reference = root / 'bench/parity/reference'
+    profile = (reference / 'qwen3-asr-quant-profile.json').read_bytes()
+    require(r['quant_profile_sha256'] == digest(profile) and
+            r['teacher_sha256'] == json.loads(profile)['teacher_sha256'] and
+            r['corpus_sha256'] == digest((reference / 'qwen3-asr-corpus.json').read_bytes()),
+            'Qwen3-ASR reference pin mismatch')
+    require(all(isinstance(r.get(k), dict) for k in ('served', 'direct', 'memory')),
+            'Qwen3-ASR measurement missing')
+    require(r.get('owner_voice') is None or r['row_id'] in
+            ('metal-m5', 'cuda-windows-nvidia', 'vulkan-windows-nvidia'), 'private aggregate on a non-owner row')
+
+
+def record_key(record):
+    return record['model'] if record['model'] == QWEN_ASR else record.get('lane_id', record['model'])
+
+
+def record_has_evidence(record):
+    # Quantized evidence has no pass flag. The release binary must still run
+    # `certify validate` after this binding preflight.
+    return record.get('schema') == 4 if record['model'] == QWEN_ASR else record.get('status') == 'passed'
 
 
 def cuda_models(cells):
@@ -219,7 +254,7 @@ def inventory(entries, assets, records, cells):
             require(row in ROW_BACKENDS, 'unknown binding row')
             for expected_row, model in cells:
                 if expected_row == row:
-                    passed = [r for r in records if r['row_id'] == row and r.get('lane_id', r['model']) == model and r['status'] == 'passed']
+                    passed = [r for r in records if r['row_id'] == row and record_key(r) == model and record_has_evidence(r)]
                     require(passed and all(any(a['sha256'] == sha and Path(a['file']).name == binary for a in r['executed_artifacts']) for r in passed), 'missing extracted binary binding: ' + binary)
         if e.get('runtime_files_from'):
             manifest = load(file.parent / e['runtime_files_from'])
@@ -228,7 +263,7 @@ def inventory(entries, assets, records, cells):
             listed = {a['file'].lower(): a['sha256'] for a in manifest['runtime_files']}
             require(len(listed) == len(manifest['runtime_files']) and dlls == listed and 'nvcuda.dll' not in dlls, 'DLL manifest differs from zip')
             for r in records:
-                if r['row_id'] == 'cuda-windows-nvidia' and r['status'] == 'passed':
+                if r['row_id'] == 'cuda-windows-nvidia' and record_has_evidence(r):
                     recorded = {Path(a['file']).name.lower(): a['sha256'] for a in r['executed_artifacts'] if a['file'].lower().endswith('.dll')}
                     require(recorded == dlls, 'record DLL set differs from manifest')
 
@@ -254,12 +289,18 @@ def benchmark(report, expected_cells):
 
 def cuda_driver_floor(root, cells):
     models = cuda_models(cells)
+    asr = QWEN_ASR in models
+    models.discard(QWEN_ASR)
     profiles = [p for p in load(root / 'bench/parity/models.json')['profiles'].values()
                  if p.get('lane') == 'owned-cuda' and p['model'] in models]
     require({p['model'] for p in profiles} == models, 'missing CUDA profiles')
-    if not models:
+    if not models and not asr:
         return None
     floors = [p['cuda_min_driver_api'] for p in profiles]
+    if asr:
+        # Qwen3-ASR's worker LOAD validates this floor independently of the
+        # converted-package profiles used by the other CUDA lanes.
+        floors.append(13020)
     require(all(type(floor) is int and floor > 0 for floor in floors) and len(set(floors)) == 1,
             'CUDA profiles disagree on driver floor')
     return floors[0]
@@ -294,8 +335,8 @@ def evidence(root, s, assets, entries):
     for r, (row, key) in zip(records, cells):
         model, lane = lanes[row, key]
         require(r['source_commit'] == s and r['row_id'] == row and r['model'] == model['id']
-                and r.get('lane_id') == (key if 'variant' in lane else None), 'record path mismatch')
-        require(r['status'] == 'passed', 'record must be passed')
+                and (r['model'] == QWEN_ASR or r.get('lane_id') == (key if 'variant' in lane else None)), 'record path mismatch')
+        require(record_has_evidence(r), 'record must carry passing evidence')
         if model.get('task') == 'transcribe' or r.get('operation') == 'transcribe':
             transcribe_record(root, r)
         # Records store hardware UUIDs only as salted digests;
@@ -306,8 +347,8 @@ def evidence(root, s, assets, entries):
     inventory(entries, assets, records, cells)
     driver_floor = cuda_driver_floor(root, cells)
     for model in cuda_models(cells):
-        require(any(r['model'] == model and r['row_id'].startswith('cuda-') and r['status'] == 'passed' and r['machine'].get('driver_api') == driver_floor for r in records), f'missing CUDA {driver_floor} boundary: ' + model)
-    if any(r['row_id'] == 'ane-m5' and r['status'] == 'passed' for r in records):
+        require(any(r['model'] == model and r['row_id'].startswith('cuda-') and record_has_evidence(r) and r['machine'].get('driver_api') == driver_floor for r in records), f'missing CUDA {driver_floor} boundary: ' + model)
+    if any(r['row_id'] == 'ane-m5' and record_has_evidence(r) for r in records):
         stress = load(cert / 'ane-direct-stress.json')
         stress_evidence(stress)
     require((cert / 'RELEASE-NOTES.md').is_file(), 'missing release notes')

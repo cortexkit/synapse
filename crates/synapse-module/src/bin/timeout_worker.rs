@@ -147,6 +147,7 @@ fn run_worker<S: Read + Write>(
                         ane_cached_shapes: None,
                         transcribe_revision: None,
                         asr_revision: None,
+                        asr_residency: None,
                     },
                     max_frame,
                 )?;

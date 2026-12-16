@@ -91,6 +91,7 @@ fn run(
             req_id: req_id.into(),
             count,
             observe,
+            peak_device_memory_bytes: output.peak_device_memory_bytes,
         },
         max_frame,
     )?;

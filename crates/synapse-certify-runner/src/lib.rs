@@ -6,6 +6,7 @@ mod catalog;
 pub mod command;
 pub mod live;
 mod mirror;
+mod qwen_asr;
 mod transcribe;
 
 use synapse_certify::Error;

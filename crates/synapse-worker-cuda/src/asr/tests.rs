@@ -183,6 +183,7 @@ fn asr_transcribe_forwards_progress_before_observations_and_preserves_forced_cou
                 progress()?;
                 progress()?;
                 Ok(AsrOutput {
+                    peak_device_memory_bytes: request.observe.then_some(4096),
                     generated_ids: ids.clone(),
                     observation: Some(AsrObservation {
                         encoder_output: vec![1.0; ASR_ENCODER_WIDTH],
@@ -203,7 +204,7 @@ fn asr_transcribe_forwards_progress_before_observations_and_preserves_forced_cou
         let encoder = read_frame(&mut wire, LIMIT).unwrap();
         assert_eq!(encoder, 1.0_f32.to_le_bytes().repeat(ASR_ENCODER_WIDTH));
         assert!(matches!(read_json_frame(&mut wire, LIMIT).unwrap(),
-            WorkerResponse::AsrTokens { req_id, count, observe: true } if req_id == "asr" && count == ids.len()));
+            WorkerResponse::AsrTokens { req_id, count, observe: true, peak_device_memory_bytes: Some(4096) } if req_id == "asr" && count == ids.len()));
         let output =
             decode_asr_tokens_frame(&read_frame(&mut wire, LIMIT).unwrap(), ids.len(), true)
                 .unwrap();

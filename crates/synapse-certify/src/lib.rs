@@ -9,6 +9,7 @@ use std::path::{Component, Path, PathBuf};
 
 mod catalog;
 pub mod command;
+pub mod qwen_asr;
 pub mod self_check;
 pub mod transcribe;
 mod validation;

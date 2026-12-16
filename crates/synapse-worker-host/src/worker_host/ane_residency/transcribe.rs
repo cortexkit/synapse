@@ -290,6 +290,7 @@ mod tests {
                                 buckets: Some(buckets.to_vec()),
                                 ane_cached_shapes: Some(vec![]),
                                 asr_revision: None,
+                                asr_residency: None,
                                 transcribe_revision: (runtime_config["operation"] == "transcribe")
                                     .then(|| synapse_core::TranscribeRevision {
                                         kernel_revision:

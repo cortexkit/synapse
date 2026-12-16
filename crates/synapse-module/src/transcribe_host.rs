@@ -28,6 +28,14 @@ pub struct MetalAsrTranscribeHost {
 
 #[cfg(target_os = "macos")]
 impl MetalAsrTranscribeHost {
+    pub(crate) fn asr_residency(&self) -> synapse_core::AsrResidency {
+        let report = self.engine.load_memory();
+        synapse_core::AsrResidency {
+            device_bytes: report.device_allocated_after_bytes,
+            host_rss_bytes: report.host_rss_after_bytes,
+        }
+    }
+
     pub fn load(
         checkpoint: &std::path::Path,
         artifact_cache: &std::path::Path,

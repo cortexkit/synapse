@@ -123,6 +123,7 @@ pub(super) fn serve(
         req_id: req_id.clone(),
         count: ids.len(),
         observe: *observe,
+        peak_device_memory_bytes: observe.then_some(output.peak_device_memory_bytes),
     };
     write_json_frame(stream, &header, max_frame)?;
     write_frame(

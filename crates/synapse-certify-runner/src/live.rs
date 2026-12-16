@@ -62,6 +62,25 @@ pub(crate) fn worker(row: &str) -> Option<&'static str> {
     }
 }
 impl LiveRunner {
+    pub(crate) fn qwen_asr(&mut self, row: &str) -> Result<Value> {
+        synapse_certify::qwen_asr::pin(row)?;
+        self.prepare(row)?;
+        if row != "metal-m5"
+            && self.probe_floor(row, synapse_parity::qwen_asr_certification::MODEL)? != "ok"
+        {
+            return Err(refuse(
+                "real hardware required: ASR worker floor probe refused",
+            ));
+        }
+        self.runtime.block_on(crate::qwen_asr::run(
+            &self.options,
+            &self.source,
+            row,
+            self.floor.as_ref(),
+            &self.layout.as_ref().expect("prepared layout").1,
+        ))
+    }
+
     pub(crate) fn transcribe(&mut self, row: &str) -> Result<Value> {
         self.prepare(row)?;
         if row != "metal-m5" && self.probe_floor(row, synapse_parity::speech::MODEL)? != "ok" {

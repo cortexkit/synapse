@@ -15,7 +15,7 @@ pub(crate) async fn dispatch_request(
         "models.remove" => models_remove(state, request.params).await,
         "models.list" => result_outcome(models_list_payload(&state)),
         "events_get" => event_outbox::events_get(&state, request.params),
-        "certify.observations" => certify_observations::handle(state).await,
+        "certify.observations" => certify_observations::handle(state, request.params).await,
         "embed.query" => embed_query(state, request.params).await,
         "embed.batch" => embed_batch(state, request.params).await,
         "embed.result" => embed_result(state, request.params).await,

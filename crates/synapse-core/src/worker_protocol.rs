@@ -642,6 +642,8 @@ pub enum WorkerResponse {
         /// Only set for a successful Qwen3-ASR LOAD.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         asr_revision: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asr_residency: Option<AsrResidency>,
     },
     Vectors {
         req_id: String,
@@ -681,6 +683,8 @@ pub enum WorkerResponse {
         req_id: String,
         count: usize,
         observe: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        peak_device_memory_bytes: Option<u64>,
     },
     Text {
         req_id: String,
@@ -753,6 +757,7 @@ impl WorkerResponse {
             ane_cached_shapes,
             transcribe_revision: None,
             asr_revision: None,
+            asr_residency: None,
         }
     }
 
@@ -819,6 +824,30 @@ impl WorkerResponse {
             msg: format!("{} is not supported by this worker", request.wire_type()),
         }
     }
+}
+
+/// Memory observed by the ASR worker immediately after a successful LOAD.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct AsrResidency {
+    pub device_bytes: u64,
+    pub host_rss_bytes: u64,
+}
+
+#[cfg(target_os = "linux")]
+pub fn asr_host_rss_bytes() -> Option<u64> {
+    let stat = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let pages: u64 = stat.split_whitespace().nth(1)?.parse().ok()?;
+    pages.checked_mul(rustix::param::page_size() as u64)
+}
+
+#[cfg(target_os = "windows")]
+pub fn asr_host_rss_bytes() -> Option<u64> {
+    synapse_native_probe::windows::current_rss_bytes()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub fn asr_host_rss_bytes() -> Option<u64> {
+    None
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1124,6 +1153,7 @@ mod tests {
                 ane_cached_shapes: None,
                 transcribe_revision: None,
                 asr_revision: Some("test-asr-v1".into()),
+                asr_residency: None,
             },
             br#"{"type":"LOADED","req_id":"load-0","model_ref":"asr:0","dims":2048,"cold_load_ms":7,"asr_revision":"test-asr-v1"}"#,
         );
@@ -1203,6 +1233,7 @@ mod tests {
                 req_id: "asr-1".into(),
                 count: 1,
                 observe,
+                peak_device_memory_bytes: None,
             };
             golden(&response, header);
             assert!(response.carries_raw_frame());
@@ -1871,6 +1902,7 @@ mod tests {
             ane_cached_shapes: Some(vec![128]),
             transcribe_revision: None,
             asr_revision: None,
+            asr_residency: None,
         };
         let admitted = WorkerResponse::Admitted {
             req_id: "admit-1".into(),
@@ -1932,6 +1964,7 @@ mod tests {
                 ane_cached_shapes: None,
                 transcribe_revision: None,
                 asr_revision: None,
+                asr_residency: None,
                 ..
             }
         ));
@@ -1969,6 +2002,7 @@ mod tests {
                 ane_cached_shapes: Some(vec![128]),
                 transcribe_revision: None,
                 asr_revision: None,
+                asr_residency: None,
             }
         );
         let admitted = serde_json::json!({

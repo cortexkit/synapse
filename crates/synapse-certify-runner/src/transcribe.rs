@@ -162,7 +162,11 @@ fn triples(raw: &str) -> Result<Vec<speech::Triple>> {
         .collect())
 }
 
-async fn upload(client: &mut impl Client, wav: &[u8], deadline: Instant) -> Result<Value> {
+pub(crate) async fn upload(
+    client: &mut impl Client,
+    wav: &[u8],
+    deadline: Instant,
+) -> Result<Value> {
     let digest = sha256_hex(wav);
     let begun = call(
         client,
@@ -208,7 +212,11 @@ async fn submit(
     request_with_retry(client, "media.submit", params, deadline).await
 }
 
-async fn terminal_status(client: &mut impl Client, job: &str, deadline: Instant) -> Result<Value> {
+pub(crate) async fn terminal_status(
+    client: &mut impl Client,
+    job: &str,
+    deadline: Instant,
+) -> Result<Value> {
     loop {
         let status = call(client, "media.status", json!({"job_id":job}), deadline).await?;
         match status["status"].as_str() {
@@ -218,7 +226,7 @@ async fn terminal_status(client: &mut impl Client, job: &str, deadline: Instant)
     }
 }
 
-async fn result(
+pub(crate) async fn result(
     client: &mut impl Client,
     job: &str,
     object_budget: u64,

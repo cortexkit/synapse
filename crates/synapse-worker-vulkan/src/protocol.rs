@@ -113,14 +113,21 @@ fn loaded_response(req_id: String, model: &Loaded) -> WorkerResponse {
     let mut response =
         WorkerResponse::loaded(req_id, model.model_ref.clone(), model.dims, 0, None, None);
     #[cfg(feature = "vulkan")]
-    if matches!(model.engine, LoadedEngine::Asr(_)) {
+    if let LoadedEngine::Asr(engine) = &model.engine {
         if let WorkerResponse::Loaded {
             asr_revision,
+            asr_residency,
             cold_load_ms,
             ..
         } = &mut response
         {
             *asr_revision = Some(crate::ASR_REVISION.into());
+            *asr_residency = engine.host_rss_after_load.map(|host_rss_bytes| {
+                synapse_core::worker_protocol::AsrResidency {
+                    device_bytes: engine.resident_bytes(),
+                    host_rss_bytes,
+                }
+            });
             *cold_load_ms = model.asr_cold_load_ms;
         }
         return response;

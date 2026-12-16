@@ -121,6 +121,36 @@ class ReleaseChecks(unittest.TestCase):
             bad['measurements'][field] = value
             self.rejects(check.transcribe_record, self.root, bad)
 
+    def test_qwen_asr_release_requires_all_seven_catalog_cells(self):
+        entries, _, assets, _, _ = self.evidence_fixture()
+        self.catalog['models'].append({'id': check.QWEN_ASR, 'task': 'transcribe',
+                                      'backends': [{'backend': b} for b in ('metal', 'cuda', 'vulkan')]})
+        self.write_catalog()
+        expected = {(row, check.QWEN_ASR) for row in ROWS if row != 'ane-m5'}
+        self.assertEqual({cell for cell in self.cells() if cell[1] == check.QWEN_ASR}, expected)
+        self.assertTrue(expected.isdisjoint(check.benchmark_cells(self.root)))
+        with self.assertRaisesRegex(FileNotFoundError, r'qwen3-asr-1\.7b\.json'):
+            check.evidence(self.root, 'a' * 40, assets, entries)
+
+    def test_qwen_asr_quantized_envelope_uses_the_pinned_profile_not_a_pass_flag(self):
+        self.catalog['models'].append({'id': check.QWEN_ASR, 'task': 'transcribe', 'backends': [
+            {'backend': 'metal', 'fingerprint': 'pin', 'asr': {'revision': 'metal-asr'}}]})
+        self.write_catalog()
+        reference = self.root / 'bench/parity/reference'
+        reference.mkdir(parents=True)
+        profile = b'{"teacher_sha256":"teacher"}'
+        corpus = b'{"cases":[]}'
+        (reference / 'qwen3-asr-quant-profile.json').write_bytes(profile)
+        (reference / 'qwen3-asr-corpus.json').write_bytes(corpus)
+        record = dict(schema=4, model=check.QWEN_ASR, operation='transcribe', row_id='metal-m5',
+                      lane_id=check.QWEN_ASR + '-metal', fingerprint='pin', family='qwen3-asr',
+                      precision_class='quantized', engine_revision='metal-asr', teacher_sha256='teacher',
+                      quant_profile_sha256=check.digest(profile), corpus_sha256=check.digest(corpus),
+                      served={}, direct={}, memory={})
+        check.transcribe_record(self.root, record)
+        self.rejects(check.transcribe_record, self.root, dict(record, status='passed'))
+        self.rejects(check.transcribe_record, self.root, dict(record, teacher_sha256='another teacher'))
+
     def test_removing_cuda_removes_cells_profiles_and_refuses_leftover(self):
         entries, records, assets, cert, report_dir = self.evidence_fixture()
         before = set(self.cells())
@@ -369,7 +399,7 @@ class ReleaseChecks(unittest.TestCase):
         record = records[-1]
         record['status'] = 'dropped'
         (cert / record['row_id'] / (record['model'] + '.json')).write_text(json.dumps(record))
-        with self.assertRaisesRegex(ValueError, 'record must be passed'):
+        with self.assertRaisesRegex(ValueError, 'record must carry passing evidence'):
             check.evidence(self.root, 'a' * 40, assets, entries)
 
     def test_undeclared_or_absent_asset_and_sidecar(self):

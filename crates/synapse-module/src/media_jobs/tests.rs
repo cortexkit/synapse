@@ -21,6 +21,22 @@ pub(super) async fn cleanup(root: PathBuf, state: Arc<ModuleState>) {
 use std::sync::atomic::{AtomicUsize, Ordering};
 pub(super) const MODEL: &str = "parakeet-tdt-0.6b-v3";
 
+#[tokio::test]
+async fn qwen_asr_certification_observation_is_disabled_by_default() {
+    let (root, state) = fixture("qwen-asr-observation-disabled", false);
+    assert!(!state.runtime.certify_observation);
+    let reply = crate::certify_observations::handle(
+        state.clone(),
+        json!({"qwen_asr":{"lane_id":"qwen3-asr-1.7b-metal","command":{"action":"load"}}}),
+    )
+    .await;
+    assert!(
+        matches!(reply, HandlerOutcome::Error { code, .. } if code == "certify_observation_disabled")
+    );
+    assert!(state.runtime.media.lanes.lock().unwrap().is_empty());
+    cleanup(root, state).await;
+}
+
 #[test]
 fn catalog_transcribe_runtime_config_names_cached_assets() {
     let (root, state) = fixture("media-cache-config", false);

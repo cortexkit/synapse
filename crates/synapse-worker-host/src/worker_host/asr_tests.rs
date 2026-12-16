@@ -206,6 +206,7 @@ async fn asr_host_accepts_immediate_stop_empty_forcing_and_multi_token_trace() {
                             req_id: req_id.into(),
                             count: sent_ids.len(),
                             observe,
+                            peak_device_memory_bytes: observe.then_some(4096),
                         },
                         Some(encode_asr_tokens_frame(&sent_ids, steps.as_deref()).unwrap()),
                     ));
@@ -223,6 +224,7 @@ async fn asr_host_accepts_immediate_stop_empty_forcing_and_multi_token_trace() {
             .await
             .unwrap();
         assert_eq!(out.tokens.ids, output_ids);
+        assert_eq!(out.peak_device_memory_bytes, observe.then_some(4096));
         assert_eq!(
             out.tokens.observations.as_ref().map(Vec::len),
             observe.then_some(output_ids.len())
@@ -256,6 +258,7 @@ async fn asr_host_rejects_late_progress_and_wrong_forced_count() {
                         req_id: req_id.into(),
                         count: 0,
                         observe: true,
+                        peak_device_memory_bytes: None,
                     },
                     Some(vec![]),
                 ));

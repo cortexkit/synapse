@@ -1,6 +1,41 @@
 #include <cublas_v2.h>
+#include "parakeet_allocation_meter.h"
 
 namespace synapse_cuda_asr {
+// Set only while one model serially creates weights or request scratch. A
+// buffer remembers its owner so destruction works outside the allocation scope.
+thread_local ParakeetAllocationMeter *active_meter = nullptr;
+struct CountAllocations {
+    ParakeetAllocationMeter *previous;
+    explicit CountAllocations(ParakeetAllocationMeter &meter) : previous(active_meter) {
+        active_meter = &meter;
+    }
+    ~CountAllocations() { active_meter = previous; }
+};
+
+template <class T>
+struct DeviceAllocation : synapse_cuda_family::DeviceAllocation<T> {
+    using Base = synapse_cuda_family::DeviceAllocation<T>;
+    ParakeetAllocationMeter *owner = nullptr;
+    DeviceAllocation() = default;
+    explicit DeviceAllocation(size_t elements) { allocate(elements); }
+    DeviceAllocation(DeviceAllocation &&) = delete;
+    DeviceAllocation &operator=(DeviceAllocation &&) = delete;
+    ~DeviceAllocation() { reset(); }
+    void allocate(size_t elements) {
+        reset();
+        if (!active_meter) throw std::logic_error("CUDA ASR allocation outside the model scope");
+        Base::allocate(elements);
+        owner = active_meter;
+        owner->allocate(elements * sizeof(T));
+    }
+    void reset() {
+        if (owner) owner->release(this->count * sizeof(T));
+        owner = nullptr;
+        Base::reset();
+    }
+};
+
 constexpr int threads = 128;
 constexpr int hidden = 2048, vocab = 151936, ffn = 6144, dim = 128;
 constexpr int heads = 16, kv_heads = 8, kv_width = kv_heads * dim, decoder_layers = 28;

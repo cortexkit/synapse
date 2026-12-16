@@ -178,6 +178,7 @@ pub struct WorkerModelInfo {
 
 #[derive(Clone, Debug)]
 struct LoadedWorkerModel {
+    asr_residency: Option<synapse_core::worker_protocol::AsrResidency>,
     crash_key: String,
     artifact: ValidatedArtifact,
     runtime_config: RuntimeConfig,
@@ -290,7 +291,7 @@ impl WorkerHost {
             return Err(error);
         }
 
-        let (worker_model_ref, dims, cold_load_ms, buckets) = self
+        let (worker_model_ref, dims, cold_load_ms, buckets, asr_residency) = self
             .load_worker_model_ref(artifact, cfg, &crash_key)
             .await?;
         let stable_model_id = format!("host-model-{}", self.model_counter);
@@ -305,6 +306,7 @@ impl WorkerHost {
                 dims,
                 cold_load_ms,
                 buckets,
+                asr_residency,
             },
         );
         Ok(LoadedModel {
@@ -458,7 +460,7 @@ impl WorkerHost {
             }
         }
 
-        let (worker_model_ref, dims, cold_load_ms, buckets) = self
+        let (worker_model_ref, dims, cold_load_ms, buckets, asr_residency) = self
             .load_worker_model_ref(&loaded.artifact, &loaded.runtime_config, &loaded.crash_key)
             .await?;
         if let Some(entry) = self.loaded_models.get_mut(&model.model_id) {
@@ -466,6 +468,7 @@ impl WorkerHost {
             entry.dims = dims;
             entry.cold_load_ms = cold_load_ms;
             entry.buckets = buckets;
+            entry.asr_residency = asr_residency;
         }
         Ok((worker_model_ref, loaded.crash_key))
     }
@@ -475,7 +478,16 @@ impl WorkerHost {
         artifact: &ValidatedArtifact,
         cfg: &RuntimeConfig,
         crash_key: &str,
-    ) -> Result<(String, usize, u64, Option<Vec<usize>>), WorkerHostError> {
+    ) -> Result<
+        (
+            String,
+            usize,
+            u64,
+            Option<Vec<usize>>,
+            Option<synapse_core::worker_protocol::AsrResidency>,
+        ),
+        WorkerHostError,
+    > {
         if let Some(error) = self.quarantine_error(crash_key) {
             return Err(error);
         }
@@ -499,6 +511,7 @@ impl WorkerHost {
                     buckets,
                     transcribe_revision,
                     asr_revision,
+                    asr_residency,
                     ..
                 },
                 _,
@@ -519,7 +532,7 @@ impl WorkerHost {
                         transcribe_revision.as_ref(),
                     )?;
                 }
-                Ok((model_ref, dims, cold_load_ms, buckets))
+                Ok((model_ref, dims, cold_load_ms, buckets, asr_residency))
             }
             Ok((WorkerResponse::Err { code, msg, .. }, _)) => {
                 Err(WorkerHostError::load_refusal(code, msg))
@@ -632,6 +645,7 @@ impl WorkerEngine {
             model_id.clone(),
             LoadedWorkerModel {
                 crash_key: "test-crash-key".to_string(),
+                asr_residency: None,
                 artifact: ValidatedArtifact {
                     digest: "sha256:test".to_string(),
                     format: "test-artifact".to_string(),

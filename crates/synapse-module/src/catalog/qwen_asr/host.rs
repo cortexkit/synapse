@@ -24,6 +24,8 @@ use synapse_worker_host::worker_host::{
 };
 
 use super::{CatalogBackend, CatalogEntry};
+#[path = "observation.rs"]
+mod observation;
 use crate::{
     artifact_invalid_error,
     catalog_runtime::{
@@ -34,10 +36,12 @@ use crate::{
     transient_model_load_error, worker_binary_env_var, worker_runtime_dir_env_var, ModuleState,
     WireOperationError,
 };
+pub(crate) use observation::Command as ObservationCommand;
 
 pub(crate) struct Host {
     tokenizer: Tokenizer,
     backend: Backend,
+    observation: observation::Buffers,
 }
 
 enum Backend {
@@ -196,7 +200,11 @@ impl Host {
                 .map_err(worker_error)?;
             Backend::Worker(worker, loaded)
         };
-        Ok(Self { tokenizer, backend })
+        Ok(Self {
+            tokenizer,
+            backend,
+            observation: observation::Buffers::default(),
+        })
     }
 
     pub(crate) fn transcribe_wav(

@@ -94,6 +94,9 @@ pub fn dispatch(command: Command, source: Option<&str>) -> Result<serde_json::Va
     if command.model == synapse_parity::speech::MODEL {
         return runner.transcribe(&command.row);
     }
+    if command.model == synapse_parity::qwen_asr_certification::MODEL {
+        return runner.qwen_asr(&command.row);
+    }
     let record =
         synapse_certify::produce(&mut runner, &options.assets, &command.row, &command.model)?;
     synapse_certify::write_record(&record, &options.checkout)?;

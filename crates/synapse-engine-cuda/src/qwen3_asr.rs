@@ -26,6 +26,7 @@ pub struct AsrRequest<'a> {
 
 #[derive(Debug)]
 pub struct AsrOutput {
+    pub peak_device_memory_bytes: Option<u64>,
     pub generated_ids: Vec<u32>,
     pub observation: Option<AsrObservation>,
 }

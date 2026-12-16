@@ -35,6 +35,8 @@ unsafe extern "C" {
         out: *mut *mut c_void,
     ) -> i32;
     fn synapse_cuda_asr_unload(model: *mut c_void);
+    fn synapse_cuda_asr_resident(model: *const c_void) -> usize;
+    fn synapse_cuda_asr_peak(job: *const c_void) -> usize;
     fn synapse_cuda_asr_begin(
         model: *mut c_void,
         frames: i32,
@@ -88,6 +90,14 @@ pub struct OwnedCudaQwen3AsrEngine {
 }
 
 impl OwnedCudaQwen3AsrEngine {
+    pub fn resident_device_memory_bytes(&self) -> Result<u64> {
+        let model = self
+            .model
+            .lock()
+            .map_err(|_| anyhow!("CUDA ASR lock poisoned"))?;
+        Ok(unsafe { synapse_cuda_asr_resident(model.0.as_ptr()) } as u64)
+    }
+
     pub fn load(paths: AsrArtifacts<'_>) -> Result<Self> {
         artifacts::with_weights(paths, |q8, f16| {
             crate::cuda::ensure_available()?;
@@ -198,6 +208,9 @@ impl OwnedCudaQwen3AsrEngine {
             progress,
         )?;
         Ok(AsrOutput {
+            peak_device_memory_bytes: request
+                .observe
+                .then(|| unsafe { synapse_cuda_asr_peak(p) } as u64),
             generated_ids,
             observation,
         })

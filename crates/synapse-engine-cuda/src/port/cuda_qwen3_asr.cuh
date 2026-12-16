@@ -4,6 +4,7 @@
 
 namespace synapse_cuda_asr {
 struct Model {
+    ParakeetAllocationMeter meter;
     Gpu gpu;
     AudioWeights audio;
     DecodeWeights text;
@@ -40,6 +41,7 @@ int synapse_cuda_asr_load(const synapse_cuda_asr::HostTensor *q8, size_t q8_coun
     using namespace synapse_cuda_asr;
     return checked([&] {
         std::unique_ptr<Model> m(new Model);
+        CountAllocations account(m->meter);
         Upload halves(m->gpu, f16, f16_count), blocks(m->gpu, q8, q8_count);
         m->audio.load(halves);
         m->text.load(blocks, halves);
@@ -48,6 +50,9 @@ int synapse_cuda_asr_load(const synapse_cuda_asr::HostTensor *q8, size_t q8_coun
         *out = m.release();
     });
 }
+
+size_t synapse_cuda_asr_resident(const synapse_cuda_asr::Model *m) { return m->meter.live; }
+size_t synapse_cuda_asr_peak(const synapse_cuda_asr::Request *r) { return r->model.meter.peak; }
 
 void synapse_cuda_asr_unload(synapse_cuda_asr::Model *m) {
     cudaSetDevice(m->gpu.device);
@@ -59,6 +64,8 @@ int synapse_cuda_asr_begin(synapse_cuda_asr::Model *m, int frames, int tokens,
     using namespace synapse_cuda_asr;
     return checked([&] {
         m->gpu.bind();
+        m->meter.begin_request();
+        CountAllocations account(m->meter);
         *out = new Request(*m, frames, tokens, prompt, capacity);
     });
 }
@@ -87,6 +94,7 @@ int synapse_cuda_asr_encoder_finish(synapse_cuda_asr::Request *r, float *observe
         r->model.gpu.bind();
         r->encoder->finish(r->model.gpu, r->model.audio, r->audio.pointer, observe);
         r->encoder.reset();
+        CountAllocations account(r->model.meter);
         r->decoder.reset(new Decoder(r->prompt, r->capacity));
     });
 }

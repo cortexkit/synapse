@@ -72,6 +72,16 @@ pub(crate) fn load(
         }
     };
     let model_ref = format!("{}:{digest}", profile::PROFILE);
+    let residency = engine
+        .resident_device_memory_bytes()
+        .ok()
+        .zip(synapse_core::worker_protocol::asr_host_rss_bytes())
+        .map(
+            |(device_bytes, host_rss_bytes)| synapse_core::worker_protocol::AsrResidency {
+                device_bytes,
+                host_rss_bytes,
+            },
+        );
     state.loaded = Some(LoadedModel {
         model_ref: model_ref.clone(),
         engine: LoadedEngine::Asr(LoadedAsr {
@@ -87,8 +97,14 @@ pub(crate) fn load(
         None,
         None,
     );
-    if let WorkerResponse::Loaded { asr_revision, .. } = &mut response {
+    if let WorkerResponse::Loaded {
+        asr_revision,
+        asr_residency,
+        ..
+    } = &mut response
+    {
         *asr_revision = Some(profile::REVISION.into());
+        *asr_residency = residency;
     }
     response
 }

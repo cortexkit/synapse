@@ -11,6 +11,24 @@ use windows_sys::Win32::System::SystemInformation::{
     GetNativeSystemInfo, GlobalMemoryStatusEx, MEMORYSTATUSEX, OSVERSIONINFOW, SYSTEM_INFO,
 };
 
+/// Current resident working set of the calling process, not its lifetime maximum.
+pub fn current_rss_bytes() -> Option<u64> {
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    let cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    let mut reading = PROCESS_MEMORY_COUNTERS {
+        cb,
+        ..Default::default()
+    };
+    // SAFETY: the current-process pseudohandle remains valid, and the writable
+    // structure matches the size passed to the non-retaining API.
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut reading, cb) };
+    (ok != 0).then_some(reading.WorkingSetSize as u64)
+}
+
 /// The native major, minor and build numbers, without a manifest-dependent version shim.
 pub fn version() -> io::Result<(u32, u32, u32)> {
     let mut reading = OSVERSIONINFOW {

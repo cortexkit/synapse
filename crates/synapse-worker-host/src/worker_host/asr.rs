@@ -82,6 +82,7 @@ pub struct AsrTranscription {
     /// Exact worker bytes, retained for certification hashing.
     pub encoder_output: Option<Vec<u8>>,
     pub progress_timing: ProgressTiming,
+    pub peak_device_memory_bytes: Option<u64>,
 }
 
 impl WorkerHost {
@@ -123,7 +124,15 @@ impl WorkerHost {
             )
             .await;
         match response {
-            Ok((WorkerResponse::AsrTokens { count, observe, .. }, Some(raw))) => {
+            Ok((
+                WorkerResponse::AsrTokens {
+                    count,
+                    observe,
+                    peak_device_memory_bytes,
+                    ..
+                },
+                Some(raw),
+            )) => {
                 let tokens = decode_asr_tokens_frame(&raw, count, observe)
                     .map_err(|error| WorkerHostError::Protocol(error.to_string()))?;
                 self.crashes.remove(&crash_key);
@@ -131,6 +140,7 @@ impl WorkerHost {
                     tokens,
                     encoder_output: frames.parts.pop().map(|(_, raw)| raw),
                     progress_timing: frames.timing,
+                    peak_device_memory_bytes,
                 })
             }
             Ok((WorkerResponse::Err { code, msg, .. }, _)) => {
@@ -149,6 +159,17 @@ impl WorkerHost {
 }
 
 impl WorkerEngine {
+    pub fn asr_residency(
+        &self,
+        model: &LoadedModel,
+    ) -> Result<Option<synapse_core::worker_protocol::AsrResidency>, WorkerHostError> {
+        Ok(self
+            .lock_host()?
+            .loaded_models
+            .get(&model.model_id)
+            .and_then(|loaded| loaded.asr_residency))
+    }
+
     /// Run Qwen3-ASR using a handle negotiated by `load_transcribe`.
     pub fn asr_transcribe_with_frames(
         &self,

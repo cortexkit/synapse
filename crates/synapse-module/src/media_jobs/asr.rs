@@ -256,6 +256,28 @@ pub(super) fn run(
     checked_output(serde_json::to_value(output).map_err(internal)?)
 }
 
+pub(super) fn observe(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: &catalog::CatalogBackend,
+    mut cached: tokio::sync::OwnedMutexGuard<Lane>,
+    command: catalog::qwen_asr::host::ObservationCommand,
+    duration: u64,
+) -> Answer<Value> {
+    if cached.asr.is_none() {
+        if !matches!(command, catalog::qwen_asr::host::ObservationCommand::Load) {
+            return Err(fault("model_not_loaded", None));
+        }
+        cached.asr = Some(catalog::qwen_asr::ensure_host(state, entry, backend).map_err(wire)?);
+    }
+    cached
+        .asr
+        .as_mut()
+        .expect("loaded ASR host")
+        .observe(command, duration)
+        .map_err(wire)
+}
+
 fn transcribe(
     state: &ModuleState,
     entry: &catalog::CatalogEntry,

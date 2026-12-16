@@ -210,6 +210,7 @@ fn worker_crash_preserves_models_for_lazy_reload() {
         "stable-model".to_string(),
         LoadedWorkerModel {
             crash_key: "model-key".to_string(),
+            asr_residency: None,
             artifact: ValidatedArtifact {
                 digest: "sha256:test".to_string(),
                 format: "gguf".to_string(),
@@ -290,6 +291,7 @@ fn rerank_mock(request: &WorkerRequest, raw: Option<&[u8]>) -> (WorkerResponse, 
                     ane_cached_shapes: None,
                     transcribe_revision: None,
                     asr_revision: None,
+                    asr_residency: None,
                 },
                 None,
             ),

@@ -230,6 +230,7 @@ pub(super) async fn serve_mock<S: AsyncRead + AsyncWrite + Unpin>(
                         ane_cached_shapes: None,
                         transcribe_revision: None,
                         asr_revision: None,
+                        asr_residency: None,
                     },
                     None,
                 )

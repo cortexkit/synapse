@@ -290,6 +290,27 @@ pub(super) fn startup(state: &ModuleState) -> Result<(), ModuleError> {
     persistence::recover(state).map_err(|e| ModuleError::Config(e.0.to_string()))
 }
 
+pub(super) async fn certify_asr(state: Arc<ModuleState>, mut params: Value) -> HandlerOutcome {
+    let answer = async {
+        let model = string(&params, "lane_id")?.to_owned();
+        let (entry, backend) = select(&state, &model)?;
+        if backend.asr.is_none() || backend.lane_id(&entry.id) != model {
+            return Err(unsupported("lane_id"));
+        }
+        let command = parse::<catalog::qwen_asr::host::ObservationCommand>(
+            params["command"].take(),
+            "command",
+        )?;
+        let duration = backend
+            .effective_max_duration_ms()
+            .ok_or_else(|| unsupported("lane_id"))?;
+        let guard = lane_cache(&state.runtime, &model).lock_owned().await;
+        blocking(move || asr::observe(&state, &entry, &backend, guard, command, duration)).await
+    }
+    .await;
+    outcome(answer)
+}
+
 pub(super) async fn handle(
     state: Arc<ModuleState>,
     principal: Option<&str>,

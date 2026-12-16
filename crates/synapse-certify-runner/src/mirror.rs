@@ -22,6 +22,19 @@ impl Drop for Mirror {
 }
 impl Mirror {
     pub async fn start(root: &Path) -> Result<Self> {
+        Self::start_with_checkpoint(root, None).await
+    }
+
+    pub async fn start_asr(root: &Path, checkpoint: &Path) -> Result<Self> {
+        let checkpoint =
+            dunce::canonicalize(checkpoint).map_err(|e| refuse(format!("ASR checkpoint: {e}")))?;
+        if !checkpoint.is_dir() {
+            return Err(refuse("ASR checkpoint must be a directory"));
+        }
+        Self::start_with_checkpoint(root, Some(checkpoint)).await
+    }
+
+    async fn start_with_checkpoint(root: &Path, checkpoint: Option<PathBuf>) -> Result<Self> {
         // dunce on both this root and each served file (see `path`) keeps the
         // containment check comparing paths of the same form on Windows.
         let root = dunce::canonicalize(root).map_err(|e| refuse(format!("mirror: {e}")))?;
@@ -42,8 +55,9 @@ impl Mirror {
                     accepted = listener.accept() => {
                         let Ok((stream, _)) = accepted else { break };
                         let root = root.clone();
+                        let checkpoint = checkpoint.clone();
                         clients.spawn(async move {
-                            let _ = tokio::time::timeout(Duration::from_secs(120), serve(stream, &root)).await;
+                            let _ = tokio::time::timeout(Duration::from_secs(120), serve(stream, &root, checkpoint.as_deref())).await;
                         });
                     }
                     _ = clients.join_next(), if !clients.is_empty() => {}
@@ -82,7 +96,11 @@ fn path(root: &Path, uri: &str) -> Option<PathBuf> {
     (file.starts_with(root) && file.is_file()).then_some(file)
 }
 
-async fn serve(mut stream: TcpStream, root: &Path) -> std::io::Result<()> {
+async fn serve(
+    mut stream: TcpStream,
+    root: &Path,
+    checkpoint: Option<&Path>,
+) -> std::io::Result<()> {
     let mut header = Vec::new();
     loop {
         let byte = stream.read_u8().await?;
@@ -97,7 +115,16 @@ async fn serve(mut stream: TcpStream, root: &Path) -> std::io::Result<()> {
     let request = String::from_utf8_lossy(&header);
     let mut first = request.lines().next().unwrap_or("").split_whitespace();
     let file = if first.next() == Some("GET") {
-        first.next().and_then(|uri| path(root, uri))
+        first.next().and_then(|uri| {
+            let prefix = "/Qwen/Qwen3-ASR-1.7B/resolve/7278e1e70fe206f11671096ffdd38061171dd6e5";
+            if let Some((checkpoint, suffix)) =
+                checkpoint.zip(uri.strip_prefix(prefix).filter(|s| s.starts_with('/')))
+            {
+                path(checkpoint, suffix)
+            } else {
+                path(root, uri)
+            }
+        })
     } else {
         None
     };

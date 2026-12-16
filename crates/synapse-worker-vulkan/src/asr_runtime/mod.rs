@@ -32,11 +32,13 @@ pub(crate) struct Engine {
     q8: Memory,
     gpu: Compute,
     pub max_duration_ms: usize,
+    pub(crate) host_rss_after_load: Option<u64>,
 }
 
 pub(crate) struct Output {
     pub encoder: Option<Vec<f32>>,
     pub positions: Vec<Position>,
+    pub peak_device_memory_bytes: u64,
 }
 
 pub(crate) fn requirements(max_duration_ms: usize) -> Required {
@@ -77,6 +79,7 @@ impl Engine {
             q8,
             gpu,
             max_duration_ms,
+            host_rss_after_load: synapse_core::worker_protocol::asr_host_rss_bytes(),
         };
         eprintln!(
             "qwen3-asr-vulkan loaded device_bytes={}",
@@ -85,7 +88,7 @@ impl Engine {
         Ok(engine)
     }
 
-    fn resident_bytes(&self) -> u64 {
+    pub(crate) fn resident_bytes(&self) -> u64 {
         self.q8.device_bytes() + self.half.device_bytes()
     }
 
@@ -122,10 +125,13 @@ impl Engine {
         );
         let enc_mem = Memory::new(&self.device, enc_plan)?;
         let dec_mem = Memory::new(&self.device, dec_plan)?;
+        // The two request arenas coexist through the final readback. Their
+        // allocation requirements include the driver's alignment padding.
+        let peak_device_memory_bytes =
+            self.resident_bytes() + enc_mem.device_bytes() + dec_mem.device_bytes();
         eprintln!(
             "qwen3-asr-vulkan request device_bytes={} kv_capacity={}",
-            self.resident_bytes() + enc_mem.device_bytes() + dec_mem.device_bytes(),
-            request.capacity
+            peak_device_memory_bytes, request.capacity
         );
         encoder::Encoder {
             gpu: &mut self.gpu,
@@ -148,7 +154,11 @@ impl Engine {
         } else {
             None
         };
-        Ok(Output { encoder, positions })
+        Ok(Output {
+            encoder,
+            positions,
+            peak_device_memory_bytes,
+        })
     }
 }
 

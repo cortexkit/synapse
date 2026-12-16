@@ -13,12 +13,15 @@ pub(crate) fn attach_certify_observation(response: &mut Value, observation: Opti
     }
 }
 
-pub(super) async fn handle(state: Arc<ModuleState>) -> HandlerOutcome {
+pub(super) async fn handle(state: Arc<ModuleState>, mut params: Value) -> HandlerOutcome {
     if !state.runtime.certify_observation {
         return channel_error(
             "certify_observation_disabled",
             "certification observation mode is disabled",
         );
+    }
+    if let Some(command) = params.get_mut("qwen_asr") {
+        return media_jobs::certify_asr(state, command.take()).await;
     }
     result_outcome(snapshot(&state.runtime).await)
 }
