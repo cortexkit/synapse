@@ -12,6 +12,13 @@ const SHADERS: [(&str, &str); 7] = [
     ("transcribe_scores", "vulkan1.2"),
     ("transcribe_decode", "vulkan1.2"),
 ];
+const ASR_SHADERS: [(&str, &str); 5] = [
+    ("asr_linear", "vulkan1.2"),
+    ("asr_ops", "vulkan1.2"),
+    ("asr_norm", "vulkan1.2"),
+    ("asr_scores", "vulkan1.2"),
+    ("asr_mix", "vulkan1.2"),
+];
 
 fn verify_spirv(bytes: &[u8]) {
     assert_eq!(bytes.len() % 4, 0, "SPIR-V word alignment");
@@ -62,6 +69,7 @@ fn main() {
         Sha256::digest(&canonical)
     );
     println!("cargo:rerun-if-changed=shaders/common.glsl");
+    println!("cargo:rerun-if-changed=shaders/asr_common.glsl");
     let enabled = env::var_os("CARGO_FEATURE_VULKAN").is_some();
     let sdk = enabled.then(|| {
         let sdk = PathBuf::from(
@@ -74,8 +82,10 @@ fn main() {
         sdk
     });
     let mut hash = Sha256::new();
+    let mut asr_hash = Sha256::new();
+    asr_hash.update(b"synapse-qwen3-asr-vulkan-v1\0");
     let mut declarations = String::from("pub static SHADERS: &[(&str, &[u8])] = &[\n");
-    for (name, target) in SHADERS {
+    for (name, target) in SHADERS.into_iter().chain(ASR_SHADERS) {
         let source = format!("shaders/{name}.comp");
         println!("cargo:rerun-if-changed={source}");
         let binary = out.join(format!("{name}.spv"));
@@ -118,7 +128,9 @@ fn main() {
             verify_spirv(&bytes);
             // Speech kernels have their own load-time revision. Excluding them
             // preserves the embedding/reranking shader-set identity.
-            if !name.starts_with("transcribe") {
+            if name.starts_with("asr_") {
+                asr_hash.update(&bytes);
+            } else if !name.starts_with("transcribe") {
                 hash.update(&bytes);
             }
             declarations.push_str(&format!("({name:?}, include_bytes!({:?})),\n", binary));
@@ -129,5 +141,9 @@ fn main() {
     println!(
         "cargo:rustc-env=VULKAN_KERNEL_REVISION={:x}",
         hash.finalize()
+    );
+    println!(
+        "cargo:rustc-env=VULKAN_ASR_REVISION={:x}",
+        asr_hash.finalize()
     );
 }

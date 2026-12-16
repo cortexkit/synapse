@@ -178,6 +178,8 @@ pub fn prepare_moltenvk_parity(loader: &std::path::Path, required: Required) -> 
 #[cfg(not(feature = "moltenvk-diagnostic"))]
 pub struct DiagnosticApiAbsent;
 
+#[path = "asr_runtime/mod.rs"]
+pub mod asr;
 #[path = "transcribe_decode.rs"]
 mod speech_decode;
 #[path = "transcribe_runtime.rs"]
@@ -695,11 +697,24 @@ impl Arena {
             .range(range))
     }
     fn transfer(&self, name: &str, destination: &mut [u8], upload: bool) -> Result<()> {
+        self.transfer_at(name, 0, destination, upload)
+    }
+
+    fn transfer_at(
+        &self,
+        name: &str,
+        byte_offset: u64,
+        destination: &mut [u8],
+        upload: bool,
+    ) -> Result<()> {
         let &(offset, capacity) = self.slices.get(name).context("unknown buffer")?;
         ensure!(
-            destination.len() as u64 <= capacity,
+            byte_offset.is_multiple_of(4)
+                && byte_offset <= capacity
+                && destination.len() as u64 <= capacity - byte_offset,
             "buffer capacity exceeded"
         );
+        let offset = offset + byte_offset;
         let original_len = destination.len();
         let mut padded = destination.to_vec();
         padded.resize(original_len.div_ceil(4) * 4, 0);

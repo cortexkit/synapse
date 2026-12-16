@@ -21,6 +21,15 @@ struct Args {
     probe_floor: bool,
     #[arg(long)]
     model: Option<String>,
+    #[cfg(feature = "vulkan")]
+    #[arg(long)]
+    asr_revision: bool,
+    #[cfg(feature = "vulkan")]
+    #[arg(long)]
+    asr_load_manifest: bool,
+    #[cfg(all(target_os = "macos", feature = "moltenvk-diagnostic"))]
+    #[arg(long)]
+    moltenvk_asr_loader: Option<PathBuf>,
 }
 
 fn main() -> Result<()> {
@@ -41,6 +50,19 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let args = Args::parse();
+    #[cfg(feature = "vulkan")]
+    if args.asr_revision {
+        println!("{}", synapse_worker_vulkan::ASR_REVISION);
+        return Ok(());
+    }
+    #[cfg(feature = "vulkan")]
+    if args.asr_load_manifest {
+        use std::io::Write;
+        std::io::stdout().write_all(&serde_json::to_vec(
+            &synapse_worker_vulkan::asr_load_manifest(),
+        )?)?;
+        return Ok(());
+    }
     if args.probe_floor {
         let result = match requirements(&synapse_worker_vulkan::manifest(), args.model.as_deref()) {
             Ok(required) => probe(required, synapse_worker_vulkan::enumerate),
@@ -63,6 +85,10 @@ fn main() -> Result<()> {
         let socket = args.socket.context("worker requires --socket")?;
         let mut stream = std::os::unix::net::UnixStream::connect(&socket)
             .with_context(|| format!("connect {}", socket.display()))?;
+        #[cfg(all(target_os = "macos", feature = "moltenvk-diagnostic"))]
+        if let Some(loader) = args.moltenvk_asr_loader.as_deref() {
+            return protocol::session_moltenvk_asr(&mut stream, &nonce, loader);
+        }
         protocol::session(&mut stream, &nonce, synapse_worker_vulkan::enumerate)
     }
     #[cfg(windows)]

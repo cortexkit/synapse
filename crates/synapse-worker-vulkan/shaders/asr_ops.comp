@@ -1,0 +1,58 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "asr_common.glsl"
+
+layout(local_size_x=128) in;
+layout(std430, binding=0) readonly buffer Input { float16_t xs[]; };
+layout(std430, binding=1) readonly buffer Other { float16_t zs[]; };
+layout(std430, binding=2) writeonly buffer Output { float16_t ys[]; };
+layout(std430, binding=3) readonly buffer Ids { uint ids[]; };
+layout(std430, binding=4) writeonly buffer WideOutput { float wide[]; };
+layout(std430, binding=5) readonly buffer WideInput { float wideIn[]; };
+layout(std430, binding=6) readonly buffer WideOther { float wideOther[]; };
+
+float inputValue(uint at) {
+    return (p.op & ENCODER_F32) != 0 ? wideIn[at] : float(xs[at]);
+}
+
+void main() {
+    uint i = (gl_WorkGroupID.y * 32768 + gl_WorkGroupID.x) * 128 + gl_LocalInvocationIndex;
+    if (i >= p.rows * p.cols) return;
+    uint row = i / p.cols;
+    uint col = i % p.cols;
+    float value;
+    switch (p.op & ~ENCODER_F32) {
+        case 0: // contiguous copy (including V -> cache)
+            ys[p.dst + i] = xs[p.src + i]; return;
+        case 1: // residual, in place with one writer per element
+            value = inputValue(p.src + i) + ((p.op & ENCODER_F32) != 0 ? wideOther[i] : float(zs[i])); break;
+        case 2:
+            value = gelu(inputValue(p.src + i)); break;
+        case 3: // SwiGLU is not a rounding boundary before the down projection.
+            float gate = float(xs[p.src + i]);
+            wide[p.dst + i] = gate / (1.0 + exp(-gate)) * float(zs[i]); return;
+        case 4: // one sinusoid table shared by every convolution chunk
+            float angle = float(row) * exp(-log(10000.0) * float(col % (p.cols / 2)) / float(p.cols / 2 - 1));
+            value = inputValue(p.src + i) + (col < p.cols / 2 ? sin(angle) : cos(angle)); break;
+        case 5: { // im2col: source [time, frequency, channel], weight [out, in, f, t]
+            uint channel = col / 9;
+            int f = int((row % p.a) * 2 + (col % 9) / 3) - 1;
+            int t = int((row / p.a) * 2 + col % 3) - 1;
+            value = f >= 0 && f < int(p.b) && t >= 0 && t < int(p.c)
+                ? inputValue((uint(t) * p.b + uint(f)) * p.inner + channel) : 0.0;
+            break;
+        }
+        case 6: // convolution projection expects channels before frequency
+            value = inputValue(row * p.cols + (col % p.a) * p.b + col / p.a); break;
+        case 7: { // each table shard writes only its own ids
+            uint id = ids[row];
+            if (id < p.a || id - p.a >= p.b) return;
+            value = float(xs[(id - p.a) * p.cols + col]); break;
+        }
+        case 8: // Round projected encoder vectors only when inserting the decoder's audio span.
+            ys[p.dst + i] = float16_t(wideIn[p.src + i]); return;
+        default: return;
+    }
+    if ((p.op & ENCODER_F32) != 0) wide[p.dst + i] = value;
+    else ys[p.dst + i] = float16_t(value);
+}

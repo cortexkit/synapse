@@ -1,0 +1,156 @@
+//! Qwen3-ASR uses separate pipelines and request scratch from the legacy lanes.
+
+mod compute;
+mod decoder;
+mod encoder;
+mod inventory;
+mod memory;
+
+#[cfg(test)]
+pub(crate) use inventory::validate as validate_inventory;
+
+use std::sync::Arc;
+
+use anyhow::{ensure, Result};
+
+use super::{Device, Prepared};
+use crate::{
+    admission::Required,
+    asr::{
+        artifacts::Artifacts,
+        request::{Position, Request},
+    },
+};
+use compute::Compute;
+use memory::{heap_size, upload, Memory};
+
+const WEIGHT_BYTES: u64 = 3_085_573_840;
+
+pub(crate) struct Engine {
+    device: Arc<Device>,
+    half: Memory,
+    q8: Memory,
+    gpu: Compute,
+    pub max_duration_ms: usize,
+}
+
+pub(crate) struct Output {
+    pub encoder: Option<Vec<f32>>,
+    pub positions: Vec<Position>,
+}
+
+pub(crate) fn requirements(max_duration_ms: usize) -> Required {
+    let frames = max_duration_ms / 10;
+    let rows = synapse_speech::qwen::audio_tokens(frames as u64) as u32;
+    let capacity =
+        crate::asr::request::kv_capacity(rows as usize + 2048 + 64, 64 + (frames + 1).div_ceil(4))
+            as u32;
+    let allocations = encoder::scratch(rows)
+        .into_iter()
+        .chain(decoder::scratch(capacity));
+    let (largest, total) = allocations.fold((32 * 1024 * 1024, WEIGHT_BYTES), |(max, total), b| {
+        (
+            max.max(b.bytes),
+            total + synapse_parity::vulkan::aligned_bytes(b.bytes),
+        )
+    });
+    Required {
+        min_storage_buffer_range: largest,
+        min_device_local_bytes: total,
+    }
+}
+
+impl Engine {
+    pub(crate) fn load(
+        prepared: Prepared,
+        artifacts: Artifacts,
+        max_duration_ms: usize,
+    ) -> Result<Self> {
+        inventory::validate(&artifacts)?;
+        let device = prepared.device;
+        let gpu = Compute::new(device.clone())?;
+        let half = upload(&device, artifacts.half, decoder::EMBED)?;
+        let q8 = upload(&device, artifacts.q8, decoder::LM_HEAD)?;
+        let engine = Self {
+            device,
+            half,
+            q8,
+            gpu,
+            max_duration_ms,
+        };
+        eprintln!(
+            "qwen3-asr-vulkan loaded device_bytes={}",
+            engine.resident_bytes()
+        );
+        Ok(engine)
+    }
+
+    fn resident_bytes(&self) -> u64 {
+        self.q8.device_bytes() + self.half.device_bytes()
+    }
+
+    pub(crate) fn transcribe(
+        &mut self,
+        request: &Request<'_>,
+        mel: &[f32],
+        progress: &mut impl FnMut() -> Result<()>,
+    ) -> Result<Output> {
+        let result = self.run(request, mel, progress);
+        // A failed request may leave unsubmitted descriptor views into scratch
+        // that is about to drop. Never reuse them on the next request.
+        self.gpu.clear_pending();
+        result
+    }
+
+    fn run(
+        &mut self,
+        request: &Request<'_>,
+        mel: &[f32],
+        progress: &mut impl FnMut() -> Result<()>,
+    ) -> Result<Output> {
+        let rows = request.audio.len() as u32;
+        let enc_plan = encoder::scratch(rows);
+        let dec_plan = decoder::scratch(request.capacity as u32);
+        let scratch: u64 = enc_plan
+            .iter()
+            .chain(&dec_plan)
+            .map(|p| synapse_parity::vulkan::aligned_bytes(p.bytes))
+            .sum();
+        ensure!(
+            scratch + self.resident_bytes() <= heap_size(&self.device),
+            "vulkan_insufficient_memory"
+        );
+        let enc_mem = Memory::new(&self.device, enc_plan)?;
+        let dec_mem = Memory::new(&self.device, dec_plan)?;
+        eprintln!(
+            "qwen3-asr-vulkan request device_bytes={} kv_capacity={}",
+            self.resident_bytes() + enc_mem.device_bytes() + dec_mem.device_bytes(),
+            request.capacity
+        );
+        encoder::Encoder {
+            gpu: &mut self.gpu,
+            weights: &self.half,
+            mem: &enc_mem,
+        }
+        .run(mel, request.valid as u32, &mut *progress)?;
+        let positions = decoder::Decoder {
+            gpu: &mut self.gpu,
+            mem: &dec_mem,
+            half: &self.half,
+            q8: &self.q8,
+            encoder: &enc_mem,
+        }
+        .run(request, progress)?;
+        let encoder = if request.observe {
+            let mut raw = vec![0; rows as usize * decoder::WIDTH as usize * 4];
+            enc_mem.read("encoded", &mut raw)?;
+            Some(synapse_core::decode_f32_frame(&raw)?)
+        } else {
+            None
+        };
+        Ok(Output { encoder, positions })
+    }
+}
+
+#[cfg(test)]
+mod tests;

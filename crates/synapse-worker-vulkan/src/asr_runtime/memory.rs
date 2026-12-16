@@ -1,0 +1,163 @@
+use std::{
+    io::{Read, Seek, SeekFrom},
+    sync::Arc,
+};
+
+use anyhow::{ensure, Context, Result};
+use synapse_parity::vulkan::aligned_bytes;
+
+use super::super::{vk, Arena, Device, PlannedBuffer};
+use crate::asr::artifacts::Package;
+
+const ARENA_LIMIT: u64 = 96 * 1024 * 1024;
+const UPLOAD_WINDOW: usize = 4 * 1024 * 1024;
+pub(super) const TABLE_ROWS: u32 = 8192;
+
+pub(super) struct Memory {
+    arenas: Vec<Arena>,
+    names: std::collections::BTreeMap<String, usize>,
+}
+
+impl Memory {
+    pub fn new(device: &Arc<Device>, plan: Vec<PlannedBuffer>) -> Result<Self> {
+        let total: u64 = plan.iter().map(|b| aligned_bytes(b.bytes)).sum();
+        ensure!(total <= heap_size(device), "vulkan_insufficient_memory");
+        let mut arenas = Vec::new();
+        let mut names = std::collections::BTreeMap::new();
+        let mut group = Vec::new();
+        let mut used = 0;
+        for item in plan {
+            ensure!(
+                item.bytes <= device.adapter.max_storage_buffer_range,
+                "vulkan_insufficient_memory"
+            );
+            let size = aligned_bytes(item.bytes);
+            // A single tensor can fill an arena, but never aggregate many
+            // tensors into one multi-gigabyte VkBuffer.
+            if used > 0 && used + size > ARENA_LIMIT {
+                arenas.push(Arena::new(device.clone(), &group, used)?);
+                group.clear();
+                used = 0;
+            }
+            ensure!(
+                names.insert(item.name.clone(), arenas.len()).is_none(),
+                "duplicate ASR buffer"
+            );
+            group.push(item);
+            used += size;
+        }
+        if used > 0 {
+            arenas.push(Arena::new(device.clone(), &group, used)?);
+        }
+        Ok(Self { arenas, names })
+    }
+
+    pub fn descriptor(&self, name: &str) -> Result<vk::DescriptorBufferInfo> {
+        self.arena(name)?.descriptor(name)
+    }
+
+    fn arena(&self, name: &str) -> Result<&Arena> {
+        Ok(&self.arenas[*self
+            .names
+            .get(name)
+            .with_context(|| format!("unknown ASR buffer {name}"))?])
+    }
+
+    pub fn write(&self, name: &str, offset: u64, bytes: &mut [u8]) -> Result<()> {
+        self.arena(name)?.transfer_at(name, offset, bytes, true)
+    }
+
+    pub fn read(&self, name: &str, bytes: &mut [u8]) -> Result<()> {
+        self.arena(name)?.transfer(name, bytes, false)
+    }
+
+    pub fn device_bytes(&self) -> u64 {
+        self.arenas.iter().map(|arena| arena.driver_bytes).sum()
+    }
+}
+
+pub(super) fn heap_size(device: &Device) -> u64 {
+    unsafe {
+        device
+            .instance
+            .raw
+            .get_physical_device_memory_properties(device.physical)
+    }
+    .memory_heaps[device.heap_index as usize]
+        .size
+}
+
+pub(super) fn buffer(name: impl Into<String>, bytes: u64) -> PlannedBuffer {
+    PlannedBuffer {
+        name: name.into(),
+        bytes: bytes.next_multiple_of(4),
+        per_sub_batch: false,
+    }
+}
+
+pub(super) fn half_buffer(name: impl Into<String>, count: u32) -> PlannedBuffer {
+    buffer(name, u64::from(count) * 2)
+}
+
+pub(super) fn part(name: &str, index: u32) -> String {
+    format!("{name}#{index}")
+}
+
+struct Upload {
+    name: String,
+    offset: u64,
+    bytes: u64,
+}
+
+fn uploads(package: &Package, large_table: &str) -> Result<Vec<Upload>> {
+    let mut uploads = Vec::new();
+    for (name, tensor) in &package.tensors {
+        if name == large_table {
+            let rows = tensor.shape[0];
+            ensure!(
+                rows == crate::asr::request::VOCAB,
+                "wrong ASR table row count"
+            );
+            let row_bytes = tensor.bytes / u64::from(rows);
+            for start in (0..rows).step_by(TABLE_ROWS as usize) {
+                uploads.push(Upload {
+                    name: part(name, start / TABLE_ROWS),
+                    offset: tensor.offset + u64::from(start) * row_bytes,
+                    bytes: u64::from(TABLE_ROWS.min(rows - start)) * row_bytes,
+                });
+            }
+        } else {
+            uploads.push(Upload {
+                name: name.clone(),
+                offset: tensor.offset,
+                bytes: tensor.bytes,
+            });
+        }
+    }
+    Ok(uploads)
+}
+
+pub(super) fn upload(
+    device: &Arc<Device>,
+    mut package: Package,
+    large_table: &str,
+) -> Result<Memory> {
+    let uploads = uploads(&package, large_table)?;
+    let memory = Memory::new(
+        device,
+        uploads.iter().map(|u| buffer(&u.name, u.bytes)).collect(),
+    )?;
+    let mut window = vec![0; UPLOAD_WINDOW];
+    for upload in uploads {
+        package.file.seek(SeekFrom::Start(upload.offset))?;
+        let mut offset = 0;
+        while offset < upload.bytes {
+            let size = (upload.bytes - offset).min(UPLOAD_WINDOW as u64) as usize;
+            let bytes = &mut window[..size];
+            package.file.read_exact(bytes)?;
+            memory.write(&upload.name, offset, bytes)?;
+            offset += size as u64;
+        }
+    }
+    Ok(memory)
+}

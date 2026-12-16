@@ -1,6 +1,8 @@
 pub mod admission;
 pub mod allocation;
 #[cfg(feature = "vulkan")]
+mod asr;
+#[cfg(feature = "vulkan")]
 mod driver_failure;
 pub mod protocol;
 #[cfg(feature = "vulkan")]
@@ -15,7 +17,15 @@ use synapse_parity::manifest::Manifest;
 
 pub const MANIFEST_DIGEST: &str = env!("VULKAN_MANIFEST_DIGEST");
 pub const KERNEL_REVISION: &str = env!("VULKAN_KERNEL_REVISION");
+/// Separate LOAD identity for Qwen3-ASR; not part of legacy HELLO.
+pub const ASR_REVISION: &str = env!("VULKAN_ASR_REVISION");
 include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
+
+/// Canonical ASR LOAD manifest for the embedded worker pins.
+#[cfg(feature = "vulkan")]
+pub fn asr_load_manifest() -> synapse_core::AsrLoadManifest {
+    asr::artifacts::pinned_manifest()
+}
 
 #[cfg(any(feature = "vulkan", test))]
 pub(crate) fn norm_epsilon(model: &synapse_parity::manifest::Model) -> synapse_parity::Result<f32> {
@@ -121,13 +131,28 @@ mod tests {
         );
         let mut hash = Sha256::new();
         for (name, bytes) in SHADERS {
-            if !name.starts_with("transcribe") {
+            if !name.starts_with("transcribe") && !name.starts_with("asr_") {
                 hash.update(bytes);
             }
         }
         assert_eq!(KERNEL_REVISION, format!("{:x}", hash.finalize()));
         let original = Sha256::digest(b"shader-set-a");
         assert_ne!(original, Sha256::digest(b"shader-set-b"));
+    }
+
+    #[cfg(feature = "vulkan")]
+    #[test]
+    fn asr_kernels_do_not_change_embedding_and_reranking_revision() {
+        assert_eq!(
+            KERNEL_REVISION,
+            synapse_core::worker_engine_names::VULKAN_KERNEL_REVISION
+        );
+        let mut hash = Sha256::new();
+        hash.update(b"synapse-qwen3-asr-vulkan-v1\0");
+        for (_, bytes) in SHADERS.iter().filter(|(name, _)| name.starts_with("asr_")) {
+            hash.update(bytes);
+        }
+        assert_eq!(ASR_REVISION, format!("{:x}", hash.finalize()));
     }
     #[test]
     fn every_model_uses_manifest_norm_epsilon_without_config_defaults() {

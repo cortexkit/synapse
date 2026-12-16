@@ -20,6 +20,9 @@ use crate::{
     KERNEL_REVISION, MANIFEST_DIGEST,
 };
 
+#[cfg(feature = "vulkan")]
+#[path = "asr/protocol.rs"]
+mod asr;
 #[cfg(all(test, feature = "vulkan"))]
 #[path = "transcribe_hardware.rs"]
 mod transcribe_hardware;
@@ -109,6 +112,19 @@ fn digest(value: &str) -> &str {
 fn loaded_response(req_id: String, model: &Loaded) -> WorkerResponse {
     let mut response =
         WorkerResponse::loaded(req_id, model.model_ref.clone(), model.dims, 0, None, None);
+    #[cfg(feature = "vulkan")]
+    if matches!(model.engine, LoadedEngine::Asr(_)) {
+        if let WorkerResponse::Loaded {
+            asr_revision,
+            cold_load_ms,
+            ..
+        } = &mut response
+        {
+            *asr_revision = Some(crate::ASR_REVISION.into());
+            *cold_load_ms = model.asr_cold_load_ms;
+        }
+        return response;
+    }
     if model.operation == Operation::Transcribe {
         if let WorkerResponse::Loaded {
             transcribe_revision,
@@ -190,18 +206,41 @@ struct Loaded {
     dims: usize,
     #[cfg(feature = "vulkan")]
     engine: LoadedEngine,
+    #[cfg(feature = "vulkan")]
+    asr_cold_load_ms: u64,
 }
 
 #[cfg(feature = "vulkan")]
 enum LoadedEngine {
     Tokens(Box<crate::runtime::Engine>),
     Speech(Box<crate::runtime::transcribe::Engine>),
+    Asr(Box<crate::runtime::asr::Engine>),
 }
 
 pub fn session<S: Read + Write>(
     stream: &mut S,
     nonce: &str,
     lookup: impl FnMut() -> std::result::Result<Vec<Adapter>, String>,
+) -> Result<()> {
+    session_inner(stream, nonce, lookup, None)
+}
+
+/// Explicit developer-only ASR session on MoltenVK. Production admission
+/// never uses the diagnostic loader; the legacy requests retain their policy.
+#[cfg(all(target_os = "macos", feature = "moltenvk-diagnostic"))]
+pub fn session_moltenvk_asr<S: Read + Write>(
+    stream: &mut S,
+    nonce: &str,
+    loader: &Path,
+) -> Result<()> {
+    session_inner(stream, nonce, crate::enumerate, Some(loader))
+}
+
+fn session_inner<S: Read + Write>(
+    stream: &mut S,
+    nonce: &str,
+    lookup: impl FnMut() -> std::result::Result<Vec<Adapter>, String>,
+    asr_diagnostic: Option<&Path>,
 ) -> Result<()> {
     write_json_frame(stream, &hello(nonce), DEFAULT_MAX_FRAME_BYTES)?;
     let ack: WorkerHelloAck = read_json_frame(stream, DEFAULT_MAX_FRAME_BYTES)?;
@@ -213,13 +252,22 @@ pub fn session<S: Read + Write>(
         ack.max_frame <= DEFAULT_MAX_FRAME_BYTES && ack.max_frame > 0,
         "invalid frame limit"
     );
-    request_loop(stream, ack.max_frame, lookup)
+    request_loop_inner(stream, ack.max_frame, lookup, asr_diagnostic)
 }
 
 pub fn request_loop<S: Read + Write>(
     stream: &mut S,
     max_frame: u32,
+    lookup: impl FnMut() -> std::result::Result<Vec<Adapter>, String>,
+) -> Result<()> {
+    request_loop_inner(stream, max_frame, lookup, None)
+}
+
+fn request_loop_inner<S: Read + Write>(
+    stream: &mut S,
+    max_frame: u32,
     mut lookup: impl FnMut() -> std::result::Result<Vec<Adapter>, String>,
+    _asr_diagnostic: Option<&Path>,
 ) -> Result<()> {
     let mut loaded: Option<Loaded> = None;
     loop {
@@ -250,6 +298,7 @@ pub fn request_loop<S: Read + Write>(
                 buckets: None,
                 ane_resident_shapes: None,
             },
+            #[cfg(not(feature = "vulkan"))]
             WorkerRequest::Load { req_id, format, .. }
                 if format == synapse_core::QWEN3_ASR_FORMAT =>
             {
@@ -258,6 +307,30 @@ pub fn request_loop<S: Read + Write>(
                     synapse_core::ERR_MODEL_UNSUPPORTED,
                     "Qwen3-ASR is not supported by this worker",
                 )
+            }
+            #[cfg(feature = "vulkan")]
+            WorkerRequest::Load {
+                req_id,
+                format,
+                artifact_path,
+                artifact_digest,
+                runtime_config,
+            } if format == synapse_core::QWEN3_ASR_FORMAT => {
+                loaded = None;
+                match asr::load(
+                    Path::new(artifact_path),
+                    artifact_digest,
+                    runtime_config,
+                    max_frame,
+                    _asr_diagnostic,
+                ) {
+                    Ok(model) => {
+                        let response = loaded_response(req_id.clone(), &model);
+                        loaded = Some(model);
+                        response
+                    }
+                    Err(error) => error.response(req_id)?,
+                }
             }
             WorkerRequest::Load {
                 req_id,
@@ -315,6 +388,17 @@ pub fn request_loop<S: Read + Write>(
                     *valid_mel_frames,
                     raw.as_deref().unwrap(),
                     *observe,
+                )?;
+                continue;
+            }
+            #[cfg(feature = "vulkan")]
+            WorkerRequest::AsrTranscribe { .. } => {
+                asr::serve(
+                    stream,
+                    max_frame,
+                    loaded.as_mut(),
+                    &request,
+                    raw.as_deref().unwrap(),
                 )?;
                 continue;
             }
@@ -571,6 +655,7 @@ fn load(
             operation,
             dims,
             engine,
+            asr_cold_load_ms: 0,
         })
     }
     #[cfg(not(feature = "vulkan"))]
@@ -685,6 +770,7 @@ fn transcribe_progress(
 mod tests {
     use super::*;
 
+    #[cfg(not(feature = "vulkan"))]
     #[test]
     fn asr_load_refuses_before_vulkan_device_probe() {
         let mut input = Vec::new();

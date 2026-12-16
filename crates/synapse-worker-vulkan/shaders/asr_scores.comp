@@ -1,0 +1,39 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "asr_common.glsl"
+
+layout(local_size_x=8, local_size_y=8) in;
+layout(std430, binding=0) readonly buffer Q { float16_t q[]; };
+layout(std430, binding=1) readonly buffer K { float16_t k[]; };
+layout(std430, binding=2) writeonly buffer Scores { float scores[]; };
+layout(std430, binding=3) readonly buffer WideQ { float wide[]; };
+layout(std430, binding=4) readonly buffer WideK { float wideKey[]; };
+shared float queries[8][16];
+shared float keys[8][16];
+
+void main() {
+    // p.rows = query rows, p.cols = key rows, p.inner = head width
+    // p.a/b = number of query/KV heads, p.c = first query position.
+    uint x = gl_LocalInvocationID.x, y = gl_LocalInvocationID.y;
+    uint h = gl_WorkGroupID.z;
+    uint kh = h / (p.a / p.b);
+    uint qi = gl_WorkGroupID.y * 8 + y;
+    uint ki = gl_WorkGroupID.x * 8 + x;
+    uint loadedK = gl_WorkGroupID.x * 8 + y;
+    float score = 0.0;
+    for (uint d = 0; d < p.inner; d += 16) {
+        for (uint j = x; j < 16; j += 8) {
+            uint at = p.src + (qi * p.a + h) * p.inner + d + j;
+            queries[y][j] = qi < p.rows ? ((p.op & (2 | ENCODER_F32)) != 0 ? wide[at] : float(q[at])) : 0.0;
+            uint keyAt = (loadedK * p.b + kh) * p.inner + d + j;
+            keys[y][j] = loadedK < p.cols ? ((p.op & ENCODER_F32) != 0 ? wideKey[keyAt] : float(k[keyAt])) : 0.0;
+        }
+        barrier();
+        for (uint j = 0; j < 16; ++j) score = fma(queries[y][j], keys[x][j], score);
+        barrier();
+    }
+    if (qi < p.rows && ki < p.cols) {
+        bool allowed = (p.op & 1) == 0 || ki <= p.c + qi;
+        scores[(qi * p.a + h) * p.cols + ki] = allowed ? score * inversesqrt(float(p.inner)) : -3.402823466e38;
+    }
+}
