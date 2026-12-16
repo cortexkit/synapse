@@ -344,7 +344,9 @@ async fn served(
     let mut input = json!({"audio": audio});
     if !terms.is_empty() {
         input["bias"] =
-            json!({"terms":terms.iter().map(|term| json!({"text":term})).collect::<Vec<_>>()});
+            // media-provider/v1 requires a weight on every term; Qwen3-ASR's
+            // prompt ignores it, so every term carries the full weight.
+            json!({"terms":terms.iter().map(|term| json!({"text":term,"weight":1.0})).collect::<Vec<_>>()});
     }
     // Same submit path as Parakeet: a cold candidate answers `model_loading`
     // while it loads, which is retried until the row deadline.

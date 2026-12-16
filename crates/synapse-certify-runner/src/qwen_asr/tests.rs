@@ -5,11 +5,13 @@ use std::time::Duration;
 struct Stub {
     replies: VecDeque<Value>,
     calls: Vec<String>,
+    params: Vec<Value>,
 }
 
 impl Client for Stub {
-    async fn request(&mut self, method: &str, _params: Value) -> Result<Value> {
+    async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
         self.calls.push(method.into());
+        self.params.push(params);
         Ok(self.replies.pop_front().expect("unexpected request"))
     }
 }
@@ -39,6 +41,7 @@ async fn served_submission_waits_out_a_cold_lane() {
             json!({"text":"Venice.","words":[],"no_speech":false}),
         ]),
         calls: vec![],
+        params: vec![],
     };
     let deadline = Instant::now() + Duration::from_secs(5);
     let output = served(
@@ -69,6 +72,7 @@ async fn served_in_limit_refusal_names_the_error() {
     let mut client = Stub {
         replies: VecDeque::from([refused]),
         calls: vec![],
+        params: vec![],
     };
     let deadline = Instant::now() + Duration::from_secs(5);
     let error = served(
@@ -82,4 +86,33 @@ async fn served_in_limit_refusal_names_the_error() {
     .await
     .unwrap_err();
     assert!(error.to_string().contains("unsupported"), "{error}");
+}
+
+#[tokio::test]
+async fn served_bias_terms_carry_the_contract_weight() {
+    let mut client = Stub {
+        replies: VecDeque::from([
+            json!({"job_id":"job"}),
+            json!({"status":"done"}),
+            json!({"text":"Venice.","words":[],"no_speech":false,
+                "bias_applied":{"terms_used":1,"terms_dropped":0,"prompt_used":false}}),
+        ]),
+        calls: vec![],
+        params: vec![],
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    served(
+        &mut client,
+        &pin(),
+        "clip",
+        &json!({}),
+        &json!({"terms":["Venice"]}),
+        deadline,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        client.params[0]["input"]["bias"]["terms"],
+        json!([{"text":"Venice","weight":1.0}])
+    );
 }
