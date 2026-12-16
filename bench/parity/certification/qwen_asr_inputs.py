@@ -1,6 +1,7 @@
 """Prepare pinned public WAV inputs and aggregate public name observations."""
 
 import argparse
+import os
 import hashlib
 import importlib
 import json
@@ -66,6 +67,10 @@ def score(output_file, texts_file):
     scorer = quant_gate.name_scorer()
     texts = load(texts_file)
     rows = [r for r in cases() if not r.get("refusal")]
+    # A rehearsal (SYNAPSE_ASR_REHEARSAL_CASES) scores only the cases it ran;
+    # the runner never writes a record from it.
+    if os.environ.get("SYNAPSE_ASR_REHEARSAL_CASES"):
+        rows = [r for r in rows if r["id"] in texts]
     if set(texts) != {r["id"] for r in rows}:
         raise ValueError("incomplete public observations")
 
@@ -96,6 +101,7 @@ def score(output_file, texts_file):
         if r.get("tier") == 30 and r.get("probe_set") == "unrelated-list":
             controls.append(r)
     served = {k: v["served"] for k, v in texts.items()}
+    tiers = [r for r in tiers if r["id"].rsplit("-tier-", 1)[0] + "-global" in served]
     fp32 = {r["id"]: baseline(r)["text"] for group in names.values() for r in group}
     global_texts = {r["id"]: served[r["id"].rsplit("-tier-", 1)[0] + "-global"] for r in tiers}
     retained = lambda row: row["retained_terms"]

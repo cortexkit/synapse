@@ -370,10 +370,17 @@ async fn served(
     )
     .await?;
     if case["refusal"].is_string() {
-        return if reply.get("error").is_some() {
-            Ok(reply["error"].clone())
+        if reply.get("error").is_some() {
+            return Ok(reply["error"].clone());
+        }
+        // media-provider/v1 admits audio whose length it learns from the WAV
+        // and fails the job before load, as Parakeet's runner expects too.
+        let job = string(&reply, "job_id")?;
+        let status = transcribe::terminal_status(client, job, deadline).await?;
+        return if status["status"] == "failed" {
+            Ok(status["failure"].clone())
         } else {
-            Err(refuse("over-limit ASR audio was admitted"))
+            Err(refuse(format!("over-limit ASR job did not fail: {status}")))
         };
     }
     if reply.get("error").is_some() {
@@ -491,6 +498,16 @@ pub(crate) async fn run(
         .and_then(|t| t.get(..30))
         .ok_or_else(|| refuse("missing maximum-duration bias terms"))?
         .to_vec();
+
+    // A rehearsal runs every stage on a few named cases (plus the refusal
+    // fixtures) to find runner defects quickly. It never writes a record.
+    let rehearsal = std::env::var("SYNAPSE_ASR_REHEARSAL_CASES").ok();
+    if let Some(ids) = &rehearsal {
+        let ids: BTreeSet<&str> = ids.split(',').map(str::trim).collect();
+        cases.retain(|c| {
+            c["refusal"].is_string() || c["id"].as_str().is_some_and(|id| ids.contains(id))
+        });
+    }
 
     let checkpoint = env_path("SYNAPSE_ASR_CHECKPOINT")?;
     let mirror = crate::mirror::Mirror::start_asr(&options.mirror, &checkpoint).await?;
@@ -633,8 +650,16 @@ pub(crate) async fn run(
     let bytes = serde_json::to_vec_pretty(&record).map_err(err)?;
     let measurements = evidence.join("measurements.json");
     std::fs::write(&measurements, &bytes).map_err(err)?;
-    record
-        .validate(&options.assets, &catalog)
+    let validated = record.validate(&options.assets, &catalog);
+    if rehearsal.is_some() {
+        return Err(refuse(format!(
+            "rehearsal of {} cases finished; no record written; validation: {}; measurements: {}",
+            cases.len(),
+            validated.map_or_else(|error| error.to_string(), |()| "passed".into()),
+            measurements.display()
+        )));
+    }
+    validated
         .map_err(|error| refuse(format!("{error}; measurements: {}", measurements.display())))?;
     let path = record.path(&options.checkout);
     std::fs::create_dir_all(path.parent().expect("record directory")).map_err(err)?;

@@ -160,3 +160,31 @@ fn only_a_present_empty_reference_counts_as_empty() {
         &json!({"id":"over-limit","refusal":"input_too_large"})
     ));
 }
+
+#[tokio::test]
+async fn served_over_limit_audio_fails_the_admitted_job() {
+    let failure =
+        json!({"code":"input_too_large","class":"permanent","detail":{"field":"input.audio"}});
+    let mut client = Stub {
+        replies: VecDeque::from([
+            json!({"job_id":"job"}),
+            json!({"status":"failed","failure":failure.clone()}),
+        ]),
+        calls: vec![],
+        params: vec![],
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let case = json!({"terms":[],"refusal":"input_too_large"});
+    let output = served(
+        &mut client,
+        &pin(),
+        "over-limit",
+        &json!({}),
+        &case,
+        false,
+        deadline,
+    )
+    .await
+    .unwrap();
+    assert_eq!(output, failure);
+}

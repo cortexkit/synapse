@@ -32,7 +32,12 @@ impl MetalAsrTranscribeHost {
         let report = self.engine.load_memory();
         synapse_core::AsrResidency {
             device_bytes: report.device_allocated_after_bytes,
-            host_rss_bytes: report.host_rss_after_bytes,
+            // The engine shares the module's process, so its host footprint is
+            // the growth across LOAD, not the whole process (a worker's RSS
+            // is its own process, which holds only the engine).
+            host_rss_bytes: report
+                .host_rss_after_bytes
+                .saturating_sub(report.host_rss_before_bytes),
         }
     }
 
