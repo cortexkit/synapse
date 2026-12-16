@@ -330,6 +330,14 @@ fn add_wer(
     Ok(())
 }
 
+/// True only for a reference trace whose text is present and empty (the noise
+/// and near-silence probes). Over-limit refusal fixtures have no text at all.
+fn reference_is_empty(trace: &Value) -> bool {
+    trace["text"]
+        .as_str()
+        .is_some_and(|text| text.trim().is_empty())
+}
+
 async fn served(
     client: &mut impl Client,
     pin: &Pin,
@@ -532,7 +540,7 @@ pub(crate) async fn run(
             id,
             &last_audio.as_ref().expect("audio uploaded").1,
             case,
-            string(&trace, "text")?.trim().is_empty(),
+            reference_is_empty(&trace),
             deadline,
         )
         .await?;

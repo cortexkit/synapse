@@ -150,3 +150,13 @@ async fn served_empty_result_counts_only_where_the_reference_is_empty() {
         }
     }
 }
+
+#[test]
+fn only_a_present_empty_reference_counts_as_empty() {
+    assert!(reference_is_empty(&json!({"text":" "})));
+    assert!(!reference_is_empty(&json!({"text":"Venice."})));
+    // Over-limit refusal traces carry no text.
+    assert!(!reference_is_empty(
+        &json!({"id":"over-limit","refusal":"input_too_large"})
+    ));
+}
