@@ -266,10 +266,11 @@ all of these operations with `flow_scope_refused`.
 - **role.describe** {} — query; declares group `jobs`,
   `jobs_survive_restart: false`, and engines `{kind: "transcribe", provider:
   "local", model, local: true, formats: ["audio/wav"], latency_class: "batch",
-  max_input_bytes: 268435456, max_duration_ms, languages}`. The same engine facts appear in
-  `role_declarations["media-provider/v1"]`. No `bias_limit` is declared.
+  max_input_bytes: 268435456, max_duration_ms, languages, bias_limit?}`. The same
+  engine facts appear in `role_declarations["media-provider/v1"]`.
   Every Parakeet engine declares the catalog's 25 languages: bg, cs, da, de, el,
   en, es, et, fi, fr, hr, hu, it, lt, lv, mt, nl, pl, pt, ro, ru, sk, sl, sv, uk.
+  Only Qwen3-ASR declares `bias_limit`.
 - **media.submit** {client_job_id, kind: "transcribe", model, input: {audio,
   language?, bias?}, decision_id?, deadline_ms?} — mutate; returns `{job_id}`.
   `client_job_id` is 1–128 Unicode scalar values and is scoped to the principal.
@@ -279,25 +280,28 @@ all of these operations with `flow_scope_refused`.
   Refused submissions remember nothing. An undeclared audio MIME refuses permanent
   `unsupported {field: "input.audio.mime"}`. Language matching ignores case and
   accepts a hint extending a declared tag at a subtag boundary (`en-GB` matches
-  `en`); other hints refuse `unsupported {field: "input.language"}`. A matching
-  hint is accepted but does not steer decoding: Parakeet detects language itself
-  and the result omits `language`. Any supplied bias, including empty terms,
-  refuses `unsupported {field: "input.bias"}` because no bias limit is declared.
-  Malformed input instead refuses `invalid_params`: for example a wrong field
-  type, invalid base64, or bytes declared as WAV which cannot be decoded as WAV.
+  `en`); other hints refuse permanent `unsupported {field: "input.language"}`.
+  A matching hint steers Qwen3-ASR decoding. Parakeet accepts the hint but
+  detects language itself and omits `language`. Parakeet refuses any supplied
+  bias, including empty terms, with permanent `unsupported {field: "input.bias"}`.
+  A wrong JSON type for `bias` or `language` refuses permanent
+  `invalid_params {field: "params"}`. Malformed audio (for example invalid
+  base64 or undecodable WAV) also refuses `invalid_params`.
 - **media.status** {job_id} — query; returns `{status, failure?}` where status is
   `queued`, `running`, `done`, `failed` or `cancelled`. Exactly failed jobs carry
   `{code, class, message, retry_after_ms?, detail?}`. Deadlines include queue time.
 - **media.result** {job_id} — query; done jobs return `{text, words: [{text,
-  start_ms, end_ms}], no_speech}` with no language. Answers exceeding 3 MiB are
-  stored as JSON and returned through `{output_object: {mime, bytes, sha256,
-  object_id}}`, readable with `media.read`. Certification mode adds the
-  observation descriptor below. Other statuses refuse with `job_not_done
-  {status}`. Unknown/foreign jobs refuse with `unknown_job`.
-  Words begin with the first emitted token and at every tokenizer piece starting
-  with `▁`; other pieces join the current word. Each word is the trimmed tokenizer
-  decode of its token ids. Start is 80 ms times the first token's encoder-frame
-  index; end is 80 ms times `(last token's frame index + max(duration, 1))`,
+  start_ms, end_ms}], no_speech, language?, bias_applied?}`. Parakeet omits
+  `language` and `bias_applied`. Answers exceeding 3 MiB are stored as JSON and
+  returned through `{output_object: {mime, bytes, sha256, object_id}}`, readable
+  with `media.read`. For Parakeet, certification mode adds the observation
+  descriptor below. Other statuses refuse with `job_not_done {status}`.
+  Unknown/foreign jobs refuse with `unknown_job`.
+  Parakeet words begin with the first emitted token and at every tokenizer
+  piece starting with `▁`; other pieces join the current word. Each word is the
+  trimmed tokenizer decode of its token ids. Start is 80 ms times the first
+  token's encoder-frame index; end is 80 ms times
+  `(last token's frame index + max(duration, 1))`,
   including duration-zero emissions. Both times clamp to
   the original audio duration, then truncate to the contract's integer
   milliseconds. Text decodes all emitted tokens. `no_speech` is true exactly
@@ -390,13 +394,19 @@ The request's `model` names one of these engines, as advertised by `role.describ
 | `parakeet-tdt-0.6b-v3-ane` | Direct Neural Engine worker | macOS |
 | `parakeet-tdt-0.6b-v3-cuda` | Owned CUDA worker | Linux, Windows |
 | `parakeet-tdt-0.6b-v3-vulkan` | Owned Vulkan worker | Linux, Windows |
+| `qwen3-asr-1.7b` | First runnable backend in catalog order: Metal, CUDA, Vulkan | macOS, Linux, Windows |
+| `qwen3-asr-1.7b-metal` | In-process owned Metal | macOS |
+| `qwen3-asr-1.7b-cuda` | Owned CUDA worker | Linux, Windows |
+| `qwen3-asr-1.7b-vulkan` | Owned Vulkan worker | Linux, Windows |
 
-The catalog id therefore prefers Metal over ANE on macOS and CUDA over Vulkan
-on Linux and Windows, subject to backend availability and device floors. To
-request the Neural Engine explicitly, use `parakeet-tdt-0.6b-v3-ane`. Selection
-happens before checking install, self-check, pause or quarantine state. Neither
-the catalog id nor a lane id falls back when its selected backend cannot serve.
-There is no CPU lane, hosted fallback or live streaming transcription.
+Parakeet stays the catalog default for transcription. Select Qwen3-ASR
+explicitly to transcribe with an optional list of names or terms. Qwen3-ASR
+runs on the computer's GPU (Metal, CUDA or Vulkan), subject to backend
+availability and device requirements. Selection happens before checking
+install, self-check, pause or quarantine state. Neither a catalog id nor a
+lane id falls back when its selected backend cannot serve; supplying bias
+does not switch engines. There is no CPU lane, hosted fallback or live
+streaming transcription.
 
 | State of the selected backend | Engine declared? | Serving outcome |
 | --- | --- | --- |
@@ -414,6 +424,46 @@ A load/runtime failure or the 2000 ms self-check ceiling
 is transient instead. Neural Engine pause (`lanes.pause` scope `neural_engine`)
 keeps the engine declared but refuses `lane_paused`, without selecting another
 backend. Installs use `models.download`; no probe or approval is required.
+
+#### Qwen3-ASR bias and companion
+
+Qwen3-ASR declares `bias_limit: {unit: "phrase", max: 30}`. It validates the
+entire `bias` object before keeping at most the first 30 terms in array order.
+If the bias fails validation, submit refuses permanent
+`invalid_params {field: "input.bias"}`. The caller's optional bias prompt is not
+forwarded. A result for accepted bias includes
+`bias_applied: {terms_used, terms_dropped, prompt_used: false}`, even on silence.
+Without bias, `bias_applied` is omitted.
+
+The declared hint languages are those supported by both Qwen3-ASR and its
+Parakeet companion. When Qwen3-ASR runs with a hint, it reports the canonical
+base language code (for example `en` for `en-GB`). Without a hint, it reports a
+recognized language code or omits `language` if none is recognized.
+
+Each Qwen3-ASR lane requires the Parakeet lane on the same backend, never the
+Neural Engine lane. `models.download` for Qwen3-ASR also installs missing
+companions. For each job, Parakeet runs first on the same WAV. If it detects no
+speech, Qwen3-ASR is skipped and the job returns `no_speech: true`, empty
+`text` and `words`, and `language` only if a hint was provided (as supplied).
+Otherwise Qwen3-ASR supplies the text, and its words are aligned to Parakeet's
+timings. Words without a match get times interpolated between matching words
+or the recording boundaries. The job never falls back to Parakeet's text or
+returns a transcript without word timings.
+
+These execution failures are reported in `media.status`:
+
+| `failure.code` | Class | Meaning |
+| --- | --- | --- |
+| `model_not_installed` | `permanent` | The required Parakeet install is missing. |
+| `self_check_failed` | `permanent` | The selected lane or its companion failed its self-check. |
+| `engine_crashed` | `transient` | The companion could not load or run, or an engine failed during execution. |
+| `engine_empty_result` | `transient` | The companion heard speech but the job could not produce text with timed words. |
+| `decode_limit_reached` | `permanent` | Qwen3-ASR did not stop within its generation cap; no truncated result is returned. |
+| `artifact_invalid` | `permanent` | `failure.detail.reason` is `artifact_poisoned` if derived Qwen3-ASR artifacts did not match their pinned digests. |
+
+Companion failures include `failure.detail.companion_lane_id` and fail the
+whole job. A companion device-memory failure can report `engine_crashed` with
+`failure.detail.reason` set to `device_memory_exhausted`.
 
 #### Admission limits and retention
 
@@ -436,7 +486,8 @@ The byte limit uses `input_too_large {field: "input.audio", limit:
 `max_duration_ms` is the selected lane's certified limit, not a global promise
 of ten-minute support. Input duration is `ceil(sample_frames * 1000 / sample_rate)`
 before resampling. The resampled 16 kHz sample count also determines
-`valid_encoder_frames`, which must not exceed that lane's certified frame limit.
+`valid_encoder_frames`. For Qwen3-ASR the frame check uses the companion's
+Parakeet profile and the selected Qwen3-ASR lane's duration limit.
 Both checks precede engine work; there is no silent truncation or hidden
 chunking. Zero-sample WAVs, clips shorter than one 10 ms mel hop (fewer than
 160 samples after resampling to 16 kHz, so no valid encoder frame), truncated
@@ -445,7 +496,9 @@ invalid audio, refused permanent `invalid_params {field: "audio"}` at submit.
 
 The direct Neural Engine Parakeet lane (`parakeet-tdt-0.6b-v3-ane`) currently
 serves audio up to 81,850 ms, the longest duration certified on hardware; Metal,
-CUDA and Vulkan Parakeet lanes keep their 600,000 ms limit. A catalog backend may
+CUDA and Vulkan Parakeet lanes keep their 600,000 ms limit. The Qwen3-ASR lanes
+on Metal, CUDA and Vulkan currently declare `max_duration_ms: 600000` (10 minutes),
+never above the respective Parakeet companion's limit. A catalog backend may
 declare a positive `certified_max_duration_ms` no greater than its profile's
 `max_duration_ms`; the serving limit is the smaller of the two, or the profile
 limit when no cap is declared. `role.describe`, `models.catalog` and
@@ -675,8 +728,9 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   shares the backend's install and files. Rows without a variant retain their
   `<catalog_id>-<backend>` IDs. Reason is null when
   runnable, otherwise `not_supported_on_platform`, `device_missing`,
-  `device_below_floor` or `worker_missing`. Download bytes sum distinct manifest
-  files needed by runnable backends, independent of installation (zero with none).
+  `device_below_floor` or `worker_missing`. `download_bytes` sums the sizes of
+  distinct manifest files for runnable backends (zero with none). For Qwen3-ASR,
+  this includes the files of any missing same-backend Parakeet installs.
   Catalog values and pinned upstream revisions come from the compiled document.
   Transcribe backend rows additionally carry their certified `max_duration_ms`;
   token-shaped limits are not part of those rows.
@@ -698,8 +752,12 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   The shared flat status shapes are `{job_id, state: queued}`, `{job_id,
   state: downloading, bytes_done, bytes_total}`, `{job_id, state: verifying}`,
   `{job_id, state: committed}`, `{job_id, state: failed, error}` and `{job_id,
-  state: cancelled}`. Byte counts appear only while downloading and error only
-  on failure. A zero-network-byte job moves directly from queued to committed.
+  state: cancelled}`. Progress counts (`bytes_done`, `bytes_total`) appear only
+  while downloading and `error` only on failure. Qwen3-ASR job statuses also
+  include `download_bytes`, the total size of distinct manifest files for
+  Qwen3-ASR and any missing same-backend Parakeet installs when the job was
+  admitted. This is not a remaining network-byte count. A zero-network-byte
+  job moves directly from queued to committed.
   `model.status {job_id}` accepts these jobs and adds `kind: "models.download"`.
   Failure codes include `download_failed {file, reason: network | http_status |
   storage_full, http_status | null}`, `artifact_invalid {file, expected_sha256,
@@ -803,18 +861,20 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
 
 ### Catalog serving and migration
 
-The compiled catalog (`catalog_revision: 2`) has five frozen ids:
+The compiled catalog (`catalog_revision: 2`) has six frozen ids:
 `gte-modernbert-base` (embed,
 `Alibaba-NLP/gte-modernbert-base`, revision `e7f32e3c00f91d699e8c43b53106206bcc72bb22`),
 `gte-reranker-modernbert-base` (rerank, `Alibaba-NLP/gte-reranker-modernbert-base`,
 revision `f7481e6055501a30fb19d090657df9ec1f79ab2c`), `qwen3-embedding-0.6b`
 (embed, `Qwen/Qwen3-Embedding-0.6B`, revision `97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3`),
 `qwen3-reranker-0.6b` (rerank, `Qwen/Qwen3-Reranker-0.6B`, revision
-`e61197ed45024b0ed8a2d74b80b4d909f1255473`), and `parakeet-tdt-0.6b-v3`
+`e61197ed45024b0ed8a2d74b80b4d909f1255473`), `parakeet-tdt-0.6b-v3`
 (transcribe, `nvidia/parakeet-tdt-0.6b-v3`, revision
-`541d1f99c6b0c3cd0b11a95167540bb8edefd82b`). The frozen `default_for_task`
-entries are `qwen3-embedding-0.6b` for embed, `gte-reranker-modernbert-base`
-for rerank, and `parakeet-tdt-0.6b-v3` for transcribe. Transcribe backend platforms
+`541d1f99c6b0c3cd0b11a95167540bb8edefd82b`), and `qwen3-asr-1.7b` (transcribe,
+`Qwen/Qwen3-ASR-1.7B`, revision `7278e1e70fe206f11671096ffdd38061171dd6e5`).
+The frozen `default_for_task` entries are `qwen3-embedding-0.6b` for embed,
+`gte-reranker-modernbert-base` for rerank, and `parakeet-tdt-0.6b-v3` for
+transcribe. Transcribe backend platforms
 are listed in the engine table above. `models.catalog` retains non-runnable
 backend rows with a reason such as `not_supported_on_platform`;
 `runnable_here: true` filters to entries with a backend runnable on the current
