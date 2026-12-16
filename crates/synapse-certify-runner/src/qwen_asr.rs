@@ -336,6 +336,7 @@ async fn served(
     id: &str,
     audio: &Value,
     case: &Value,
+    reference_empty: bool,
     deadline: Instant,
 ) -> Result<Value> {
     let terms = case["terms"]
@@ -373,8 +374,18 @@ async fn served(
             reply["error"]
         )));
     }
-    let output =
-        transcribe::result(client, string(&reply, "job_id")?, 8 * 1024 * 1024, deadline).await?;
+    let job = string(&reply, "job_id")?;
+    // media-provider/v1 fails a job whose engine returns no text over audio the
+    // companion heard as speech. Where the sealed reference is also empty (the
+    // noise and near-silence probes), that is the correct served answer.
+    let status = transcribe::terminal_status(client, job, deadline).await?;
+    if reference_empty
+        && status["status"] == "failed"
+        && status["failure"]["code"] == "engine_empty_result"
+    {
+        return Ok(json!({"text":"","words":[],"no_speech":false}));
+    }
+    let output = transcribe::result(client, job, 8 * 1024 * 1024, deadline).await?;
     if !terms.is_empty() {
         let used = terms.len().min(30);
         if output["bias_applied"]["terms_used"] != used
@@ -521,6 +532,7 @@ pub(crate) async fn run(
             id,
             &last_audio.as_ref().expect("audio uploaded").1,
             case,
+            string(&trace, "text")?.trim().is_empty(),
             deadline,
         )
         .await?;

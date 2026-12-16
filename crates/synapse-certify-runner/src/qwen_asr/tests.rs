@@ -38,6 +38,7 @@ async fn served_submission_waits_out_a_cold_lane() {
             loading,
             json!({"job_id":"job"}),
             json!({"status":"done"}),
+            json!({"status":"done"}),
             json!({"text":"Venice.","words":[],"no_speech":false}),
         ]),
         calls: vec![],
@@ -50,6 +51,7 @@ async fn served_submission_waits_out_a_cold_lane() {
         "clip",
         &json!({}),
         &json!({"terms":[]}),
+        false,
         deadline,
     )
     .await
@@ -60,6 +62,7 @@ async fn served_submission_waits_out_a_cold_lane() {
         [
             "media.submit",
             "media.submit",
+            "media.status",
             "media.status",
             "media.result"
         ]
@@ -81,6 +84,7 @@ async fn served_in_limit_refusal_names_the_error() {
         "clip",
         &json!({}),
         &json!({"terms":[]}),
+        false,
         deadline,
     )
     .await
@@ -93,6 +97,7 @@ async fn served_bias_terms_carry_the_contract_weight() {
     let mut client = Stub {
         replies: VecDeque::from([
             json!({"job_id":"job"}),
+            json!({"status":"done"}),
             json!({"status":"done"}),
             json!({"text":"Venice.","words":[],"no_speech":false,
                 "bias_applied":{"terms_used":1,"terms_dropped":0,"prompt_used":false}}),
@@ -107,6 +112,7 @@ async fn served_bias_terms_carry_the_contract_weight() {
         "clip",
         &json!({}),
         &json!({"terms":["Venice"]}),
+        false,
         deadline,
     )
     .await
@@ -115,4 +121,32 @@ async fn served_bias_terms_carry_the_contract_weight() {
         client.params[0]["input"]["bias"]["terms"],
         json!([{"text":"Venice","weight":1.0}])
     );
+}
+
+#[tokio::test]
+async fn served_empty_result_counts_only_where_the_reference_is_empty() {
+    let failed =
+        json!({"status":"failed","failure":{"code":"engine_empty_result","class":"transient"}});
+    for (reference_empty, expect_ok) in [(true, true), (false, false)] {
+        let mut client = Stub {
+            replies: VecDeque::from([json!({"job_id":"job"}), failed.clone(), failed.clone()]),
+            calls: vec![],
+            params: vec![],
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let result = served(
+            &mut client,
+            &pin(),
+            "noise-03",
+            &json!({}),
+            &json!({"terms":[]}),
+            reference_empty,
+            deadline,
+        )
+        .await;
+        assert_eq!(result.is_ok(), expect_ok, "{result:?}");
+        if expect_ok {
+            assert_eq!(result.unwrap()["text"], "");
+        }
+    }
 }
