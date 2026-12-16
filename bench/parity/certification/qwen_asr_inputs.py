@@ -91,8 +91,10 @@ def score(output_file, texts_file):
     for r in rows:
         out = texts[r["id"]]
         if r["split"] in ("near-silence", "noise", "single-name"):
-            served_probes += bool(scorer.spans(scorer.norm(out["served"]).split(), r["terms"]))
+            # A single-name probe speaks its own noun, so only the other listed
+            # names count, in both served and direct text.
             forbidden = [t for t in r["terms"] if t != r.get("noun")]
+            served_probes += bool(scorer.spans(scorer.norm(out["served"]).split(), forbidden))
             direct_probes += bool(scorer.spans(scorer.norm(out["direct"]).split(), forbidden))
         if r["split"] == "earnings22-test-200":
             names[f"earnings/{r.get('tier')}/{bool(r['terms'])}"].append(r)
@@ -100,7 +102,9 @@ def score(output_file, texts_file):
                 tiers.append(r)
         if r.get("tier") == 30 and r.get("probe_set") == "unrelated-list":
             controls.append(r)
-    served = {k: v["served"] for k, v in texts.items()}
+    # Quality is graded on "graded" text: the served reply, or for a case whose
+    # list serving trims, a free decode with the full list (see the runner).
+    served = {k: v["graded"] for k, v in texts.items()}
     tiers = [r for r in tiers if r["id"].rsplit("-tier-", 1)[0] + "-global" in served]
     fp32 = {r["id"]: baseline(r)["text"] for group in names.values() for r in group}
     global_texts = {r["id"]: served[r["id"].rsplit("-tier-", 1)[0] + "-global"] for r in tiers}

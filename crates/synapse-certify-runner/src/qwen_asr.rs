@@ -210,6 +210,14 @@ impl References {
             string(case, "split")?,
             "near-silence" | "noise" | "single-name"
         );
+        // Serving trims a name list to its first 30 names, but the seal
+        // measured quality with each case's full list. Such cases are graded
+        // on a free decode of the teacher's own prompt, so the comparison
+        // with the seal stays like for like; the served reply still proves
+        // the trimming.
+        let trimmed = case["terms"]
+            .as_array()
+            .is_some_and(|t| t.len() > MAX_SERVED_TERMS);
         let teacher = load(&self.teacher.join(format!("{id}.json")))?;
         let ids: Vec<u32> =
             serde_json::from_value(teacher["generated_ids"].clone()).map_err(err)?;
@@ -245,7 +253,21 @@ impl References {
         totals.forced_positions += ids.len() as u64;
         totals.graded_positions += graded;
         totals.graded_disagreements += disagreements;
-        if probe {
+        if (probe || trimmed) && trace["stop_reason"] == "cap" {
+            // The sealed FP32 decode ran into its cap, which the seal accepts
+            // for Q8 only on such cases. A free decode here refuses at the cap
+            // and returns no text, but when every forced prediction equals the
+            // teacher token, a free decode would follow the teacher exactly, so
+            // its text is the teacher's.
+            return if actual == ids {
+                Ok(json!(string(trace, "text")?))
+            } else {
+                Err(refuse(format!(
+                    "capped ASR teacher diverged under forcing; free decode is not reproducible: {id}"
+                )))
+            };
+        }
+        if probe || trimmed {
             command["forced_ids"] = Value::Null;
             command["capture_encoder"] = json!(false);
             let free = infer(client, pin, &mel, command, deadline).await?;
@@ -294,6 +316,9 @@ impl References {
         number(&out, "peak_device_bytes")
     }
 }
+
+/// Serving keeps a request's first 30 names and reports the rest as dropped.
+const MAX_SERVED_TERMS: usize = 30;
 
 fn wer_group(case: &Value) -> Result<String> {
     let split = string(case, "split")?;
@@ -402,7 +427,7 @@ async fn served(
     }
     let output = transcribe::result(client, job, 8 * 1024 * 1024, deadline).await?;
     if !terms.is_empty() {
-        let used = terms.len().min(30);
+        let used = terms.len().min(MAX_SERVED_TERMS);
         if output["bias_applied"]["terms_used"] != used
             || output["bias_applied"]["terms_dropped"] != terms.len() - used
         {
@@ -574,13 +599,23 @@ pub(crate) async fn run(
                 .as_bool()
                 .ok_or_else(|| refuse("served ASR missing no_speech"))?;
             speech_no_speech += u64::from(no_speech && !string(case, "ground_truth")?.is_empty());
-            add_wer(&mut wer, case, &trace, served_text)?;
             let direct_text = references
                 .direct(&mut client, &pin, case, &trace, &mut direct, deadline)
                 .await?;
+            let graded = if case["terms"]
+                .as_array()
+                .is_some_and(|t| t.len() > MAX_SERVED_TERMS)
+            {
+                direct_text
+                    .as_str()
+                    .ok_or_else(|| refuse("missing full-list ASR text"))?
+            } else {
+                served_text
+            };
+            add_wer(&mut wer, case, &trace, graded)?;
             text.insert(
                 id.to_owned(),
-                json!({"served":served_text,"direct":direct_text}),
+                json!({"served":served_text,"direct":direct_text,"graded":graded}),
             );
         }
         if (i + 1) % 50 == 0 {
