@@ -195,8 +195,9 @@ fn qwen_asr_rejects_each_measurement_failure() {
                 .unwrap()
                 .delta = 0.05
         }),
+        // Accepted Greek result 651 edits in 2,386 words; 0.5 points is 11.93 words.
         ("WER fleurs-el", |r| {
-            set_wer(r, "fleurs-el-test/none/tier-None", 652)
+            set_wer(r, "fleurs-el-test/none/tier-None", 663)
         }),
         ("encoder cosine", |r| r.direct.min_encoder_cosine = 0.998999),
         ("encoder cosine", |r| {
@@ -256,6 +257,12 @@ fn qwen_asr_acceptances_are_exact_not_blanket_waivers() {
         no_speech: 0,
     });
     r.validate_measurements(&pin).unwrap();
+    // An engine may sit within 0.5 points of the accepted 8-bit Greek result.
+    for edits in [652, 662] {
+        let mut near = r.clone();
+        set_wer(&mut near, "fleurs-el-test/none/tier-None", edits);
+        near.validate_measurements(&pin).unwrap();
+    }
     let mut bad = r.clone();
     bad.served.tier_vs_global.tier_false += 1;
     assert!(bad

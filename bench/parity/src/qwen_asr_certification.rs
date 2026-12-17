@@ -218,6 +218,37 @@ fn exact_exception(profile: &Value, gate: &str, counts: Value) -> bool {
         })
 }
 
+/// An accepted WER exception records the sealed 8-bit run's counts. An engine
+/// is held to that accepted result with the same 0.5-point limit every other
+/// split uses against FP32, since engines on other hardware differ from the
+/// recorded run by a word or two (ruling ask_0c7450576198f4e1). The FP32 side
+/// is the sealed reference and must still match exactly.
+fn accepted_wer(
+    p: &Value,
+    split: &str,
+    arm: &str,
+    words: u64,
+    fp32_edits: u64,
+    edits: u64,
+) -> bool {
+    p["accepted_exceptions"]
+        .as_array()
+        .is_some_and(|exceptions| {
+            exceptions.iter().any(|e| {
+                e["gate"] == "wer-delta"
+                    && e["ruling"].as_str().is_some_and(|r| !r.is_empty())
+                    && e["split"] == split
+                    && e["arm"] == arm
+                    && e["tier"].is_null()
+                    && e["words"] == words
+                    && e["fp32_edits"] == fp32_edits
+                    && e["q8_edits"].as_u64().is_some_and(|accepted| {
+                        (edits as f64 - accepted as f64) / words as f64 <= 0.005 + EPS
+                    })
+            })
+        })
+}
+
 fn validate_served(served: &Served, p: &Value, in_limit: u64, limits: &Limits) -> Result<()> {
     check(
         served.total == in_limit && served.completed == in_limit,
@@ -279,13 +310,7 @@ fn validate_served(served: &Served, p: &Value, in_limit: u64, limits: &Limits) -
             let mut arm = key.split('/');
             let (split, list) = (arm.next().unwrap_or(""), arm.next().unwrap_or(""));
             let waived = arm.next() == Some("tier-None")
-                && exact_exception(
-                    p,
-                    "wer-delta",
-                    json!({
-                        "split":split, "arm":list, "tier":null, "words":w.words, "fp32_edits":w.fp32_edits, "q8_edits":w.engine_edits
-                    }),
-                );
+                && accepted_wer(p, split, list, w.words, w.fp32_edits, w.engine_edits);
             check(
                 expected.delta <= 0.005 + EPS || waived,
                 &format!("WER {key}"),
