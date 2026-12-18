@@ -69,6 +69,20 @@ pub(crate) fn cached_probe(worker: &Path, kind: ProbeKind) -> ProbeResult {
         .clone()
 }
 
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn probe_until(worker: &Path, kind: ProbeKind, deadline: Instant) -> ProbeResult {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(ProbeError {
+            reason: "probe_failed",
+            detail: "worker probe deadline elapsed".into(),
+        });
+    }
+    let mut command = synapse_core::without_launch_nonce(Command::new(worker));
+    command.arg(kind.argument());
+    run_probe(&mut command, remaining)
+}
+
 /// Drop every cached probe of one worker. Tests run many differently configured
 /// probe stubs from one shared executable path, because macOS assesses each new
 /// executable path on its first launch; a freshly configured stub must not be

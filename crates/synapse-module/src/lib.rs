@@ -19,6 +19,8 @@ mod catalog_default;
 mod catalog_migration;
 mod catalog_probe;
 mod diagnostics_findings;
+mod doctor;
+pub use doctor::run as run_doctor;
 mod embed_job;
 mod engram_catalog;
 mod event_outbox;

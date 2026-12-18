@@ -93,6 +93,7 @@ fn flow_routes_serve_diagnostics_and_event_bodies_only() {
             "flow-scopes/v1",
             "media-provider/v1",
             "local-embed-rerank/v1",
+            "doctor/v1",
             "bind-no-project/v1"
         ]
     );

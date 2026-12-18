@@ -736,6 +736,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "cortexkit-doctor"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3fedf91c04b67940bd0b2f75345f04caa7c7aeb4f96e75d8c38602d53f6b952c"
+dependencies = [
+ "chrono",
+ "cortexkit-log",
+ "cortexkit-store-types",
+ "hmac",
+ "libc",
+ "regex",
+ "ryu-js",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subc-presence",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "cortexkit-doctor-conformance"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "702a8a4ef7b2407674addddab967030c41298b4fca1b94b1b4fe2328ce41a020"
+dependencies = [
+ "cortexkit-doctor",
+ "rustix",
+ "sha2",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "cortexkit-lease"
 version = "0.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2850,6 +2883,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
+name = "ryu-js"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6518fc26bced4d53678a22d6e423e9d8716377def84545fe328236e3af070e7f"
+
+[[package]]
 name = "safetensors"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3507,12 +3546,15 @@ dependencies = [
  "cortexkit-bus-naming",
  "cortexkit-bus-nats",
  "cortexkit-bus-trait",
+ "cortexkit-doctor",
+ "cortexkit-doctor-conformance",
  "cortexkit-lease",
  "cortexkit-log",
  "cortexkit-role-media",
  "cortexkit-role-media-conformance",
  "cortexkit-store",
  "cortexkit-store-types",
+ "dunce",
  "half",
  "hex",
  "metal",
@@ -3542,6 +3584,7 @@ dependencies = [
  "synapse-speech",
  "synapse-store",
  "synapse-worker-host",
+ "tempfile",
  "thiserror 1.0.69",
  "tokenizers 0.21.4",
  "tokio",

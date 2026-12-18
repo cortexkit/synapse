@@ -156,6 +156,7 @@ pub(crate) fn manifest(module_id: &str) -> ModuleManifest {
                 "flow-scopes/v1".to_string(),
                 "media-provider/v1".to_string(),
                 "local-embed-rerank/v1".to_string(),
+                "doctor/v1".to_string(),
                 subc_protocol::scope::BIND_NO_PROJECT_CAPABILITY.to_string(),
             ],
             requires: Vec::new(),

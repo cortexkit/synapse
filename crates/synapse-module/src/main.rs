@@ -3,18 +3,31 @@
 use std::{
     ffi::{OsStr, OsString},
     path::PathBuf,
+    process::ExitCode,
 };
 
 use clap::{CommandFactory, FromArgMatches};
 use synapse_opctl::Cli;
 
 const RESTORE_USAGE: &str = "usage: ck-synapse restore-import <scratch-db> [--into <store-dir>]";
-const SERVE_USAGE: &str = "usage: ck-synapse --subc <connection-file> | --version | --manifest | --check-backend [--json] | certify ... | restore-import ...";
+const SERVE_USAGE: &str = "usage: ck-synapse --subc <connection-file> | --version | --manifest | --check-backend [--json] | doctor ... | certify ... | restore-import ...";
 const CK_DOMAIN: &str = "Local AI Engine: models, Neural Engine pause and status";
 
-fn main() {
+fn main() -> ExitCode {
+    // Every Synapse thread protects itself on Windows, doctor included. This
+    // only changes the thread's own attributes: no output, store or log.
     synapse_core::thread_guard::protect_current_thread_or_abort();
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if let [verb, args @ ..] = arguments.as_slice() {
+        if verb == "doctor" {
+            return synapse_module::run_doctor(args);
+        }
+    }
+    run(arguments);
+    ExitCode::SUCCESS
+}
+
+fn run(arguments: Vec<OsString>) {
     if matches!(arguments.as_slice(), [flag] if flag == "--ck-domain") {
         println!("{CK_DOMAIN}");
         return;

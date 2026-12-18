@@ -6,6 +6,7 @@ use std::{
     ffi::OsString,
     io::Write,
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 use anyhow::{bail, Context};
@@ -15,7 +16,7 @@ use synapse_core::{worker_binary_file_name, Platform, CUDA_WORKER_ENGINE};
 
 use super::{catalog_probe, lane_certification, resolve_catalog_worker, ModuleConfig};
 #[cfg(any(not(target_os = "macos"), test))]
-use super::{cuda_floor_override, cuda_reading, owned_cuda_floor_decision};
+use super::{cuda_floor_override, cuda_reading, evaluate_cuda_floor};
 
 const HELP: &str = "Usage: ck-synapse --check-backend [--json]
 
@@ -31,10 +32,10 @@ Exit codes:
   3  The check could not run.";
 
 #[derive(Serialize)]
-struct BackendStatus {
-    backend: &'static str,
-    runnable: bool,
-    reason: Option<&'static str>,
+pub(super) struct BackendStatus {
+    pub(super) backend: &'static str,
+    pub(super) runnable: bool,
+    pub(super) reason: Option<&'static str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     experimental: bool,
 }
@@ -60,14 +61,20 @@ pub fn check_backend(arguments: &[OsString], output: &mut impl Write) -> anyhow:
 
     let exe = env::current_exe().context("locating ck-synapse")?;
     let directory = exe.parent().context("ck-synapse has no parent directory")?;
-    let (runnable, reasons) = detect_backends(|engine| sibling_worker(directory, engine));
-    let backends = backend_statuses(
+    write_backend_report(&sibling_backend_statuses(directory, None), json, output)
+}
+
+pub(super) fn sibling_backend_statuses(
+    directory: &Path,
+    deadline: Option<Instant>,
+) -> [BackendStatus; 4] {
+    let (runnable, reasons) = detect_backends(|engine| sibling_worker(directory, engine), deadline);
+    backend_statuses(
         &runnable,
         &reasons,
         Platform::current(),
         lane_certification::current_os_arch(),
-    );
-    write_backend_report(&backends, json, output)
+    )
 }
 
 fn backend_statuses(
@@ -151,20 +158,23 @@ pub(super) fn detected_catalog_backends(config: &ModuleConfig) -> BackendDetecti
             BTreeMap::new(),
         );
     }
-    detect_backends(|engine| {
-        #[cfg(target_os = "macos")]
-        let configured = {
-            let _ = config;
-            None
-        };
-        #[cfg(not(target_os = "macos"))]
-        let configured = config
-            .preload_models
-            .iter()
-            .find(|model| model.engine == engine && model.worker_bin.is_some())
-            .and_then(|model| model.worker_bin.as_deref());
-        resolve_catalog_worker(engine, configured)
-    })
+    detect_backends(
+        |engine| {
+            #[cfg(target_os = "macos")]
+            let configured = {
+                let _ = config;
+                None
+            };
+            #[cfg(not(target_os = "macos"))]
+            let configured = config
+                .preload_models
+                .iter()
+                .find(|model| model.engine == engine && model.worker_bin.is_some())
+                .and_then(|model| model.worker_bin.as_deref());
+            resolve_catalog_worker(engine, configured)
+        },
+        None,
+    )
 }
 
 pub(super) fn catalog_floor_observations(
@@ -194,9 +204,13 @@ pub(super) fn catalog_floor_observations(
     observed
 }
 
-fn detect_backends(worker: impl Fn(&str) -> Option<PathBuf>) -> BackendDetection {
+fn detect_backends(
+    worker: impl Fn(&str) -> Option<PathBuf>,
+    deadline: Option<Instant>,
+) -> BackendDetection {
     #[cfg(target_os = "macos")]
     {
+        let _ = deadline;
         let mut backends = BTreeSet::new();
         if metal::Device::system_default().is_some() {
             backends.insert("metal".into());
@@ -208,9 +222,10 @@ fn detect_backends(worker: impl Fn(&str) -> Option<PathBuf>) -> BackendDetection
     }
     #[cfg(not(target_os = "macos"))]
     {
-        detect_gpu_backends(
+        detect_gpu_backends_until(
             worker(synapse_core::CUDA_WORKER_ENGINE),
             worker("owned-vulkan"),
+            deadline,
         )
     }
 }
@@ -223,25 +238,41 @@ pub(super) fn resolve_worker_binary_sibling(engine: &str) -> Option<PathBuf> {
 }
 
 fn sibling_worker(directory: &Path, engine: &str) -> Option<PathBuf> {
-    let candidate = directory.join(worker_binary_file_name(engine)?);
-    #[cfg(windows)]
-    let candidate = candidate.with_extension("exe");
+    let candidate = directory.join(sibling_worker_name(engine)?);
     candidate.is_file().then_some(candidate)
 }
 
-#[cfg(any(not(target_os = "macos"), test))]
+pub(super) fn sibling_worker_name(engine: &str) -> Option<String> {
+    let name = worker_binary_file_name(engine)?;
+    Some(if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.into()
+    })
+}
+
+#[cfg(test)]
 pub(super) fn detect_gpu_backends(
     cuda: Option<PathBuf>,
     vulkan: Option<PathBuf>,
 ) -> BackendDetection {
+    detect_gpu_backends_until(cuda, vulkan, None)
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn detect_gpu_backends_until(
+    cuda: Option<PathBuf>,
+    vulkan: Option<PathBuf>,
+    deadline: Option<Instant>,
+) -> BackendDetection {
     let outcomes = std::thread::scope(|scope| {
         let cuda = scope.spawn(|| {
             synapse_core::thread_guard::protect_current_thread_or_abort();
-            detect_worker_backend("cuda", cuda.as_deref())
+            detect_worker_backend_until("cuda", cuda.as_deref(), deadline)
         });
         let vulkan = scope.spawn(|| {
             synapse_core::thread_guard::protect_current_thread_or_abort();
-            detect_worker_backend("vulkan", vulkan.as_deref())
+            detect_worker_backend_until("vulkan", vulkan.as_deref(), deadline)
         });
         [
             ("cuda", cuda.join().expect("CUDA detection thread")),
@@ -263,25 +294,49 @@ pub(super) fn detect_gpu_backends(
     (runnable, reasons)
 }
 
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(test)]
 pub(super) fn detect_worker_backend(
     backend: &str,
     worker: Option<&Path>,
 ) -> Result<(), &'static str> {
+    detect_worker_backend_until(backend, worker, None)
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn detect_worker_backend_until(
+    backend: &str,
+    worker: Option<&Path>,
+    deadline: Option<Instant>,
+) -> Result<(), &'static str> {
     use catalog_probe::{cached_probe, floor_result, version_result, ProbeKind};
     let worker = worker.ok_or("worker_missing")?;
-    version_result(
-        cached_probe(worker, ProbeKind::Version).map_err(|error| error.reason)?,
-        backend,
-    )?;
-    if backend != "cuda" || cuda_floor_override().is_none() {
-        let envelope =
-            floor_result(cached_probe(worker, ProbeKind::Floor).map_err(|error| error.reason)?)?;
-        if backend == "cuda" && cuda_reading(&envelope).is_none() {
-            return Err("probe_failed");
+    let probe = |kind| {
+        #[cfg(not(target_os = "macos"))]
+        if let Some(deadline) = deadline {
+            return catalog_probe::probe_until(worker, kind, deadline)
+                .map_err(|error| error.reason);
         }
+        let _ = deadline;
+        cached_probe(worker, kind).map_err(|error| error.reason)
+    };
+    version_result(probe(ProbeKind::Version)?, backend)?;
+    if backend != "cuda" {
+        floor_result(probe(ProbeKind::Floor)?)?;
+        return Ok(());
     }
-    if backend == "cuda" && !owned_cuda_floor_decision(Some(worker)).is_supported() {
+    let (driver, major, minor) = if let Some(reading) = cuda_floor_override() {
+        reading
+    } else {
+        let reading =
+            cuda_reading(&floor_result(probe(ProbeKind::Floor)?)?).ok_or("probe_failed")?;
+        (
+            reading.driver_api,
+            reading.compute_major,
+            reading.compute_minor,
+        )
+    };
+    let packaging_driver = env::var("SYNAPSE_CUDA_PACKAGING_DRIVER").ok();
+    if !evaluate_cuda_floor(driver, major, minor, packaging_driver).is_supported() {
         return Err("device_below_floor");
     }
     Ok(())

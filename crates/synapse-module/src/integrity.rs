@@ -51,13 +51,21 @@ fn collect_hash_files(path: &Path, files: &mut Vec<PathBuf>) -> Result<(), Modul
 }
 
 fn hash_file_into(path: &Path, hasher: &mut Sha256) -> Result<(), ModuleError> {
-    let mut file = fs::File::open(path)
-        .map_err(|error| ModuleError::Config(format!("hash {}: {error}", path.display())))?;
+    fs::File::open(path)
+        .and_then(|file| hash_reader_into(file, hasher))
+        .map_err(|error| ModuleError::Config(format!("hash {}: {error}", path.display())))
+}
+
+pub(crate) fn sha256_reader(reader: impl Read) -> std::io::Result<String> {
+    let mut hasher = Sha256::new();
+    hash_reader_into(reader, &mut hasher)?;
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn hash_reader_into(mut reader: impl Read, hasher: &mut Sha256) -> std::io::Result<()> {
     let mut buffer = [0_u8; 64 * 1024];
     loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| ModuleError::Config(format!("hash {}: {error}", path.display())))?;
+        let read = reader.read(&mut buffer)?;
         if read == 0 {
             break;
         }
