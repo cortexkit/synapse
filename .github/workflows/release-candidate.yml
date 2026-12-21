@@ -88,6 +88,7 @@ jobs:
             packaging: archive-root zip
           - os_arch: windows-x64
             runner: windows-2025
+            rust_target: x86_64-pc-windows-msvc
             packages: -p synapse-module -p synapse-worker-cuda -p synapse-worker-vulkan
             features: --features synapse-worker-cuda/cuda --features synapse-worker-vulkan/vulkan
             llama_features: --no-default-features --features vulkan
@@ -282,7 +283,10 @@ jobs:
             # CMake's native tools also need MSVC ahead of the Git Bash tools.
             linker=$(cygpath -u "$MSVC_LINKER")
             export PATH="${linker%/*}:$PATH"
-            if [ -n "$RUST_TARGET" ]; then build+=(--target "$RUST_TARGET"); fi
+            # Keep the CRT selection on the shipped target, not the host tools.
+            # cc-rs also uses the target feature to select /MT for native code.
+            export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+crt-static"
+            build+=(--target "$RUST_TARGET")
           fi
           bins=()
           for bin in ${{ matrix.binaries }}; do
@@ -301,6 +305,9 @@ jobs:
             # A short intermediate directory avoids CMake's object path limit
             # while shipped binaries still land in RELEASE_DIR.
             export CMAKE_GENERATOR=Ninja CARGO_BUILD_BUILD_DIR=D:/t
+            # The sys crate passes LLAMA_STATIC_CRT to cmake-rs for its compiler
+            # flags; set the CMake runtime property as well for llama's targets.
+            export LLAMA_STATIC_CRT=1 CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
             if [ "$RUST_TARGET" = aarch64-pc-windows-msvc ]; then
               # ggml refuses MSVC's cl.exe for Arm and requires clang. Use the
               # clang-cl that ships with the same MSVC install as libclang.
@@ -363,7 +370,7 @@ jobs:
         if: matrix.os_arch == 'windows-x64'
         shell: pwsh
         run: |
-          $output = & dumpbin /dependents target/release/ck-synapse-worker-cuda.exe
+          $output = & dumpbin /dependents "$env:RELEASE_DIR/ck-synapse-worker-cuda.exe"
           if ($LASTEXITCODE -ne 0) { throw 'dumpbin failed' }
           $output | Write-Output
           $normal = (($output -join "`n") -split 'Image has the following delay load dependencies:')[0]
@@ -393,7 +400,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          ./scripts/package-owned-cuda.ps1 -Worker target/release/ck-synapse-worker-cuda.exe -RuntimeComponents @("$env:RUNNER_TEMP/x-cuda_cudart", "$env:RUNNER_TEMP/x-libcublas") -Output dist/ck-synapse-worker-cuda-windows-x64.zip
+          ./scripts/package-owned-cuda.ps1 -Worker "$env:RELEASE_DIR/ck-synapse-worker-cuda.exe" -RuntimeComponents @("$env:RUNNER_TEMP/x-cuda_cudart", "$env:RUNNER_TEMP/x-libcublas") -Output dist/ck-synapse-worker-cuda-windows-x64.zip
       - name: Package root-level binaries and shasum-format sidecars
         shell: bash
         env:
@@ -419,6 +426,16 @@ jobs:
               (cd dist && sha256sum "$asset" > "$asset.sha256")
             fi
           done
+      - name: Reject non-inbox VC runtime imports in Windows packages
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$PYTHON" crates/synapse-release-checks/check_windows_imports.py dist/*.zip
+      - name: Smoke-test Windows x64 module startup
+        if: matrix.os_arch == 'windows-x64'
+        shell: bash
+        run: '"$RELEASE_DIR/ck-synapse.exe" --version'
       - name: Emit release-manifest.json (declares the daemon floor)
         if: matrix.os_arch == 'linux-x64'
         shell: bash

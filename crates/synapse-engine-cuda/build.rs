@@ -76,6 +76,12 @@ fn main() {
     // so the flag is applied only where the host toolchain accepts it.
     if target_os != "windows" {
         build.flag("-Xcompiler=-fPIC");
+    } else if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+        && std::env::var("CARGO_CFG_TARGET_FEATURE")
+            .is_ok_and(|features| features.split(',').any(|feature| feature == "crt-static"))
+    {
+        // The nvcc invocation bypasses cc-rs's default MSVC runtime flags.
+        build.flag("-Xcompiler=/MT");
     }
     if std::env::var("PROFILE").as_deref() == Ok("release") {
         build.flag("-lineinfo");

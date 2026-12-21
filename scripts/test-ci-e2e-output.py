@@ -231,6 +231,9 @@ cpio() { mkdir -p usr/lib64 && touch usr/lib64/libvulkan.so.1; }
                 elif platform == "windows-arm64":
                     build_args += ["--target", "aarch64-pc-windows-msvc"]
                     self.assertNotIn("ck-synapse-worker-cuda", selected)
+                elif platform == "windows-x64":
+                    # An explicit target keeps +crt-static off the host build tools.
+                    build_args += ["--target", "x86_64-pc-windows-msvc"]
                 for args in (owned_args, llama_args):
                     self.assertEqual(args[:len(build_args)], build_args)
                 self.assertNotIn("synapse-worker-llama", owned_args)
