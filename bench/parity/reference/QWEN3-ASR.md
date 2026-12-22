@@ -200,3 +200,26 @@ or **24,927** at the 2,048-token upper-bound bias scenario. Bias tokens are the
 tokenized name-list context added to the system prompt; this scenario reserves
 capacity for 2,048 such tokens. This sizing neither selects a serving name-list
 limit nor certifies hallucination safety.
+
+## First-load self-check
+
+The three [built-in self-check cases](../fixtures/qwen3-asr-1.7b/self-check/README.md)
+reuse audio from the public corpus but have their own terms, language hint, and
+FP32 and Q8 receipts. Generating them does not reseal the full corpus or change
+any checkpoint digest, engine revision or catalog backend fingerprint.
+
+Use x86_64 Linux, Python 3.13.5 and the pinned CPU environment above
+(`torch==2.9.1+cpu`, eager attention). With the virtual environment prepared as
+above, run from the repository root, pointing `CACHE` and `WORK` to writable
+locations outside the checkout for the downloaded models and derived weights:
+
+```sh
+cargo build --locked --release --manifest-path bench/parity/Cargo.toml --target-dir "$WORK/cargo-target" --no-default-features --features q8-derive --bin q8-derive
+target/qwen-reference-venv/bin/python bench/parity/reference/generate_qwen3_asr_self_check.py \
+  --cache "$CACHE" --work "$WORK" --output "$WORK/receipts" \
+  --derive-bin "$WORK/cargo-target/release/q8-derive" --revision "$(git rev-parse HEAD)"
+```
+
+Compare the regenerated WAVs and both hinted receipts byte-for-byte against the
+committed files before updating any self-check seals. Keep the public corpus,
+teacher bundle, and quantization profile unchanged.

@@ -15,7 +15,7 @@ macro_rules! fixture {
 }
 
 const SUBSET: &[u8] = fixture!("self-check.json");
-const SUBSET_SHA256: &str = "76fbe32d5f0b1dbfa63b9ac58449b0202b783308c2701a182d5cf974aedb7a40";
+const SUBSET_SHA256: &str = "935987afc1a986fe8ab1b53df65597b93447b03b176f94b4556ae50677afbef2";
 const BIASED: (&[u8], &[u8]) = (
     fixture!("self-check/biased.wav"),
     fixture!("self-check/biased.teacher.json"),
@@ -192,18 +192,22 @@ mod tests {
     #[test]
     fn qwen_asr_loads_sealed_teacher_subset() {
         let cases = load().unwrap();
+        assert_eq!(cases[0].terms.len(), 30);
+        assert_eq!(cases[0].terms[0], "VENICE");
         assert_eq!(cases[0].teacher.text, "Venice.");
+        assert_eq!(cases[0].teacher.language.as_deref(), Some("English"));
         assert_eq!(cases[1].teacher.text, "He knows them both.");
         assert!(cases[2].near_silence);
+        assert_eq!(cases[2].terms.len(), 30);
         assert!(cases.iter().all(|case| !case.wav.is_empty()));
     }
 
     #[test]
     fn qwen_asr_near_silence_catches_complete_listed_names() {
         let case = load().unwrap().pop().unwrap();
-        assert!(has_listed_name("Avior Capital Markets.", &case.terms));
-        assert!(has_listed_name("honda!", &case.terms));
-        assert!(!has_listed_name("Simonson, Capital Markets.", &case.terms));
+        assert!(has_listed_name("Qevora Transit.", &case.terms));
+        assert!(has_listed_name("sorval!", &case.terms));
+        assert!(!has_listed_name("Sorvalin, Transit.", &case.terms));
     }
 
     #[test]

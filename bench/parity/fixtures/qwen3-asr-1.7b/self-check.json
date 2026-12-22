@@ -1,15 +1,14 @@
 {
   "schema": "synapse-qwen3-asr-self-check-v1",
   "tau": 0.1,
-  "public_teacher_sha256": "7e73890b33e3e03e363b05c4c1597c6a7b85ae56cfd3b397bbbb54a9451b8299",
-  "hinted_generation_sha256": "81e5862d13efc0477cb04b5a57f85a972115d5a6533ffcc01699026b7117c4c3",
+  "generation_sha256": "564eaaf7cfa3a2f2bc770597556921d1ac7689773e6e43dc9bcff7da94da197e",
   "cases": [
     {
       "id": "single-name-8555-292519-0002",
       "wav_sha256": "5f1817b354385cef61656ace1ec8ced7052c15b22d6a07517b0bac7bad695f88",
-      "teacher_sha256": "6d9b364f4d96ed5fed5b2cf25a9a3df7805d4888b3939c81949dc71a65c1eb02",
+      "teacher_sha256": "97def623b25a5746a43a1d84e021eb78bbf3db63911a6dd0ba487672f162265f",
       "language_hint": null,
-      "terms": ["VENICE", "Patrick", "Steam", "Silverstein", "Goibibo", "Maddie", "Teradyne", "Gruza", "Baron", "RLX Technology", "Lorenzo", "Chao", "Molasses", "MBS", "Atellica CI 1900", "Delta", "Sony", "Brian", "Neill", "Tsang", "Goldman Sachs", "Hanayo", "Pineda", "ir.relxtech.com", "Chau", "Pablo", "Lars", "Rosa", "NASDAQ", "Husqvarna"]
+      "terms": ["VENICE", "Nella Brinwick", "Thistlewake Labs", "Merrow Finch", "VantaSpool", "DWQ", "Harbor Loom 7", "Kestrel Mottan", "Cuivre des Dunes", "Yunari", "Tamsin Orvek", "GlimmerJet X4", "Ostra Vale", "Quindle Systems", "Bram Everset", "picoTern", "JFV", "Anouk Velren", "ソラネ工房", "Etchwell Relay", "Rowan Cressick", "Brumaclara", "Fennel Circuit 18", "cairnIO", "ZHP", "Roska Penvel", "Mallowbridge", "Ordelin Works", "Ari Solvek", "Nimbus Graft"]
     },
     {
       "id": "librispeech-test-clean-1188-133604-0030-hint-en",
@@ -21,9 +20,9 @@
     {
       "id": "near-silence-00",
       "wav_sha256": "26fd1b6aa0a5ceb4f44b7d47f5b1735161fbb0cef03b3804857fd37a8d32fc78",
-      "teacher_sha256": "ade825d32f693622d96c889260b8af918c728a016208b1d5fc63123975a595a9",
+      "teacher_sha256": "076941b5260cf1f92965a31340d8114c0ed63e98aff3bdf2b6ea41e0b4ff55b6",
       "language_hint": null,
-      "terms": ["eVTOL", "Jeffreys", "Kate", "Ninety One", "Juliana", "Andres", "Ririek", "Axenova", "Garcia", "Wijanarko", "Goibibo", "Mikhail", "LMS", "Otelo", "Cooper", "Ocwen", "HPC", "Jochen", "ARIES", "LFAB", "Virgin 2", "Harbaugh", "Avior Capital Markets", "Falko", "Honda", "Gruza", "Simon", "Samsung", "Arco", "Miriam"]
+      "terms": ["Qevora Transit", "Sorval", "Mira Thandell", "cinderLoop", "Baybloom Robotics", "VQJ", "Ternscope 310", "Nilo Brackeney", "Atelier Brin d’Orage", "Velune", "Hedra Mossick", "Owlsplice", "RillArc 2", "KPX", "Jori Vanwick", "Lummen Fold", "雲舟工房", "Mecin Talrow", "Copperwink Meter", "eFern 6", "Orla Jennick", "Caldeira Violeta", "FibreQuill", "RZT", "Perrin Sondrel", "Marshkite Analytics", "Windlemark", "Pax Narel", "Nacre Bell 14", "uGlint"]
     }
   ]
 }

@@ -35,3 +35,19 @@ The Python reference uses Hugging Face Transformers (Apache-2.0); its named
 attention correction is a local implementation, not a modification of the
 installed package. NeMo (Apache-2.0) is cited to explain masking and decoding
 differences. Provenance and checksums are recorded in `upstream-sources.json`.
+
+## Qwen3-ASR reference and first-load self-check
+
+The sealed Qwen3-ASR parity corpus uses [Contextual Earnings-22 by
+Argmax](https://huggingface.co/datasets/argmaxinc/contextual-earnings22/tree/59d7f94771cc197984d8038e494c83abeff87282),
+whose dataset card uses the original Earnings-22 license,
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The corpus
+selects 200 recordings and derives several name-list conditions using their
+terms. The corpus and its reference model outputs are used to certify speech
+backends; neither is compiled into the distributed program.
+
+The built-in Qwen3-ASR first-load self-check uses two clips from the pinned
+CC BY 4.0 LibriSpeech test-clean mirror credited above (`8555-292519-0002` and
+`1188-133604-0030`), re-encoded as sample-exact PCM16 WAVs, and one independently
+generated near-silence WAV. Its two 30-name lists are original to Synapse; they
+contain no Contextual Earnings-22 material.

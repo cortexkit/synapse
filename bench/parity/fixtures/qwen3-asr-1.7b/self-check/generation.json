@@ -25,7 +25,6 @@
   },
   "corpus_sha256": "8e5a4f2bd7190562c782d0e67bb2d997c610cbc77b261251d32cbd10cc519198",
   "fp32_generator_sha256": "c83e13cb02e7621986310ca13232b617492c4f357d88fde8d635a8dd011591bb",
-  "hinted_teacher_sha256": "dc1bf869bbe608697ddb84a65938cbeaff771b82027a0990237d07d8f7759224",
   "packages": {
     "accelerate": "1.12.0",
     "librosa": "0.11.0",
@@ -40,5 +39,20 @@
   "platform": "x86_64",
   "python": "3.13.5",
   "q8_generator_sha256": "e1bee001b270fcc15e9e4c3befaa9ec069b98f268de4b654e9281679fd3c5633",
-  "revision": "6819f2fc9cf1ffa971e9bda7d9183c5fe2787842"
+  "receipts": {
+    "biased": {
+      "fp32_sha256": "d082a43ecafd78b088082fda89fed7975058fc27584ec5959ca8381b1738f665",
+      "teacher_sha256": "97def623b25a5746a43a1d84e021eb78bbf3db63911a6dd0ba487672f162265f"
+    },
+    "hinted": {
+      "fp32_sha256": "a457bdf75366e1425c139cd82670891b6476ef9af6ddbb8b950952338caca529",
+      "teacher_sha256": "dc1bf869bbe608697ddb84a65938cbeaff771b82027a0990237d07d8f7759224"
+    },
+    "near-silence": {
+      "fp32_sha256": "c7ff8a555b2e3623b5ecea52986c18386f347193b79e14a96504018941b69a79",
+      "teacher_sha256": "076941b5260cf1f92965a31340d8114c0ed63e98aff3bdf2b6ea41e0b4ff55b6"
+    }
+  },
+  "revision": "5524d7844143ddc5f6037069ee3d6b94d008442f",
+  "self_check_generator_sha256": "6f999300bc52bb7ffcda63567c85051641cea3e7562a75ac996fdd8213fc8f5d"
 }

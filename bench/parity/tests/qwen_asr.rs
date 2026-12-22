@@ -1,4 +1,5 @@
-use serde_json::json;
+use serde_json::{json, Value};
+use std::fs;
 use synapse_parity::arch;
 use synapse_parity::canonical::sha256_hex;
 use synapse_parity::manifest::{Digests, Family, Manifest, Operation};
@@ -6,6 +7,47 @@ use synapse_parity::{parity_dir, qwen_asr, validate};
 
 fn manifest() -> Manifest {
     Manifest::from_slice(include_bytes!("../models.json")).unwrap()
+}
+
+#[test]
+fn qwen_asr_self_check_generation_binds_all_receipts() {
+    let fixture = parity_dir().join("fixtures/qwen3-asr-1.7b");
+    let subset: Value =
+        serde_json::from_slice(&fs::read(fixture.join("self-check.json")).unwrap()).unwrap();
+    let generation = fs::read(fixture.join("self-check/generation.json")).unwrap();
+    assert_eq!(subset["generation_sha256"], sha256_hex(&generation));
+    let generation: Value = serde_json::from_slice(&generation).unwrap();
+    let cases = subset["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 3);
+    for (role, seal) in ["biased", "hinted", "near-silence"].into_iter().zip(cases) {
+        let fp32 = fs::read(fixture.join(format!("self-check/{role}.fp32.json"))).unwrap();
+        let teacher = fs::read(fixture.join(format!("self-check/{role}.teacher.json"))).unwrap();
+        let teacher_digest = sha256_hex(&teacher);
+        let teacher: Value = serde_json::from_slice(&teacher).unwrap();
+        assert_eq!(seal["id"], teacher["id"], "{role}");
+        assert_eq!(seal["teacher_sha256"], teacher_digest, "{role}");
+        assert_eq!(
+            seal["wav_sha256"], generation["audio"][role]["wav_sha256"],
+            "{role}"
+        );
+        assert_eq!(
+            generation["audio"][role]["audio_sha256"], teacher["audio_sha256"],
+            "{role}"
+        );
+        assert_eq!(
+            generation["receipts"][role]["teacher_sha256"], teacher_digest,
+            "{role}"
+        );
+        assert_eq!(
+            generation["receipts"][role]["fp32_sha256"],
+            sha256_hex(&fp32),
+            "{role}"
+        );
+        assert_eq!(
+            generation["receipts"][role]["fp32_sha256"], teacher["fp32_trace_sha256"],
+            "{role}"
+        );
+    }
 }
 
 #[test]

@@ -541,7 +541,7 @@ mod tests {
         let cases = reference::load().unwrap();
         let (_, mismatch) = check_cases(tokenizer, &cases[2..], |_| {
             let mut ids = vec![11528, 2240, 151704];
-            ids.extend(tokenizer.encode("Honda!").unwrap());
+            ids.extend(tokenizer.encode("Sorval!").unwrap());
             ids.push(151645);
             Ok(ids)
         })
