@@ -26,3 +26,7 @@ crates/synapse-worker-vulkan/shaders/** text eol=lf
 # find the operation inventory by its blank-line paragraph break, which a CRLF
 # checkout turns into \r\n\r\n.
 docs/wire-contract-v1.md text eol=lf
+
+# Keep upstream license text byte-for-byte, including its original whitespace.
+licenses/*.txt -text whitespace=-blank-at-eol,-blank-at-eof
+licenses/COPYING.RUNTIME -text whitespace=-blank-at-eol,-blank-at-eof

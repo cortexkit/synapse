@@ -1,0 +1,24 @@
+[
+  {
+    "name": "GCC libgcc (Rocky Linux 8)",
+    "version": "8.5.0",
+    "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
+    "source": "https://github.com/gcc-mirror/gcc/tree/releases/gcc-8.5.0/libgcc",
+    "text_file": "COPYING.RUNTIME"
+  },
+  {
+    "name": "GCC libstdc++ (Rocky Linux 8)",
+    "version": "8.5.0",
+    "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
+    "source": "https://github.com/gcc-mirror/gcc/tree/releases/gcc-8.5.0/libstdc%2B%2B-v3",
+    "text_file": "COPYING.RUNTIME"
+  },
+  {
+    "name": "Qwen3-Reranker-0.6B prompt template",
+    "version": "e61197ed45024b0ed8a2d74b80b4d909f1255473",
+    "license": "Apache-2.0",
+    "source": "https://huggingface.co/Qwen/Qwen3-Reranker-0.6B/tree/e61197ed45024b0ed8a2d74b80b4d909f1255473",
+    "declared_at": "https://huggingface.co/Qwen/Qwen3-Reranker-0.6B/blob/e61197ed45024b0ed8a2d74b80b4d909f1255473/README.md",
+    "text_file": "apache-2.0.txt"
+  }
+]

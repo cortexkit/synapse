@@ -5,6 +5,7 @@ import json
 import math
 from pathlib import Path
 import re
+import stat
 import subprocess
 import zipfile
 
@@ -22,6 +23,7 @@ BOUND_ROWS = {
                     'ck-synapse-worker-vulkan': {'vulkan-windows-amd', 'vulkan-windows-nvidia'}},
 }
 QWEN_ASR = 'qwen3-asr-1.7b'
+NOTICES = 'THIRD-PARTY-NOTICES.md'
 
 
 def require(ok, message):
@@ -199,6 +201,16 @@ def candidate_source(root):
     return s
 
 
+def require_notices(archive, name):
+    entries = [item for item in archive.infolist() if item.filename == NOTICES]
+    require(len(entries) == 1, f'{name}: expected one root {NOTICES}, found {len(entries)}')
+    [entry] = entries
+    # ZIP writers on Windows can leave the Unix file type unset.
+    mode = stat.S_IFMT(entry.external_attr >> 16)
+    require(mode in {0, stat.S_IFREG} and not entry.external_attr & 0x10 and entry.file_size > 0,
+            f'{name}: {NOTICES} must be a nonempty regular file')
+
+
 def extract(download, target, entries):
     names = {p.name for p in download.iterdir() if p.is_file()}
     expected = {e['asset'] for e in entries}
@@ -214,13 +226,16 @@ def extract(download, target, entries):
         if not name.endswith('.zip'):
             continue
         with zipfile.ZipFile(download / name) as archive:
-            members = archive.namelist()
-            require(len(members) == len(set(members)), 'duplicate zip member')
+            require_notices(archive, name)
+            names_in_zip = archive.namelist()
+            require(len(names_in_zip) == len(set(names_in_zip)), 'duplicate zip member')
+            # The notices describe a ZIP, not the merged directory of executables.
+            members = [member for member in names_in_zip if member != NOTICES]
             require(entry['binary'] in members, 'missing extracted binary: ' + name)
             for member in members:
                 require(not Path(member).is_absolute() and '..' not in Path(member).parts and '\\' not in member, 'unsafe zip member')
                 require(not (out / member).exists(), 'overlapping zip member: ' + member)
-            archive.extractall(out)
+            archive.extractall(out, members)
         for path in out.iterdir():
             if path.name.startswith('ck-'):
                 path.chmod(0o755)

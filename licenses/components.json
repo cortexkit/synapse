@@ -1,0 +1,73 @@
+[
+  {
+    "name": "LibriSpeech (embedded speech self-check WAVs)",
+    "version": "71cacbfb7e2354c4226d01e70d77d5fca3d04ba1",
+    "license": "CC-BY-4.0",
+    "source": "https://huggingface.co/datasets/openslr/librispeech_asr/tree/71cacbfb7e2354c4226d01e70d77d5fca3d04ba1",
+    "text_file": "cc-by-4.0.txt",
+    "attribution": "LibriSpeech by Vassil Panayotov, Guoguo Chen, Daniel Povey and Sanjeev Khudanpur, based on LibriVox readings. Synapse selected and re-encoded three clean/test recordings as mono PCM16 for the Parakeet and Qwen3-ASR self-checks without changing their duration."
+  },
+  {
+    "name": "FLEURS (embedded German speech self-check WAV)",
+    "version": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+    "license": "CC-BY-4.0",
+    "source": "https://huggingface.co/datasets/google/fleurs/tree/70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+    "text_file": "cc-by-4.0.txt",
+    "attribution": "FLEURS by Google and the FLEURS authors. Synapse cut a German recording and encoded the excerpt as mono PCM16 for the Parakeet self-check."
+  },
+  {
+    "name": "NVIDIA Parakeet TDT 0.6B v3 tokenizer and reference outputs",
+    "version": "541d1f99c6b0c3cd0b11a95167540bb8edefd82b",
+    "license": "CC-BY-4.0",
+    "source": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3/tree/541d1f99c6b0c3cd0b11a95167540bb8edefd82b",
+    "text_file": "cc-by-4.0.txt",
+    "attribution": "Parakeet TDT 0.6B v3 by NVIDIA; the embedded tokenizer is unchanged. Synapse ran the model on the self-check inputs and selected transcripts, word timings and trace summaries for the embedded reference; model weights and reference tensors are not embedded."
+  },
+  {
+    "name": "Qwen3-ASR-1.7B tokenizer data and reference outputs",
+    "version": "7278e1e70fe206f11671096ffdd38061171dd6e5",
+    "license": "Apache-2.0",
+    "source": "https://huggingface.co/Qwen/Qwen3-ASR-1.7B/tree/7278e1e70fe206f11671096ffdd38061171dd6e5",
+    "declared_at": "https://huggingface.co/Qwen/Qwen3-ASR-1.7B/blob/7278e1e70fe206f11671096ffdd38061171dd6e5/README.md",
+    "text_file": "apache-2.0.txt"
+  },
+  {
+    "name": "Qwen3-ASR processor language table and prompt rules",
+    "version": "qwen-asr 0.0.6",
+    "license": "Apache-2.0",
+    "source": "https://pypi.org/project/qwen-asr/0.0.6/",
+    "text_file": "qwen-asr-apache.txt"
+  },
+  {
+    "name": "Alibaba-NLP gte-modernbert-base self-check reference outputs",
+    "version": "e7f32e3c00f91d699e8c43b53106206bcc72bb22",
+    "license": "Apache-2.0",
+    "source": "https://huggingface.co/Alibaba-NLP/gte-modernbert-base/tree/e7f32e3c00f91d699e8c43b53106206bcc72bb22",
+    "declared_at": "https://huggingface.co/Alibaba-NLP/gte-modernbert-base/blob/e7f32e3c00f91d699e8c43b53106206bcc72bb22/README.md",
+    "text_file": "apache-2.0.txt"
+  },
+  {
+    "name": "Alibaba-NLP gte-reranker-modernbert-base self-check reference outputs",
+    "version": "f7481e6055501a30fb19d090657df9ec1f79ab2c",
+    "license": "Apache-2.0",
+    "source": "https://huggingface.co/Alibaba-NLP/gte-reranker-modernbert-base/tree/f7481e6055501a30fb19d090657df9ec1f79ab2c",
+    "declared_at": "https://huggingface.co/Alibaba-NLP/gte-reranker-modernbert-base/blob/f7481e6055501a30fb19d090657df9ec1f79ab2c/README.md",
+    "text_file": "apache-2.0.txt"
+  },
+  {
+    "name": "Qwen3-Embedding-0.6B self-check reference outputs",
+    "version": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+    "license": "Apache-2.0",
+    "source": "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B/tree/97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+    "declared_at": "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B/blob/97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3/README.md",
+    "text_file": "apache-2.0.txt"
+  },
+  {
+    "name": "Qwen3-Reranker-0.6B prompt template and self-check reference outputs",
+    "version": "e61197ed45024b0ed8a2d74b80b4d909f1255473",
+    "license": "Apache-2.0",
+    "source": "https://huggingface.co/Qwen/Qwen3-Reranker-0.6B/tree/e61197ed45024b0ed8a2d74b80b4d909f1255473",
+    "declared_at": "https://huggingface.co/Qwen/Qwen3-Reranker-0.6B/blob/e61197ed45024b0ed8a2d74b80b4d909f1255473/README.md",
+    "text_file": "apache-2.0.txt"
+  }
+]

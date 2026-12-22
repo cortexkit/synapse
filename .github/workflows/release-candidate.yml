@@ -116,6 +116,9 @@ jobs:
     env:
       RUST_TARGET: ${{ matrix.rust_target }}
       RELEASE_DIR: ${{ matrix.rust_target && format('target/{0}/release', matrix.rust_target) || 'target/release' }}
+      ZIG_NOTICE_TARGET: ${{ startsWith(matrix.os_arch, 'linux-') && format('{0}.2.28', matrix.rust_target) || matrix.rust_target || 'aarch64-apple-darwin' }}
+      PUBLIC_SOURCE_URL: https://github.com/cortexkit/synapse
+      CUDA_RUST_VERSION: '1.100.0'
       PYTHON: ${{ startsWith(matrix.os_arch, 'windows-') && 'python' || 'python3' }}
     steps:
       - uses: actions/checkout@v4
@@ -327,7 +330,6 @@ jobs:
         shell: bash
         env:
           CUDA_BUILD_IMAGE: ${{ matrix.cuda_build_image }}
-          CUDA_RUST_VERSION: '1.100.0'
         run: |
           set -euo pipefail
           # nvcc's GCC objects need GNU libstdc++; Zig substitutes libc++.
@@ -395,12 +397,73 @@ jobs:
             export LD_LIBRARY_PATH="$VULKAN_LOADER_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           fi
           cargo test --release --locked -p synapse-core --test candidate_workers -- --ignored --nocapture
+      - name: Install Linux CUDA's Rust toolchain for notices
+        if: runner.os == 'Linux'
+        shell: bash
+        run: rustup toolchain install "$CUDA_RUST_VERSION" --profile minimal --component rust-docs
+      - name: Generate module notices
+        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        with:
+          manifest-paths: crates/synapse-module/Cargo.toml
+          target: ${{ env.ZIG_NOTICE_TARGET }}
+          linker: ${{ runner.os == 'Linux' && 'zig' || '' }}
+          repository: ${{ env.PUBLIC_SOURCE_URL }}
+          program-name: ck-synapse
+          output: release-notices/ck-synapse/THIRD-PARTY-NOTICES.md
+      - name: Generate llama worker notices
+        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        with:
+          manifest-paths: crates/synapse-worker-llama/Cargo.toml
+          target: ${{ env.ZIG_NOTICE_TARGET }}
+          linker: ${{ runner.os == 'Linux' && 'zig' || '' }}
+          repository: ${{ env.PUBLIC_SOURCE_URL }}
+          components: llama.json
+          features: ${{ matrix.llama_features && 'vulkan' || '' }}
+          no-default-features: ${{ matrix.llama_features != '' }}
+          program-name: ck-synapse-worker-llama
+          output: release-notices/ck-synapse-worker-llama/THIRD-PARTY-NOTICES.md
+      - name: Generate CUDA worker notices
+        if: runner.os == 'Linux' || matrix.os_arch == 'windows-x64'
+        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        env:
+          RUSTUP_TOOLCHAIN: ${{ runner.os == 'Linux' && env.CUDA_RUST_VERSION || 'stable' }}
+        with:
+          manifest-paths: crates/synapse-worker-cuda/Cargo.toml
+          target: ${{ matrix.rust_target }}
+          components: cuda.json
+          features: cuda
+          program-name: ck-synapse-worker-cuda
+          output: release-notices/ck-synapse-worker-cuda/THIRD-PARTY-NOTICES.md
+      - name: Generate Vulkan worker notices
+        if: runner.os != 'macOS'
+        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        with:
+          manifest-paths: crates/synapse-worker-vulkan/Cargo.toml
+          target: ${{ env.ZIG_NOTICE_TARGET }}
+          linker: ${{ runner.os == 'Linux' && 'zig' || '' }}
+          repository: ${{ env.PUBLIC_SOURCE_URL }}
+          components: vulkan.json
+          features: vulkan
+          program-name: ck-synapse-worker-vulkan
+          output: release-notices/ck-synapse-worker-vulkan/THIRD-PARTY-NOTICES.md
+      - name: Generate ANE worker notices
+        if: runner.os == 'macOS'
+        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        with:
+          manifest-paths: crates/synapse-worker-ane-direct/Cargo.toml
+          target: aarch64-apple-darwin
+          components: ane.json
+          program-name: ck-synapse-worker-ane-direct
+          output: release-notices/ck-synapse-worker-ane-direct/THIRD-PARTY-NOTICES.md
       - name: Package Windows CUDA with runtime manifests and licenses
         if: matrix.os_arch == 'windows-x64'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          ./scripts/package-owned-cuda.ps1 -Worker "$env:RELEASE_DIR/ck-synapse-worker-cuda.exe" -RuntimeComponents @("$env:RUNNER_TEMP/x-cuda_cudart", "$env:RUNNER_TEMP/x-libcublas") -Output dist/ck-synapse-worker-cuda-windows-x64.zip
+          ./scripts/package-owned-cuda.ps1 -Worker "$env:RELEASE_DIR/ck-synapse-worker-cuda.exe" `
+            -RuntimeComponents @("$env:RUNNER_TEMP/x-cuda_cudart", "$env:RUNNER_TEMP/x-libcublas") `
+            -Notices release-notices/ck-synapse-worker-cuda/THIRD-PARTY-NOTICES.md `
+            -Output dist/ck-synapse-worker-cuda-windows-x64.zip
       - name: Package root-level binaries and shasum-format sidecars
         shell: bash
         env:
@@ -417,6 +480,7 @@ jobs:
               test -f "$src"
               staging="$(mktemp -d)"
               cp "$src" "$staging/"
+              cp "release-notices/$bin/THIRD-PARTY-NOTICES.md" "$staging/"
               (cd "$staging" && 7z a -tzip "$OLDPWD/dist/$asset" . >/dev/null)
               rm -rf "$staging"
             fi
@@ -426,6 +490,68 @@ jobs:
               (cd dist && sha256sum "$asset" > "$asset.sha256")
             fi
           done
+      - name: Check packaged module notices
+        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        with:
+          mode: check
+          manifest-paths: crates/synapse-module/Cargo.toml
+          target: ${{ env.ZIG_NOTICE_TARGET }}
+          linker: ${{ runner.os == 'Linux' && 'zig' || '' }}
+          repository: ${{ env.PUBLIC_SOURCE_URL }}
+          program-name: ck-synapse
+          archive: dist/ck-synapse-${{ matrix.os_arch }}.zip
+      - name: Check packaged llama worker notices
+        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        with:
+          mode: check
+          manifest-paths: crates/synapse-worker-llama/Cargo.toml
+          target: ${{ env.ZIG_NOTICE_TARGET }}
+          linker: ${{ runner.os == 'Linux' && 'zig' || '' }}
+          repository: ${{ env.PUBLIC_SOURCE_URL }}
+          components: llama.json
+          features: ${{ matrix.llama_features && 'vulkan' || '' }}
+          no-default-features: ${{ matrix.llama_features != '' }}
+          program-name: ck-synapse-worker-llama
+          archive: dist/ck-synapse-worker-llama-${{ matrix.os_arch }}.zip
+      - name: Check packaged CUDA worker notices
+        if: runner.os == 'Linux' || matrix.os_arch == 'windows-x64'
+        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        env:
+          RUSTUP_TOOLCHAIN: ${{ runner.os == 'Linux' && env.CUDA_RUST_VERSION || 'stable' }}
+        with:
+          mode: check
+          manifest-paths: crates/synapse-worker-cuda/Cargo.toml
+          target: ${{ matrix.rust_target }}
+          components: cuda.json
+          features: cuda
+          program-name: ck-synapse-worker-cuda
+          archive: dist/ck-synapse-worker-cuda-${{ matrix.os_arch }}.zip
+      - name: Check packaged Vulkan worker notices
+        if: runner.os != 'macOS'
+        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        with:
+          mode: check
+          manifest-paths: crates/synapse-worker-vulkan/Cargo.toml
+          target: ${{ env.ZIG_NOTICE_TARGET }}
+          linker: ${{ runner.os == 'Linux' && 'zig' || '' }}
+          repository: ${{ env.PUBLIC_SOURCE_URL }}
+          components: vulkan.json
+          features: vulkan
+          program-name: ck-synapse-worker-vulkan
+          archive: dist/ck-synapse-worker-vulkan-${{ matrix.os_arch }}.zip
+      - name: Check packaged ANE worker notices
+        if: runner.os == 'macOS'
+        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        with:
+          mode: check
+          manifest-paths: crates/synapse-worker-ane-direct/Cargo.toml
+          target: aarch64-apple-darwin
+          components: ane.json
+          program-name: ck-synapse-worker-ane-direct
+          archive: dist/ck-synapse-worker-ane-direct-${{ matrix.os_arch }}.zip
+      - name: Require ZIP notices for the platform inventory
+        shell: bash
+        run: '"$PYTHON" scripts/check-release-candidate.py package-inventory --os-arch "${{ matrix.os_arch }}" --downloads dist'
       - name: Reject non-inbox VC runtime imports in Windows packages
         if: runner.os == 'Windows'
         shell: bash

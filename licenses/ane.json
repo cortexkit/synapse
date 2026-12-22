@@ -1,0 +1,18 @@
+[
+  {
+    "name": "ane binding (upstream publishes no license text)",
+    "version": "ec54af9501d4bfd0cf3a4b162e59022dee2118cb",
+    "license": "MIT",
+    "source": "https://github.com/mutable-state-inc/siliconswarm-at-ensue-plugin/tree/ec54af9501d4bfd0cf3a4b162e59022dee2118cb/ane_kernel/crates/ane",
+    "declared_at": "https://github.com/mutable-state-inc/siliconswarm-at-ensue-plugin/blob/ec54af9501d4bfd0cf3a4b162e59022dee2118cb/ane_kernel/Cargo.toml",
+    "text_file": "ane-mit.txt"
+  },
+  {
+    "name": "Qwen3-Reranker-0.6B prompt template",
+    "version": "e61197ed45024b0ed8a2d74b80b4d909f1255473",
+    "license": "Apache-2.0",
+    "source": "https://huggingface.co/Qwen/Qwen3-Reranker-0.6B/tree/e61197ed45024b0ed8a2d74b80b4d909f1255473",
+    "declared_at": "https://huggingface.co/Qwen/Qwen3-Reranker-0.6B/blob/e61197ed45024b0ed8a2d74b80b4d909f1255473/README.md",
+    "text_file": "apache-2.0.txt"
+  }
+]

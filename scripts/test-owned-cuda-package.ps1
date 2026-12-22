@@ -25,6 +25,8 @@ function Invoke-Worker([string]$Exe, [string]$Argument) {
 try {
     $package = Join-Path $root 'package'
     Expand-Archive $Archive $package
+    $notices = Get-Item -LiteralPath (Join-Path $package 'THIRD-PARTY-NOTICES.md')
+    if ($notices.PSIsContainer -or $notices.Length -eq 0) { throw 'Missing root third-party notices' }
     $exe = Join-Path $package 'ck-synapse-worker-cuda.exe'
     $manifest = Get-Content (Join-Path $package 'manifest.json') -Raw | ConvertFrom-Json
     if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest.worker_sha256) { throw 'Worker hash mismatch' }
@@ -61,7 +63,7 @@ try {
         }
         Write-Output "GPU execution not available on this runner: $($present.Out.Trim())"
     }
-    Write-Output 'PASS archive hashes, no-DLL version, missing-DLL refusal, side-by-side runtime resolution'
+    Write-Output 'PASS archive notices and hashes, no-DLL version, missing-DLL refusal, side-by-side runtime resolution'
 } finally {
     $env:PATH = $savedPath
     Remove-Item $root -Recurse -Force

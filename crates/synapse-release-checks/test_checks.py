@@ -350,9 +350,11 @@ class ReleaseChecks(unittest.TestCase):
                 with zipfile.ZipFile(p, 'w') as z:
                     data = e['binary'].encode()
                     z.writestr(e['binary'], data)
+                    z.writestr(check.NOTICES, f'Notices for {e["binary"]}')
                     if e.get('runtime_files_from'):
                         z.writestr('runtime.dll', b'runtime')
                         z.writestr('manifest.json', json.dumps({'worker_sha256': check.digest(data), 'runtime_files': [{'file': 'runtime.dll', 'sha256': check.digest(b'runtime')}]}))
+                        z.writestr('licenses/x-cuda_cudart/LICENSE', b'runtime terms')
                 for r in records:
                     if r['row_id'] in e.get('rows', []):
                         r['executed_artifacts'].append({'file': e['os_arch'] + '/' + e['binary'], 'sha256': check.digest(data)})
@@ -367,6 +369,28 @@ class ReleaseChecks(unittest.TestCase):
     def test_legacy_and_new_inventory_pass(self):
         entries, records, assets, _ = self.fixture_inventory()
         check.inventory(entries, assets, records, self.cells())
+        cuda = assets / 'windows-x64'
+        self.assertEqual((cuda / 'licenses/x-cuda_cudart/LICENSE').read_bytes(), b'runtime terms')
+        self.assertTrue((cuda / 'manifest.json').is_file())
+        self.assertFalse((cuda / check.NOTICES).exists())
+
+    def test_extract_refuses_zip_without_regular_root_notices(self):
+        name = 'ck-synapse-linux-x64.zip'
+        entries = [{'asset': name, 'binary': 'ck-synapse', 'os_arch': 'linux-x64'}]
+        downloads = self.root / 'downloads'
+        downloads.mkdir()
+        zip_path = downloads / name
+        symbolic = zipfile.ZipInfo('THIRD-PARTY-NOTICES.md')
+        symbolic.external_attr = 0o120777 << 16
+        for notice, data in ((None, b''), ('licenses/THIRD-PARTY-NOTICES.md', b'nested'),
+                             ('THIRD-PARTY-NOTICES.md', b''), (symbolic, b'elsewhere')):
+            with self.subTest(notice=notice), zipfile.ZipFile(zip_path, 'w') as archive:
+                archive.writestr('ck-synapse', b'module')
+                if notice is not None:
+                    archive.writestr(notice, data)
+            (downloads / (name + '.sha256')).write_text(check.digest(zip_path.read_bytes()) + '  ' + name)
+            with self.assertRaisesRegex(ValueError, 'THIRD-PARTY-NOTICES.md'):
+                check.extract(downloads, self.root / 'out', entries)
 
     def test_inventory_requires_each_declared_cell_binding(self):
         entries, records, assets, _ = self.fixture_inventory()
@@ -389,6 +413,7 @@ class ReleaseChecks(unittest.TestCase):
             check.extract(download, self.root / 'out', entries)
         with zipfile.ZipFile(download / name, 'w') as archive:
             archive.writestr('not-the-worker.exe', b'other binary')
+            archive.writestr(check.NOTICES, b'notices')
         p = download / (name + '.sha256')
         p.write_text(check.digest((download / name).read_bytes()) + '  ' + name + '\n')
         with self.assertRaisesRegex(ValueError, 'missing extracted binary: ' + re.escape(name)):

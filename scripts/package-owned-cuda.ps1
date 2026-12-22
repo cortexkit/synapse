@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Worker,
     [Parameter(Mandatory)][string[]]$RuntimeComponents,
+    [Parameter(Mandatory)][string]$Notices,
     [Parameter(Mandatory)][string]$Output
 )
 $ErrorActionPreference = 'Stop'
@@ -8,6 +9,7 @@ $stage = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory $stage | Out-Null
 try {
     Copy-Item $Worker (Join-Path $stage 'ck-synapse-worker-cuda.exe')
+    Copy-Item -LiteralPath $Notices -Destination (Join-Path $stage 'THIRD-PARTY-NOTICES.md')
     $entries = @()
     foreach ($component in $RuntimeComponents) {
         $root = (Resolve-Path $component).Path

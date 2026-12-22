@@ -86,11 +86,13 @@ class WindowsImportsTest(unittest.TestCase):
             archive.writestr("tools/helper.EXE", pe_image(direct="concrt140.dll"))
             archive.writestr("tools/helper.DLL", pe_image(direct="msvcp140.dll"))
             archive.writestr("licenses/NOTICE", "not a PE file")
+            archive.writestr("THIRD-PARTY-NOTICES.md", "not a PE file either")
         status, output, error = self.run_gate(path)
         self.assertEqual(status, 1)
         self.assertIn("release.zip!program.exe: imports: KERNEL32.dll", output)
         self.assertIn("tools/helper.EXE: non-inbox VC runtime imports: concrt140.dll", error)
         self.assertIn("tools/helper.DLL: non-inbox VC runtime imports: msvcp140.dll", error)
+        self.assertNotIn("THIRD-PARTY-NOTICES.md", output + error)
 
     def test_pin_requires_both_exact_name_and_hash(self):
         pinned = pe_image(direct="msvcp140.dll")

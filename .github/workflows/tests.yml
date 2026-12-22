@@ -617,9 +617,11 @@ jobs:
         working-directory: synapse
         shell: pwsh
         run: |
+          'Fixture for testing the CUDA package layout (not a release)' | Set-Content build-gates/notice-fixture.md
           ./scripts/package-owned-cuda.ps1 `
             -Worker target/release/ck-synapse-worker-cuda.exe `
             -RuntimeComponents @("$env:RUNNER_TEMP/x-cuda_cudart", "$env:RUNNER_TEMP/x-libcublas") `
+            -Notices build-gates/notice-fixture.md `
             -Output build-gates/owned-cuda-windows-x64.zip
           ./scripts/test-owned-cuda-package.ps1 -Archive build-gates/owned-cuda-windows-x64.zip
           'cuda_package_probe=passed; GPU execution requires a GPU runner' >> $env:GITHUB_STEP_SUMMARY

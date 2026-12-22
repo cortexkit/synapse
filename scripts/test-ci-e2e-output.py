@@ -272,6 +272,58 @@ cpio() { mkdir -p usr/lib64 && touch usr/lib64/libvulkan.so.1; }
         self.assertEqual(matrix["windows-arm64"], "windows-11-arm")
         self.assertEqual(release["jobs"]["promote"]["needs"], ["validate", "smoke"])
 
+    def test_release_checks_per_program_notices_before_upload(self):
+        candidate = yaml.safe_load((ROOT / ".github/workflows/release-candidate.yml").read_text())
+        job = candidate["jobs"]["build"]
+        steps = job["steps"]
+        action = "cortexkit/commons/.github/actions/third-party-notices@"
+        indices = [i for i, step in enumerate(steps) if step.get("uses", "").startswith(action)]
+        pins = {steps[i]["uses"].removeprefix(action) for i in indices}
+        self.assertEqual(len(pins), 1)
+        self.assertRegex(next(iter(pins)), r"^[a-f0-9]{40}$")
+        packages = {
+            "ck-synapse": ("synapse-module", "", "", ""),
+            "ck-synapse-worker-llama": ("synapse-worker-llama", "", "${{ matrix.llama_features && 'vulkan' || '' }}",
+                                       "${{ matrix.llama_features != '' }}"),
+            "ck-synapse-worker-cuda": ("synapse-worker-cuda", "runner.os == 'Linux' || matrix.os_arch == 'windows-x64'", "cuda", ""),
+            "ck-synapse-worker-vulkan": ("synapse-worker-vulkan", "runner.os != 'macOS'", "vulkan", ""),
+            "ck-synapse-worker-ane-direct": ("synapse-worker-ane-direct", "runner.os == 'macOS'", "", ""),
+        }
+        self.assertCountEqual([steps[i]["with"]["program-name"] for i in indices], list(packages) * 2)
+        names = {step.get("name"): i for i, step in enumerate(steps)}
+        windows_cuda = names["Package Windows CUDA with runtime manifests and licenses"]
+        package = names["Package root-level binaries and shasum-format sidecars"]
+        upload = names["Upload assets to candidate draft"]
+        self.assertIn('cp "release-notices/$bin/THIRD-PARTY-NOTICES.md" "$staging/"', steps[package]["run"])
+        self.assertIn("-Notices release-notices/ck-synapse-worker-cuda/THIRD-PARTY-NOTICES.md", steps[windows_cuda]["run"])
+        self.assertLess(names["Require ZIP notices for the platform inventory"], upload)
+        for program, (crate, condition, features, no_defaults) in packages.items():
+            with self.subTest(program=program):
+                generate, check = [i for i in indices if steps[i]["with"]["program-name"] == program]
+                self.assertLess(generate, windows_cuda)
+                self.assertLess(package, check)
+                self.assertLess(check, upload)
+                gen_options = steps[generate]["with"].copy()
+                check_options = steps[check]["with"].copy()
+                self.assertEqual(gen_options.pop("output"), f"release-notices/{program}/THIRD-PARTY-NOTICES.md")
+                self.assertEqual(check_options.pop("archive"), f"dist/{program}-${{{{ matrix.os_arch }}}}.zip")
+                self.assertEqual(check_options.pop("mode"), "check")
+                self.assertEqual(gen_options, check_options)
+                self.assertEqual(gen_options["manifest-paths"], f"crates/{crate}/Cargo.toml")
+                self.assertEqual(gen_options.get("features", ""), features)
+                self.assertEqual(gen_options.get("no-default-features", ""), no_defaults)
+                component_files = {"ck-synapse-worker-ane-direct": "ane.json", "ck-synapse-worker-cuda": "cuda.json",
+                                   "ck-synapse-worker-llama": "llama.json", "ck-synapse-worker-vulkan": "vulkan.json"}
+                self.assertEqual(gen_options.get("components", "components.json"), component_files.get(program, "components.json"))
+                target = {"ck-synapse-worker-ane-direct": "aarch64-apple-darwin",
+                          "ck-synapse-worker-cuda": "${{ matrix.rust_target }}"}
+                self.assertEqual(gen_options["target"], target.get(program, "${{ env.ZIG_NOTICE_TARGET }}"))
+                self.assertEqual(gen_options.get("linker", ""),
+                                 "" if program in target else "${{ runner.os == 'Linux' && 'zig' || '' }}")
+                self.assertEqual(steps[generate].get("if", ""), condition)
+                self.assertEqual(steps[check].get("if", ""), condition)
+                self.assertEqual(steps[generate].get("env"), steps[check].get("env"))
+
     def test_windows_probes_use_system_loader_setup_not_sdk_setup(self):
         candidate = yaml.safe_load((ROOT / ".github/workflows/release-candidate.yml").read_text())
         release = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())

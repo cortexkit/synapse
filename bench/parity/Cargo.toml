@@ -4,6 +4,7 @@ version = "0.0.0"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
+repository = "https://github.com/cortexkit/synapse"
 description = "Model manifest, converted-package producer and reference fixtures for owned-lane parity"
 publish = false
 

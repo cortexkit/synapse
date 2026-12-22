@@ -5,6 +5,7 @@ import argparse
 from contextlib import contextmanager
 import errno
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,8 @@ import sys
 import tempfile
 import unittest
 import zipfile
+
+NOTICES = "THIRD-PARTY-NOTICES.md"
 
 
 class Refused(ValueError):
@@ -162,6 +165,24 @@ def require_inventory(inventory, candidate):
     print(f"checked {len(expected)} candidate assets and sidecars")
 
 
+def require_package_inventory(inventory, platform, downloads):
+    gate_path = Path(__file__).resolve().parents[1] / "crates/synapse-release-checks/check.py"
+    spec = importlib.util.spec_from_file_location("release_checks", gate_path)
+    if spec is None or spec.loader is None:
+        raise Refused(f"cannot load release checks: {gate_path}")
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    expected = {entry["asset"] for entry in inventory["assets"]
+                if entry["os_arch"] == platform and entry["asset"].endswith(".zip")}
+    actual = {path.name for path in downloads.glob("*.zip")}
+    if not expected or actual != expected:
+        raise Refused(f"{platform}: expected ZIPs {sorted(expected)}, found {sorted(actual)}")
+    for name in sorted(expected):
+        with zipfile.ZipFile(downloads / name) as archive:
+            gate.require_notices(archive, name)
+    print(f"checked root {NOTICES} in {len(expected)} {platform} ZIPs")
+
+
 def require_spirv(output, core):
     actual = re.search(r"kernel_revision=([0-9a-f]{64})(?:\s|$)", output)
     expected = re.search(r'VULKAN_KERNEL_REVISION: &str =\s*"([0-9a-f]{64})"', core)
@@ -274,6 +295,21 @@ class GuardSelfTests(unittest.TestCase):
         self.assert_refused("remain a draft", require_inventory, inventory,
                             {"isDraft": False, "assets": assets})
 
+    def test_package_inventory_requires_notices_in_each_zip(self):
+        platform = "linux-x64"
+        names = ["ck-synapse-linux-x64.zip", "ck-synapse-worker-vulkan-linux-x64.zip"]
+        inventory = {"assets": [{"asset": name, "os_arch": platform} for name in names]}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in names:
+                with zipfile.ZipFile(root / name, "w") as archive:
+                    archive.writestr(NOTICES, b"Fixture notices")
+            require_package_inventory(inventory, platform, root)
+            with zipfile.ZipFile(root / names[-1], "w") as archive:
+                archive.writestr("ck-synapse-worker-vulkan", b"worker")
+            with self.assertRaisesRegex(ValueError, r"worker-vulkan.*: expected one root THIRD-PARTY-NOTICES\.md"):
+                require_package_inventory(inventory, platform, root)
+
     def test_spirv_digest_matches_core(self):
         digest = "a" * 64
         core = f'pub const VULKAN_KERNEL_REVISION: &str =\n "{digest}";'
@@ -309,6 +345,10 @@ def main():
     inventory = commands.add_parser("inventory")
     inventory.add_argument("--inventory", type=Path, default=Path("bench/parity/release-assets.json"))
     inventory.add_argument("--candidate", type=Path, required=True)
+    packages = commands.add_parser("package-inventory")
+    packages.add_argument("--inventory", type=Path, default=Path("bench/parity/release-assets.json"))
+    packages.add_argument("--os-arch", required=True)
+    packages.add_argument("--downloads", type=Path, required=True)
     spirv = commands.add_parser("spirv")
     spirv.add_argument("--worker", type=Path, required=True)
     spirv.add_argument("--core", type=Path, default=Path("crates/synapse-core/src/worker_engine_names.rs"))
@@ -330,6 +370,8 @@ def main():
                              lambda: extract_archive(args.archive, args.destination, args.strip_components))
         elif args.command == "inventory":
             require_inventory(json.loads(args.inventory.read_text(encoding="utf-8")), json.loads(args.candidate.read_text(encoding="utf-8")))
+        elif args.command == "package-inventory":
+            require_package_inventory(json.loads(args.inventory.read_text(encoding="utf-8")), args.os_arch, args.downloads)
         elif args.command == "spirv":
             with ckdev_binary(args.worker) as alias:
                 output = subprocess.check_output([str(alias), "--version"], text=True)
@@ -343,7 +385,7 @@ def main():
                 require_missing_runtime(alias)
         else:
             parser.error("a command or --self-test is required")
-    except (Refused, OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, zipfile.BadZipFile) as error:
         print(f"release-candidate refused: {error}", file=sys.stderr)
         return 1
     return 0
