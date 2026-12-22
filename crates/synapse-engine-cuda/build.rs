@@ -19,6 +19,7 @@ fn main() {
         "src/port/cuda_qwen3_asr_decoder.cuh",
         "src/port/cuda_parakeet.cu",
         "src/port/parakeet_allocation_meter.h",
+        "src/cublas_linux.cpp",
     ] {
         println!("cargo:rerun-if-changed={source}");
     }
@@ -87,6 +88,9 @@ fn main() {
         build.flag("-lineinfo");
     }
     if target_os == "linux" {
+        // Defines the cuBLAS functions the kernels call, so the worker has no
+        // link-time dependency on cuBLAS and starts without it.
+        build.file("src/cublas_linux.cpp");
         if let Some(dir) = std::env::var_os("SYNAPSE_CUDA_STATIC_LIBSTDCXX") {
             // Use the archive from the same GCC as nvcc's host objects, not
             // whatever libstdc++ is installed on the deployment machine.
@@ -120,9 +124,19 @@ fn main() {
         );
     }
 
-    println!("cargo:rustc-link-lib=cublasLt");
-    println!("cargo:rustc-link-lib=cublas");
-    println!("cargo:rustc-link-lib=cudart");
+    if target_os == "linux" {
+        // nvcc registers the kernels from static constructors, so the CUDA
+        // runtime must be present at program start. The static runtime starts
+        // without a driver and loads libcuda.so.1 on first use.
+        println!("cargo:rustc-link-lib=static=cudart_static");
+        for system in ["dl", "pthread", "rt"] {
+            println!("cargo:rustc-link-lib={system}");
+        }
+    } else {
+        println!("cargo:rustc-link-lib=cublasLt");
+        println!("cargo:rustc-link-lib=cublas");
+        println!("cargo:rustc-link-lib=cudart");
+    }
 }
 
 fn embed_manifest() {

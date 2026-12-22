@@ -1,4 +1,4 @@
-"""Check the Linux candidate's glibc floor and GPU workers' C++ linkage."""
+"""Check a Linux program's glibc floor and the libraries it needs to start."""
 
 import argparse
 import os
@@ -8,10 +8,13 @@ from pathlib import Path
 
 
 GLIBC_FLOOR = (2, 28)
-LLAMA_LIBRARIES = {
+# Every supported Linux computer has these: glibc, its dynamic loader and GCC's
+# support library. A program that needs anything else can't start on a computer
+# without it, so GPU libraries must be loaded at run time.
+BASE_LIBRARIES = {
     'libc.so.6', 'libm.so.6', 'libpthread.so.0', 'libdl.so.2', 'librt.so.1',
-    'libgcc_s.so.1', 'ld-linux-x86-64.so.2', 'ld-linux-aarch64.so.1',
-    'libvulkan.so.1',
+    'libutil.so.1', 'libresolv.so.2', 'libgcc_s.so.1',
+    'ld-linux-x86-64.so.2', 'ld-linux-aarch64.so.1',
 }
 
 
@@ -44,18 +47,11 @@ def check(binary):
     else:
         print(f'{binary}: no numeric glibc needs')
 
-    if binary.name in ('ck-synapse-worker-llama', 'ck-synapse-worker-cuda'):
-        libraries = re.findall(r'\(NEEDED\)\s+Shared library: \[([^\]]+)\]',
-                               readelf(binary, '--dynamic'))
-        print(f'{binary}: DT_NEEDED: {", ".join(libraries)}')
-        if binary.name == 'ck-synapse-worker-llama':
-            problems += [f'loads {name}' for name in libraries if name not in LLAMA_LIBRARIES]
-        else:
-            # Check the worker's direct C++ dependency; NVIDIA's separate
-            # libcudart still relies on the host's GNU C++ runtime.
-            problems += [f'loads {name}' for name in libraries
-                         if name.startswith(('libstdc++.', 'libc++.', 'libc++abi.'))]
-        problems += [f'needs {name}' for name in needs if name.startswith(('GLIBCXX_', 'CXXABI_'))]
+    libraries = re.findall(r'\(NEEDED\)\s+Shared library: \[([^\]]+)\]',
+                           readelf(binary, '--dynamic'))
+    print(f'{binary}: DT_NEEDED: {", ".join(libraries)}')
+    problems += [f'needs {name} to start' for name in libraries if name not in BASE_LIBRARIES]
+    problems += [f'needs {name}' for name in needs if name.startswith(('GLIBCXX_', 'CXXABI_'))]
 
     if problems:
         raise ValueError(f'{binary}: {"; ".join(sorted(set(problems)))}')

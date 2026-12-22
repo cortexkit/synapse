@@ -22,6 +22,7 @@ path = "src/main.rs"
 
 [dependencies]
 synapse-core = { path = "../synapse-core" }
+synapse-native-probe = { path = "../synapse-native-probe" }
 anyhow = { workspace = true }
 clap = { workspace = true }
 serde = { workspace = true }
@@ -36,6 +37,9 @@ llama-cpp-sys-2 = { version = "0.1.151", features = ["metal", "common"] }
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 llama-cpp-2 = { version = "0.1.151", default-features = false, features = ["common"] }
 llama-cpp-sys-2 = { version = "0.1.151", features = ["common"] }
+
+[build-dependencies]
+cc = "1"
 
 [dev-dependencies]
 synapse-module = { path = "../synapse-module" }

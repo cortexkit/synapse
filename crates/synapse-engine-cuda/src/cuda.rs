@@ -54,9 +54,9 @@ mod enabled {
         down_weight: *const f32,
     }
 
-    // The driver is optional at process startup. Keep the handle resident and
-    // resolve each entry point only when a CUDA operation is requested.
-    fn driver_symbol(name: &std::ffi::CStr) -> Result<*mut c_void> {
+    /// The library handle of the driver, kept for the life of the process.
+    /// The driver is optional at process startup, so it is loaded on first use.
+    fn driver_library() -> Result<*mut c_void> {
         use std::sync::LazyLock;
         static HANDLE: LazyLock<usize> = LazyLock::new(|| {
             #[cfg(unix)]
@@ -67,24 +67,24 @@ mod enabled {
                 dlopen(c"libcuda.so.1".as_ptr(), 2) as usize
             }
             #[cfg(windows)]
-            unsafe {
-                #[link(name = "kernel32")]
-                unsafe extern "system" {
-                    fn LoadLibraryW(name: *const u16) -> *mut c_void;
-                }
-                let wide: Vec<u16> = "nvcuda.dll".encode_utf16().chain(Some(0)).collect();
-                LoadLibraryW(wide.as_ptr()) as usize
+            {
+                windows_libraries::driver() as usize
             }
         });
         if *HANDLE == 0 {
             bail!("cuda_no_driver");
         }
+        Ok(*HANDLE as *mut c_void)
+    }
+
+    fn driver_symbol(name: &std::ffi::CStr) -> Result<*mut c_void> {
+        let library = driver_library()?;
         #[cfg(unix)]
         let symbol = unsafe {
             unsafe extern "C" {
                 fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
             }
-            dlsym(*HANDLE as *mut c_void, name.as_ptr())
+            dlsym(library, name.as_ptr())
         };
         #[cfg(windows)]
         let symbol = unsafe {
@@ -92,7 +92,7 @@ mod enabled {
             unsafe extern "system" {
                 fn GetProcAddress(handle: *mut c_void, name: *const c_char) -> *mut c_void;
             }
-            GetProcAddress(*HANDLE as *mut c_void, name.as_ptr())
+            GetProcAddress(library, name.as_ptr())
         };
         if symbol.is_null() {
             bail!("cuda_no_driver");
@@ -125,42 +125,117 @@ mod enabled {
         context: NonNull<c_void>,
     }
 
-    /// Keep successfully loaded libraries resident for all subsequent FFI calls.
-    /// Resolve explicitly before touching a delay import so failure is a Rust
-    /// error, not an unhandled Windows loader exception.
+    /// Load the driver and cuBLAS once and keep them for the life of the
+    /// process. Every path that calls CUDA or cuBLAS must come through here
+    /// first, so that a missing library is a Rust error that names the file.
     fn ensure_libraries_loaded() -> Result<()> {
-        #[cfg(target_env = "msvc")]
+        #[cfg(target_os = "linux")]
         {
             use std::sync::LazyLock;
-            static LOADED: LazyLock<Result<(), String>> = LazyLock::new(|| {
-                #[link(name = "kernel32")]
-                unsafe extern "system" {
-                    fn LoadLibraryW(name: *const u16) -> *mut c_void;
+            unsafe extern "C" {
+                fn synapse_cublas_load() -> *const c_char;
+            }
+            driver_library()?;
+            static CUBLAS: LazyLock<Result<(), String>> = LazyLock::new(|| {
+                let missing = unsafe { synapse_cublas_load() };
+                if missing.is_null() {
+                    return Ok(());
                 }
-                for name in [
-                    "cublasLt64_13.dll",
-                    "cublas64_13.dll",
-                    "cudart64_13.dll",
-                    "nvcuda.dll",
-                ] {
-                    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-                    // Windows searches the executable directory and installed
-                    // system locations without changing PATH or global policy.
-                    if unsafe { LoadLibraryW(wide.as_ptr()) }.is_null() {
-                        return Err(if name == "nvcuda.dll" {
-                            "cuda_no_driver".into()
-                        } else {
-                            format!("cuda_runtime_missing:{name}")
-                        });
+                // The name is a string literal in cublas_linux.cpp.
+                let name = unsafe { CStr::from_ptr(missing) }.to_string_lossy();
+                Err(format!("cuda_runtime_missing:{name}"))
+            });
+            if let Err(message) = &*CUBLAS {
+                bail!("{message}");
+            }
+        }
+        #[cfg(windows)]
+        windows_libraries::load()?;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub use windows_libraries::load_only_beside_program;
+
+    #[cfg(windows)]
+    mod windows_libraries {
+        use std::ffi::c_void;
+        use std::os::windows::ffi::OsStrExt;
+        use std::path::Path;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::LazyLock;
+
+        use anyhow::{bail, Result};
+
+        const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x100;
+        const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
+
+        static ONLY_BESIDE_PROGRAM: AtomicBool = AtomicBool::new(false);
+
+        /// Take cuBLAS and the CUDA runtime only from the running program's own
+        /// folder and the driver only from the Windows system folder. Call this
+        /// before the first CUDA operation; without it Windows searches as usual,
+        /// which developer tests need because no DLLs lie beside a test binary.
+        pub fn load_only_beside_program() {
+            ONLY_BESIDE_PROGRAM.store(true, Ordering::Relaxed);
+        }
+
+        fn load_library(name: &Path, flags: u32) -> *mut c_void {
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+            }
+            let wide: Vec<u16> = name.as_os_str().encode_wide().chain(Some(0)).collect();
+            let handle = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), flags) };
+            if handle.is_null() {
+                let error = std::io::Error::last_os_error();
+                eprintln!("cannot load {}: {error}", name.display());
+            }
+            handle
+        }
+
+        pub(super) fn driver() -> *mut c_void {
+            let flags = if ONLY_BESIDE_PROGRAM.load(Ordering::Relaxed) {
+                LOAD_LIBRARY_SEARCH_SYSTEM32
+            } else {
+                0
+            };
+            load_library(Path::new("nvcuda.dll"), flags)
+        }
+
+        /// Resolve explicitly before touching a delay import so failure is a Rust
+        /// error, not an unhandled Windows loader exception. Windows binds the
+        /// delay imports, and cuBLAS's own import of cuBLASLt, to the already
+        /// loaded module with the same file name, so the order matters.
+        pub(super) fn load() -> Result<()> {
+            static LOADED: LazyLock<Result<(), String>> = LazyLock::new(|| {
+                for name in ["cublasLt64_13.dll", "cublas64_13.dll", "cudart64_13.dll"] {
+                    let handle = if ONLY_BESIDE_PROGRAM.load(Ordering::Relaxed) {
+                        let beside = std::env::current_exe()
+                            .map(|program| program.with_file_name(name))
+                            .map_err(|error| {
+                                eprintln!("cannot find the program's own folder: {error}");
+                                format!("cuda_runtime_missing:{name}")
+                            })?;
+                        load_library(
+                            &beside,
+                            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+                        )
+                    } else {
+                        load_library(Path::new(name), 0)
+                    };
+                    if handle.is_null() {
+                        return Err(format!("cuda_runtime_missing:{name}"));
                     }
                 }
                 Ok(())
             });
             if let Err(message) = &*LOADED {
-                anyhow::bail!("{message}");
+                bail!("{message}");
             }
+            super::driver_library()?;
+            Ok(())
         }
-        Ok(())
     }
 
     impl DeviceBinding {
@@ -785,6 +860,8 @@ mod enabled {
     }
 }
 
+#[cfg(all(feature = "cuda", windows))]
+pub use enabled::load_only_beside_program;
 pub use enabled::{
     ensure_available, probe_hardware_floor, MiniLmContext, ModernBertContext, Qwen3Context,
 };

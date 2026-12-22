@@ -1,4 +1,5 @@
 import io
+import re
 import subprocess
 import unittest
 from contextlib import redirect_stdout, redirect_stderr
@@ -31,26 +32,24 @@ class LinuxElfTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r'needs GLIBC_2\.29, above GLIBC_2\.28'):
                 check_linux_elf.check(binary)
 
-    def test_llama_refuses_dynamic_cxx_runtime(self):
-        needs = VERSION_INFO + '  0x0030:   Name: CXXABI_1.3  Flags: none  Version: 5\n'
-        dynamic = ' 0x1 (NEEDED) Shared library: [libvulkan.so.1]\n'
-        binary = Path('ck-synapse-worker-llama')
-        with patch.object(check_linux_elf, 'readelf', side_effect=[VERSION_INFO, dynamic]), redirect_stdout(io.StringIO()):
-            check_linux_elf.check(binary)
-        dynamic += ' 0x1 (NEEDED) Shared library: [libstdc++.so.6]\n'
-        with patch.object(check_linux_elf, 'readelf', side_effect=[needs, dynamic]), redirect_stdout(io.StringIO()):
-            with self.assertRaisesRegex(ValueError, r'loads libstdc\+\+\.so\.6; needs CXXABI_1\.3'):
-                check_linux_elf.check(binary)
+    def check(self, name, libraries, version_info=VERSION_INFO):
+        dynamic = ''.join(f' 0x1 (NEEDED) Shared library: [{library}]\n' for library in libraries)
+        with patch.object(check_linux_elf, 'readelf', side_effect=[version_info, dynamic]), redirect_stdout(io.StringIO()):
+            check_linux_elf.check(Path(name))
 
-    def test_cuda_accepts_vendor_runtime_but_not_direct_cxx_runtime(self):
-        binary = Path('ck-synapse-worker-cuda')
-        dynamic = ' 0x1 (NEEDED) Shared library: [libcudart.so.13]\n'
-        with patch.object(check_linux_elf, 'readelf', side_effect=[VERSION_INFO, dynamic]), redirect_stdout(io.StringIO()):
-            check_linux_elf.check(binary)
-        dynamic += ' 0x1 (NEEDED) Shared library: [libstdc++.so.6]\n'
-        with patch.object(check_linux_elf, 'readelf', side_effect=[VERSION_INFO, dynamic]), redirect_stdout(io.StringIO()):
-            with self.assertRaisesRegex(ValueError, r'loads libstdc\+\+\.so\.6'):
-                check_linux_elf.check(binary)
+    def test_every_program_may_need_only_the_base_system(self):
+        base = ['libgcc_s.so.1', 'libm.so.6', 'libc.so.6', 'ld-linux-aarch64.so.1']
+        for name in ('ck-synapse', 'ck-synapse-worker-llama', 'ck-synapse-worker-cuda', 'ck-synapse-worker-vulkan'):
+            with self.subTest(name=name):
+                self.check(name, base)
+                for library in ('libvulkan.so.1', 'libcudart.so.13', 'libcublasLt.so.13', 'libcuda.so.1', 'libstdc++.so.6'):
+                    with self.assertRaisesRegex(ValueError, f'needs {re.escape(library)} to start'):
+                        self.check(name, base + [library])
+
+    def test_refuses_cxx_runtime_versions(self):
+        needs = VERSION_INFO + '  0x0030:   Name: CXXABI_1.3  Flags: none  Version: 5\n'
+        with self.assertRaisesRegex(ValueError, r'needs CXXABI_1\.3'):
+            self.check('ck-synapse-worker-llama', ['libc.so.6'], needs)
 
     def test_command_fails_when_readelf_fails(self):
         failure = subprocess.CalledProcessError(1, ['readelf'])

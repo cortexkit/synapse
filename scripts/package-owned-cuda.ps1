@@ -5,6 +5,9 @@ param(
     [Parameter(Mandatory)][string]$Output
 )
 $ErrorActionPreference = 'Stop'
+# Exactly the DLLs the worker loads. NVIDIA's archives carry others, and a new
+# toolkit may add more; those stay out until the worker uses them.
+$runtimeDlls = @('cublasLt64_13.dll', 'cublas64_13.dll', 'cudart64_13.dll')
 $stage = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory $stage | Out-Null
 try {
@@ -16,6 +19,7 @@ try {
         $dlls = @(Get-ChildItem $root -Recurse -File -Filter '*.dll')
         if (!$dlls.Count) { throw "No runtime DLLs in $root" }
         foreach ($file in $dlls) {
+            if ($file.Name -cnotin $runtimeDlls) { Write-Output "Not packaged: $($file.Name)"; continue }
             $destination = Join-Path $stage $file.Name
             if (Test-Path $destination) { throw "Duplicate runtime filename: $($file.Name)" }
             Copy-Item $file.FullName $destination
@@ -35,6 +39,9 @@ try {
             New-Item -ItemType Directory -Force (Split-Path $destination) | Out-Null
             Copy-Item $license.FullName $destination
         }
+    }
+    foreach ($name in $runtimeDlls) {
+        if (!(Test-Path (Join-Path $stage $name) -PathType Leaf)) { throw "Missing runtime DLL: $name" }
     }
     [ordered]@{
         schema = 1

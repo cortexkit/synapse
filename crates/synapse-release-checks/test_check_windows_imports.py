@@ -63,6 +63,36 @@ class WindowsImportsTest(unittest.TestCase):
         self.assertIn("delay imports: VCRUNTIME140_1.dll\n", output)
         self.assertIn("non-inbox VC runtime imports: VCRUNTIME140_1.dll", error)
 
+    def test_programs_may_import_only_system_dlls_and_delay_gpu_dlls(self):
+        path = self.root / "worker.exe"
+        for module in ("vulkan-1.dll", "cublasLt64_13.dll"):
+            with self.subTest(module=module):
+                path.write_bytes(pe_image(delay=module))
+                self.assertEqual(self.run_gate(path)[0], 0)
+                path.write_bytes(pe_image(direct=module))
+                status, _, error = self.run_gate(path)
+                self.assertEqual(status, 1)
+                self.assertIn(f"{module} must be a delay import", error)
+        path.write_bytes(pe_image(direct="dxcore.dll"))
+        status, _, error = self.run_gate(path)
+        self.assertEqual(status, 1)
+        self.assertIn("dxcore.dll is not on the list of system DLLs", error)
+        path.write_bytes(pe_image(delay="nvblas64_13.dll"))
+        status, _, error = self.run_gate(path)
+        self.assertEqual(status, 1)
+        self.assertIn("delay import nvblas64_13.dll", error)
+
+    def test_archive_refuses_dlls_we_do_not_ship(self):
+        path = self.root / "release.zip"
+        for name, expected in (("cublas64_13.dll", 0), ("nvblas64_13.dll", 1)):
+            with self.subTest(name=name):
+                with ZipFile(path, "w") as archive:
+                    archive.writestr("program.exe", pe_image())
+                    archive.writestr(name, pe_image())
+                status, _, error = self.run_gate(path)
+                self.assertEqual(status, expected, error)
+        self.assertIn("nvblas64_13.dll: not a DLL we ship", error)
+
     def test_reads_legacy_pe32_delay_descriptor(self):
         image = pe_image(delay="MSVCP140.dll", legacy_delay=True)
         self.assertEqual(gate.imported_modules(image), (["KERNEL32.dll"], ["MSVCP140.dll"]))

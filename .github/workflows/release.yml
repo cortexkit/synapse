@@ -79,16 +79,13 @@ jobs:
             gh release download "candidate-$SOURCE" --pattern 'release-manifest.json*' --dir "$RUNNER_TEMP/candidate"
           fi
           python crates/synapse-release-checks/check.py extract --os-arch "$ARCH" --downloads "$RUNNER_TEMP/candidate" --assets "$RUNNER_TEMP/extracted"
-      - name: Install Linux no-GPU runtime prerequisites
+      - name: Install a software Vulkan device for the refusal check
         if: runner.os == 'Linux'
         shell: bash
-        env:
-          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
-          bash scripts/install-release-linux-cuda-runtime.sh "$ARCH"
       - name: Ensure the Windows system Vulkan loader is available
         if: runner.os == 'Windows'
         shell: pwsh

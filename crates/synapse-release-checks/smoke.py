@@ -30,6 +30,9 @@ def main(root):
     suffix = '.exe' if windows else ''
     if Path.cwd().resolve().is_relative_to(root):
         raise ValueError('release smoke must run outside the asset directory')
+    if os_arch.startswith('linux-'):
+        # Users start the programs without this; every program must too.
+        os.environ.pop('LD_LIBRARY_PATH', None)
     module = root / ('ck-synapse' + suffix)
     check_domain(module)
     run(module, '--version', 0, 'ck-synapse ')
@@ -46,10 +49,6 @@ def main(root):
         if not re.search(r'\bmanifest_digest=[0-9a-f]{64}\b', output):
             raise ValueError('missing embedded manifest digest')
     cuda = root / ('ck-synapse-worker-cuda' + suffix)
-    if not windows:
-        libs = os.environ['LD_LIBRARY_PATH'].split(':')
-        if any(list(Path(p).glob('libcuda.so*')) for p in libs):
-            raise ValueError('driver must not be bundled')
     if cuda_shipped:
         run(cuda, '--probe-floor', 2, 'cuda_no_driver')
     if windows and cuda_shipped:

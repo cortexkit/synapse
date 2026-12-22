@@ -538,7 +538,7 @@ The reasons it can give:
 | `worker_missing` | The backend's worker program is not next to `ck-synapse`. |
 | `backend_not_built` | The worker program was built without this backend. |
 | `driver_missing` | No NVIDIA driver, or no Vulkan device, was found. |
-| `runtime_missing` | The CUDA runtime is missing. |
+| `runtime_missing` | NVIDIA's cuBLAS 13 libraries (on Windows, the CUDA DLLs next to the worker program) are missing. |
 | `software_device` | The only Vulkan device is a software renderer. |
 | `device_unsupported` | The Vulkan device is from an unsupported vendor. |
 | `device_below_floor` | The GPU or its driver is older than the backend needs. |

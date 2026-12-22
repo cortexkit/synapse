@@ -21,4 +21,34 @@ fn main() {
             }
         );
     }
+    if backends[2].1 {
+        load_vulkan_at_run_time();
+    }
+}
+
+/// `llama-cpp-sys-2` links the Vulkan loader, which servers, containers and
+/// computers without a graphics driver don't have. Keep it out of the libraries
+/// the operating system must find before the worker can start.
+fn load_vulkan_at_run_time() {
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-lib=delayimp");
+        println!("cargo:rustc-link-arg=/DELAYLOAD:vulkan-1.dll");
+    } else if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        println!("cargo:rerun-if-changed=src/vulkan_linux.c");
+        println!("cargo:rerun-if-env-changed=VULKAN_SDK");
+        let mut build = cc::Build::new();
+        build.file("src/vulkan_linux.c").cargo_metadata(false);
+        if let Some(sdk) = std::env::var_os("VULKAN_SDK") {
+            build.include(std::path::Path::new(&sdk).join("include"));
+        }
+        build.compile("synapse_vulkan_forwarders");
+        println!(
+            "cargo:rustc-link-search=native={}",
+            std::env::var("OUT_DIR").expect("Cargo sets OUT_DIR")
+        );
+        // The whole archive goes in ahead of llama's own link flags. The
+        // functions are then already defined when the linker reaches
+        // libvulkan, and --as-needed drops it.
+        println!("cargo:rustc-link-lib=static:+whole-archive=synapse_vulkan_forwarders");
+    }
 }

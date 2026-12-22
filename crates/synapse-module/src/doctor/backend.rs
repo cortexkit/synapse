@@ -47,15 +47,15 @@ pub(super) fn check_workers(directory: &Path) -> Vec<Finding> {
 pub(super) fn check_backend(directory: &Path, deadline: Instant) -> Vec<Finding> {
     let rows = sibling_backend_statuses(directory, Some(deadline));
     let mut findings = Vec::new();
-    // A missing runtime matters only when nothing else can serve: an AMD
-    // computer always lacks the CUDA runtime, and Vulkan then serves.
+    // A missing runtime matters only when nothing else can serve: an NVIDIA
+    // computer without cuBLAS can still run models through Vulkan.
     let any_runnable = rows.iter().any(|row| row.runnable);
     for row in &rows {
         let evidence = |reason| vec![code("backend", row.backend), code("reason", reason)];
         match row.reason {
             Some("runtime_missing") if !any_runnable => {
                 let summary = match row.backend {
-                    "cuda" => "The Local AI Engine can't use an NVIDIA GPU because the CUDA 13 runtime and cuBLAS libraries are missing. Install them to run models on it.",
+                    "cuda" => "The Local AI Engine can't use an NVIDIA GPU because NVIDIA's cuBLAS 13 libraries are missing. Install them to run models on it.",
                     "vulkan" => "The Local AI Engine can't use the GPU through Vulkan because the Vulkan loader is missing. Install the graphics driver's Vulkan support to run models on it.",
                     _ => "The Local AI Engine can't use this computer's GPU because a runtime library is missing.",
                 };

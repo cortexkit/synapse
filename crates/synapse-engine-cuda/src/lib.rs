@@ -23,6 +23,8 @@ pub mod qwen3_asr;
 mod speech_memory;
 pub mod transcribe;
 
+#[cfg(all(feature = "cuda", windows))]
+pub use cuda::load_only_beside_program;
 pub use cuda::probe_hardware_floor;
 
 pub const ENGINE_VERSION: &str = "owned-cuda-v1";

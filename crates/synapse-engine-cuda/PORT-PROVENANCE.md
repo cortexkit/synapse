@@ -23,7 +23,8 @@ The production-only files make only seam and distribution changes:
 
 | file | classification | change |
 | --- | --- | --- |
-| `build.rs` | packaging | compiles the retained kernels as a production crate, emits compute-75 virtual PTX only, and links the CUDA runtime and cuBLAS libraries on Linux and Windows feature builds |
+| `build.rs` | packaging | compiles the retained kernels as a production crate, emits compute-75 virtual PTX only, links the CUDA runtime statically on Linux, and links the CUDA runtime and cuBLAS libraries on Windows |
+| `src/cublas_linux.cpp` | wiring | defines the cuBLAS functions the kernels call on Linux and forwards them, arguments unchanged, to the cuBLAS libraries opened at run time |
 | `src/cuda.rs` | FFI, visibility | gives the existing C ABI typed Rust wrappers and keeps a default-disabled cross-platform stub; the wrappers do not alter kernel arguments or arithmetic |
 | `src/model.rs` | wiring | loads production safetensors packages, prepares canonical token-id inputs, and maps each family model to its existing kernel ABI; host-side embedding lookup and normalization are seam preparation, not kernel changes |
 | `src/lib.rs` | visibility, wiring | exposes `EmbedEngine`, family selection, resolved storage dtype, PTX identity, CUDA floor predicates, and supervised-load errors; it owns model handles and serializes access to each CUDA context |

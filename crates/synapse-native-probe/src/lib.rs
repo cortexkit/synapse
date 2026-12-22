@@ -5,5 +5,7 @@
 
 #[cfg(target_os = "macos")]
 pub mod apple;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub mod vulkan_loader;
 #[cfg(target_os = "windows")]
 pub mod windows;

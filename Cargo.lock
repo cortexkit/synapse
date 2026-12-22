@@ -3750,6 +3750,7 @@ name = "synapse-worker-llama"
 version = "0.1.0-alpha.3"
 dependencies = [
  "anyhow",
+ "cc",
  "clap",
  "hex",
  "llama-cpp-2",
@@ -3759,6 +3760,7 @@ dependencies = [
  "sha2",
  "synapse-core",
  "synapse-module",
+ "synapse-native-probe",
  "tokenizers 0.21.4",
  "tokio",
 ]

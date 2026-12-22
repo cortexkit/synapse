@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Check release PE files and ZIPs for Visual C++ runtimes that Windows does not include."""
+"""Check that release programs start on every supported Windows computer.
+
+Programs may import only DLLs that Windows includes. ZIPs may carry only the
+NVIDIA DLLs the CUDA worker loads.
+"""
 
 import hashlib
 import mmap
@@ -15,7 +19,24 @@ from zipfile import BadZipFile, ZipFile
 VC_RUNTIME = re.compile(r"(?:vcruntime|msvcp|msvcr[0-9]|concrt|vcomp|vccorlib).*\.dll")
 INBOX_VC_NAMES = {"msvcrt.dll", "msvcp_win.dll"}
 
-# Only these exact NVIDIA redistributables may depend on runtimes that Windows does not include.
+# The system DLLs our programs import today, all present on every supported
+# Windows. Check that a new name is too before adding it.
+WINDOWS_DLLS = {
+    "advapi32.dll",
+    "api-ms-win-core-synch-l1-2-0.dll",
+    "bcrypt.dll",
+    "bcryptprimitives.dll",
+    "crypt32.dll",
+    "kernel32.dll",
+    "ntdll.dll",
+    "ws2_32.dll",
+}
+
+# Many computers lack these. As delay imports they load only when a model or a
+# probe needs them.
+GPU_DLLS = {"cublas64_13.dll", "cublaslt64_13.dll", "cudart64_13.dll", "vulkan-1.dll"}
+
+# The DLLs that the CUDA package ships. Only these exact files may depend on runtimes that Windows does not include.
 # Review the imports before updating the hashes for a new CUDA release.
 NVIDIA_RUNTIME = {
     "cudart64_13.dll": "cac649f5d659f89713ebc5d426573ca7cf873d57af7e40767b068fe3606120db",
@@ -110,6 +131,19 @@ def is_non_inbox_runtime(module):
     )
 
 
+def import_problems(direct, delay):
+    """Why a program with these imports may not start on every computer."""
+    problems = []
+    for module in direct:
+        if module.lower() in GPU_DLLS:
+            problems.append(f"{module} must be a delay import")
+        elif module.lower() not in WINDOWS_DLLS:
+            problems.append(f"{module} is not on the list of system DLLs")
+    problems += [f"delay import {module} is not on the list of system or GPU DLLs"
+                 for module in delay if module.lower() not in WINDOWS_DLLS | GPU_DLLS]
+    return problems
+
+
 def check_image(stream, location, name):
     with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
         direct, delay = imported_modules(data)
@@ -126,6 +160,10 @@ def check_image(stream, location, name):
             print(f"{detail} (pinned NVIDIA redistributable)")
         else:
             raise ValueError(f"non-inbox VC runtime imports: {', '.join(forbidden)}")
+    if PureWindowsPath(name).suffix.lower() == ".exe":
+        problems = import_problems(direct, delay)
+        if problems:
+            raise ValueError("; ".join(problems))
 
 
 def check_or_report(stream, location, name):
@@ -150,6 +188,9 @@ def check_path(path):
             if member.is_dir() or suffix not in {".exe", ".dll"}:
                 continue
             found_exe |= suffix == ".exe"
+            if suffix == ".dll" and name not in NVIDIA_RUNTIME:
+                print(f"{path}!{member.filename}: not a DLL we ship", file=sys.stderr)
+                passed = False
             # CUDA DLLs can be hundreds of MB. Map one member at a time rather
             # than allocating its entire decompressed contents on the heap.
             with archive.open(member) as source, tempfile.TemporaryFile() as stream:

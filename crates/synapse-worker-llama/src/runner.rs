@@ -463,6 +463,37 @@ fn compiled_backend() -> &'static str {
     }
 }
 
+/// A LOAD refusal with its own error code for the module.
+#[derive(Debug)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+struct LoadRefusal {
+    code: String,
+    detail: String,
+}
+
+impl std::fmt::Display for LoadRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.detail)
+    }
+}
+
+impl std::error::Error for LoadRefusal {}
+
+/// The llama backend calls the Vulkan loader without checking that it exists,
+/// which would end the process. Refuse the load first: a missing file must not
+/// count as a worker crash.
+fn ensure_backend_runtime() -> Result<()> {
+    #[cfg(any(target_os = "linux", windows))]
+    if cfg!(feature = "vulkan") {
+        use synapse_native_probe::vulkan_loader;
+        vulkan_loader::ensure_available().map_err(|detail| LoadRefusal {
+            code: format!("vulkan_runtime_missing:{}", vulkan_loader::FILE),
+            detail,
+        })?;
+    }
+    Ok(())
+}
+
 /// Build the identity announced in the worker HELLO handshake.
 pub fn engine_identity() -> EngineIdentity {
     let backend = compiled_backend().to_string();
@@ -490,6 +521,7 @@ fn handle_load(
         "llama worker only loads gguf artifacts, got {format}"
     );
     validate_requested_backend(runtime_config)?;
+    ensure_backend_runtime()?;
     let started = Instant::now();
     let path = Path::new(artifact_path);
     verify_digest(path, artifact_digest)?;
@@ -1143,7 +1175,10 @@ fn validate_requested_backend(values: &BTreeMap<String, String>) -> Result<()> {
     Ok(())
 }
 
-fn classify_load_error(error: &anyhow::Error) -> &'static str {
+fn classify_load_error(error: &anyhow::Error) -> &str {
+    if let Some(refusal) = error.downcast_ref::<LoadRefusal>() {
+        return &refusal.code;
+    }
     let message = error.to_string();
     if message.contains(BACKEND_UNAVAILABLE_REASON) {
         // `unsupported` is the wire status; the stable refusal reason remains

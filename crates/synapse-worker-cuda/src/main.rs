@@ -130,6 +130,10 @@ fn main() -> Result<()> {
     if version_probe() {
         return Ok(());
     }
+    // The package carries its own CUDA libraries. Never pick up another CUDA
+    // version from the user's PATH.
+    #[cfg(all(feature = "cuda", windows))]
+    synapse_engine_cuda::load_only_beside_program();
     if std::env::args().skip(1).any(|arg| arg == "--probe-floor") {
         return probe_floor();
     }

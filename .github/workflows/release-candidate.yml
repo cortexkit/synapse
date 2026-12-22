@@ -199,7 +199,7 @@ jobs:
             "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
             Get-Command ninja -ErrorAction Stop | Out-Null
           }
-      - name: Install verified Linux CUDA runtimes
+      - name: Install verified Linux cuBLAS libraries
         if: runner.os == 'Linux'
         shell: bash
         env:
@@ -228,7 +228,8 @@ jobs:
           fi
           test -x "$sdk/bin/glslc"
           # Keep the SDK headers and shader compiler. Its prebuilt loader needs
-          # glibc 2.34, so link llama and run probes with Rocky 8's loader instead.
+          # glibc 2.34, so link llama against Rocky 8's loader instead. The linker
+          # drops it: the worker opens the loader at run time.
           loader="$RUNNER_TEMP/vulkan-loader"
           mkdir -p "$loader"
           curl --fail --location --retry 3 "$VULKAN_LOADER_URL" -o "$loader/loader.rpm"
@@ -237,7 +238,6 @@ jobs:
           test -f "$loader/usr/lib64/libvulkan.so.1"
           ln -s "$loader/usr/lib64/libvulkan.so.1" "$sdk/lib/libvulkan.so"
           echo "VULKAN_SDK=$sdk" >> "$GITHUB_ENV"
-          echo "VULKAN_LOADER_DIR=$loader/usr/lib64" >> "$GITHUB_ENV"
       - name: Install verified Windows CUDA 13.2.1 components
         if: matrix.os_arch == 'windows-x64'
         shell: pwsh
@@ -349,7 +349,8 @@ jobs:
           for bin in $BINARIES; do
             python3 crates/synapse-release-checks/check_linux_elf.py "$RELEASE_DIR/$bin"
           done
-          export LD_LIBRARY_PATH="$VULKAN_LOADER_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          # No GPU library from this build is on a search path, as on a clean
+          # computer. Every program must start.
           for bin in $BINARIES; do
             "$RELEASE_DIR/$bin" --version
           done
@@ -364,10 +365,26 @@ jobs:
           worker="$RELEASE_DIR/ck-synapse-worker-vulkan"
           if [ "${{ runner.os }}" = Windows ]; then worker="$worker.exe"; fi
           "$PYTHON" scripts/check-release-candidate.py spirv --worker "$worker"
-      - name: Require exact CUDA ELF dependencies and exercise missing runtime loader failure
+      - name: Require the CUDA worker to start without GPU software and find cuBLAS at run time
         if: runner.os == 'Linux'
         shell: bash
-        run: python3 scripts/check-release-candidate.py cuda-elf --worker "$RELEASE_DIR/ck-synapse-worker-cuda"
+        run: python3 scripts/check-release-candidate.py cuda-startup --worker "$RELEASE_DIR/ck-synapse-worker-cuda" --cublas "$CUBLAS_DIR"
+      - name: Require macOS programs to use only system libraries
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          BINARIES: ${{ matrix.binaries }}
+        run: |
+          set -euo pipefail
+          for bin in $BINARIES; do
+            libraries=$(otool -L "$RELEASE_DIR/$bin" | tail -n +2 | awk '{print $1}')
+            test -n "$libraries"
+            printf '%s: %s\n' "$bin" "$(echo $libraries)"
+            if grep -vE '^(/usr/lib/|/System/)' <<< "$libraries"; then
+              echo "$bin needs libraries that macOS does not include" >&2
+              exit 1
+            fi
+          done
       - name: Require CUDA DLLs to be absent from load-time imports
         if: matrix.os_arch == 'windows-x64'
         shell: pwsh
@@ -392,10 +409,6 @@ jobs:
           set -euo pipefail
           CANDIDATE_BIN_DIR="$(pwd)/$RELEASE_DIR"
           export CANDIDATE_BIN_DIR
-          if [ "$RUNNER_OS" = Linux ]; then
-            # The llama binary needs the versioned Vulkan loader at runtime.
-            export LD_LIBRARY_PATH="$VULKAN_LOADER_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          fi
           cargo test --release --locked -p synapse-core --test candidate_workers -- --ignored --nocapture
       - name: Install Linux CUDA's Rust toolchain for notices
         if: runner.os == 'Linux'
@@ -552,7 +565,7 @@ jobs:
       - name: Require ZIP notices for the platform inventory
         shell: bash
         run: '"$PYTHON" scripts/check-release-candidate.py package-inventory --os-arch "${{ matrix.os_arch }}" --downloads dist'
-      - name: Reject non-inbox VC runtime imports in Windows packages
+      - name: Require Windows packages to start with only system DLLs
         if: runner.os == 'Windows'
         shell: bash
         run: |
@@ -591,8 +604,7 @@ jobs:
           set -euo pipefail
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update
-            sudo apt-get install -y mesa-vulkan-drivers
-            export LD_LIBRARY_PATH="$VULKAN_LOADER_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
           fi
           "$PYTHON" crates/synapse-release-checks/check.py extract --os-arch "$OS_ARCH" --downloads dist --assets "$RUNNER_TEMP/extracted"
           "$PYTHON" crates/synapse-release-checks/smoke.py "$RUNNER_TEMP/extracted/$OS_ARCH"
