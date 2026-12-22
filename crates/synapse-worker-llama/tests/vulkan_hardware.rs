@@ -60,7 +60,7 @@ async fn vulkan_worker_generates_on_hardware_gpu() {
     };
     let (endpoint, listener) = prepare_listener(&root, &nonce).unwrap();
     let mut child = Command::new(worker)
-        .arg("--socket")
+        .arg(if cfg!(windows) { "--pipe" } else { "--socket" })
         .arg(&endpoint)
         .arg("--nonce")
         .arg(&nonce)
