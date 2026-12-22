@@ -82,7 +82,8 @@ result envelope below. In particular, undeclared engines use `unsupported`
 - `model_not_installed` — class `permanent`, no `retry_after_ms`, not safe to
   retry the same request. Emitted when a catalog model is requested on a backend
   that has no install record for the entry's current manifest, or when an
-  omitted, unpinned model has no installed, runnable lane for its task. `details`:
+  omitted, unpinned model has no installed, runnable lane for its task although
+  this machine could run one after a download. `details`:
   `{catalog_id, lane_id | null, download_op: "models.download",
   download_job_id | null}`; `download_job_id` names the non-terminal download
   job for the entry's current manifest, if one is running. **Consumer
@@ -101,7 +102,8 @@ result envelope below. In particular, undeclared engines use `unsupported`
   model is removed and downloaded again.
 - `backend_unavailable` — class `permanent`, no `retry_after_ms`, not safe to
   retry the same request. Emitted when a catalog entry has no backend runnable
-  on this machine, or the selected backend is not runnable here. `details`:
+  on this machine, the selected backend is not runnable here, or a request
+  without a model finds nothing for its task that this machine can run. `details`:
   `{catalog_id, lane_id | null, backends[] {backend, reason}}`. **Consumer
   disposition:** do not retry on this host; select another model or host.
 - `model_in_use` — class `permanent`, no `retry_after_ms`, not safe to retry
@@ -914,8 +916,9 @@ direct-ANE compile-blocked deadline waits retain `shape_compiling`.
   with a current install on a runnable backend. It prefers the `default_for_task`
   entry if eligible, otherwise the first eligible entry in catalog order, and
   uses that entry's preferred lane on its first runnable backend with a current install. With no
-  eligible lane, `model_not_installed` names the task's catalog default and
-  points to `models.download`. If the request supplies a fingerprint constraint
+  eligible lane, `model_not_installed` names a model this machine can run (the
+  task's catalog default if possible) and points to `models.download`; if the
+  machine can run none of them, the answer is `backend_unavailable`. If the request supplies a fingerprint constraint
   instead, it selects only an exact match among the task's installed, runnable
   lanes or returns `substitution_rejected`.
 - Unregistered embed/rerank ids no longer return `model_loading`: use the

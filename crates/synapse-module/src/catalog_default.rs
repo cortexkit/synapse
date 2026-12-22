@@ -62,17 +62,23 @@ pub(super) fn select<'a>(
     Ok(None)
 }
 
+/// Name the model to download for a task with nothing installed. Only a model
+/// that this machine can run is worth downloading, since `models.download`
+/// refuses the others; the catalog default comes first.
 pub(super) fn missing_default(state: &ModuleState, task: ModelTask) -> WireOperationError {
-    let Some(entry) = task_entries(state, task).find(|entry| entry.default_for_task) else {
+    let entries = task_entries(state, task);
+    let Some(default) = entries.clone().find(|entry| entry.default_for_task) else {
         return catalog_unknown(task.as_str());
     };
-    missing_install(
-        state,
-        entry,
-        entry
+    for entry in std::iter::once(default).chain(entries.filter(|e| !e.default_for_task)) {
+        if let Some(backend) = entry
             .backends_in_preference_order()
-            .find(|b| runnable(state, b)),
-    )
+            .find(|b| runnable(state, b))
+        {
+            return missing_install(state, entry, Some(backend));
+        }
+    }
+    catalog_backend_unavailable(state, default, None)
 }
 
 pub(super) fn select_named<'a>(

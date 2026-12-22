@@ -88,6 +88,27 @@ fn omitted_embed_model_uses_installed_runnable_lanes() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn an_omitted_model_never_advises_a_download_this_machine_refuses() {
+    for task in [ModelTask::Embed, ModelTask::Rerank] {
+        let (root, mut state) = fixture("omitted-model-advice");
+        let mut refusal = |backends: &[&str]| {
+            let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
+            runtime.runnable_backends = backends.iter().map(|b| (*b).to_owned()).collect();
+            select_catalog_lane(&state, None, task, None, None).unwrap_err()
+        };
+        let installable = refusal(&["metal"]);
+        assert_eq!(installable.code, "model_not_installed");
+        assert!(installable.details.unwrap()["lane_id"].is_string());
+
+        let nothing_runs = refusal(&[]);
+        assert_eq!(nothing_runs.code, "backend_unavailable");
+        assert!(nothing_runs.details.unwrap()["catalog_id"].is_string());
+        drop(state);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
 async fn list(state: Arc<ModuleState>) -> String {
     let outcome = dispatch_request(
         state,
