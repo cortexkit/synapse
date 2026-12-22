@@ -13,7 +13,7 @@ publish = false
 default = ["cpu"]
 cpu = []
 cuda = ["llama-cpp-2/cuda", "llama-cpp-sys-2/cuda"]
-vulkan = ["llama-cpp-2/vulkan", "llama-cpp-sys-2/vulkan"]
+vulkan = ["synapse-native-probe/vulkan-devices", "llama-cpp-2/vulkan", "llama-cpp-sys-2/vulkan"]
 
 [[bin]]
 # ck-* prefix: fleet Activity Monitor grouping convention.

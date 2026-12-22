@@ -5,6 +5,8 @@
 
 #[cfg(target_os = "macos")]
 pub mod apple;
+#[cfg(all(feature = "vulkan-devices", any(target_os = "linux", windows)))]
+pub mod vulkan_devices;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub mod vulkan_loader;
 #[cfg(target_os = "windows")]

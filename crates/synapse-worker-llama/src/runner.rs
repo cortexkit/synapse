@@ -479,20 +479,9 @@ impl std::fmt::Display for LoadRefusal {
 
 impl std::error::Error for LoadRefusal {}
 
-/// The llama backend calls the Vulkan loader without checking that it exists,
-/// which would end the process. Refuse the load first: a missing file must not
-/// count as a worker crash.
-fn ensure_backend_runtime() -> Result<()> {
-    #[cfg(any(target_os = "linux", windows))]
-    if cfg!(feature = "vulkan") {
-        use synapse_native_probe::vulkan_loader;
-        vulkan_loader::ensure_available().map_err(|detail| LoadRefusal {
-            code: format!("vulkan_runtime_missing:{}", vulkan_loader::FILE),
-            detail,
-        })?;
-    }
-    Ok(())
-}
+#[cfg(all(feature = "vulkan", any(target_os = "linux", windows)))]
+#[path = "vulkan_devices.rs"]
+mod vulkan_devices;
 
 /// Build the identity announced in the worker HELLO handshake.
 pub fn engine_identity() -> EngineIdentity {
@@ -521,7 +510,8 @@ fn handle_load(
         "llama worker only loads gguf artifacts, got {format}"
     );
     validate_requested_backend(runtime_config)?;
-    ensure_backend_runtime()?;
+    #[cfg(all(feature = "vulkan", any(target_os = "linux", windows)))]
+    let vulkan_devices = vulkan_devices::gpu_selection()?;
     let started = Instant::now();
     let path = Path::new(artifact_path);
     verify_digest(path, artifact_digest)?;
@@ -535,6 +525,11 @@ fn handle_load(
     let model_params = LlamaModelParams::default().with_n_gpu_layers(
         u32::try_from(config.gpu_layers).context("gpu_layers does not fit into u32")?,
     );
+    #[cfg(all(feature = "vulkan", any(target_os = "linux", windows)))]
+    let model_params = match vulkan_devices {
+        Some(devices) => model_params.with_devices(&devices)?,
+        None => model_params,
+    };
     let model = LlamaModel::load_from_file(&backend, path, &model_params)
         .with_context(|| format!("load gguf model {}", path.display()))?;
     let dims = usize::try_from(model.n_embd()).context("model embedding dims do not fit usize")?;

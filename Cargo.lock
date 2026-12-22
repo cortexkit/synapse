@@ -3597,6 +3597,7 @@ dependencies = [
 name = "synapse-native-probe"
 version = "0.0.0"
 dependencies = [
+ "ash",
  "libc",
  "windows-sys 0.61.2",
 ]

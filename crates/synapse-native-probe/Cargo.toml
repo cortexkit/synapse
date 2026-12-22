@@ -7,6 +7,12 @@ license.workspace = true
 description = "Safe read-only wrappers for native machine-profile sources."
 publish = false
 
+[features]
+vulkan-devices = ["dep:ash"]
+
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+ash = { version = "0.38", optional = true, default-features = false, features = ["loaded", "std"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
