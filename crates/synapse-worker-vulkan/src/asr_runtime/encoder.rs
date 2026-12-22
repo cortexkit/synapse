@@ -216,7 +216,7 @@ impl Encoder<'_> {
         for start in (0..total).step_by(QUERY_TILE as usize) {
             let rows = QUERY_TILE.min(total - start);
             let offset = start * WIDTH;
-            self.gpu.attention(
+            self.gpu.encoder_attention(
                 Params {
                     a: HEADS,
                     b: HEADS,

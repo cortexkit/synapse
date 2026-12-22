@@ -74,6 +74,20 @@ is not an exhaustive driver trace; record it alongside arena sizes and any
 platform-tool peak measurement used for certification. No measurement or parity
 result is implied by a portable shader test.
 
+## Where the time goes
+
+Every graded row in `cases.jsonl` has a `timing` object: seconds for the encoder,
+the prefill and the decoding, and `decode_windows`, the milliseconds per word piece
+at up to three numbers of keys. The slope between the windows is the cost of
+attention; what remains at zero keys is the cost of the projections and the driver.
+The script takes this from the arrival of progress frames, so it also times a worker
+from an older build or a release. If that worker prefills in chunks of another size
+than this checkout, pass its size with `--prefill-chunk`.
+
+For each request `worker.stderr` adds one line per phase with the time spent waiting
+for the GPU, the number of submissions, and the longest one. On Windows the longest
+submission must stay well below the two seconds after which the system resets the GPU.
+
 ## Reproduce the pinned derived lineage
 
 With `CHECKPOINT` pointing at all the pinned original source files and a writable

@@ -508,7 +508,7 @@
           "backend": "vulkan", "engine": "owned-vulkan", "profile": "qwen3-asr-1.7b.owned-vulkan",
           "family": "qwen3-asr", "dtype": "q8_0", "execution": "supervised", "max_duration_ms": 600000,
           "asr": {
-            "revision": "c92f07353ccfde75a70b6bc47f54c068eab379ae25433196c3be3b4effa2ed32", "companion": "parakeet-tdt-0.6b-v3",
+            "revision": "13e32c73d0a41fc298765b50f50fe41a73db8ec21cef702831f80d78bd96d6c5", "companion": "parakeet-tdt-0.6b-v3",
             "q8_0_digest": "sha256:c7555f746972f0433121e05ed9accf2f69d8d15cbf32b5ca0b46e9727c1db1e9",
             "f16_digest": "sha256:a51f2c7bf8ecca63e25d74e5b7044cfaa2cd65d7ecb9a3e480dc2ea7a7f29bf3",
             "lineage_digest": "sha256:4ea013542ae50902a197fe07413f830a81b7df6b5c3388d283491a5be4e40a08",
@@ -518,7 +518,7 @@
             "peak_host": {"measured_bytes":358440960,"bound_bytes":536870912},
             "derivation_peak_host_bytes": 652587008, "derivation_wall_ms": 15429
           },
-          "fingerprint": "0f6f2cd2ceecbb7ea2bf972fff65e9aa56b06538c70a8b4576f06a19eebad0b4"
+          "fingerprint": "43af972ce71ea5c5719ce869b3f812c247104e55b24fe21bec494218761699e5"
         }
       ]
     }

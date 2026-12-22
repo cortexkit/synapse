@@ -1,0 +1,47 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "asr_common.glsl"
+
+// Finds the predicted token and the runner-up's logit, so that the CPU reads
+// back 16 bytes and not the whole vocabulary. Op 0 reduces 1024 logits per
+// workgroup, op 1 reduces those results to one.
+layout(local_size_x=128) in;
+layout(std430, binding=0) readonly buffer Logits { uint logits[]; };
+layout(std430, binding=1) readonly buffer Candidates { uvec4 candidates[]; };
+layout(std430, binding=2) writeonly buffer Output { uvec4 result[]; };
+
+const uint GROUP = 1024; // TOP_TWO_GROUP in compute.rs
+const uint LOWEST = 0xff7fffffu; // bits of the most negative finite float
+// Token id, its logit, the second logit, and whether any logit was not finite.
+const uvec4 NONE = uvec4(0xffffffffu, LOWEST, LOWEST, 0);
+shared uvec4 best[128];
+
+uvec4 better(uvec4 a, uvec4 b) {
+    float x = uintBitsToFloat(a.y), y = uintBitsToFloat(b.y);
+    // Ties go to the lowest token id.
+    bool first = x > y || (x == y && a.x < b.x);
+    float second = max(first ? y : x, max(uintBitsToFloat(a.z), uintBitsToFloat(b.z)));
+    return uvec4(first ? a.xy : b.xy, floatBitsToUint(second), a.w | b.w);
+}
+
+void main() {
+    uint lane = gl_LocalInvocationIndex;
+    uint group = gl_WorkGroupID.x;
+    uvec4 found = NONE;
+    if (p.op == 0) {
+        for (uint id = group * GROUP + lane; id < min((group + 1) * GROUP, p.cols); id += 128) {
+            uint bits = logits[id];
+            // Test the exponent bits: a compiler may assume floats are finite.
+            found = better(found, uvec4(id, bits, LOWEST, uint((bits & 0x7f800000u) == 0x7f800000u)));
+        }
+    } else {
+        for (uint i = lane; i < p.cols; i += 128) found = better(found, candidates[i]);
+    }
+    best[lane] = found;
+    barrier();
+    for (uint n = 64; n > 0; n >>= 1) {
+        if (lane < n) best[lane] = better(best[lane], best[lane + n]);
+        barrier();
+    }
+    if (lane == 0) result[group] = best[0];
+}

@@ -12,12 +12,17 @@ const SHADERS: [(&str, &str); 7] = [
     ("transcribe_scores", "vulkan1.2"),
     ("transcribe_decode", "vulkan1.2"),
 ];
-const ASR_SHADERS: [(&str, &str); 5] = [
+const ASR_SHADERS: [(&str, &str); 10] = [
     ("asr_linear", "vulkan1.2"),
     ("asr_ops", "vulkan1.2"),
     ("asr_norm", "vulkan1.2"),
     ("asr_scores", "vulkan1.2"),
     ("asr_mix", "vulkan1.2"),
+    ("asr_q8_vector", "vulkan1.2"),
+    ("asr_q8_matrix", "vulkan1.2"),
+    ("asr_attention_split", "vulkan1.2"),
+    ("asr_attention_combine", "vulkan1.2"),
+    ("asr_top_two", "vulkan1.2"),
 ];
 
 fn verify_spirv(bytes: &[u8]) {
@@ -68,8 +73,9 @@ fn main() {
         "cargo:rustc-env=VULKAN_MANIFEST_DIGEST={:x}",
         Sha256::digest(&canonical)
     );
-    println!("cargo:rerun-if-changed=shaders/common.glsl");
-    println!("cargo:rerun-if-changed=shaders/asr_common.glsl");
+    for include in ["common", "asr_common", "asr_q8", "asr_attention"] {
+        println!("cargo:rerun-if-changed=shaders/{include}.glsl");
+    }
     let enabled = env::var_os("CARGO_FEATURE_VULKAN").is_some();
     let sdk = enabled.then(|| {
         let sdk = PathBuf::from(

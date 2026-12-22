@@ -102,10 +102,9 @@ fn asr_encoder_attention_preserves_fp32_keys_values_and_probabilities() {
         }
         mem.write(name, 0, &mut bytes).unwrap();
     }
-    gpu.attention(
+    gpu.encoder_attention(
         Params {
             a: 1,
-            b: 1,
             ..shape(1, 3, 16)
         }
         .encoder_f32(),

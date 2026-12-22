@@ -1,13 +1,34 @@
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use anyhow::{ensure, Result};
 
 use super::super::{compute_pipeline, vk, Device};
-use super::memory::Memory;
+use super::{
+    decoder::{HEAD, HEADS, KV_HEADS, SPLIT_KEYS},
+    memory::Memory,
+    pace::Pace,
+};
 
-const MAX_DISPATCHES: usize = 96;
+/// Enough for all layers and the vocabulary projection of one decoded token.
+const MAX_DISPATCHES: usize = 512;
 const BINDINGS: usize = 7;
-const NAMES: [&str; 5] = ["asr_linear", "asr_ops", "asr_norm", "asr_scores", "asr_mix"];
+const NAMES: [&str; 10] = [
+    "asr_linear",
+    "asr_ops",
+    "asr_norm",
+    "asr_scores",
+    "asr_mix",
+    "asr_q8_vector",
+    "asr_q8_matrix",
+    "asr_attention_split",
+    "asr_attention_combine",
+    "asr_top_two",
+];
+/// Logits that one workgroup of asr_top_two.comp reduces.
+pub(super) const TOP_TWO_GROUP: u32 = 1024;
 
 #[repr(usize)]
 #[derive(Clone, Copy)]
@@ -17,6 +38,11 @@ enum Shader {
     Norm,
     Scores,
     Mix,
+    Q8Vector,
+    Q8Matrix,
+    AttentionSplit,
+    AttentionCombine,
+    TopTwo,
 }
 
 type Buffer<'a> = (&'a Memory, &'a str);
@@ -32,9 +58,18 @@ pub(super) struct Params {
     pub a: u32,
     pub b: u32,
     pub c: u32,
+    pub alongside: bool,
 }
 
 impl Params {
+    /// Lets the GPU run this dispatch at the same time as the previous one. The
+    /// two must not touch each other's outputs. In a series, that holds for each
+    /// marked dispatch and all others back to the last unmarked one, inclusive.
+    pub fn alongside(mut self) -> Self {
+        self.alongside = true;
+        self
+    }
+
     pub fn encoder_f32(mut self) -> Self {
         // Keep this bit in sync with ENCODER_F32 in asr_common.glsl.
         self.op |= 1 << 8;
@@ -42,7 +77,8 @@ impl Params {
     }
 
     pub fn f32_input(mut self) -> Self {
-        self.op |= 16;
+        // Keep this bit in sync with F32_INPUT in asr_q8.glsl.
+        self.op |= 1;
         self
     }
 
@@ -57,6 +93,7 @@ impl Params {
             a,
             b,
             c,
+            alongside: _,
         } = self;
         let mut bytes = [0; 64];
         for (i, word) in [op, rows, cols, inner, src, dst, a, b, c]
@@ -83,6 +120,30 @@ pub(super) struct Compute {
     pool: vk::DescriptorPool,
     pipelines: [vk::Pipeline; NAMES.len()],
     pending: Vec<Dispatch>,
+    pending_work: u64,
+    pace: Pace,
+    phase: Phase,
+}
+
+/// What the GPU was asked to do since the phase started, for the worker's log.
+struct Phase {
+    started: Instant,
+    submissions: usize,
+    dispatches: usize,
+    waited: Duration,
+    longest: Duration,
+}
+
+impl Phase {
+    fn start() -> Self {
+        Self {
+            started: Instant::now(),
+            submissions: 0,
+            dispatches: 0,
+            waited: Duration::ZERO,
+            longest: Duration::ZERO,
+        }
+    }
 }
 
 impl Compute {
@@ -94,6 +155,9 @@ impl Compute {
             pool: vk::DescriptorPool::null(),
             pipelines: [vk::Pipeline::null(); NAMES.len()],
             pending: Vec::with_capacity(MAX_DISPATCHES),
+            pending_work: 0,
+            pace: Pace::default(),
+            phase: Phase::start(),
         };
         let raw = &this.device.raw;
         let bindings: [_; BINDINGS] = std::array::from_fn(|i| {
@@ -135,9 +199,31 @@ impl Compute {
         Ok(this)
     }
 
+    pub fn start_phase(&mut self) {
+        self.phase = Phase::start();
+    }
+
+    /// Logs a finished phase and starts the next one. The gap between `wall_ms`
+    /// and `gpu_wait_ms` is time in which the GPU had none of our dispatches.
+    pub fn finish_phase(&mut self, name: &str, positions: usize) {
+        let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+        let done = std::mem::replace(&mut self.phase, Phase::start());
+        eprintln!(
+            "qwen3-asr-vulkan timing phase={name} positions={positions} wall_ms={:.1} \
+             gpu_wait_ms={:.1} submissions={} dispatches={} longest_submission_ms={:.1}",
+            ms(done.started.elapsed()),
+            ms(done.waited),
+            done.submissions,
+            done.dispatches,
+            ms(done.longest),
+        );
+    }
+
+    /// `work` is the approximate number of multiply-adds.
     fn push(
         &mut self,
         shader: Shader,
+        work: u64,
         params: Params,
         groups: [u32; 3],
         buffers: &[Buffer<'_>],
@@ -150,15 +236,16 @@ impl Compute {
         for (slot, (mem, name)) in views.iter_mut().zip(buffers) {
             *slot = mem.descriptor(name)?;
         }
+        if self.pending.len() == MAX_DISPATCHES || !self.pace.fits(self.pending_work, work) {
+            self.flush()?;
+        }
         self.pending.push(Dispatch {
             shader,
             params,
             groups,
             buffers: views,
         });
-        if self.pending.len() == MAX_DISPATCHES {
-            self.flush()?;
-        }
+        self.pending_work += work;
         Ok(())
     }
 
@@ -174,17 +261,10 @@ impl Compute {
         p.op |= u32::from(bias.is_some()) * 2 + u32::from(gelu) * 4;
         self.push(
             Shader::Linear,
+            product(p.rows * p.cols, p.inner),
             p,
             [p.cols.div_ceil(16), p.rows.div_ceil(16), 1],
-            &[
-                input,
-                weight,
-                output,
-                input,
-                bias.unwrap_or(input),
-                output,
-                input,
-            ],
+            &[input, weight, output, bias.unwrap_or(input)],
         )
     }
 
@@ -196,17 +276,23 @@ impl Compute {
         output: Buffer<'_>,
         logits: bool,
     ) -> Result<()> {
-        p.op |= 1 + u32::from(logits) * 8;
-        let groups = if p.rows == 1 {
-            [p.cols.div_ceil(4), 1, 1]
+        let (shader, groups) = if p.rows == 1 {
+            // Keep this bit in sync with LOGITS in asr_q8.glsl.
+            p.op |= u32::from(logits) * 2;
+            (Shader::Q8Vector, [p.cols.div_ceil(4), 1, 1])
         } else {
-            [p.cols.div_ceil(16), p.rows.div_ceil(16), 1]
+            ensure!(!logits, "ASR logits are computed for one row");
+            // Workgroups next to each other in x share their weights, the
+            // larger operand, through the GPU's cache.
+            let groups = [p.rows.div_ceil(32), p.cols.div_ceil(32), 1];
+            (Shader::Q8Matrix, groups)
         };
         self.push(
-            Shader::Linear,
+            shader,
+            product(p.rows * p.cols, p.inner),
             p,
             groups,
-            &[input, input, output, weight, input, output, input],
+            &[input, input, weight, output, output],
         )
     }
 
@@ -221,6 +307,7 @@ impl Compute {
         let groups = (p.rows * p.cols).div_ceil(128);
         self.push(
             Shader::Ops,
+            product(p.rows * p.cols, 8),
             p,
             [groups.min(32768), groups.div_ceil(32768), 1],
             &[input, other, output, ids, output, input, other],
@@ -247,13 +334,14 @@ impl Compute {
     ) -> Result<()> {
         self.push(
             Shader::Norm,
+            product(p.rows * p.cols, 8),
             p,
             [p.rows, 1, 1],
             &[input, weight, output, bias, output, input],
         )
     }
 
-    pub fn attention(
+    pub fn encoder_attention(
         &mut self,
         p: Params,
         q: Buffer<'_>,
@@ -262,17 +350,85 @@ impl Compute {
         score: Buffer<'_>,
         out: Buffer<'_>,
     ) -> Result<()> {
+        let work = product(p.rows * p.a * p.inner, p.cols);
         self.push(
             Shader::Scores,
+            work,
             p,
             [p.cols.div_ceil(8), p.rows.div_ceil(8), p.a],
-            &[q, k, score, q, k],
+            &[q, k, score],
         )?;
-        self.push(Shader::Mix, p, [p.rows, p.a, 1], &[score, v, out, out, v])
+        self.push(Shader::Mix, work, p, [p.rows, p.a, 1], &[score, v, out])
+    }
+
+    /// Attention of `rows` queries, whose first position is `position`, to all
+    /// cached positions up to and including their own. `first_row` is the first
+    /// query's row in `q` and `out`.
+    pub fn decoder_attention(
+        &mut self,
+        [first_row, rows, position]: [u32; 3],
+        q: Buffer<'_>,
+        [k, v]: [Buffer<'_>; 2],
+        partials: Buffer<'_>,
+        out: Buffer<'_>,
+    ) -> Result<()> {
+        let keys = position + rows;
+        let splits = keys.div_ceil(SPLIT_KEYS);
+        let p = Params {
+            rows,
+            cols: keys,
+            src: first_row,
+            c: position,
+            ..Params::default()
+        };
+        self.push(
+            Shader::AttentionSplit,
+            // Every key is multiplied by the query and every value by its weight.
+            product(rows * HEADS * HEAD * 2, keys),
+            p,
+            // One workgroup takes two rows.
+            [rows.div_ceil(2), splits, KV_HEADS],
+            &[q, k, v, partials],
+        )?;
+        self.push(
+            Shader::AttentionCombine,
+            product(rows * HEADS * HEAD, splits),
+            p,
+            [rows, HEADS, 1],
+            &[partials, out],
+        )
+    }
+
+    /// Writes the best token id, its logit, the second logit and a non-finite
+    /// flag to `top`.
+    pub fn top_two(
+        &mut self,
+        vocab: u32,
+        logits: Buffer<'_>,
+        candidates: Buffer<'_>,
+        top: Buffer<'_>,
+    ) -> Result<()> {
+        let groups = vocab.div_ceil(TOP_TWO_GROUP);
+        for (op, cols, groups, output) in [(0, vocab, groups, candidates), (1, groups, 1, top)] {
+            let p = Params {
+                op,
+                cols,
+                ..Params::default()
+            };
+            self.push(
+                Shader::TopTwo,
+                product(cols, 8),
+                p,
+                [groups, 1, 1],
+                &[logits, candidates, output],
+            )?;
+        }
+        Ok(())
     }
 
     pub fn clear_pending(&mut self) {
         self.pending.clear();
+        self.pending_work = 0;
     }
 
     pub fn flush(&mut self) -> Result<()> {
@@ -300,7 +456,7 @@ impl Compute {
             });
             unsafe { raw.update_descriptor_sets(&writes, &[]) };
         }
-        let result = device.submit(|command| unsafe {
+        let record = |command| unsafe {
             for (index, (dispatch, &set)) in self.pending.iter().zip(&sets).enumerate() {
                 let (stage, access) = if index == 0 {
                     (
@@ -313,19 +469,21 @@ impl Compute {
                         vk::AccessFlags::SHADER_WRITE,
                     )
                 };
-                raw.cmd_pipeline_barrier(
-                    command,
-                    stage,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::DependencyFlags::empty(),
-                    &[vk::MemoryBarrier::default()
-                        .src_access_mask(access)
-                        .dst_access_mask(
-                            vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
-                        )],
-                    &[],
-                    &[],
-                );
+                if index == 0 || !dispatch.params.alongside {
+                    raw.cmd_pipeline_barrier(
+                        command,
+                        stage,
+                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        vk::DependencyFlags::empty(),
+                        &[vk::MemoryBarrier::default()
+                            .src_access_mask(access)
+                            .dst_access_mask(
+                                vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                            )],
+                        &[],
+                        &[],
+                    );
+                }
                 raw.cmd_bind_pipeline(
                     command,
                     vk::PipelineBindPoint::COMPUTE,
@@ -360,10 +518,22 @@ impl Compute {
                 &[],
                 &[],
             );
-        });
-        self.pending.clear();
-        result
+        };
+        let result = device.submit_timed(record, true);
+        if let Ok(elapsed) = result {
+            self.pace.completed(self.pending_work, elapsed);
+            self.phase.submissions += 1;
+            self.phase.dispatches += self.pending.len();
+            self.phase.waited += elapsed;
+            self.phase.longest = self.phase.longest.max(elapsed);
+        }
+        self.clear_pending();
+        result.map(drop)
     }
+}
+
+fn product(a: u32, b: u32) -> u64 {
+    u64::from(a) * u64::from(b)
 }
 
 impl Drop for Compute {

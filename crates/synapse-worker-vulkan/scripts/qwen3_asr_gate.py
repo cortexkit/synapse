@@ -26,6 +26,8 @@ from bench.parity.reference.qwen3_asr_reference import canonical, sha256  # noqa
 
 MAX_FRAME = 64 * 1024 * 1024
 IDLE = 120  # worker_host/liveness.rs INFERENCE_IDLE
+PREFILL_CHUNK = 256  # src/asr/request.rs PREFILL_CHUNK
+DECODE_PROGRESS = 16  # src/asr/request.rs DECODE_PROGRESS_INTERVAL
 SMOKE = (
     "frontend-short", "frontend-sub-100-remainder", "frontend-over-30s",
     "librispeech-test-clean-1089-134686-0001", "single-name-8555-292519-0002",
@@ -125,6 +127,7 @@ class Worker:
         send(self.sock, request)
         send(self.sock, mel)
         encoder, progress = None, 0
+        marks = []
         peak_rss = peak_device = 0
         started = time.monotonic()
         deadline = started + IDLE
@@ -144,6 +147,7 @@ class Worker:
             variant = reply["type"]
             if variant == "PROGRESS":
                 progress += 1
+                marks.append(finished - started)
                 require(encoder is None and reply["phase"] == "inference" and reply["completed"] == progress,
                         "invalid progress order, phase or counter")
                 if measure and (progress == 1 or progress % 16 == 0):
@@ -159,6 +163,7 @@ class Worker:
                 encoder = receive(self.sock, finished + IDLE)
                 require(reply["audio_tokens"] == count and len(encoder) == count * 2048 * 4,
                         "invalid ASR_ENCODER_OUTPUT shape")
+                decoded = finished - started
                 deadline = time.monotonic() + IDLE
             elif variant == "ASR_TOKENS":
                 require(request["observe"] and reply["observe"] and encoder is not None,
@@ -172,6 +177,7 @@ class Worker:
                             "invalid ASR_TOKENS observation")
                     ids.append(id)
                 return {"encoder": encoder, "ids": ids, "progress": progress,
+                        "marks": marks, "decoded_s": decoded,
                         "max_idle_s": longest_gap, "request_s": time.monotonic() - started,
                         "sampled_peak_rss_bytes": peak_rss, "sampled_peak_device_bytes": peak_device or None}
             elif variant == "ERR":
@@ -180,13 +186,36 @@ class Worker:
                 raise ValueError(f"unexpected response {variant}")
 
 
-def progress_count(request):
+def progress_count(request, prefill_chunk=PREFILL_CHUNK):
     span = request["span"]
     chunks = math.ceil(request["valid_mel_frames"] / 100)
     encoder = math.ceil(chunks / 8) + 24 + 1
-    prefill = sum(math.ceil(n / 32) for n in (span["start"], span["len"],
+    prefill = sum(math.ceil(n / prefill_chunk) for n in (span["start"], span["len"],
                    len(request["prompt_ids"]) - span["start"] - span["len"]))
     return encoder, encoder + prefill + (len(request.get("forced_ids", [])) + 1) // 16
+
+
+def phases(request, marks, decoded_s, prefill_chunk=PREFILL_CHUNK):
+    """Split a request's time by phase, from when its progress frames arrived.
+
+    The rate for one word piece comes from the frames during decoding, in up to
+    three equal windows, so that its growth with the number of keys is visible.
+    """
+    encoder, prefilled = progress_count({**request, "forced_ids": []}, prefill_chunk)
+    prompt = len(request["prompt_ids"])
+    timing = {"encoder_s": marks[encoder - 1], "prefill_s": marks[prefilled - 1] - marks[encoder - 1],
+              "prompt_positions": prompt, "decode_s": decoded_s - marks[prefilled - 1],
+              "word_pieces": len(request["forced_ids"]) + 1}
+    decode = marks[prefilled:]
+    steps = len(decode) - 1
+    count = min(steps, 3)
+    timing["decode_windows"] = []
+    for i in range(count):
+        first, last = i * steps // count, (i + 1) * steps // count
+        timing["decode_windows"].append({
+            "keys": prompt + DECODE_PROGRESS * (first + last + 2) // 2,
+            "ms_per_word_piece": (decode[last] - decode[first]) * 1000 / ((last - first) * DECODE_PROGRESS)})
+    return timing
 
 
 def request_for(id, model_ref, teacher, trace):
@@ -211,7 +240,7 @@ def min_cosine(expected, actual):
     return float(min(cosine))
 
 
-def grade(worker, id, teacher, tensors, model_ref, tau):
+def grade(worker, id, teacher, tensors, model_ref, tau, prefill_chunk):
     trace_path = TRACES / f"{id}.json"
     trace = read_json(trace_path)
     require(teacher["id"] == id and sha256(trace_path) == teacher["fp32_trace_sha256"],
@@ -219,8 +248,9 @@ def grade(worker, id, teacher, tensors, model_ref, tau):
     require(teacher["prompt_ids"] == trace["prompt_ids"] and teacher["span"] == trace["span"],
             f"teacher and FP32 prompt differ: {id}")
     request = request_for(id, model_ref, teacher, trace)
-    measured = worker.run(request, tensor(tensors, trace["mel"]), progress_count(request)[1])
+    measured = worker.run(request, tensor(tensors, trace["mel"]), progress_count(request, prefill_chunk)[1])
     require("error" not in measured, f"in-limit fixture refused: {id}: {measured}")
+    timing = phases(request, measured.pop("marks"), measured.pop("decoded_s"), prefill_chunk)
     minimum = min_cosine(tensor(tensors, trace["encoder"]), measured.pop("encoder"))
     actual = measured.pop("ids")
     expected, margins = teacher["generated_ids"], teacher["top_two_margins"]
@@ -229,21 +259,21 @@ def grade(worker, id, teacher, tensors, model_ref, tau):
     return {"id": id, "encoder_min_cosine": minimum, "graded": sum(m > tau for m in margins),
             "exempt": sum(m <= tau for m in margins), "top1_disagreements": len(disagreed),
             "first_disagreement": disagreed[0] if disagreed else None,
-            "passed": minimum >= 0.999 and not disagreed, **measured}
+            "passed": minimum >= 0.999 and not disagreed, **measured, "timing": timing}
 
 
-def controls(worker, model_ref, teachers, tensors, stall_check, peak_check):
+def controls(worker, model_ref, teachers, tensors, stall_check, peak_check, prefill_chunk):
     trace = read_json(TRACES / "frontend-short.json")
     teacher = teachers["frontend-short"]
     require(teacher["generated_ids"][0] not in STOP, "budget control unexpectedly has a stop prediction")
     req = request_for("empty-forced", model_ref, teacher, trace)
     req.update(forced_ids=[], max_new_tokens=1)
     mel = tensor(tensors, trace["mel"])
-    result = worker.run(req, mel, progress_count(req)[1])
+    result = worker.run(req, mel, progress_count(req, prefill_chunk)[1])
     require(len(result.get("ids", [])) == 1, "empty forced trace did not return one prediction")
     req.pop("forced_ids")
     req.update(req_id="no-stop-limit", observe=False)
-    result = worker.run(req, mel, progress_count(req)[1])
+    result = worker.run(req, mel, progress_count(req, prefill_chunk)[1])
     require(result.get("error") == "decode_limit_reached", f"expected decode budget refusal: {result}")
     yield {"id": "no-stop-limit", "passed": True, **result}
 
@@ -259,16 +289,17 @@ def controls(worker, model_ref, teachers, tensors, stall_check, peak_check):
                    max_new_tokens=15064, forced_ids=[])
         mel = tensor(tensors, trace["mel"])
         mel += mel[-512:] * (60000 - trace["mel_frames"])
-        result = worker.run(req, mel, progress_count(req)[1], measure=True)
+        result = worker.run(req, mel, progress_count(req, prefill_chunk)[1], measure=True)
         require(len(result.pop("ids", [])) == 1, f"max-duration allocation request failed: {result}")
-        result.pop("encoder")
+        for key in ("encoder", "marks", "decoded_s"):
+            result.pop(key)
         yield {"id": req["req_id"], "passed": True, **result}
 
     if stall_check:
         id = "long-form-120-list"
         trace = read_json(TRACES / f"{id}.json")
         req = request_for("prefill-stall", model_ref, teachers[id], trace)
-        encoder, expected = progress_count(req)
+        encoder, expected = progress_count(req, prefill_chunk)
         result = worker.run(req, tensor(tensors, trace["mel"]), expected, stall_at=encoder + 1)
         require(result.get("stall_classification") == "no_progress_hang", "prefill stall escaped idle deadline")
         yield {"id": req["req_id"], "passed": True, **result}
@@ -334,9 +365,11 @@ def gate(args, case_ids, cases, teachers, profile, manifest, revision):
                                     result = worker.run(request, bytes(frames * 512), 0)
                                     row = {"id": id, "passed": result == {"error": cases[id]["refusal"], "progress": 0}, **result}
                                 else:
-                                    row = grade(worker, id, teachers[id], args.tensors, model_ref, profile["tau"])
+                                    row = grade(worker, id, teachers[id], args.tensors, model_ref, profile["tau"],
+                                                args.prefill_chunk)
                                 failures += record(row)
-                            for row in controls(worker, model_ref, teachers, args.tensors, args.stall_check, args.peak_check):
+                            for row in controls(worker, model_ref, teachers, args.tensors, args.stall_check, args.peak_check,
+                                                args.prefill_chunk):
                                 if row["id"] == "peak-600s-full-list" and args.peak_limit:
                                     sampled = row["sampled_peak_device_bytes"]
                                     row["passed"] = sampled is not None and sampled <= args.peak_limit
@@ -361,6 +394,8 @@ def main():
     parser.add_argument("--output", required=True, type=Path, help="new evidence directory")
     parser.add_argument("--smoke", action="store_true", help="run the named ten-case subset")
     parser.add_argument("--case", action="append", help="diagnose just the specified public case (repeatable)")
+    parser.add_argument("--prefill-chunk", type=int, default=PREFILL_CHUNK,
+                        help="prefill chunk of the tested worker, when it is not built from this checkout")
     parser.add_argument("--moltenvk-loader", type=Path)
     parser.add_argument("--nvidia", action="store_true", help="sample NVIDIA driver memory via nvidia-smi on Linux")
     parser.add_argument("--resident-limit", type=int, help="declared post-LOAD device bound in bytes (requires --nvidia)")

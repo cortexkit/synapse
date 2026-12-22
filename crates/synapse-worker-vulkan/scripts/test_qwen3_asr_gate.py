@@ -18,7 +18,29 @@ class AsrGateTests(unittest.TestCase):
     def test_progress_count_includes_partial_prefill_and_every_sixteen_predictions(self):
         req = {"valid_mel_frames": 810, "span": {"start": 35, "len": 106},
                "prompt_ids": [0] * 142, "forced_ids": [0] * 31}
-        self.assertEqual(gate.progress_count(req), (27, 36))
+        self.assertEqual(gate.progress_count(req, prefill_chunk=32), (27, 36))
+        self.assertEqual(gate.progress_count(req), (27, 32))
+
+    def test_phases_show_how_a_word_piece_slows_down_with_more_keys(self):
+        # 27 encoder frames, three prefill chunks, then a frame per 16 pieces
+        # whose steps take 10 ms, later 20 ms and at last 30 ms.
+        req = {"valid_mel_frames": 810, "span": {"start": 35, "len": 106},
+               "prompt_ids": [0] * 142, "forced_ids": [0] * 111}
+        marks = [0.1 * (i + 1) for i in range(27)] + [3.0, 3.5, 4.0]
+        for ms in (12, 10, 10, 20, 20, 30, 30):
+            marks.append(marks[-1] + 16 * ms / 1000)
+        timing = gate.phases(req, marks, marks[-1] + 0.25)
+        self.assertAlmostEqual(timing["encoder_s"], 2.7)
+        self.assertAlmostEqual(timing["prefill_s"], 1.3)
+        self.assertAlmostEqual(timing["decode_s"], 16 * 0.132 + 0.25)
+        self.assertEqual((timing["prompt_positions"], timing["word_pieces"]), (142, 112))
+        windows = timing["decode_windows"]
+        self.assertEqual([w["keys"] for w in windows], [174, 206, 238])
+        for window, ms in zip(windows, (10, 20, 30)):
+            self.assertAlmostEqual(window["ms_per_word_piece"], ms)
+
+        short = {**req, "forced_ids": []}
+        self.assertEqual(gate.phases(short, marks[:30], 4.5)["decode_windows"], [])
 
     def test_observed_frames_require_progress_before_encoder_output(self):
         for late in (False, True):

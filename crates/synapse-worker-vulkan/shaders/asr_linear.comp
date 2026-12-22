@@ -3,70 +3,25 @@
 #include "asr_common.glsl"
 
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(std430, binding=0) readonly buffer Input { float16_t xs[]; };
-layout(std430, binding=1) readonly buffer HalfW { float16_t ws[]; };
-layout(std430, binding=2) writeonly buffer Output { float16_t ys[]; };
-layout(std430, binding=3) readonly buffer Q8W { uint qw[]; };
-layout(std430, binding=4) readonly buffer Bias { float16_t bs[]; };
-layout(std430, binding=5) writeonly buffer WideOutput { float wideOut[]; };
-layout(std430, binding=6) readonly buffer WideInput { float wide[]; };
+// Encoder projections: f32 activations and f16 weights.
+layout(std430, binding=0) readonly buffer Input { float xs[]; };
+layout(std430, binding=1) readonly buffer Weights { float16_t ws[]; };
+layout(std430, binding=2) writeonly buffer Output { float ys[]; };
+layout(std430, binding=3) readonly buffer Bias { float16_t bs[]; };
 
-const uint Q8 = 1;
 const uint BIAS = 2;
 const uint GELU = 4;
-const uint LOGITS = 8;
-const uint F32_INPUT = 16;
 shared float xTile[16][32];
 shared float wTile[16][32];
-shared float reduce[64];
-
-float qScale(uint blockByte) {
-    vec2 h = unpackHalf2x16(qw[blockByte >> 2]);
-    return (blockByte & 2) == 0 ? h.x : h.y;
-}
-
-float qValue(uint blockByte, uint k) {
-    uint byteAt = blockByte + 2 + k;
-    return float(bitfieldExtract(int(qw[byteAt >> 2]), int((byteAt & 3) * 8), 8));
-}
-
-float inputValue(uint i) {
-    return (p.op & (F32_INPUT | ENCODER_F32)) != 0 ? wide[i] : float(xs[i]);
-}
 
 void storeOutput(uint row, uint col, float value) {
     if ((p.op & BIAS) != 0) value += float(bs[col]);
     if ((p.op & GELU) != 0) value = gelu(value);
-    uint at = p.dst + row * p.cols + col;
-    if ((p.op & (LOGITS | ENCODER_F32)) != 0) wideOut[at] = value;
-    else ys[at] = float16_t(value);
+    ys[p.dst + row * p.cols + col] = value;
 }
 
 void main() {
     uint lane = gl_LocalInvocationIndex;
-    if (p.rows == 1 && (p.op & Q8) != 0) {
-        // Sixteen lanes consume one complete Q8_0 block for each output row.
-        uint col = gl_WorkGroupID.x * 4 + lane / 16;
-        uint k = lane % 16;
-        float total = 0.0;
-        if (col < p.cols) {
-            for (uint block = 0; block < p.inner / 32; ++block) {
-                uint byteAt = (col * (p.inner / 32) + block) * 34;
-                uint x = p.src + block * 32 + k;
-                float pair = inputValue(x) * qValue(byteAt, k) + inputValue(x + 16) * qValue(byteAt, k + 16);
-                total += pair * qScale(byteAt);
-            }
-        }
-        reduce[lane] = total;
-        barrier();
-        for (uint step = 8; step > 0; step >>= 1) {
-            if (k < step) reduce[lane] += reduce[lane + step];
-            barrier();
-        }
-        if (k == 0 && col < p.cols) storeOutput(0, col, reduce[lane]);
-        return;
-    }
-
     uint row0 = gl_WorkGroupID.y * 16;
     uint col0 = gl_WorkGroupID.x * 16;
     uint rowLane = gl_LocalInvocationID.y * 2;
@@ -77,17 +32,11 @@ void main() {
             uint j = i / 32;
             uint k = i % 32;
             xTile[j][k] = (row0 + j < p.rows && base + k < p.inner)
-                ? inputValue(p.src + (row0 + j) * p.inner + base + k) : 0.0;
+                ? xs[p.src + (row0 + j) * p.inner + base + k] : 0.0;
             float w = 0.0;
-            if (col0 + j < p.cols && base + k < p.inner) {
-                if ((p.op & Q8) != 0) {
-                    uint byteAt = ((col0 + j) * (p.inner / 32) + base / 32) * 34;
-                    w = qScale(byteAt) * qValue(byteAt, k);
-                } else {
-                    // Expand f16 weights only into this reusable workgroup tile.
-                    w = float(ws[(col0 + j) * p.inner + base + k]);
-                }
-            }
+            // Expand f16 weights only into this reusable workgroup tile.
+            if (col0 + j < p.cols && base + k < p.inner)
+                w = float(ws[(col0 + j) * p.inner + base + k]);
             wTile[j][k] = w;
         }
         barrier();

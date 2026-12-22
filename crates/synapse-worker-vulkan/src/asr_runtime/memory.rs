@@ -129,6 +129,10 @@ pub(super) fn half_buffer(name: impl Into<String>, count: u32) -> PlannedBuffer 
     buffer(name, u64::from(count) * 2)
 }
 
+pub(super) fn f32_buffer(name: impl Into<String>, count: u32) -> PlannedBuffer {
+    buffer(name, u64::from(count) * 4)
+}
+
 pub(super) fn part(name: &str, index: u32) -> String {
     format!("{name}#{index}")
 }

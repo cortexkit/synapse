@@ -1,0 +1,33 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+#include "asr_common.glsl"
+#include "asr_attention.glsl"
+
+layout(local_size_x=32) in; // HEAD
+layout(std430, binding=0) readonly buffer Partials { vec4 partials[]; };
+layout(std430, binding=1) writeonly buffer Output { vec4 mixed[]; };
+shared float tops[HEAD];
+
+void main() {
+    uint row = gl_WorkGroupID.x, head = gl_WorkGroupID.y;
+    uint dim = gl_LocalInvocationIndex;
+    uint begin = partialAt(row, head, 0), end = partialAt(row, head + 1, 0);
+    float top = LOWEST;
+    for (uint at = begin + dim * PARTIAL; at < end; at += HEAD * PARTIAL)
+        top = max(top, partials[at + HEAD].x);
+    tops[dim] = top;
+    barrier();
+    [[unroll]] for (uint i = 0; i < HEAD; ++i) top = max(top, tops[i]);
+
+    // Rescale every split to the same largest score before dividing.
+    vec4 sum = vec4(0.0);
+    float mass = 0.0;
+    for (uint at = begin; at < end; at += PARTIAL) {
+        vec2 tail = partials[at + HEAD].xy;
+        float scale = exp(tail.x - top);
+        sum += scale * partials[at + dim];
+        mass += scale * tail.y;
+    }
+    mixed[((p.src + row) * HEADS + head) * HEAD + dim] = sum / mass;
+}

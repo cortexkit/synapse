@@ -2777,7 +2777,7 @@ mod tests {
             (
                 "qwen3-asr-1.7b",
                 "vulkan",
-                "0f6f2cd2ceecbb7ea2bf972fff65e9aa56b06538c70a8b4576f06a19eebad0b4",
+                "43af972ce71ea5c5719ce869b3f812c247104e55b24fe21bec494218761699e5",
             ),
         ];
         assert_eq!(

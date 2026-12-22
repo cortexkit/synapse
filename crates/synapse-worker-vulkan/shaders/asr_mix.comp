@@ -4,10 +4,8 @@
 
 layout(local_size_x=128) in;
 layout(std430, binding=0) readonly buffer Scores { float scores[]; };
-layout(std430, binding=1) readonly buffer V { float16_t values[]; };
-layout(std430, binding=2) writeonly buffer Output { float16_t ys[]; };
-layout(std430, binding=3) writeonly buffer WideOutput { float wide[]; };
-layout(std430, binding=4) readonly buffer WideV { float wideValue[]; };
+layout(std430, binding=1) readonly buffer V { float values[]; };
+layout(std430, binding=2) writeonly buffer Output { float ys[]; };
 shared float reduce[128];
 shared float maximum, mass;
 
@@ -15,9 +13,8 @@ void main() {
     uint lane = gl_LocalInvocationIndex;
     uint qi = gl_WorkGroupID.x;
     uint h = gl_WorkGroupID.y;
-    uint kh = h / (p.a / p.b);
     uint base = (qi * p.a + h) * p.cols;
-    uint end = (p.op & 1) == 0 ? p.cols : p.c + qi + 1;
+    uint end = p.cols;
     float m = -3.402823466e38;
     for (uint i = lane; i < end; i += 128) m = max(m, scores[base + i]);
     reduce[lane] = m;
@@ -39,23 +36,15 @@ void main() {
     if (lane == 0) mass = reduce[0];
     barrier();
     float acc = 0.0;
-    bool encoder = (p.op & ENCODER_F32) != 0;
     for (uint start = 0; start < end; start += 128) {
-        float probability = start + lane < end ? exp(scores[base + start + lane] - maximum) / mass : 0.0;
-        reduce[lane] = encoder ? probability : float(float16_t(probability));
+        reduce[lane] = start + lane < end ? exp(scores[base + start + lane] - maximum) / mass : 0.0;
         barrier();
         if (lane < p.inner) {
             for (uint j = 0; j < min(128, end - start); ++j) {
-                uint index = ((start + j) * p.b + kh) * p.inner + lane;
-                float v = encoder ? wideValue[index] : float(values[index]);
-                acc = fma(reduce[j], v, acc);
+                acc = fma(reduce[j], values[((start + j) * p.a + h) * p.inner + lane], acc);
             }
         }
         barrier();
     }
-    if (lane < p.inner) {
-        uint at = (qi * p.a + h) * p.inner + lane;
-        if ((p.op & (2 | ENCODER_F32)) != 0) wide[at] = acc;
-        else ys[at] = float16_t(acc);
-    }
+    if (lane < p.inner) ys[(qi * p.a + h) * p.inner + lane] = acc;
 }

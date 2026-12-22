@@ -1,0 +1,33 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "asr_common.glsl"
+#include "asr_q8.glsl"
+
+layout(local_size_x=128) in;
+layout(std430, binding=3) writeonly buffer Output { float16_t ys[]; };
+layout(std430, binding=4) writeonly buffer WideOutput { float wideOut[]; };
+
+// One input row. Every output column gets 32 lanes, and those lanes read 128
+// neighbouring weights at a time.
+const uint LANES = 32;
+shared float total[128];
+
+void main() {
+    uint lane = gl_LocalInvocationIndex;
+    uint part = lane % LANES;
+    uint col = gl_WorkGroupID.x * (128 / LANES) + lane / LANES;
+    float sum = 0.0;
+    if (col < p.cols)
+        for (uint at = part; at < p.inner / 4; at += LANES)
+            sum += dot(inputAt(0, at), weightAt(col, at));
+    total[lane] = sum;
+    barrier();
+    for (uint n = LANES / 2; n > 0; n >>= 1) {
+        if (part < n) total[lane] += total[lane + n];
+        barrier();
+    }
+    if (part == 0 && col < p.cols) {
+        if ((p.op & LOGITS) != 0) wideOut[p.dst + col] = total[lane];
+        else ys[p.dst + col] = float16_t(total[lane]);
+    }
+}

@@ -5,6 +5,7 @@ mod decoder;
 mod encoder;
 mod inventory;
 mod memory;
+mod pace;
 
 #[cfg(test)]
 pub(crate) use inventory::validate as validate_inventory;
@@ -142,12 +143,14 @@ impl Engine {
             "qwen3-asr-vulkan request device_bytes={} kv_capacity={}",
             peak_device_memory_bytes, request.capacity
         );
+        self.gpu.start_phase();
         encoder::Encoder {
             gpu: &mut self.gpu,
             weights: &self.half,
             mem: &enc_mem,
         }
         .run(mel, request.valid as u32, &mut *progress)?;
+        self.gpu.finish_phase("encoder", request.audio.len());
         let positions = decoder::Decoder {
             gpu: &mut self.gpu,
             mem: &dec_mem,

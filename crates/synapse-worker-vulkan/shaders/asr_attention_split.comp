@@ -1,0 +1,93 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+#include "asr_common.glsl"
+#include "asr_attention.glsl"
+
+layout(local_size_x=128) in;
+layout(std430, binding=0) readonly buffer Queries { vec4 queries[]; };
+layout(std430, binding=1) readonly buffer Keys { f16vec4 keys[]; };
+layout(std430, binding=2) readonly buffer Values { f16vec4 values[]; };
+layout(std430, binding=3) writeonly buffer Partials { vec4 partials[]; };
+
+// One workgroup takes 128 keys of one KV head for the four query heads that
+// read them: two rows by two heads. They are the components of each vec4 and
+// the columns of each mat4. The lanes form four streams of 32, every stream
+// takes each fourth key, and a lane holds the same four channels throughout.
+const uint STREAMS = 4;
+const uint BATCH = 4;
+shared vec4 weights[SPLIT];
+shared vec4 scratch[4][SPLIT];
+
+// Later rows of a prefill chunk are already in the cache but stay hidden. A
+// query row past the end of the chunk sees nothing.
+bvec4 visible(uvec4 row, uint key) {
+    return lessThan(uvec4(key), mix(uvec4(0), p.c + row + 1, lessThan(row, uvec4(p.rows))));
+}
+
+void main() {
+    uint lane = gl_LocalInvocationIndex;
+    uint dim = lane % HEAD, stream = lane / HEAD;
+    uint split = gl_WorkGroupID.y, first = split * SPLIT;
+    uint kv = gl_WorkGroupID.z;
+    uvec4 row = gl_WorkGroupID.x * 2 + uvec4(0, 0, 1, 1);
+    uvec4 head = kv * (HEADS / KV_HEADS) + uvec4(0, 1, 0, 1);
+
+    mat4 query = mat4(0.0);
+    [[unroll]] for (uint s = 0; s < 4; ++s)
+        if (row[s] < p.rows) query[s] = queries[((p.src + row[s]) * HEADS + head[s]) * HEAD + dim];
+
+    for (uint start = 0; start < SPLIT / STREAMS; start += BATCH) {
+        [[unroll]] for (uint b = 0; b < BATCH; ++b) {
+            uint key = first + (start + b) * STREAMS + stream;
+            vec4 part = vec4(0.0);
+            if (key < p.cols) part = vec4(keys[(key * KV_HEADS + kv) * HEAD + dim]) * query;
+            scratch[b][lane] = part;
+        }
+        barrier();
+        // Eight lanes add up four channels each for one key, then one lane
+        // adds the eight sums.
+        uint b = dim / 8, at = stream * HEAD + dim % 8 * 4;
+        scratch[b][at] = scratch[b][at] + scratch[b][at + 1] + scratch[b][at + 2] + scratch[b][at + 3];
+        barrier();
+        if (dim % 8 == 0) {
+            vec4 score = vec4(0.0);
+            [[unroll]] for (uint i = 0; i < 8; ++i) score += scratch[b][stream * HEAD + i * 4];
+            weights[(start + b) * STREAMS + stream] = score * inversesqrt(float(HEAD * 4));
+        }
+        barrier();
+    }
+
+    vec4 top = vec4(LOWEST);
+    if (lane < 16)
+        for (uint i = lane; i < SPLIT; i += 16)
+            top = max(top, mix(vec4(LOWEST), weights[i], visible(row, first + i)));
+    scratch[0][lane] = top;
+    barrier();
+    [[unroll]] for (uint i = 0; i < 16; ++i) top = max(top, scratch[0][i]);
+    weights[lane] = mix(vec4(0.0), exp(weights[lane] - top), visible(row, first + lane));
+    barrier();
+
+    mat4 sums = mat4(0.0);
+    vec4 mass = vec4(0.0);
+    for (uint i = stream; i < SPLIT && first + i < p.cols; i += STREAMS) {
+        vec4 value = vec4(values[((first + i) * KV_HEADS + kv) * HEAD + dim]);
+        vec4 weight = weights[i];
+        [[unroll]] for (uint s = 0; s < 4; ++s) sums[s] += weight[s] * value;
+        mass += weight;
+    }
+    barrier();
+    [[unroll]] for (uint s = 0; s < 4; ++s) scratch[s][lane] = sums[s];
+    weights[lane] = mass;
+    barrier();
+    if (stream != 0) return;
+    [[unroll]] for (uint s = 0; s < 4; ++s) {
+        if (row[s] >= p.rows) continue;
+        uint base = partialAt(row[s], head[s], split);
+        partials[base + dim] = scratch[s][dim] + scratch[s][dim + HEAD]
+                             + scratch[s][dim + 2 * HEAD] + scratch[s][dim + 3 * HEAD];
+        if (dim == 0)
+            partials[base + HEAD] = vec4(top[s], weights[0][s] + weights[HEAD][s]
+                                       + weights[2 * HEAD][s] + weights[3 * HEAD][s], 0.0, 0.0);
+    }
+}

@@ -7,7 +7,10 @@ pub(crate) const MAX_DURATION_MS: usize = 600_000;
 pub(crate) const VOCAB: u32 = 151_936;
 pub(crate) const AUDIO_ID: u32 = 151_676;
 pub(crate) const STOP_IDS: [u32; 2] = [151_643, 151_645];
-pub(crate) const PREFILL_CHUNK: usize = 32;
+/// Weights are read again for every chunk, so larger chunks read them less often.
+/// From this size on those reads no longer matter next to the arithmetic, while
+/// a slow GPU still finishes a chunk, and reports progress, within seconds.
+pub(crate) const PREFILL_CHUNK: usize = 256;
 const MAX_NON_AUDIO_PROMPT: usize = 2048 + 64;
 const KV_ALIGNMENT: usize = 1024;
 const DECODE_PROGRESS_INTERVAL: usize = 16;
@@ -198,7 +201,7 @@ mod tests {
         assert_eq!(plan.capacity, 2048);
         assert_eq!(plan.chunks().next(), Some((0..1, false)));
         assert_eq!(plan.chunks().nth(1), Some((1..3, true)));
-        assert_eq!(plan.chunks().nth(2), Some((3..35, false)));
+        assert_eq!(plan.chunks().nth(2), Some((3..259, false)));
         assert_eq!(plan.chunks().last().unwrap().0.end, 958);
         assert!(plan.validate_mel(&[f32::NAN; 1280]).is_err());
         assert_eq!((plan.valid, plan.observe), (10, true));

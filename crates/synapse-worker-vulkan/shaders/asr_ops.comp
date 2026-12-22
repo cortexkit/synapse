@@ -22,8 +22,6 @@ void main() {
     uint col = i % p.cols;
     float value;
     switch (p.op & ~ENCODER_F32) {
-        case 0: // contiguous copy (including V -> cache)
-            ys[p.dst + i] = xs[p.src + i]; return;
         case 1: // residual, in place with one writer per element
             value = inputValue(p.src + i) + ((p.op & ENCODER_F32) != 0 ? wideOther[i] : float(zs[i])); break;
         case 2:
@@ -44,8 +42,8 @@ void main() {
         }
         case 6: // convolution projection expects channels before frequency
             value = inputValue(row * p.cols + (col % p.a) * p.b + col / p.a); break;
-        case 7: { // each table shard writes only its own ids
-            uint id = ids[row];
+        case 7: { // each table shard writes only its own ids; a single id arrives in p.c
+            uint id = p.rows == 1 ? p.c : ids[row];
             if (id < p.a || id - p.a >= p.b) return;
             value = float(xs[(id - p.a) * p.cols + col]); break;
         }
