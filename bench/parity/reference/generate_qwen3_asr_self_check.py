@@ -2,6 +2,7 @@
 """Rebuild the public WAVs and generate all built-in FP32 and Q8 receipts."""
 
 import argparse
+import gc
 import hashlib
 from importlib.metadata import version
 import io
@@ -115,13 +116,11 @@ def main():
                                tokens_per_second=25, weight_facts=False)
     for case in cases.values():
         one(fp32_args, case)
+        # The logits hook holds a reference cycle; free each FP32 model before loading the next.
+        gc.collect()
 
-    # Release the FP32 model before constructing the teacher, which loads its
-    # own FP32 model then replaces the weights with dequantized canonical Q8.
-    import gc
     import subprocess
 
-    gc.collect()
     derived = args.work / "derived"
     subprocess.run([args.derive_bin, "qwen3-asr-1.7b", model, derived], check=True)
     artifacts, = derived.rglob("weights.q8_0")
