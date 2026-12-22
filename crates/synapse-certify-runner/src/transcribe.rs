@@ -921,7 +921,7 @@ pub(crate) async fn run(
 pub(crate) fn required_machine(row: &str) -> &'static str {
     match row {
         "metal-m5" | "ane-m5" => "M5",
-        "cuda-windows-nvidia" | "vulkan-windows-nvidia" => "narli (Windows NVIDIA)",
+        "cuda-windows-nvidia" | "vulkan-windows-nvidia" => "rented NVIDIA Windows",
         "cuda-linux-nvidia" | "vulkan-linux-nvidia" => "rented NVIDIA Linux",
         _ => "the declared AMD certification machine",
     }

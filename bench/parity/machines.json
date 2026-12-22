@@ -8,6 +8,14 @@
       ],
       "rented": true
     },
+    "google-cloud-windows-nvidia": {
+      "os_arch": [
+        "windows-x64"
+      ],
+      "gpu": "NVIDIA",
+      "description": "NVIDIA GPU certification fixture for Windows",
+      "rented": true
+    },
     "m5-max-macbook-pro": {
       "description": "Apple Silicon macOS certification fixture",
       "gpu": "Apple M5 Max",
@@ -20,15 +28,6 @@
     "rog-ally-x": {
       "description": "AMD GPU certification fixture for Windows",
       "gpu": "AMD Radeon 780M",
-      "os_arch": [
-        "windows-x64"
-      ],
-      "rented": false
-    },
-    "rtx-3080-windows": {
-      "description": "NVIDIA GPU certification fixture for Windows",
-      "fallback": "Compatible Windows NVIDIA GPU test system",
-      "gpu": "NVIDIA GeForce RTX 3080",
       "os_arch": [
         "windows-x64"
       ],
@@ -61,7 +60,7 @@
     "cuda-windows-nvidia": {
       "floor_probe": true,
       "lane": "owned-cuda",
-      "machine": "rtx-3080-windows",
+      "machine": "google-cloud-windows-nvidia",
       "module_config": "rows/cuda-windows-nvidia.json",
       "os_arch": "windows-x64"
     },
@@ -96,7 +95,7 @@
     "vulkan-windows-nvidia": {
       "floor_probe": true,
       "lane": "owned-vulkan",
-      "machine": "rtx-3080-windows",
+      "machine": "google-cloud-windows-nvidia",
       "module_config": "rows/vulkan-windows-nvidia.json",
       "os_arch": "windows-x64"
     }
