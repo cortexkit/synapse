@@ -1077,7 +1077,11 @@ include!("../compile_queue_tests.rs");
 include!("../compile_queue_fault_tests.rs");
 include!("../compile_cache_prewarm_tests.rs");
 
-#[tokio::test]
+// These 20 ms admission waits run on tokio's paused clock. The mock worker
+// answers in process, so the first compile takes no virtual time, and only the
+// wait under test reaches the limit. On the wall clock, a loaded CI machine
+// can need more than 20 ms for that first compile and refuse it.
+#[tokio::test(start_paused = true)]
 async fn executable_budget_refuses_before_hardware_limit() {
     let ledger = Arc::new(Mutex::new(Ledger::default()));
     let worker: Arc<dyn AneShapeWorker> = mock_channel("worker", &ledger).await;
@@ -1196,7 +1200,7 @@ async fn compile_rpc_measurement_observes_the_actual_worker_exchange() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn admission_wait_measurement_covers_success_and_deadline_refusal() {
     let ledger = SharedLedger::default();
     let worker: Arc<dyn AneShapeWorker> = mock_channel("worker", &ledger).await;
@@ -2710,7 +2714,7 @@ async fn resource_exhaustion_evicts_cross_worker_lru_and_retries_once_without_re
     drop(lease);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn exit_confirmation_timeout_retains_reservations_and_never_spawns_replacement() {
     let ledger = SharedLedger::default();
     ledger.lock().unwrap().exit_gate = Some((Arc::new(Notify::new()), Arc::new(Notify::new())));
@@ -2732,7 +2736,7 @@ async fn exit_confirmation_timeout_retains_reservations_and_never_spawns_replace
     drop(held);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unconfirmed_exit_keeps_worker_closed_and_budget_charged() {
     let ledger = SharedLedger::default();
     ledger.lock().unwrap().fail_confirm_exit = true;

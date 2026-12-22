@@ -1915,8 +1915,10 @@ impl AneResidencySupervisor {
         shape: usize,
         request_deadline: Option<tokio::time::Instant>,
     ) -> Result<AneShapeLease, AneResidencyError> {
+        // Tokio's clock, so that tests on a paused clock measure the same time
+        // as the admission deadline.
         #[cfg(test)]
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         let result = self
             .lease_inner(
                 worker,
