@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild the public WAVs and generate the additional language-hint receipt."""
+"""Rebuild the public WAVs and generate all built-in FP32 and Q8 receipts."""
 
 import argparse
 import hashlib
@@ -18,9 +18,10 @@ from qwen3_asr_reference import fetch_model, pcm, sha256
 from run_qwen3_asr_quant import prepare_audio
 
 HERE = Path(__file__).resolve().parent
+SUBSET = HERE.parent / "fixtures" / "qwen3-asr-1.7b" / "self-check.json"
 CASES = {
-    "biased": "single-name-8555-292519-0002",
     "hinted": "librispeech-test-clean-1188-133604-0030",
+    "biased": "single-name-8555-292519-0002",
     "near-silence": "near-silence-00",
 }
 
@@ -58,7 +59,41 @@ def rebuild_audio(document, cache, output):
             "audio_sha256": hashlib.sha256(samples).hexdigest(),
             "wav_sha256": sha256(path),
         }
-    return available[CASES["hinted"]], receipt
+    return {role: available[case_id] for role, case_id in CASES.items()}, receipt
+
+
+def self_check_cases(corpus_cases, audio):
+    seals = {case["id"]: case for case in json.loads(SUBSET.read_bytes())["cases"]}
+    cases = {}
+    for role, corpus_case in corpus_cases.items():
+        case_id = corpus_case["id"] + "-hint-en" if role == "hinted" else corpus_case["id"]
+        seal = seals[case_id]
+        if audio[role]["wav_sha256"] != seal["wav_sha256"]:
+            raise ValueError(f"{case_id}: rebuilt WAV differs from its seal")
+        # Reuse the public recording and reference text, not the corpus name list.
+        cases[role] = {**corpus_case, "id": case_id, "terms": seal["terms"],
+                       "language_hint": {None: None, "en": "English"}[seal["language_hint"]]}
+    return cases
+
+
+def replay(teacher_model, cases, audio, cache, raw, output):
+    tau = json.loads((HERE / "qwen3-asr-quant-profile.json").read_bytes())["tau"]
+    receipts = {}
+    for role, case in cases.items():
+        teacher = teacher_model.run(case, pcm(case, cache))
+        fp32 = raw / "traces" / (case["id"] + ".json")
+        teacher["audio_sha256"] = audio[role]["audio_sha256"]
+        teacher["fp32_trace_sha256"] = sha256(fp32)
+        if (teacher["stop_reason"] != "stop" or not min(teacher["top_two_margins"]) > tau
+                or (role == "hinted" and (not teacher["text"]
+                                          or teacher["language"] != case["language_hint"]))
+                or (role == "biased" and (teacher["text"], teacher["language"]) != ("Venice.", "English"))):
+            raise ValueError(f"{role} teacher does not qualify: {teacher}")
+        (output / f"{role}.fp32.json").write_bytes(fp32.read_bytes())
+        dump(output / f"{role}.teacher.json", teacher)
+        receipts[role] = {"fp32_sha256": teacher["fp32_trace_sha256"],
+                          "teacher_sha256": sha256(output / f"{role}.teacher.json")}
+    return receipts
 
 
 def main():
@@ -72,12 +107,14 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     args.work.mkdir(parents=True, exist_ok=True)
     corpus = HERE / "qwen3-asr-corpus.json"
-    case, audio = rebuild_audio(json.loads(corpus.read_bytes()), args.cache, args.output)
-    case = {**case, "id": case["id"] + "-hint-en", "language_hint": "English"}
+    corpus_cases, audio = rebuild_audio(json.loads(corpus.read_bytes()), args.cache, args.output)
+    cases = self_check_cases(corpus_cases, audio)
     model = fetch_model(args.cache)
     raw = args.work / "fp32"
-    one(SimpleNamespace(cache=args.cache, corpus=corpus, output=raw, tokens_per_second=25,
-                        weight_facts=False), case)
+    fp32_args = SimpleNamespace(cache=args.cache, corpus=corpus, output=raw,
+                               tokens_per_second=25, weight_facts=False)
+    for case in cases.values():
+        one(fp32_args, case)
 
     # Release the FP32 model before constructing the teacher, which loads its
     # own FP32 model then replaces the weights with dequantized canonical Q8.
@@ -88,17 +125,7 @@ def main():
     derived = args.work / "derived"
     subprocess.run([args.derive_bin, "qwen3-asr-1.7b", model, derived], check=True)
     artifacts, = derived.rglob("weights.q8_0")
-    teacher = QuantReference(model, artifacts.parent).run(case, pcm(case, args.cache))
-    fp32 = raw / "traces" / (case["id"] + ".json")
-    teacher["audio_sha256"] = audio["hinted"]["audio_sha256"]
-    teacher["fp32_trace_sha256"] = sha256(fp32)
-    tau = json.loads((HERE / "qwen3-asr-quant-profile.json").read_bytes())["tau"]
-    if (teacher["stop_reason"] != "stop" or not teacher["text"]
-            or teacher["language"] != case["language_hint"]
-            or not min(teacher["top_two_margins"]) > tau):
-        raise ValueError(f"language-hint teacher does not qualify: {teacher}")
-    (args.output / "hinted.fp32.json").write_bytes(fp32.read_bytes())
-    dump(args.output / "hinted.teacher.json", teacher)
+    receipts = replay(QuantReference(model, artifacts.parent), cases, audio, args.cache, raw, args.output)
     dump(args.output / "generation.json", {
         "revision": args.revision,
         "python": platform.python_version(),
@@ -110,7 +137,8 @@ def main():
         "corpus_sha256": sha256(corpus),
         "fp32_generator_sha256": sha256(HERE / "generate_qwen3_asr.py"),
         "q8_generator_sha256": sha256(HERE / "qwen3_asr_quant.py"),
-        "hinted_teacher_sha256": sha256(args.output / "hinted.teacher.json"),
+        "self_check_generator_sha256": sha256(Path(__file__)),
+        "receipts": receipts,
         "parity_manifest_sha256": sha256(HERE.parent / "models.json"),
     })
 
