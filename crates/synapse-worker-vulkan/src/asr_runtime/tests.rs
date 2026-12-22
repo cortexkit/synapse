@@ -287,3 +287,13 @@ fn asr_top_two_keeps_the_lowest_tied_token_and_refuses_non_finite_logits() {
         assert_eq!(error, "non-finite ASR decoder logit");
     }
 }
+
+#[test]
+fn weights_on_a_gpu_without_its_own_memory_are_not_counted_as_host_memory() {
+    // Measured on a Ryzen Z1 Extreme after loading the weights.
+    let (rss, device) = (3_010_330_624, 3_085_512_192);
+    assert_eq!(host_bytes(rss, device, true), 1);
+    let with_host_copy = rss + device;
+    assert!(host_bytes(with_host_copy, device, true) > 2_900_000_000);
+    assert_eq!(host_bytes(88_158_208, device, false), 88_158_208);
+}

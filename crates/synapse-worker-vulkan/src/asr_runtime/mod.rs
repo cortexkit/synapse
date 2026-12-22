@@ -63,6 +63,22 @@ pub(crate) fn requirements(max_duration_ms: usize) -> Required {
     }
 }
 
+/// The process's own share of its resident memory after a load.
+///
+/// Windows counts the buffers of a GPU without its own memory in the resident
+/// size of the process that made them, so the weights would be reported twice:
+/// as device memory and as host memory. A small part of them may lie in the
+/// memory that the firmware sets aside for the GPU, outside the resident size,
+/// so the difference can be negative. A copy of the weights kept in host memory
+/// still shows, because it's as large as the weights.
+fn host_bytes(rss: u64, device: u64, gpu_in_rss: bool) -> u64 {
+    if gpu_in_rss {
+        rss.saturating_sub(device).max(1)
+    } else {
+        rss
+    }
+}
+
 impl Engine {
     pub(crate) fn load(
         prepared: Prepared,
@@ -79,13 +95,16 @@ impl Engine {
                 let q8 = upload(&device, artifacts.q8, decoder::LM_HEAD)?;
                 Ok((gpu, half, q8))
             })?;
+        let resident = q8.device_bytes() + half.device_bytes();
+        let gpu_in_rss = cfg!(windows) && !device.adapter.discrete;
         let engine = Self {
             device,
             half,
             q8,
             gpu,
             max_duration_ms,
-            host_rss_after_load: synapse_core::worker_protocol::asr_host_rss_bytes(),
+            host_rss_after_load: synapse_core::worker_protocol::asr_host_rss_bytes()
+                .map(|rss| host_bytes(rss, resident, gpu_in_rss)),
         };
         eprintln!(
             "qwen3-asr-vulkan loaded device_bytes={}",

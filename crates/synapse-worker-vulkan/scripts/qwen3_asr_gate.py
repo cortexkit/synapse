@@ -2,6 +2,7 @@
 """Exercise the Vulkan worker directly against sealed public Qwen3-ASR fixtures."""
 
 import argparse
+import contextlib
 import hashlib
 import json
 import math
@@ -91,7 +92,73 @@ def receive(sock, deadline):
     return exact(size)
 
 
+class NamedPipe:
+    """The subset of a listening and connected socket that the gate uses, on a
+    Windows named pipe. Reads poll, because a blocking pipe has no timeout."""
+
+    def __init__(self, name):
+        import _winapi
+        self.api, self.wait = _winapi, None
+        self.handle = _winapi.CreateNamedPipe(
+            name, _winapi.PIPE_ACCESS_DUPLEX, 0, 1, 1 << 20, 1 << 20, 0, _winapi.NULL)  # 0: bytes, blocking
+
+    def accept(self):
+        try:
+            self.api.ConnectNamedPipe(self.handle, False)
+        except OSError as error:
+            if error.winerror != 535:  # ERROR_PIPE_CONNECTED: the worker was faster
+                raise
+        return self, None
+
+    def settimeout(self, seconds):
+        self.wait = seconds
+
+    def recv_into(self, view):
+        deadline = time.monotonic() + self.wait
+        try:
+            while not (available := self.api.PeekNamedPipe(self.handle, 0)[0]):
+                if time.monotonic() > deadline:
+                    raise TimeoutError("worker stopped making progress")
+                time.sleep(0.001)
+            data = self.api.ReadFile(self.handle, min(available, len(view)))[0]
+        except BrokenPipeError:
+            return 0
+        view[:len(data)] = data
+        return len(data)
+
+    def sendall(self, data):
+        while data:
+            data = data[self.api.WriteFile(self.handle, data)[0]:]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        if self.handle:
+            self.api.CloseHandle(self.handle)
+            self.handle = None
+
+
+@contextlib.contextmanager
+def listen():
+    if sys.platform == "win32":
+        name = rf"\\.\pipe\synapse-asr-gate-{os.getpid()}"
+        with NamedPipe(name) as listener:
+            yield listener, ["--pipe", name]
+        return
+    # AF_UNIX paths are short on both Linux and macOS.
+    with tempfile.TemporaryDirectory(prefix="syn-asr-") as sockdir, socket.socket(socket.AF_UNIX) as listener:
+        address = str(Path(sockdir) / "worker.sock")
+        listener.bind(address)
+        listener.listen(1)
+        listener.settimeout(30)
+        yield listener, ["--socket", address]
+
+
 def rss_bytes(pid):
+    if sys.platform == "win32":
+        row = subprocess.check_output(["tasklist", "/fo", "csv", "/nh", "/fi", f"PID eq {pid}"], text=True)
+        return int("".join(filter(str.isdigit, row.strip().split('","')[-1]))) * 1024
     text = subprocess.check_output(["ps", "-o", "rss=", "-p", str(pid)], text=True)
     return int(text.strip()) * 1024
 
@@ -315,15 +382,12 @@ def gate(args, case_ids, cases, teachers, profile, manifest, revision):
         manifest_path = temp / "load.json"
         manifest_path.write_bytes(manifest)
         for item in json.loads(manifest).values():
-            (temp / item["path"]).symlink_to(args.weights / item["path"])
-        # AF_UNIX paths are short on both Linux and macOS.
-        with tempfile.TemporaryDirectory(prefix="syn-asr-") as sockdir, socket.socket(socket.AF_UNIX) as listener:
-            address = str(Path(sockdir) / "worker.sock")
-            listener.bind(address)
-            listener.listen(1)
-            listener.settimeout(30)
+            # Windows allows symlinks only to administrators.
+            link = os.link if sys.platform == "win32" else os.symlink
+            link(args.weights / item["path"], temp / item["path"])
+        with listen() as (listener, endpoint):
             nonce = os.urandom(16).hex()
-            command = [str(args.worker), "--socket", address, "--nonce", nonce]
+            command = [str(args.worker), *endpoint, "--nonce", nonce]
             if args.moltenvk_loader:
                 command += ["--moltenvk-asr-loader", str(args.moltenvk_loader)]
             with (args.output / "worker.stderr").open("wb") as log:
