@@ -609,8 +609,20 @@ jobs:
               exit 1
               ;;
           esac
-          printf '{\n  "requires_core": "0.25.12"\n}\n' > dist/release-manifest.json
-          python3 -c "import json;d=json.load(open('dist/release-manifest.json'));assert d['requires_core']=='0.25.12',d"
+          # `ck upgrade` copies the store before it installs a release that
+          # declares it, and `ck upgrade --undo` puts that copy back: an older
+          # Synapse refuses a store that a newer one has migrated.
+          python3 - <<'PY'
+          import json, re
+          source = open("crates/synapse-store/src/store.rs").read()
+          versions = [int(v) for v in re.findall(r"^        version: (\d+),$", source, re.M)]
+          assert versions == list(range(1, len(versions) + 1)), versions
+          manifest = {"requires_core": "0.25.12", "stores": {"store.db": versions[-1]}}
+          with open("dist/release-manifest.json", "w") as out:
+              json.dump(manifest, out, indent=2)
+              out.write("\n")
+          PY
+          cat dist/release-manifest.json
           # The tag gate verifies every inventory entry against a sidecar.
           (cd dist && sha256sum release-manifest.json > release-manifest.json.sha256)
       - name: Smoke-test packaged Arm binaries outside the asset directory
