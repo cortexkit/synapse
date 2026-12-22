@@ -477,6 +477,14 @@ jobs:
             -RuntimeComponents @("$env:RUNNER_TEMP/x-cuda_cudart", "$env:RUNNER_TEMP/x-libcublas") `
             -Notices release-notices/ck-synapse-worker-cuda/THIRD-PARTY-NOTICES.md `
             -Output dist/ck-synapse-worker-cuda-windows-x64.zip
+      - name: Sign the macOS programs with the Developer ID
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          BINARIES: ${{ matrix.binaries }}
+          DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64: ${{ secrets.DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64 }}
+          DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD }}
+        run: scripts/macos-sign-notarize.sh sign "$RELEASE_DIR" $BINARIES
       - name: Package root-level binaries and shasum-format sidecars
         shell: bash
         env:
@@ -562,6 +570,14 @@ jobs:
           components: ane.json
           program-name: ck-synapse-worker-ane-direct
           archive: dist/ck-synapse-worker-ane-direct-${{ matrix.os_arch }}.zip
+      - name: Have Apple notarize the macOS packages
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+        run: scripts/macos-sign-notarize.sh notarize dist/*.zip
       - name: Require ZIP notices for the platform inventory
         shell: bash
         run: '"$PYTHON" scripts/check-release-candidate.py package-inventory --os-arch "${{ matrix.os_arch }}" --downloads dist'

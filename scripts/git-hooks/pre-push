@@ -1,10 +1,11 @@
 #!/bin/sh
-# Pre-push gate: rustfmt drift has reached CI three times from merge pushes whose
-# verification ran tests but not the linters (84efc86, 263464e, 6050540). The check
-# is mechanical and belongs on the push itself, not on remembering to run it.
+# Formatting drift reached CI three times from merges that were tested but not
+# linted, so the push itself checks it. It runs here and not on the build
+# server, where a push could wait minutes for a free slot. train-push.sh pushes
+# every commit twice: to a branch for CI, then to master.
 set -e
 cd "$(git rev-parse --show-toplevel)"
-if ! python3 scripts/lib/remote_gate.py --commands '[["cargo","fmt","--check"]]'; then
-  echo "pre-push: cargo fmt --check failed — run 'cargo fmt', amend/commit, then push." >&2
+if ! cargo fmt --check; then
+  echo "pre-push: cargo fmt --check failed. Run 'cargo fmt', commit, then push." >&2
   exit 1
 fi
