@@ -1,0 +1,3 @@
+# llama-cpp-sys-2 hands every CMAKE_* variable to llama.cpp's CMake build.
+[env]
+CMAKE_PROJECT_INCLUDE_BEFORE = { value = "crates/synapse-worker-llama/cpu-baseline.cmake", relative = true }

@@ -14,6 +14,21 @@ pub(super) struct Sample {
     pub device: u64,
 }
 
+fn nvidia_smi(query: &str) -> Result<String> {
+    let output = Command::new("nvidia-smi")
+        .args([query, "--format=csv,noheader,nounits"])
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "nvidia-smi failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+/// Host memory of the worker and the GPU memory it uses. In a container,
+/// `nvidia-smi` may list processes by the host's ids or not at all; the memory
+/// in use on the whole GPU then stands in for it, which can only be too high.
 pub(super) fn sample(pid: u32) -> Result<Sample> {
     let status = fs::read_to_string(format!("/proc/{pid}/status"))?;
     let host = status
@@ -23,20 +38,9 @@ pub(super) fn sample(pid: u32) -> Result<Sample> {
         .context("worker VmRSS missing from /proc")?
         .parse::<u64>()?
         * 1024;
-    let output = Command::new("nvidia-smi")
-        .args([
-            "--query-compute-apps=pid,used_gpu_memory",
-            "--format=csv,noheader,nounits",
-        ])
-        .output()?;
-    ensure!(
-        output.status.success(),
-        "nvidia-smi failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let text = std::str::from_utf8(&output.stdout)?;
+    let apps = nvidia_smi("--query-compute-apps=pid,used_gpu_memory")?;
     let mut device = 0;
-    for (app, mib) in text.lines().filter_map(|line| line.split_once(',')) {
+    for (app, mib) in apps.lines().filter_map(|line| line.split_once(',')) {
         if app.trim().parse::<u32>() == Ok(pid) {
             device += mib
                 .trim()
@@ -44,6 +48,13 @@ pub(super) fn sample(pid: u32) -> Result<Sample> {
                 .context("NVIDIA process memory is unavailable")?
                 * MIB;
         }
+    }
+    if device == 0 {
+        device = nvidia_smi("--query-gpu=memory.used")?
+            .trim()
+            .parse::<u64>()
+            .context("the memory gate needs a computer with one NVIDIA GPU")?
+            * MIB;
     }
     ensure!(
         device > 0 && host > 0,

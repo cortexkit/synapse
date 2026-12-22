@@ -49,7 +49,7 @@ runs:
         workspaces: synapse
         # CMake caches absolute module paths inside target/. Include the version
         # in the restore prefix so fallback hits cannot cross CMake versions.
-        prefix-key: v2-static-crt-cmake-${{ steps.cmake.outputs.version }}
+        prefix-key: v3-llama-cpu-cmake-${{ steps.cmake.outputs.version }}
         shared-key: ci-${{ inputs.lane }}
         cache-workspace-crates: true
         key: ${{ hashFiles('synapse/crates/**', 'synapse/bench/parity/src/**') }}

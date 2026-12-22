@@ -191,7 +191,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: synapse
-          prefix-key: v2-static-crt
+          prefix-key: v3-llama-cpu
           cache-workspace-crates: true
           key: ${{ hashFiles('synapse/crates/**', 'synapse/bench/parity/src/**') }}
       - name: Install cargo-nextest
