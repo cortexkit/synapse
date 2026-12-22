@@ -582,17 +582,19 @@ jobs:
           set -euo pipefail
           protocol=$(awk '/^name = "subc-protocol"$/{getline; gsub(/[\"]/,""); print $3}' Cargo.lock)
           # Synapse reads no project identity from routes and declares bind-no-project/v1.
-          # CortexKit core 0.24.99 ships daemon 0.58.3 and subc-protocol 0.39.x.
-          # Keep the release floor aligned with that protocol series.
+          # CortexKit core 0.25.12 is the oldest public core whose setup knows
+          # this release's files: it no longer expects ck-synapse-opctl, and it
+          # offers the GPU workers for each kind of computer. It ships
+          # subc-protocol 0.40.x and accepts modules built with 0.39.x.
           case "$protocol" in
-            0.39.*) ;;
+            0.39.*|0.40.*) ;;
             *)
-              echo "subc-protocol is $protocol, not 0.39.x: recheck the CortexKit core floor before releasing" >&2
+              echo "subc-protocol is $protocol, not 0.39.x or 0.40.x: recheck the CortexKit core floor before releasing" >&2
               exit 1
               ;;
           esac
-          printf '{\n  "requires_core": "0.24.99"\n}\n' > dist/release-manifest.json
-          python3 -c "import json;d=json.load(open('dist/release-manifest.json'));assert d['requires_core']=='0.24.99',d"
+          printf '{\n  "requires_core": "0.25.12"\n}\n' > dist/release-manifest.json
+          python3 -c "import json;d=json.load(open('dist/release-manifest.json'));assert d['requires_core']=='0.25.12',d"
           # The tag gate verifies every inventory entry against a sidecar.
           (cd dist && sha256sum release-manifest.json > release-manifest.json.sha256)
       - name: Smoke-test packaged Arm binaries outside the asset directory
