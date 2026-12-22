@@ -107,6 +107,15 @@ before it serves.
 
 CUDA needs an NVIDIA GPU with compute capability 7.5 or newer and a driver that supports CUDA 13.2 (driver API 13020) or newer. Vulkan needs a hardware GPU from a supported vendor; software renderers are refused. The speech model's CUDA and Vulkan lanes have their own, separate minimum device requirements.
 
+On Linux, CUDA also needs NVIDIA's CUDA 13 math libraries (`libcublas.so.13` and
+`libcublasLt.so.13`) on the computer. Without them, the engine uses Vulkan. The
+Windows download includes them.
+
+The CUDA programs contain parts of NVIDIA's CUDA Toolkit. These parts are under
+NVIDIA's license, not the MIT license of the rest of the engine. You may use them
+only with NVIDIA GPUs, and you may not take them apart or pass them on separately.
+NVIDIA's license text is in `THIRD-PARTY-NOTICES.md` in the CUDA download.
+
 ### Models per backend
 
 | Model | Metal | Neural Engine | CUDA | Vulkan |

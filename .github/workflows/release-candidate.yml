@@ -415,7 +415,7 @@ jobs:
         shell: bash
         run: rustup toolchain install "$CUDA_RUST_VERSION" --profile minimal --component rust-docs
       - name: Generate module notices
-        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        uses: cortexkit/commons/.github/actions/third-party-notices@082e7df73fd84e503c3437d87432bf80136c87eb
         with:
           manifest-paths: crates/synapse-module/Cargo.toml
           target: ${{ env.ZIG_NOTICE_TARGET }}
@@ -424,7 +424,7 @@ jobs:
           program-name: ck-synapse
           output: release-notices/ck-synapse/THIRD-PARTY-NOTICES.md
       - name: Generate llama worker notices
-        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        uses: cortexkit/commons/.github/actions/third-party-notices@082e7df73fd84e503c3437d87432bf80136c87eb
         with:
           manifest-paths: crates/synapse-worker-llama/Cargo.toml
           target: ${{ env.ZIG_NOTICE_TARGET }}
@@ -437,7 +437,7 @@ jobs:
           output: release-notices/ck-synapse-worker-llama/THIRD-PARTY-NOTICES.md
       - name: Generate CUDA worker notices
         if: runner.os == 'Linux' || matrix.os_arch == 'windows-x64'
-        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        uses: cortexkit/commons/.github/actions/third-party-notices@082e7df73fd84e503c3437d87432bf80136c87eb
         env:
           RUSTUP_TOOLCHAIN: ${{ runner.os == 'Linux' && env.CUDA_RUST_VERSION || 'stable' }}
         with:
@@ -449,7 +449,7 @@ jobs:
           output: release-notices/ck-synapse-worker-cuda/THIRD-PARTY-NOTICES.md
       - name: Generate Vulkan worker notices
         if: runner.os != 'macOS'
-        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        uses: cortexkit/commons/.github/actions/third-party-notices@082e7df73fd84e503c3437d87432bf80136c87eb
         with:
           manifest-paths: crates/synapse-worker-vulkan/Cargo.toml
           target: ${{ env.ZIG_NOTICE_TARGET }}
@@ -461,7 +461,7 @@ jobs:
           output: release-notices/ck-synapse-worker-vulkan/THIRD-PARTY-NOTICES.md
       - name: Generate ANE worker notices
         if: runner.os == 'macOS'
-        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        uses: cortexkit/commons/.github/actions/third-party-notices@082e7df73fd84e503c3437d87432bf80136c87eb
         with:
           manifest-paths: crates/synapse-worker-ane-direct/Cargo.toml
           target: aarch64-apple-darwin
@@ -504,7 +504,7 @@ jobs:
             fi
           done
       - name: Check packaged module notices
-        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        uses: cortexkit/commons/.github/actions/third-party-notices@082e7df73fd84e503c3437d87432bf80136c87eb
         with:
           mode: check
           manifest-paths: crates/synapse-module/Cargo.toml
@@ -514,7 +514,7 @@ jobs:
           program-name: ck-synapse
           archive: dist/ck-synapse-${{ matrix.os_arch }}.zip
       - name: Check packaged llama worker notices
-        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        uses: cortexkit/commons/.github/actions/third-party-notices@082e7df73fd84e503c3437d87432bf80136c87eb
         with:
           mode: check
           manifest-paths: crates/synapse-worker-llama/Cargo.toml
@@ -528,7 +528,7 @@ jobs:
           archive: dist/ck-synapse-worker-llama-${{ matrix.os_arch }}.zip
       - name: Check packaged CUDA worker notices
         if: runner.os == 'Linux' || matrix.os_arch == 'windows-x64'
-        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        uses: cortexkit/commons/.github/actions/third-party-notices@082e7df73fd84e503c3437d87432bf80136c87eb
         env:
           RUSTUP_TOOLCHAIN: ${{ runner.os == 'Linux' && env.CUDA_RUST_VERSION || 'stable' }}
         with:
@@ -541,7 +541,7 @@ jobs:
           archive: dist/ck-synapse-worker-cuda-${{ matrix.os_arch }}.zip
       - name: Check packaged Vulkan worker notices
         if: runner.os != 'macOS'
-        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        uses: cortexkit/commons/.github/actions/third-party-notices@082e7df73fd84e503c3437d87432bf80136c87eb
         with:
           mode: check
           manifest-paths: crates/synapse-worker-vulkan/Cargo.toml
@@ -554,7 +554,7 @@ jobs:
           archive: dist/ck-synapse-worker-vulkan-${{ matrix.os_arch }}.zip
       - name: Check packaged ANE worker notices
         if: runner.os == 'macOS'
-        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        uses: cortexkit/commons/.github/actions/third-party-notices@082e7df73fd84e503c3437d87432bf80136c87eb
         with:
           mode: check
           manifest-paths: crates/synapse-worker-ane-direct/Cargo.toml
