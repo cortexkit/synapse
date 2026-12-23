@@ -23,14 +23,14 @@ const DEFAULT_COMPONENTS: usize = 8;
 #[command(
     name = "ck synapse",
     bin_name = "ck synapse",
-    about = "Drive Synapse operations through the fleet subc daemon"
+    about = "Manage the Local AI Engine that runs on this computer"
 )]
 pub struct Cli {
-    /// Explicit subc connection file. Otherwise use SUBC_CONNECTION_FILE or daemon discovery.
+    /// Connection file of the CortexKit service, if it is not found automatically.
     #[arg(long, global = true)]
     connection: Option<PathBuf>,
 
-    /// Print unformatted response JSON instead of the operator view.
+    /// Print compact JSON instead of the readable view.
     #[arg(long, global = true)]
     json: bool,
 
@@ -40,23 +40,27 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Pause and resume Neural Engine serving so a separate daemon can run measurements.
+    /// Pause and resume the Neural Engine on a Mac with Apple silicon.
     Lanes {
         #[command(subcommand)]
         command: LanesCommand,
     },
+    /// List, download and remove models.
     Models {
         #[command(subcommand)]
         command: ModelsCommand,
     },
+    /// Show how busy each loaded model is.
     Admission {
         #[command(subcommand)]
         command: AdmissionCommand,
     },
+    /// Turn texts into search vectors.
     Embed {
         #[command(subcommand)]
         command: EmbedCommand,
     },
+    /// Read a background job and its results.
     Job {
         #[command(subcommand)]
         command: JobCommand,
@@ -65,26 +69,28 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum ModelsCommand {
-    /// List the catalog and current model states.
+    /// List every model with its size, state and lanes on this computer.
     List,
-    /// Download a catalog model and watch until it is installed.
+    /// Download a model and watch until it is installed.
     Download { catalog_id: String },
-    /// Remove an installed catalog model.
+    /// Remove an installed model.
     Remove { catalog_id: String },
 }
 
 #[derive(Debug, Subcommand)]
 enum LanesCommand {
-    /// Fence ANE admission, drain requests, unload workers, and release the lock.
+    /// Free the Neural Engine for other work, after running requests finish.
     Pause {
+        /// Length of the pause, 1 to 120 minutes. It ends by itself.
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..=120))]
         minutes: u64,
+        /// Why, for whoever meets the pause.
         #[arg(long)]
         reason: String,
     },
-    /// End the pause early; admission opens only after the lock is re-acquired.
+    /// End the pause early.
     Resume,
-    /// Wait for hardware_free=true before starting a private daemon.
+    /// Show the pause. "hardware_free": true means the Neural Engine is free.
     Status,
 }
 
@@ -151,13 +157,13 @@ mod lane_command_tests {
 
 #[derive(Debug, Subcommand)]
 enum AdmissionCommand {
-    /// Show the advisory scheduler snapshot.
+    /// Show running and waiting requests, wait times and refusals.
     Status,
 }
 
 #[derive(Debug, Subcommand)]
 enum EmbedCommand {
-    /// Submit an embedding batch.
+    /// Embed one or more texts.
     Batch(EmbedBatchArgs),
 }
 
@@ -179,32 +185,32 @@ impl InputType {
 
 #[derive(Debug, Args)]
 struct EmbedBatchArgs {
-    /// Model id or fingerprint to require.
+    /// Model id, lane id or fingerprint.
     #[arg(long)]
     model: String,
 
-    /// Embedding configuration required by the consumer.
+    /// Whether the texts are stored documents or search queries.
     #[arg(long, value_enum)]
     input_type: InputType,
 
-    /// JSONL containing strings or objects with `id` and `text` fields.
+    /// JSON Lines file with strings, or objects with `id` and `text`.
     #[arg(long)]
     texts_file: Option<PathBuf>,
 
-    /// Submit one text; repeat the option for multiple items.
+    /// One text. Repeat the option for more.
     #[arg(long, action = clap::ArgAction::Append)]
     text: Vec<String>,
 
-    /// Number of leading vector components shown in the operator view.
+    /// How many numbers of each vector the readable view shows.
     #[arg(long, default_value_t = DEFAULT_COMPONENTS)]
     components: usize,
 }
 
 #[derive(Debug, Subcommand)]
 enum JobCommand {
-    /// Show the durable state (and page zero when it is already committed).
+    /// Show the state of a job, and its first page of results if there is one.
     Status { id: String },
-    /// Read every result page currently committed for a job.
+    /// Print every page of results that is ready.
     Pages { id: String },
 }
 

@@ -325,7 +325,7 @@ pub fn candidate_binaries(os_arch: &str) -> &'static [&'static str] {
 }
 
 /// Non-zip candidate assets.
-pub const EXTRA_ASSETS: [&str; 1] = ["release-manifest.json"];
+pub const EXTRA_ASSETS: [&str; 2] = ["module-synapse.md", "release-manifest.json"];
 
 /// Check the inventory against the candidate asset set and the rows.
 pub fn check_release_assets(inventory: &ReleaseAssets, registry: &MachineRegistry) -> Result<()> {

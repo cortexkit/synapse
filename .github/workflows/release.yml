@@ -76,7 +76,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/candidate"
           gh release download "candidate-$SOURCE" --pattern "*-$ARCH.zip*" --dir "$RUNNER_TEMP/candidate"
           if [ "$ARCH" = linux-x64 ]; then
-            gh release download "candidate-$SOURCE" --pattern 'release-manifest.json*' --dir "$RUNNER_TEMP/candidate"
+            gh release download "candidate-$SOURCE" --pattern 'release-manifest.json*' --pattern 'module-synapse.md*' --dir "$RUNNER_TEMP/candidate"
           fi
           python crates/synapse-release-checks/check.py extract --os-arch "$ARCH" --downloads "$RUNNER_TEMP/candidate" --assets "$RUNNER_TEMP/extracted"
       - name: Install a software Vulkan device for the refusal check

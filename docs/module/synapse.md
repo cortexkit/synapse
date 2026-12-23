@@ -8,7 +8,7 @@ The Local AI Engine does three jobs:
 
 - **Embedding.** It turns text into vectors, so other modules can search by meaning rather than by exact words.
 - **Reranking.** It scores how well each passage in a list answers a query, so search results can be put in a better order.
-- **Speech-to-text.** It transcribes recorded audio into text with word timestamps.
+- **Speech-to-text.** It transcribes recorded audio into text with word timestamps. With the larger speech model, you can also list names and terms that it should spell correctly.
 
 Which modules use it:
 
@@ -20,21 +20,24 @@ It has no CPU fallback. A computer without a supported GPU gets no models from i
 
 ### Models
 
-The engine serves a fixed catalog of five models:
+The engine serves a fixed catalog of six models:
 
 | Catalog id | Job | Notes | Download size |
 | --- | --- | --- | --- |
-| `gte-modernbert-base` | Embedding | English, 768-dimension vectors. Default for embedding. | about 300 MB |
+| `qwen3-embedding-0.6b` | Embedding | Multilingual, 1024-dimension vectors. Default for embedding. | about 1.2 GB |
+| `gte-modernbert-base` | Embedding | English, 768-dimension vectors. Small and fast. | about 300 MB |
 | `gte-reranker-modernbert-base` | Reranking | Built on ModernBERT. Default for reranking. | about 600 MB |
-| `qwen3-embedding-0.6b` | Embedding | Multilingual, 1024-dimension vectors. | about 1.2 GB |
 | `qwen3-reranker-0.6b` | Reranking | Multilingual. | about 1.2 GB |
 | `parakeet-tdt-0.6b-v3` | Speech-to-text | 25 European languages, word timestamps. Default for speech. | about 2.5 GB |
+| `qwen3-asr-1.7b` | Speech-to-text | Spells names and terms the way you list them, up to 30 per recording. | about 4.7 GB, plus `parakeet-tdt-0.6b-v3` |
 
 The download sizes are the sums of the file sizes the catalog pins for each model. The exact number depends on which backends your computer can run.
 
 Parakeet TDT 0.6B v3 understands Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish and Ukrainian.
 
-When a caller asks for embedding or reranking without naming a model, the engine uses the default model for that job.
+Qwen3-ASR 1.7B needs Parakeet for its word timestamps, so downloading it also downloads Parakeet if it's missing. It understands the languages that both models know: Czech, Danish, Dutch, English, Finnish, French, German, Greek, Hungarian, Italian, Polish, Portuguese, Romanian, Russian, Spanish and Swedish. For a 10-minute recording it needs about 7 GB of free GPU memory.
+
+When a caller asks for embedding or reranking without naming a model, the engine uses the default model for that job if it's installed. Otherwise it uses the other model for that job, if you installed that one. For speech, the engine uses Parakeet unless the caller names Qwen3-ASR.
 
 ## How to use it
 
@@ -89,6 +92,8 @@ Each model can run on more than one backend, and each backend gives slightly dif
 
 A request that names only the catalog id uses the first backend in catalog order that can run on the computer: Metal, then Neural Engine, then CUDA, then Vulkan. The engine never switches a request to another backend on its own, even when the chosen one is loading, failed or not installed.
 
+On macOS, `gte-reranker-modernbert-base` has two lanes on the GPU: `gte-reranker-modernbert-base-metal-f16` is about twice as fast and is the default, and `gte-reranker-modernbert-base-metal` stays available. Both use the same download.
+
 ## Features
 
 ### Backends per platform
@@ -101,9 +106,7 @@ A request that names only the catalog id uses the first backend in catalog order
 | Windows (x64) | NVIDIA CUDA and Vulkan |
 | Windows (Arm64) | Experimental: Vulkan |
 
-Arm64 GPU backends ship as experimental: we haven't tested them on reference
-hardware yet. Each model still runs the usual self-check on your computer
-before it serves.
+Arm64 GPU backends ship as experimental: we haven't tested them on reference hardware yet. Each model still compares its results with known ones on your computer before it serves (see [Self-checks](#self-checks)).
 
 CUDA needs an NVIDIA GPU with compute capability 7.5 or newer and a driver that supports CUDA 13.2 (driver API 13020) or newer. Vulkan needs a hardware GPU from a supported vendor; software renderers are refused. The speech model's CUDA and Vulkan lanes have their own, separate minimum device requirements.
 
@@ -125,6 +128,7 @@ NVIDIA's license text is in `THIRD-PARTY-NOTICES.md` in the CUDA download.
 | `qwen3-embedding-0.6b` | yes | yes | yes | yes |
 | `qwen3-reranker-0.6b` | no | yes | yes | yes |
 | `parakeet-tdt-0.6b-v3` | yes | yes | yes | yes |
+| `qwen3-asr-1.7b` | yes | no | yes | yes |
 
 ### Text limits
 
@@ -143,6 +147,10 @@ Speech-to-text takes WAV files (16-bit PCM or 32-bit float) at 8 to 192 kHz with
 
 The Neural Engine limit is shorter because it is the longest length tested on that hardware. Longer audio is refused before any work starts; it is not cut or split. Each speech lane runs one recording at a time and queues at most 16 jobs. Stored speech uploads are limited to 1 GiB in total. There is no live (streaming) transcription.
 
+**Lists of names.** `qwen3-asr-1.7b` takes up to 30 names or terms with a recording. If the list is longer, it uses the first 30, and the answer says how many it left out. `parakeet-tdt-0.6b-v3` refuses a recording that comes with a list.
+
+**GPU memory.** Before a recording starts, the engine checks that the GPU has enough free memory for it. If not, it refuses the recording, and the caller can try again after 30 seconds. A speech model that nobody used for 10 minutes is unloaded, and the next recording loads it again.
+
 ### Self-checks
 
 Before a model serves its first result on a computer, it runs a numerical self-check against reference results that ship with the catalog. A model that fails is not used. After an operating-system update, each installed model checks itself again: models that had passed before re-check when the engine starts, and the others on their next load.
@@ -157,7 +165,7 @@ On the Neural Engine, each new input size is compiled the first time it is used.
 
 - **Your GPU and, on Apple silicon, the Neural Engine.** Models run there and nowhere else.
 - **The network, only for model downloads.** The engine connects to the internet only when someone asks it to download a model. It then fetches files from the model download address (`https://huggingface.co` unless you change the `/hf_endpoint` setting). Serving a request never uses the network: a model that is not installed is refused, not fetched.
-- **Other CortexKit modules, through the local CortexKit daemon.** It accepts requests only through the daemon on the same computer.
+- **Other CortexKit modules, through the local CortexKit service.** It accepts requests only through the service on the same computer.
 
 ### What it stores, and where
 
@@ -181,7 +189,7 @@ Nothing. The engine asks for no approvals and needs no operating-system permissi
 ### Protections
 
 - **Automated flows can only read its health.** An automated flow may call only the engine's diagnostics and events, and only when the flow is authorized by its owner. Every other operation, including all model work, is refused for flows.
-- **Child processes never inherit the launch secret.** The engine starts worker processes for some backends. It removes the secret the CortexKit daemon gave it at launch from each worker's environment before starting it.
+- **Child processes never inherit the launch secret.** The engine starts worker processes for some backends. It removes the secret the CortexKit service gave it at launch from each worker's environment before starting it.
 - **Threads are protected on Windows.** Each thread the engine starts denies other programs running as the same user the right to suspend it, read or change its state, or change its permissions. If that protection cannot be applied, the engine stops rather than run unprotected.
 - **Only one copy runs per computer.** The engine holds a computer-wide lock while it runs. A second copy exits at startup.
 - **Downloads are checked.** Every model file must match the size and SHA-256 checksum pinned in the catalog.
@@ -522,7 +530,7 @@ Run `ck synapse --help` to see the available commands.
 
 ### `ck synapse --check-backend`
 
-Checks whether this computer can run any backend, without starting the engine. It does not contact the CortexKit daemon, read settings, write data, or download or load a model. It looks for the worker programs in the same folder as `ck-synapse`.
+Checks whether this computer can run any backend, without starting the engine. It does not contact the CortexKit service, read settings, write data, or download or load a model. It looks for the worker programs in the same folder as `ck-synapse`.
 
 - With a usable backend, it prints one backend name per line: `metal`, `ane`, `cuda` or `vulkan`. If every usable backend is experimental, it adds `experimental: not tested on this hardware` and still exits successfully.
 - With none, it prints one `backend_unavailable: <backend>: <reason>` line per backend.
@@ -559,10 +567,10 @@ Prints the program name and its version.
 
 ### `ck synapse`
 
-The management commands talk to the running engine through the CortexKit daemon. Two options work with every command:
+The management commands talk to the running engine through the CortexKit service. Two options work with every command:
 
 - `--json` prints compact JSON instead of the readable view. For example, run `ck synapse models list --json`.
-- `--connection <path>` uses a specific daemon connection file instead of using `SUBC_CONNECTION_FILE` or finding it automatically.
+- `--connection <path>` uses a specific connection file for the service instead of using `SUBC_CONNECTION_FILE` or finding it automatically.
 
 On failure it prints `error:` and the reason on standard error, and exits with a non-zero code.
 
@@ -598,7 +606,14 @@ Shows, for each loaded model, how many requests are running and waiting, typical
 
 ### What `ck health` and `ck doctor` show
 
-`ck health synapse` shows the engine's status. `ck doctor` checks that its program is installed and that it runs healthy. The engine also reports the problems below as findings.
+`ck health synapse` shows the engine's status. `ck doctor` checks that its program is installed and that it runs healthy. It also makes checks of its own for this module, which change nothing:
+
+- **Programs.** Every worker program that belongs to this kind of computer is there. If one is missing, run `ck setup synapse`.
+- **GPU.** A supported GPU is there and its driver and libraries are found. A computer without a supported GPU gets a note, not an error.
+- **Store.** The store isn't newer than the installed program. While the engine is running, this check and the next one are skipped with a note.
+- **Models.** The files of every installed model are there and have the right size. The complete check, `ck doctor --full`, also compares their checksums. If a file is missing or damaged, run `ck synapse models download <catalog-id>` again.
+
+The engine also reports the problems below as findings.
 
 **Health.** While the engine is running, it reports itself as healthy, with these details:
 

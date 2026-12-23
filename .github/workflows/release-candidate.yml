@@ -625,6 +625,14 @@ jobs:
           cat dist/release-manifest.json
           # The tag gate verifies every inventory entry against a sidecar.
           (cd dist && sha256sum release-manifest.json > release-manifest.json.sha256)
+      - name: Add the documentation page
+        if: matrix.os_arch == 'linux-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # docs.cortexkit.io takes each module's page from its newest release.
+          cp docs/module/synapse.md dist/module-synapse.md
+          (cd dist && sha256sum module-synapse.md > module-synapse.md.sha256)
       - name: Smoke-test packaged Arm binaries outside the asset directory
         if: matrix.os_arch == 'linux-arm64' || matrix.os_arch == 'windows-arm64'
         shell: bash

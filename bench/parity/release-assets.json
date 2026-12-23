@@ -151,6 +151,12 @@
       "reason": "llama.cpp worker; not an embed or rerank lane for the four models"
     },
     {
+      "asset": "module-synapse.md",
+      "binding": "exempt",
+      "os_arch": "linux-x64",
+      "reason": "the documentation page for docs.cortexkit.io, copied by the linux job; not an executable"
+    },
+    {
       "asset": "release-manifest.json",
       "binding": "exempt",
       "os_arch": "linux-x64",
