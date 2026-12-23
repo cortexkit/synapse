@@ -7,6 +7,9 @@ bench/fixtures/** text eol=lf
 evidence/** text eol=lf
 bench/parity/models.json text eol=lf
 bench/parity/fixtures/** text eol=lf
+# The certify crate embeds the speech model's profile and compares its SHA-256
+# with the one in each hardware result.
+bench/parity/reference/*.json text eol=lf
 crates/synapse-certify/src/self_check/*.json text eol=lf
 # The doctor helper refuses an embedded manifest whose bytes are not canonical.
 crates/synapse-module/doctor-manifest.json text eol=lf
