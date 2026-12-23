@@ -8,7 +8,10 @@ if [ "$glibc" != 'glibc 2.28' ]; then
   exit 1
 fi
 
-dnf -y --disablerepo=cuda --disablerepo=ubi-8-appstream --enablerepo=powertools \
+# The two packages come from different repositories, and a mirror can have one
+# update of them hours before the other. --nobest then takes the newest versions
+# that fit together instead of refusing.
+dnf -y --nobest --disablerepo=cuda --disablerepo=ubi-8-appstream --enablerepo=powertools \
   install gcc-c++ libstdc++-static
 
 scratch=$(mktemp -d)
