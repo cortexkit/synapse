@@ -48,7 +48,7 @@ jobs:
             echo "Candidate already exists: $tag; use a new source commit" >&2
             exit 1
           fi
-          gh release create "$tag" --target "$SOURCE_COMMIT" --draft --title "$tag" --notes "Certification candidate built from $SOURCE_COMMIT. On release hardware, build ckdev-synapse-certify from this clean commit (cargo build --locked --release -p synapse-certify-runner), then exercise each catalog-declared cell through catalog download and first-request lane loading with ckdev-synapse-certify run --row <row> --model <model> --assets <aggregate-dir> --checkout <root> --mirror <dir>. Keep assets and scratch on one filesystem: candidate and workers execute only via hard links. Never rebuild shipped assets. The runner checks the candidate's clean source stamp and logs its own path, commit and sha256. ck-synapse certify validate remains the offline tag gate. See crates/synapse-certify/README.md."
+          gh release create "$tag" --target "$SOURCE_COMMIT" --draft --title "$tag" --notes "Certification candidate built from $SOURCE_COMMIT. On release hardware, build ckdev-synapse-certify from this clean commit (cargo build --locked --release -p synapse-certify-runner; for Windows, take this workflow run's ckdev-synapse-certify-windows-x64 artifact), then exercise each catalog-declared cell through catalog download and first-request lane loading with ckdev-synapse-certify run --row <row> --model <model> --assets <aggregate-dir> --checkout <root> --mirror <dir>. Keep assets and scratch on one filesystem: candidate and workers execute only via hard links. Never rebuild shipped assets. The runner checks the candidate's clean source stamp and logs its own path, commit and sha256. ck-synapse certify validate remains the offline tag gate. See crates/synapse-certify/README.md."
 
   build:
     needs: prepare
@@ -655,6 +655,32 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: gh release upload "candidate-$SOURCE_COMMIT" dist/*
+
+  # The program that tests a candidate on real graphics cards. It is never
+  # released. Our Windows test computers have no compiler, so build it here, from
+  # the candidate's own commit, and without needing the Visual C++ runtime.
+  windows-test-runner:
+    needs: prepare
+    runs-on: windows-2025
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.S }}
+          persist-credentials: false
+      - name: Require exact source commit before any build
+        run: python scripts/check-release-candidate.py source --commit $env:SOURCE_COMMIT
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the test runner
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p synapse-certify-runner
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ckdev-synapse-certify-windows-x64
+          path: target/x86_64-pc-windows-msvc/release/ckdev-synapse-certify.exe
+          if-no-files-found: error
 
   reconvert:
     needs: prepare
