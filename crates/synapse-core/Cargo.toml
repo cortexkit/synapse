@@ -26,6 +26,13 @@ rustix = { version = "1.1.4", default-features = false, features = ["std", "syst
 [target.'cfg(target_os = "windows")'.dependencies]
 synapse-native-probe = { path = "../synapse-native-probe" }
 
+# Model files of several gigabytes are hashed when they are downloaded and
+# loaded. On 64-bit Arm, sha2 0.10 uses the processor's SHA-256 instructions only
+# with this feature, about six times faster on Apple chips; on x86-64 it finds
+# them by itself. The assembler source doesn't build with MSVC.
+[target.'cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))'.dependencies]
+sha2 = { workspace = true, features = ["asm"] }
+
 [dev-dependencies]
 ahash = "0.8"
 syn = { version = "2", features = ["full", "visit"] }
