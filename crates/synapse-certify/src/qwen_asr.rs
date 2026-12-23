@@ -145,7 +145,21 @@ impl Record {
             .join(format!("{}.json", self.model))
     }
 
+    /// Checks the claims and that the record ran exactly the programs in `assets`.
     pub fn validate(&self, assets: &Path, catalog: &Catalog) -> Result<()> {
+        self.validate_claims(catalog)?;
+        for a in &self.executed_artifacts {
+            if crate::digest(assets, &a.file)? != a.sha256 {
+                return Err(refuse(format!(
+                    "executed artifact digest mismatch: {}",
+                    a.file
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn validate_claims(&self, catalog: &Catalog) -> Result<()> {
         let pin = pin(&self.row_id)?;
         let profile = parity::profile().map_err(|e| refuse(e.to_string()))?;
         if self.schema != SCHEMA
@@ -195,14 +209,6 @@ impl Record {
                 != 1
             {
                 return Err(refuse(format!("missing executed artifact: {role}")));
-            }
-        }
-        for a in &self.executed_artifacts {
-            if crate::digest(assets, &a.file)? != a.sha256 {
-                return Err(refuse(format!(
-                    "executed artifact digest mismatch: {}",
-                    a.file
-                )));
             }
         }
         Ok(())

@@ -120,17 +120,9 @@ fn qwen_asr_record_round_trips_and_validates() {
         )
         .unwrap()
     );
-    let assets = root
-        .join("target/scratch/qwen-asr-certification")
-        .join(std::process::id().to_string());
-    let file = "darwin-arm64/ck-synapse";
-    std::fs::create_dir_all(assets.join("darwin-arm64")).unwrap();
-    std::fs::write(assets.join(file), b"release asset fixture").unwrap();
-    r.executed_artifacts.push(Artifact {
-        role: "ck-synapse".into(),
-        file: file.into(),
-        sha256: synapse_certify::digest(&assets, file).unwrap(),
-    });
+    // Validating a stored record needs no programs, only the name of what ran.
+    r.executed_artifacts
+        .push(executed("darwin-arm64/ck-synapse"));
     let catalog = Catalog {
         lanes: vec![(
             r.model.clone(),
@@ -141,21 +133,88 @@ fn qwen_asr_record_round_trips_and_validates() {
             .into()],
         tasks: BTreeMap::from([(r.model.clone(), "transcribe".into())]),
     };
+    // The runner's check compares the programs' digests before it writes a record.
+    let assets = std::env::temp_dir().join(format!("qwen-asr-assets-{}", std::process::id()));
+    std::fs::create_dir_all(assets.join("darwin-arm64")).unwrap();
+    std::fs::write(assets.join("darwin-arm64/ck-synapse"), b"another program").unwrap();
+    let error = r.validate(&assets, &catalog).unwrap_err();
+    std::fs::remove_dir_all(assets).unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("executed artifact digest mismatch"),
+        "{error}"
+    );
     let raw = serde_json::to_string(&r).unwrap();
     assert!(!raw.contains("\"status\""));
     let r: synapse_certify::CertificationRecord = serde_json::from_str(&raw).unwrap();
-    r.validate(&root, &assets, &catalog).unwrap();
-    std::fs::write(assets.join(file), b"changed release asset fixture").unwrap();
-    assert!(r
-        .validate(&root, &assets, &catalog)
-        .unwrap_err()
-        .to_string()
-        .contains("executed artifact digest mismatch"));
-    std::fs::remove_dir_all(assets).unwrap();
+    r.validate_claims(&root, &catalog).unwrap();
     assert!(matches!(
         r,
         synapse_certify::CertificationRecord::QuantizedTranscribe(_)
     ));
+}
+
+fn executed(file: &str) -> Artifact {
+    Artifact {
+        role: file.rsplit('/').next().unwrap().into(),
+        file: file.into(),
+        sha256: "0".repeat(64),
+    }
+}
+
+/// The full test takes hours, so one computer per engine is enough.
+#[test]
+fn one_hardware_row_proves_qwen_asr_for_its_engine_only() {
+    let row = "cuda-linux-nvidia";
+    let pin = certification::pin(row).unwrap();
+    let mut record = qwen_asr_record();
+    record.row_id = row.into();
+    record.lane_id = pin.lane_id;
+    record.fingerprint = pin.fingerprint;
+    record.engine_revision = pin.engine_revision;
+    record.memory = parity::Memory {
+        resident_device_bytes: pin.limits.resident_device_bytes,
+        resident_host_bytes: pin.limits.resident_host_bytes,
+        peak_device_bytes: pin.limits.peak_device_bytes,
+        ..record.memory
+    };
+    record.machine =
+        json!({"driver_api": 13020, "gpu": {"uuid_sha256": "b".repeat(64), "vendor_id": 0x10de}});
+    record.executed_artifacts = vec![
+        executed("linux-x64/ck-synapse"),
+        executed("linux-x64/ck-synapse-worker-cuda"),
+    ];
+    let lane = |backend: &str| -> synapse_certify::CatalogLane {
+        let row = format!("{backend}-linux-nvidia");
+        let fingerprint = certification::pin(&row).unwrap().fingerprint;
+        (
+            parity::MODEL.into(),
+            backend.into(),
+            format!("owned-{backend}"),
+            fingerprint,
+        )
+            .into()
+    };
+    let mut catalog = Catalog {
+        lanes: vec![lane("cuda")],
+        tasks: BTreeMap::from([(parity::MODEL.into(), "transcribe".into())]),
+    };
+    let records = [synapse_certify::CertificationRecord::QuantizedTranscribe(
+        record,
+    )];
+    let root = synapse_parity::repo_root();
+    let proven = synapse_certify::validate_records(&records, &root, &catalog).unwrap();
+    assert_eq!(proven.len(), 1);
+    assert_eq!(proven[0].row_id, row);
+    catalog.lanes.push(lane("vulkan"));
+    let error = synapse_certify::validate_records(&records, &root, &catalog).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("missing_certification_cell: vulkan-"),
+        "{error}"
+    );
 }
 
 #[test]

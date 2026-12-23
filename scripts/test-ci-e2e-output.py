@@ -265,7 +265,7 @@ cpio() { mkdir -p usr/lib64 && touch usr/lib64/libvulkan.so.1; }
         self.assertLess(smoke, upload)
         self.assertEqual(steps[smoke]["if"], "matrix.os_arch == 'linux-arm64' || matrix.os_arch == 'windows-arm64'")
         self.assertIn('extract --os-arch "$OS_ARCH" --downloads dist', steps[smoke]["run"])
-        self.assertIn('smoke.py "$RUNNER_TEMP/extracted/$OS_ARCH"', steps[smoke]["run"])
+        self.assertIn('smoke.py "$RUNNER_TEMP/extracted/$OS_ARCH" "$SOURCE_COMMIT"', steps[smoke]["run"])
         tag_smoke = release["jobs"]["smoke"]
         matrix = {row["arch"]: row["os"] for row in tag_smoke["strategy"]["matrix"]["include"]}
         self.assertEqual(matrix["linux-arm64"], "ubuntu-24.04-arm")

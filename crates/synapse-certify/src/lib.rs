@@ -16,7 +16,7 @@ mod validation;
 
 pub use catalog::{derive_cells, row_backend, Catalog, CatalogLane, Cell, ROW_BACKENDS};
 pub use transcribe::CertificationRecord;
-pub use validation::{validate, validate_checkout, validate_record, validate_records};
+pub use validation::{validate_checkout, validate_record, validate_records, Proven};
 pub const GATES: [&str; 10] = [
     "complete",
     "dimension",

@@ -30,10 +30,9 @@ jobs:
         run: gh release download "candidate-${{ steps.source.outputs.commit }}" --dir "$RUNNER_TEMP/candidate"
         env:
           GH_TOKEN: ${{ github.token }}
-      # Manual prerequisite before tagging: produce each declared cell on its
-      # hardware with the catalog-path runner: ckdev-synapse-certify run --row <row> --model <catalog_id>
-      # --assets <aggregate-dir> --checkout <root> --mirror <dir>.
-      - name: Validate inventory, release gates and catalog-derived records
+      # Hardware results are in the tree already and count until an engine's code
+      # changes; docs/backend-certification.md says when a card is tested again.
+      - name: Validate inventory, release gates and hardware records
         run: python3 crates/synapse-release-checks/check.py validate --downloads "$RUNNER_TEMP/candidate" --assets "$RUNNER_TEMP/extracted"
       - uses: actions/upload-artifact@v4
         with:
@@ -96,7 +95,8 @@ jobs:
         shell: bash
         env:
           ARCH: ${{ matrix.arch }}
-        run: python crates/synapse-release-checks/smoke.py "$RUNNER_TEMP/extracted/$ARCH"
+          SOURCE: ${{ needs.validate.outputs.source }}
+        run: python crates/synapse-release-checks/smoke.py "$RUNNER_TEMP/extracted/$ARCH" "$SOURCE"
 
   promote:
     needs: [validate, smoke]

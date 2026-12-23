@@ -417,37 +417,72 @@ fn producer_refuses_each_failed_gate_without_writing() {
     assert!(!assets.0.join("docs").exists());
 }
 
+fn validate(records: &[Record], checkout: &std::path::Path) -> Result<Vec<Proven>> {
+    let records = records
+        .iter()
+        .cloned()
+        .map(CertificationRecord::Legacy)
+        .collect::<Vec<_>>();
+    validate_records(&records, checkout, &catalog())
+}
+
 #[test]
 fn matrix_requires_all_combinations_and_valid_statuses() {
     let assets = Assets::new();
     let records = matrix(&assets);
-    assert_eq!(
-        validate(&records, &assets.0, &assets.0, &catalog())
-            .unwrap()
-            .len(),
-        30
-    );
-    assert!(validate(&records[..29], &assets.0, &assets.0, &catalog()).is_err());
+    assert_eq!(validate(&records, &assets.0).unwrap().len(), 30);
+    assert!(validate(&records[..29], &assets.0).is_err());
     let mut refused = records.clone();
     refused[0].status = "refused".into();
-    assert!(validate(&refused, &assets.0, &assets.0, &catalog()).is_err());
+    assert!(validate(&refused, &assets.0).is_err());
     let mut dropped = records.clone();
     dropped[0].status = "dropped".into();
     dropped[0].parity.gates.insert("score".into(), false);
-    assert!(validate(&dropped, &assets.0, &assets.0, &catalog()).is_err());
-    let mut duplicate = records;
-    duplicate[0] = duplicate[1].clone();
-    assert!(validate(&duplicate, &assets.0, &assets.0, &catalog()).is_err());
+    assert!(validate(&dropped, &assets.0).is_err());
+}
+
+#[test]
+fn a_result_counts_at_later_commits_until_the_engine_changes() {
+    let assets = Assets::new();
+    let mut records = matrix(&assets);
+    // Measured at different commits, with programs that no longer exist here.
+    records[0].source_commit = "b".repeat(40);
+    records[0].executed_artifacts[0].sha256 = "0".repeat(64);
+    for record in &records {
+        write_record(record, &assets.0).unwrap();
+    }
+    let proven = validate_checkout(&assets.0, &catalog()).unwrap();
+    assert_eq!(proven.len(), 30);
+    assert!(proven.iter().any(|cell| cell.row_id == records[0].row_id
+        && cell.model == records[0].model
+        && cell.source_commit == "b".repeat(40)));
+
+    // New engine code has a new fingerprint. The old result is no evidence for
+    // it, even though that record is still correct in itself.
+    let mut changed = catalog();
+    let lane = changed
+        .lanes
+        .iter_mut()
+        .find(|lane| lane.model == TEST_MODELS[0] && lane.backend == "metal")
+        .unwrap();
+    lane.fingerprint = "e".repeat(64);
+    let error = validate_checkout(&assets.0, &changed).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "certification_refused: missing_certification_cell: metal-m5/{}",
+            TEST_MODELS[0]
+        )
+    );
 }
 
 #[test]
 fn executed_digest_is_extracted_file_not_zip_sidecar() {
     let assets = Assets::new();
-    let mut records = matrix(&assets);
-    records[0].executed_artifacts[0].sha256 = digest(&assets.0, "candidate.zip").unwrap();
-    assert!(validate(&records, &assets.0, &assets.0, &catalog()).is_err());
-    records[0].executed_artifacts[0].sha256 = "0".repeat(64);
-    assert!(validate(&records, &assets.0, &assets.0, &catalog()).is_err());
+    let mut record = matrix(&assets).swap_remove(0);
+    validate_record(&record, &assets.0, &assets.0, &catalog()).unwrap();
+    record.executed_artifacts[0].sha256 = digest(&assets.0, "candidate.zip").unwrap();
+    assert!(validate_record(&record, &assets.0, &assets.0, &catalog()).is_err());
 }
 
 #[test]
@@ -463,10 +498,7 @@ fn parity_identity_must_match_all_four_fields() {
             "profile_id" => p.profile_id = "other-profile".into(),
             _ => p.fingerprint = "other-fingerprint".into(),
         }
-        assert!(
-            validate(&changed, &assets.0, &assets.0, &catalog()).is_err(),
-            "{field}"
-        );
+        assert!(validate(&changed, &assets.0).is_err(), "{field}");
     }
 }
 
@@ -485,15 +517,10 @@ fn canonical_checkout_round_trip_and_unknown_fields_rejected() {
         .join("a".repeat(40));
     std::fs::write(commit.join("ane-direct-stress.json"), "{}").unwrap();
     std::fs::write(commit.join("RELEASE-NOTES.md"), "notes").unwrap();
-    assert_eq!(
-        validate_checkout(&assets.0, &assets.0, &"a".repeat(40), &catalog())
-            .unwrap()
-            .len(),
-        30
-    );
+    assert_eq!(validate_checkout(&assets.0, &catalog()).unwrap().len(), 30);
     std::fs::write(commit.join("stray.txt"), "x").unwrap();
     assert_eq!(
-        validate_checkout(&assets.0, &assets.0, &"a".repeat(40), &catalog())
+        validate_checkout(&assets.0, &catalog())
             .unwrap_err()
             .to_string(),
         "certification_refused: record_path_mismatch"
@@ -516,8 +543,6 @@ fn shipped_validate_entry_point_accepts_a_complete_synthetic_matrix() {
     let arguments = vec![
         "certify".into(),
         "validate".into(),
-        "--assets".into(),
-        assets.0.clone().into_os_string(),
         assets.0.clone().into_os_string(),
     ];
     let command = synapse_certify::command::parse(&arguments)
@@ -526,34 +551,13 @@ fn shipped_validate_entry_point_accepts_a_complete_synthetic_matrix() {
     assert_eq!(
         command,
         synapse_certify::command::Command::Validate {
-            assets: assets.0.clone(),
             checkout: assets.0.clone(),
         }
     );
-    let source = "a".repeat(40);
-    let report = synapse_certify::command::dispatch(command, Some(&source), &catalog()).unwrap();
-    assert_eq!(report["source_commit"], source);
-    let eligible = report["eligible"].as_array().unwrap().len();
-    assert_eq!(eligible, derive_cells(&catalog().lanes).len());
-    assert_eq!(eligible, 30);
-}
-
-#[test]
-fn validate_dispatch_without_clean_source_refuses_and_writes_nothing() {
-    let assets = Assets::new();
-    let checkout = assets.0.join("absent-checkout");
-    let error = synapse_certify::command::dispatch(
-        synapse_certify::command::Command::Validate {
-            assets: assets.0.join("absent-assets"),
-            checkout: checkout.clone(),
-        },
-        None,
-        &catalog(),
-    )
-    .unwrap_err();
-    assert_eq!(error.to_string(), "certification_refused: candidate was built from a dirty tree or without git; evidence cannot be bound to a commit");
-    assert!(!checkout.exists());
-    assert_eq!(std::fs::read_dir(&assets.0).unwrap().count(), 4);
+    let report = synapse_certify::command::dispatch(command, None, &catalog()).unwrap();
+    let proven = report["proven"].as_array().unwrap().len();
+    assert_eq!(proven, derive_cells(&catalog().lanes).len());
+    assert_eq!(proven, 30);
 }
 
 #[test]
@@ -604,7 +608,7 @@ fn records_with_a_raw_hardware_uuid_or_no_digest_are_refused() {
     let assets = Assets::new();
     let records = matrix(&assets);
     assert!(records.iter().all(|record| record.schema == RECORD_SCHEMA));
-    assert!(validate(&records, &assets.0, &assets.0, &catalog()).is_ok());
+    assert!(validate(&records, &assets.0).is_ok());
     let apple = records
         .iter()
         .position(|record| record.row_id == "metal-m5")
@@ -641,14 +645,14 @@ fn records_with_a_raw_hardware_uuid_or_no_digest_are_refused() {
         let mut changed = records.clone();
         edit(&mut changed[index].machine);
         assert!(
-            validate(&changed, &assets.0, &assets.0, &catalog()).is_err(),
+            validate(&changed, &assets.0).is_err(),
             "{}",
             changed[index].machine
         );
     }
     let mut old_schema = records.clone();
     old_schema[0].schema = 1;
-    assert!(validate(&old_schema, &assets.0, &assets.0, &catalog()).is_err());
+    assert!(validate(&old_schema, &assets.0).is_err());
 
     let mut mock = runner(TEST_MODELS[0]);
     mock.evidence.machine = serde_json::json!({
@@ -893,60 +897,21 @@ fn validator_refuses_schema_two() {
 }
 
 #[test]
-fn historical_schema_two_records_keep_the_same_refusal_without_rental_ids() {
-    let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let sources = [
-        "dd7412b0409eb3c97d026c1bdd38797669813752",
-        "ff24e6715e1bb58ad6ba0c120b889ef7431ca6c3",
-    ];
-    let mut checked = 0;
-    for source in sources {
-        let directory = checkout.join("docs/evidence/certification").join(source);
-        let mut rows = std::fs::read_dir(directory)
-            .unwrap()
-            .map(|entry| entry.unwrap())
-            .collect::<Vec<_>>();
-        rows.sort_by_key(|row| row.file_name());
-        for row in rows {
-            let mut files = std::fs::read_dir(row.path())
-                .unwrap()
-                .map(|entry| entry.unwrap())
-                .collect::<Vec<_>>();
-            files.sort_by_key(|file| file.file_name());
-            for file in files {
-                let original: serde_json::Value =
-                    serde_json::from_slice(&std::fs::read(file.path()).unwrap()).unwrap();
-                assert_eq!(original["schema"], 2);
-                let assets = Assets::new();
-                let relative = file.path().strip_prefix(&checkout).unwrap().to_path_buf();
-                let destination = assets.0.join(&relative);
-                std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
-                let mut redacted = original.clone();
-                redacted["machine"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("instance_id");
-                // Historical records must remain historical: removing rental metadata
-                // must neither admit an obsolete schema nor mask its schema refusal.
-                for (label, value) in [("original", original), ("redacted", redacted)] {
-                    std::fs::write(&destination, serde_json::to_vec(&value).unwrap()).unwrap();
-                    let refusal =
-                        validate_checkout(&assets.0, &assets.0, source, &catalog()).unwrap_err();
-                    assert_eq!(
-                        refusal.to_string(),
-                        "certification_refused: record_schema_mismatch"
-                    );
-                    println!(
-                        "{} {label} instance_id={} -> {refusal}",
-                        relative.display(),
-                        value["machine"].get("instance_id").is_some()
-                    );
-                }
-                checked += 1;
-            }
-        }
+fn records_of_an_earlier_schema_are_history_not_evidence() {
+    let assets = Assets::new();
+    let records = matrix(&assets);
+    for record in &records {
+        write_record(record, &assets.0).unwrap();
     }
-    assert_eq!(checked, 8);
+    let path = records[0].path(&assets.0);
+    let mut value = serde_json::to_value(&records[0]).unwrap();
+    value["schema"] = 2.into();
+    std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+    let error = validate_checkout(&assets.0, &catalog()).unwrap_err();
+    assert!(
+        error.to_string().contains("missing_certification_cell"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1036,7 +1001,7 @@ fn validator_matrix_refuses_missing_declared_cell() {
     for record in &records {
         write_record(record, &assets.0).unwrap();
     }
-    let error = validate_checkout(&assets.0, &assets.0, &"a".repeat(40), &catalog()).unwrap_err();
+    let error = validate_checkout(&assets.0, &catalog()).unwrap_err();
     assert!(
         error.to_string().contains(&format!(
             "missing_certification_cell: {}/{}",
@@ -1047,33 +1012,16 @@ fn validator_matrix_refuses_missing_declared_cell() {
 }
 
 #[test]
-fn validator_matrix_refuses_undeclared_record_file() {
+fn records_of_a_retired_lane_are_passed_over() {
     let assets = Assets::new();
-    let records = matrix(&assets);
-    for record in &records {
-        write_record(record, &assets.0).unwrap();
+    for record in matrix(&assets) {
+        write_record(&record, &assets.0).unwrap();
     }
     let mut reduced = catalog();
     reduced
         .lanes
         .retain(|lane| !(lane.model == TEST_MODELS[0] && lane.backend == "cuda"));
-    let error = validate_checkout(&assets.0, &assets.0, &"a".repeat(40), &reduced).unwrap_err();
-    assert!(
-        error.to_string().contains("undeclared_certification_cell"),
-        "{error}"
-    );
-    for record in records
-        .iter()
-        .filter(|record| record.model == TEST_MODELS[0] && record.row_id.starts_with("cuda-"))
-    {
-        std::fs::remove_file(record.path(&assets.0)).unwrap();
-    }
-    assert_eq!(
-        validate_checkout(&assets.0, &assets.0, &"a".repeat(40), &reduced)
-            .unwrap()
-            .len(),
-        28
-    );
+    assert_eq!(validate_checkout(&assets.0, &reduced).unwrap().len(), 28);
 }
 
 #[test]
@@ -1086,12 +1034,7 @@ fn validator_accepts_embedded_references_without_checkout_metadata_or_git() {
     assert!(!assets.0.join(".git").exists());
     assert!(!assets.0.join("bench/parity/fixtures/index.json").exists());
     assert!(!assets.0.join("bench/parity/models.json").exists());
-    assert_eq!(
-        validate_checkout(&assets.0, &assets.0, &"a".repeat(40), &catalog())
-            .unwrap()
-            .len(),
-        30
-    );
+    assert_eq!(validate_checkout(&assets.0, &catalog()).unwrap().len(), 30);
 }
 
 #[test]
@@ -1128,12 +1071,7 @@ fn windows_cuda_extraction_paths_round_trip_including_runtime_dlls() {
     for record in &records {
         write_record(record, &assets.0).unwrap();
     }
-    assert_eq!(
-        validate_checkout(&assets.0, &assets.0, &"a".repeat(40), &catalog())
-            .unwrap()
-            .len(),
-        30
-    );
+    assert_eq!(validate_checkout(&assets.0, &catalog()).unwrap().len(), 30);
 }
 
 #[test]

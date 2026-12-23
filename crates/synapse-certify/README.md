@@ -1,18 +1,20 @@
 # Certification records
 
 This workspace crate implements schema-3 records, producer gates, and offline
-validation. `ck-synapse certify validate --assets <dir> <checkout-root>` validates
-the catalog-derived cells under
-`docs/evidence/certification/<candidate-source-commit>/`. The candidate source
-commit is supplied from the module's existing build stamp only when its source
-tree was clean. A dirty build or a build without Git provenance refuses
-validation because its evidence cannot be bound to a commit. An evidence-only
-commit does not change which records an already-built candidate validates.
-Artifact paths are `<os_arch>/<file>` under the aggregate extraction root, not
-ZIP paths; the validator hashes the extracted files themselves. Only `passed`
-records are accepted and appear in the returned `eligible` list. Every declared
-backend requires a record on each hardware row mapped to that backend. Extra
-records for undeclared cells are refused as well as missing records.
+validation. `ck-synapse certify validate <checkout-root>` reads
+`docs/evidence/certification/<source-commit>/` for every commit and requires a
+passing record for each catalog cell: every declared backend on each hardware row
+mapped to it. The commit is the one a record was measured at. A record counts
+while its fingerprint equals the catalog's, so packages built later need no new
+hardware run; [backend certification](../../docs/backend-certification.md) says
+when they do. The speech model with name lists needs one record per engine.
+Records with another fingerprint, of an undeclared cell or of an earlier schema
+are history and are passed over. The reply lists the proven cells with their
+commits.
+
+The runner checks a new record before writing it, including the digests of the
+executed programs. Artifact paths are `<os_arch>/<file>` under the aggregate
+extraction root, not ZIP paths; the runner hashes the extracted files themselves.
 
 Build the separate, non-shipped runner from the candidate's clean source commit:
 `cargo build --locked --release -p synapse-certify-runner`. Do not rebuild the
@@ -50,8 +52,7 @@ fail the producer placement gate. Metal never invokes a floor probe; other rows
 execute their candidate worker's probe. A floor, parity, admission or placement
 gate failure prevents writing a certification record. Passing records are
 written atomically at their canonical paths. A lane that cannot pass must
-be removed from the catalog in a new source commit and the new candidate's
-entire derived matrix must be rerun.
+be removed from the catalog.
 
 Non-Apple machine identification uses `nvidia-smi` for CUDA or the selected
 adapter in `vulkaninfo --summary` for Vulkan. Rented-machine operators must set
@@ -68,8 +69,7 @@ Generated run state and hardware-test output live in ignored `.live/`.
 The ignored Mac hardware test accepts `SYNAPSE_CERTIFY_CANDIDATE`, the release
 candidate `ck-synapse` path, and prints the canonical record verbatim.
 
-Records carry only the specified schema-3 fields. Schema-2 records are refused.
-Parity is the evaluator's JSON output, with
+Records carry only the specified schema-3 fields. Parity is the evaluator's JSON output, with
 its identity, fixture set, metrics and boolean gate results. Admission outcomes
 are `tokens_8192` and `tokens_8193`, each holding `outcome`, `truncated`,
 `diverted`, and the number of `worker_requests`. Artifact roles use the binary

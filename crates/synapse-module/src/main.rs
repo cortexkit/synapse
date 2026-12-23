@@ -236,13 +236,7 @@ mod tests {
     fn certification_verbs_are_recognized_before_module_startup() {
         for arguments in [
             vec!["certify".into(), "source".into()],
-            vec![
-                "certify".into(),
-                "validate".into(),
-                "--assets".into(),
-                "assets".into(),
-                "checkout".into(),
-            ],
+            vec!["certify".into(), "validate".into(), "checkout".into()],
         ] {
             assert!(synapse_certify::command::parse(&arguments)
                 .unwrap()

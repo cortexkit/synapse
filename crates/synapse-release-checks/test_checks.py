@@ -17,6 +17,7 @@ MODELS = ('gte-modernbert-base', 'gte-reranker-modernbert-base',
           'qwen3-embedding-0.6b', 'qwen3-reranker-0.6b')
 ROWS = tuple(check.ROW_BACKENDS)
 REPO = Path(__file__).resolve().parents[2]
+RELEASE = 'c' * 40
 
 
 class ReleaseChecks(unittest.TestCase):
@@ -25,7 +26,7 @@ class ReleaseChecks(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.catalog = {'models': [
-            {'id': model, 'backends': [{'backend': backend} for backend in backends]}
+            {'id': model, 'backends': [{'backend': backend, 'fingerprint': 'pin'} for backend in backends]}
             for model, backends in zip(MODELS, (
                 ('metal', 'ane', 'cuda', 'vulkan'), ('metal', 'cuda', 'vulkan'),
                 ('metal', 'ane', 'cuda', 'vulkan'), ('ane', 'cuda', 'vulkan')))]}
@@ -43,10 +44,9 @@ class ReleaseChecks(unittest.TestCase):
         with self.assertRaises((ValueError, FileNotFoundError)):
             function(*args)
 
-    def records(self) -> list[dict[str, Any]]:
-        return [dict(row_id=row, model=model, status='passed', source_commit='a' * 40,
-                     machine={'driver_api': 13020}, executed_artifacts=[], fingerprint='catalog')
-                for row, model in self.cells()]
+    def cuda_records(self) -> list[dict[str, Any]]:
+        return [dict(row_id=row, model=model, machine={'driver_api': 13020}, fingerprint='pin')
+                for row, model in self.cells() if row.startswith('cuda-')]
 
     def report(self) -> dict[str, Any]:
         return {'cells': [dict(row_id=row, model=model, status='measured',
@@ -89,115 +89,24 @@ class ReleaseChecks(unittest.TestCase):
         self.assertEqual(check.catalog_lanes(self.root)[key][0], model)
         self.assertEqual(check.benchmark_cells(self.root), benchmark)
 
-    def test_transcribe_release_gate_refuses_missing_measurements_and_false_gates(self):
-        model = 'parakeet-tdt-0.6b-v3'
-        profile = model + '.owned-cuda'
-        self.catalog['models'].append({'id': model, 'task': 'transcribe', 'backends': [
-            {'backend': 'cuda', 'engine': 'owned-cuda', 'fingerprint': 'pin'}]})
-        self.write_catalog()
-        manifest = self.root / 'bench/parity/models.json'
-        manifest.parent.mkdir(parents=True)
-        manifest.write_text(json.dumps({'profiles': {profile: {'transcribe': {'max_duration_ms': 600000}}}}))
-        seal = {'bytes': 40, 'reassembled_bytes': 40, 'sha256': 'a' * 64, 'reassembled_sha256': 'a' * 64, 'pages': 1}
-        record: dict[str, Any] = dict(schema=3, row_id='cuda-linux-nvidia', model=model, operation='transcribe', profile_id=profile,
-                      fingerprint='pin', status='passed', precision_class='fp32', max_duration_ms=600000, max_encoder_frames=7500,
-                      measurements=dict(self_check_wall_ms=1999, longest_progress_interval_ms=119999, ane_shapes=[], peak_device_memory_bytes=1),
-                      self_check={'state': 'passed', 'fingerprints': ['pin']}, executed_ladder=['ladder-600000ms'],
-                      split_wer={'test-clean': [0.1, 0.1]}, expected_refusals=[], observe_rerun={'bit_identical': True, 'fixture_ids': ['fixture']},
-                      graded_fixtures=[dict(id='fixture', lane_id=model + '-cuda', fingerprint='pin', integrity_passed=True,
-                                            encoder_output=seal, decode_trace=seal, trace_passed=True, trace_error=None, encoder_min_cosine=1.0)])
-        check.transcribe_record(self.root, record)
-        for field in ['self_check_wall_ms', 'longest_progress_interval_ms', 'ane_shapes', 'peak_device_memory_bytes']:
-            bad = copy.deepcopy(record)
-            del bad['measurements'][field]
-            with self.assertRaises((ValueError, KeyError)):
-                check.transcribe_record(self.root, bad)
-        for field, value in [('trace_passed', False), ('integrity_passed', False), ('encoder_min_cosine', 0.998), ('fingerprint', 'wrong')]:
-            bad = copy.deepcopy(record)
-            bad['graded_fixtures'][0][field] = value
-            self.rejects(check.transcribe_record, self.root, bad)
-        for field, value in [('self_check_wall_ms', 2000), ('longest_progress_interval_ms', 120000), ('peak_device_memory_bytes', 0)]:
-            bad = copy.deepcopy(record)
-            bad['measurements'][field] = value
-            self.rejects(check.transcribe_record, self.root, bad)
-
-    def test_qwen_asr_release_requires_all_seven_catalog_cells(self):
-        entries, _, assets, _, _ = self.evidence_fixture()
-        self.catalog['models'].append({'id': check.QWEN_ASR, 'task': 'transcribe',
-                                      'backends': [{'backend': b} for b in ('metal', 'cuda', 'vulkan')]})
-        self.write_catalog()
-        expected = {(row, check.QWEN_ASR) for row in ROWS if row != 'ane-m5'}
-        self.assertEqual({cell for cell in self.cells() if cell[1] == check.QWEN_ASR}, expected)
-        self.assertTrue(expected.isdisjoint(check.benchmark_cells(self.root)))
-        with self.assertRaisesRegex(FileNotFoundError, r'qwen3-asr-1\.7b\.json'):
-            check.evidence(self.root, 'a' * 40, assets, entries)
-
-    def test_qwen_asr_quantized_envelope_uses_the_pinned_profile_not_a_pass_flag(self):
-        self.catalog['models'].append({'id': check.QWEN_ASR, 'task': 'transcribe', 'backends': [
-            {'backend': 'metal', 'fingerprint': 'pin', 'asr': {'revision': 'metal-asr'}}]})
-        self.write_catalog()
-        reference = self.root / 'bench/parity/reference'
-        reference.mkdir(parents=True)
-        profile = b'{"teacher_sha256":"teacher"}'
-        corpus = b'{"cases":[]}'
-        (reference / 'qwen3-asr-quant-profile.json').write_bytes(profile)
-        (reference / 'qwen3-asr-corpus.json').write_bytes(corpus)
-        record = dict(schema=4, model=check.QWEN_ASR, operation='transcribe', row_id='metal-m5',
-                      lane_id=check.QWEN_ASR + '-metal', fingerprint='pin', family='qwen3-asr',
-                      precision_class='quantized', engine_revision='metal-asr', teacher_sha256='teacher',
-                      quant_profile_sha256=check.digest(profile), corpus_sha256=check.digest(corpus),
-                      served={}, direct={}, memory={})
-        check.transcribe_record(self.root, record)
-        self.rejects(check.transcribe_record, self.root, dict(record, status='passed'))
-        self.rejects(check.transcribe_record, self.root, dict(record, teacher_sha256='another teacher'))
-
-    def test_removing_cuda_removes_cells_profiles_and_refuses_leftover(self):
-        entries, records, assets, cert, report_dir = self.evidence_fixture()
-        before = set(self.cells())
-        model = MODELS[0]
-        dropped = {('cuda-linux-nvidia', model), ('cuda-windows-nvidia', model)}
-        self.catalog['models'][0]['backends'] = [lane for lane in self.catalog['models'][0]['backends']
-                                               if lane['backend'] != 'cuda']
-        self.write_catalog()
-        self.assertEqual(set(self.cells()), before - dropped)
+    def test_removing_cuda_removes_its_profiles_and_boundary(self):
+        self.evidence_fixture()
         manifest_path = self.root / 'bench/parity/models.json'
         manifest = check.load(manifest_path)
-        del manifest['profiles'][model + '.owned-cuda']
-        manifest_path.write_text(json.dumps(manifest))
-        self.assertEqual(check.cuda_driver_floor(self.root, self.cells()), 13020)
-        other_profile = manifest['profiles'].pop(MODELS[1] + '.owned-cuda')
+        del manifest['profiles'][MODELS[0] + '.owned-cuda']
         manifest_path.write_text(json.dumps(manifest))
         with self.assertRaisesRegex(ValueError, 'missing CUDA profiles'):
-            check.cuda_driver_floor(self.root, self.cells())
-        manifest['profiles'][MODELS[1] + '.owned-cuda'] = other_profile
-        manifest_path.write_text(json.dumps(manifest))
-        report = self.report()
-        (report_dir / 'report.json').write_text(json.dumps(report))
-        for row, removed_model in dropped:
-            (cert / row / (removed_model + '.json')).unlink()
-        check.evidence(self.root, 'a' * 40, assets, entries)
-        other = cert / 'metal-m5' / (model + '.json')
-        original = other.read_text()
-        other.unlink()
-        self.rejects(check.evidence, self.root, 'a' * 40, assets, entries)
-        other.write_text(original)
-        leftover = next(r for r in records if (r['row_id'], r['model']) in dropped)
-        (cert / leftover['row_id'] / (model + '.json')).write_text(json.dumps(leftover))
-        with self.assertRaisesRegex(ValueError, 'unexpected certification record'):
-            check.evidence(self.root, 'a' * 40, assets, entries)
-
-    def test_no_cuda_lanes_need_no_cuda_profiles_or_bindings(self):
-        entries, records, assets, cert, report_dir = self.evidence_fixture()
+            check.evidence(self.root, RELEASE)
+        self.catalog['models'][0]['backends'] = [lane for lane in self.catalog['models'][0]['backends']
+                                                 if lane['backend'] != 'cuda']
+        self.write_catalog()
+        check.cuda_driver_boundary(self.root, self.cuda_records())
         for model in self.catalog['models']:
             model['backends'] = [lane for lane in model['backends'] if lane['backend'] != 'cuda']
         self.write_catalog()
-        (self.root / 'bench/parity/models.json').write_text('{"profiles": {}}')
+        manifest_path.write_text('{"profiles": {}}')
         self.assertIsNone(check.cuda_driver_floor(self.root, self.cells()))
-        for record in records:
-            if record['row_id'].startswith('cuda-'):
-                (cert / record['row_id'] / (record['model'] + '.json')).unlink()
-        (report_dir / 'report.json').write_text(json.dumps(self.report()))
-        check.evidence(self.root, 'a' * 40, assets, entries)
+        check.cuda_driver_boundary(self.root, [])
 
     def test_benchmark_support_and_completeness(self):
         report = self.report()
@@ -228,14 +137,14 @@ class ReleaseChecks(unittest.TestCase):
                 self.rejects(check.benchmark, bad, self.cells())
 
     def test_benchmark_waiver_applies_only_to_its_version(self):
-        entries, _, assets, _, report_dir = self.evidence_fixture()
+        _, report_dir = self.evidence_fixture()
         (report_dir / 'report.json').unlink()
         module = self.root / 'crates/synapse-module/Cargo.toml'
         module.parent.mkdir(parents=True, exist_ok=True)
         module.write_text('[package]\nname = "synapse-module"\nversion = "0.1.0-alpha.3"\n')
-        check.evidence(self.root, 'a' * 40, assets, entries)
+        check.evidence(self.root, RELEASE)
         module.write_text('[package]\nname = "synapse-module"\nversion = "0.1.0-alpha.4"\n')
-        self.rejects(check.evidence, self.root, 'a' * 40, assets, entries)
+        self.rejects(check.evidence, self.root, RELEASE)
 
     def test_benchmark_refuses_dropped_status(self):
         report = self.report()
@@ -339,8 +248,7 @@ class ReleaseChecks(unittest.TestCase):
         self.rejects(check.source, self.root)
 
     def fixture_inventory(self):
-        entries = check.load(Path(__file__).resolve().parents[2] / 'bench/parity/release-assets.json')['assets']
-        records = self.records()
+        entries = check.load(REPO / 'bench/parity/release-assets.json')['assets']
         download = self.root / 'download'
         assets = self.root / 'assets'
         download.mkdir()
@@ -355,20 +263,15 @@ class ReleaseChecks(unittest.TestCase):
                         z.writestr('runtime.dll', b'runtime')
                         z.writestr('manifest.json', json.dumps({'worker_sha256': check.digest(data), 'runtime_files': [{'file': 'runtime.dll', 'sha256': check.digest(b'runtime')}]}))
                         z.writestr('licenses/x-cuda_cudart/LICENSE', b'runtime terms')
-                for r in records:
-                    if r['row_id'] in e.get('rows', []):
-                        r['executed_artifacts'].append({'file': e['os_arch'] + '/' + e['binary'], 'sha256': check.digest(data)})
-                        if e.get('runtime_files_from'):
-                            r['executed_artifacts'].append({'file': 'windows-x64/runtime.dll', 'sha256': check.digest(b'runtime')})
             else:
                 p.write_text('{}')
             (download / (p.name + '.sha256')).write_text(check.digest(p.read_bytes()) + '  ' + p.name + '\n')
         check.extract(download, assets, entries)
-        return entries, records, assets, download
+        return entries, assets, download
 
-    def test_legacy_and_new_inventory_pass(self):
-        entries, records, assets, _ = self.fixture_inventory()
-        check.inventory(entries, assets, records, self.cells())
+    def test_inventory_passes(self):
+        entries, assets, _ = self.fixture_inventory()
+        check.inventory(entries, assets)
         cuda = assets / 'windows-x64'
         self.assertEqual((cuda / 'licenses/x-cuda_cudart/LICENSE').read_bytes(), b'runtime terms')
         self.assertTrue((cuda / 'manifest.json').is_file())
@@ -392,22 +295,9 @@ class ReleaseChecks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'THIRD-PARTY-NOTICES.md'):
                 check.extract(downloads, self.root / 'out', entries)
 
-    def test_inventory_requires_each_declared_cell_binding(self):
-        entries, records, assets, _ = self.fixture_inventory()
-        records.pop()
-        with self.assertRaisesRegex(ValueError, 'missing extracted binary binding'):
-            check.inventory(entries, assets, records, self.cells())
-
-    def test_arm_assets_require_bytes_and_sidecars_but_not_records(self):
-        entries, _, assets, download = self.fixture_inventory()
-        arm_entries = [e for e in entries if e['os_arch'] in ('linux-arm64', 'windows-arm64')]
-        check.inventory(arm_entries, assets, [], [])
+    def test_arm_assets_require_bytes_and_sidecars(self):
+        entries, _, download = self.fixture_inventory()
         name = 'ck-synapse-worker-vulkan-windows-arm64.zip'
-        arm_worker = next(e for e in arm_entries if e['asset'] == name)
-        arm_worker['rows'] = ['vulkan-windows-amd']
-        with self.assertRaisesRegex(ValueError, 'no certification rows'):
-            check.inventory(arm_entries, assets, [], [])
-        arm_worker.pop('rows')
         (download / (name + '.sha256')).unlink()
         with self.assertRaisesRegex(ValueError, 'candidate inventory differs'):
             check.extract(download, self.root / 'out', entries)
@@ -419,16 +309,8 @@ class ReleaseChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'missing extracted binary: ' + re.escape(name)):
             check.extract(download, self.root / 'out', entries)
 
-    def test_certification_requires_passed_status(self):
-        entries, records, assets, cert, _ = self.evidence_fixture()
-        record = records[-1]
-        record['status'] = 'dropped'
-        (cert / record['row_id'] / (record['model'] + '.json')).write_text(json.dumps(record))
-        with self.assertRaisesRegex(ValueError, 'record must carry passing evidence'):
-            check.evidence(self.root, 'a' * 40, assets, entries)
-
     def test_undeclared_or_absent_asset_and_sidecar(self):
-        entries, records, assets, download = self.fixture_inventory()
+        entries, _, download = self.fixture_inventory()
         retired = download / 'ck-synapse-worker-decode-darwin-arm64.zip'
         retired.write_bytes(b'undeclared worker')
         self.rejects(check.extract, download, self.root / 'out', entries)
@@ -438,35 +320,21 @@ class ReleaseChecks(unittest.TestCase):
         self.rejects(check.extract, download, self.root / 'out', entries)
 
     def test_inventory_has_no_separate_cli_asset(self):
-        entries, _records, _assets, _download = self.fixture_inventory()
+        entries, _, _ = self.fixture_inventory()
         for entry in entries:
             self.assertNotEqual(entry.get('binary', '').removesuffix('.exe'), 'ck-synapse-opctl')
 
-    def test_exempt_lane_binary_and_zip_digest_fail(self):
-        entries, records, assets, download = self.fixture_inventory()
-        bad = copy.deepcopy(entries)
-        for e in bad:
-            if e.get('binary') == 'ck-synapse-worker-vulkan':
-                e.update(binding='exempt', reason='not certified')
-        self.rejects(check.inventory, bad, assets, records, self.cells())
-        records[4]['executed_artifacts'][0]['sha256'] = check.digest((download / 'ck-synapse-linux-x64.zip').read_bytes())
-        self.rejects(check.inventory, entries, assets, records, self.cells())
-
-    def test_missing_manifest_dll_or_record_dll_and_extra_dll_fail(self):
-        entries, records, assets, _ = self.fixture_inventory()
-        manifest_path = assets / 'windows-x64/manifest.json'
-        original = manifest_path.read_text()
-        m = json.loads(original)
-        m['runtime_files'] = []
-        manifest_path.write_text(json.dumps(m))
-        self.rejects(check.inventory, entries, assets, records, self.cells())
-        manifest_path.write_text(original)
-        r = next(r for r in records if r['row_id'] == 'cuda-windows-nvidia')
-        r['executed_artifacts'] = [a for a in r['executed_artifacts'] if not a['file'].endswith('.dll')]
-        self.rejects(check.inventory, entries, assets, records, self.cells())
-        r['executed_artifacts'].append({'file': 'runtime.dll', 'sha256': check.digest(b'runtime')})
-        r['executed_artifacts'].append({'file': 'extra.dll', 'sha256': '0' * 64})
-        self.rejects(check.inventory, entries, assets, records, self.cells())
+    def test_worker_manifest_must_match_the_worker_and_every_dll(self):
+        entries, assets, _ = self.fixture_inventory()
+        path = assets / 'windows-x64/manifest.json'
+        original = check.load(path)
+        for change in ({'runtime_files': []}, {'worker_sha256': '0' * 64}):
+            path.write_text(json.dumps(original | change))
+            self.rejects(check.inventory, entries, assets)
+        path.write_text(json.dumps(original))
+        check.inventory(entries, assets)
+        (assets / 'windows-x64/extra.dll').write_bytes(b'not listed')
+        self.rejects(check.inventory, entries, assets)
 
     def stress_fixture(self) -> dict[str, Any]:
         return dict(schema=1, kind='development', harness_profile='release', source_commit='a' * 40,
@@ -480,12 +348,12 @@ class ReleaseChecks(unittest.TestCase):
                     reranker_pool_check={'finite': 'passed', 'byte_identical_repeats': 'passed'})
 
     def test_stress_real_resource_failure_refused(self):
-        entries, _, assets, cert, _ = self.evidence_fixture()
+        cert, _ = self.evidence_fixture()
         stress = self.stress_fixture()
         stress.update(completed_count=4, request_errors=['no ANE resources'] * 33,
                       no_ane_resources={'count': 33})
         (cert / 'ane-direct-stress.json').write_text(json.dumps(stress))
-        self.rejects(check.evidence, self.root, 'a' * 40, assets, entries)
+        self.rejects(check.evidence, self.root, RELEASE)
 
     def test_stress_completion_required(self):
         stress = self.stress_fixture()
@@ -525,73 +393,53 @@ class ReleaseChecks(unittest.TestCase):
         self.rejects(check.cuda_driver_floor, self.root, self.cells())
 
     def evidence_fixture(self):
-        entries, records, assets, _ = self.fixture_inventory()
+        # Results from an earlier commit than the one being released.
         cert = self.root / 'docs/evidence/certification' / ('a' * 40)
-        cert.mkdir(parents=True)
-        for r in records:
+        for r in self.cuda_records():
             path = cert / r['row_id'] / (r['model'] + '.json')
-            path.parent.mkdir(exist_ok=True)
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(r))
         (cert / 'ane-direct-stress.json').write_text(json.dumps(self.stress_fixture()))
         manifest = self.root / 'bench/parity/models.json'
         manifest.parent.mkdir(parents=True, exist_ok=True)
         manifest.write_text(json.dumps({'profiles': {m + '.owned-cuda': {'lane': 'owned-cuda', 'model': m, 'cuda_min_driver_api': 13020} for m in MODELS}}))
-        (cert / 'RELEASE-NOTES.md').write_text('Catalog lane certification')
-        report_dir = self.root / 'docs/evidence/benchmark' / ('a' * 40)
+        notes = cert.with_name(RELEASE) / 'RELEASE-NOTES.md'
+        notes.parent.mkdir()
+        notes.write_text('First release')
+        report_dir = self.root / 'docs/evidence/benchmark' / RELEASE
         report_dir.mkdir(parents=True)
         (report_dir / 'report.json').write_text(json.dumps(self.report()))
-        return entries, records, assets, cert, report_dir
+        return cert, report_dir
 
     def test_raw_hardware_uuid_refused(self):
         stress = self.stress_fixture()
         check.stress_evidence(stress)
         stress['machine']['platform_uuid'] = '4F3A2B1C-0D9E-4A7B-8C6D-5E4F3A2B1C0D'
         self.rejects(check.stress_evidence, stress)
-        entries, records, assets, cert, _ = self.evidence_fixture()
-        check.evidence(self.root, 'a' * 40, assets, entries)
-        for row, edit in (('metal-m5', {'platform_uuid': '4F3A2B1C-0D9E-4A7B-8C6D-5E4F3A2B1C0D'}),
-                          ('cuda-linux-nvidia', {'gpu': {'uuid': 'GPU-7D1C9E2A-3B4F-4C5D-8E6F-0A1B2C3D4E5F'}})):
-            r = next(r for r in records if r['row_id'] == row and r['model'] == MODELS[0])
-            path = cert / row / (r['model'] + '.json')
-            original = path.read_text()
-            changed = copy.deepcopy(r)
-            changed['machine'].update(edit)
-            path.write_text(json.dumps(changed))
-            with self.subTest(row=row):
-                self.rejects(check.evidence, self.root, 'a' * 40, assets, entries)
-            path.write_text(original)
-        check.evidence(self.root, 'a' * 40, assets, entries)
 
-    def test_driver_boundary_and_foreign_source_fail(self):
-        entries, records, assets, cert, _ = self.evidence_fixture()
-        check.evidence(self.root, 'a' * 40, assets, entries)
-        for row, api in [('cuda-linux-nvidia', 13040), ('cuda-windows-nvidia', 13080)]:
-            r = next(r for r in records if r['row_id'] == row and r['model'] == MODELS[0])
-            path = cert / row / (r['model'] + '.json')
-            r['machine']['driver_api'] = api
-            path.write_text(json.dumps(r))
-        self.rejects(check.evidence, self.root, 'a' * 40, assets, entries)
+    def test_driver_boundary_needs_a_result_of_todays_engine_on_the_oldest_driver(self):
+        self.evidence_fixture()
+        check.evidence(self.root, RELEASE)
+        records = self.cuda_records()
         for r in records:
-            r['machine']['driver_api'] = 13020
-            (cert / r['row_id'] / (r['model'] + '.json')).write_text(json.dumps(r))
-        (cert / 'foreign.json').write_text(json.dumps({'source_commit': 'b' * 40}))
-        self.rejects(check.evidence, self.root, 'a' * 40, assets, entries)
-        (cert / 'foreign.json').unlink()
-        (cert / ROWS[0] / (MODELS[0] + '.json')).unlink()
-        self.rejects(check.evidence, self.root, 'a' * 40, assets, entries)
+            if r['model'] == MODELS[0] and r['row_id'] == 'cuda-linux-nvidia':
+                r['machine']['driver_api'] = 13040
+        check.cuda_driver_boundary(self.root, records)
+        for r in records:
+            if r['model'] == MODELS[0] and r['row_id'] == 'cuda-windows-nvidia':
+                r['fingerprint'] = 'earlier engine'
+        with self.assertRaisesRegex(ValueError, 'missing CUDA 13020 boundary: ' + MODELS[0]):
+            check.cuda_driver_boundary(self.root, records)
 
-    def test_stress_required_without_retired_transition(self):
-        entries, _, assets, cert, report_dir = self.evidence_fixture()
-        stress_path = cert / 'ane-direct-stress.json'
-        stress = check.load(stress_path)
-        stress['leased_evict_count'] = 1
-        stress_path.write_text(json.dumps(stress))
-        self.rejects(check.evidence, self.root, 'a' * 40, assets, entries)
-        stress_path.unlink()
-        self.rejects(check.evidence, self.root, 'a' * 40, assets, entries)
-        stress['leased_evict_count'] = 0
-        stress_path.write_text(json.dumps(stress))
-        check.evidence(self.root, 'a' * 40, assets, entries)
+    def test_every_stress_report_must_pass_and_one_is_required(self):
+        cert, _ = self.evidence_fixture()
+        path = cert / 'ane-direct-stress.json'
+        stress = check.load(path)
+        path.write_text(json.dumps(stress | {'leased_evict_count': 1}))
+        self.rejects(check.evidence, self.root, RELEASE)
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, 'missing ANE stress evidence'):
+            check.evidence(self.root, RELEASE)
 
     def test_feature_disabled_and_loader_abort_smokes_fail(self):
         binary = self.root / 'ck-synapse-worker-cuda'
@@ -600,9 +448,9 @@ class ReleaseChecks(unittest.TestCase):
             run.return_value.stdout = ''
             run.return_value.stderr = 'cuda_no_driver'
             self.rejects(smoke.run, binary, '--probe-floor', 2, 'cuda_no_driver')
-        with patch.object(smoke, 'check_domain'), patch.object(smoke, 'run', return_value='ck-synapse-worker-cuda features=none manifest_digest=' + 'a' * 64):
+        with patch.object(smoke, 'check_domain'), patch.object(smoke, 'check_source'), patch.object(smoke, 'run', return_value='ck-synapse-worker-cuda features=none manifest_digest=' + 'a' * 64):
             with self.assertRaisesRegex(ValueError, 'worker feature disabled'):
-                smoke.main(self.root / 'linux-arm64')
+                smoke.main(self.root / 'linux-arm64', RELEASE)
 
     def test_windows_arm_smoke_requires_definite_refusal_without_cuda(self):
         root = self.root / 'windows-arm64'
@@ -631,15 +479,25 @@ class ReleaseChecks(unittest.TestCase):
             }[command]
             return subprocess.CompletedProcess(argv, code, output, '')
 
-        with patch.object(smoke.subprocess, 'run', side_effect=fake_process):
-            smoke.main(root)
+        with patch.object(smoke, 'check_source'), patch.object(smoke.subprocess, 'run', side_effect=fake_process):
+            smoke.main(root, RELEASE)
             self.assertIn((module, '--check-backend'), calls)
             backend_code = 0
             with self.assertRaisesRegex(ValueError, 'expected 2/'):
-                smoke.main(root)
+                smoke.main(root, RELEASE)
             backend_code, backend_reason = 2, 'probe_failed'
             with self.assertRaisesRegex(ValueError, 'expected 2/backend_unavailable: vulkan: driver_missing'):
-                smoke.main(root)
+                smoke.main(root, RELEASE)
+
+    def test_smoke_refuses_a_program_from_another_commit(self):
+        binary = self.root / 'ck-synapse'
+        with patch.object(smoke.subprocess, 'run') as run:
+            run.return_value = subprocess.CompletedProcess([], 0, RELEASE + '\n', '')
+            smoke.check_source(binary, RELEASE)
+            for code, stdout in [(0, 'd' * 40 + '\n'), (1, RELEASE), (1, '')]:
+                with self.subTest(code=code, stdout=stdout):
+                    run.return_value = subprocess.CompletedProcess([], code, stdout, 'refused')
+                    self.rejects(smoke.check_source, binary, RELEASE)
 
     def test_domain_smoke_requires_only_the_headline_on_stdout(self):
         binary = self.root / 'ck-synapse'
@@ -655,7 +513,7 @@ class ReleaseChecks(unittest.TestCase):
                     self.rejects(smoke.check_domain, binary)
 
     def test_promote_verifies_bytes_and_prunes_stale_assets(self):
-        entries, _, _, download = self.fixture_inventory()
+        entries, _, download = self.fixture_inventory()
         calls = []
         def gh(*args):
             calls.append(args)
@@ -702,15 +560,14 @@ class ReleaseChecks(unittest.TestCase):
             self.assertEqual(check.candidate_source(self.root), 'a' * 40)
             self.assertIn('candidate-' + 'a' * 40, gh.call_args.args[0])
 
-    def test_release_notes_required(self):
-        entries, _, assets, cert, _ = self.evidence_fixture()
-        notes = cert / 'RELEASE-NOTES.md'
+    def test_release_notes_required_for_the_released_commit(self):
+        cert, _ = self.evidence_fixture()
+        notes = cert.with_name(RELEASE) / 'RELEASE-NOTES.md'
         notes.write_text('')
-        check.evidence(self.root, 'a' * 40, assets, entries)
-        notes.unlink()
+        check.evidence(self.root, RELEASE)
+        notes.rename(cert / 'RELEASE-NOTES.md')
         with self.assertRaisesRegex(ValueError, 'missing release notes'):
-            check.evidence(self.root, 'a' * 40, assets, entries)
-
+            check.evidence(self.root, RELEASE)
 
 
 if __name__ == '__main__':

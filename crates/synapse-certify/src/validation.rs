@@ -1,12 +1,14 @@
 //! Offline validation using candidate-owned catalog pins and embedded references.
 use crate::{
-    derive_cells, hex, identity, refuse, safe_file, self_check, Catalog, CertificationRecord,
-    Record, Result, RECORD_SCHEMA,
+    derive_cells, hex, identity, refuse, row_backend, safe_file, self_check, Catalog,
+    CertificationRecord, Record, Result, RECORD_SCHEMA,
 };
-use std::collections::BTreeSet;
-use std::path::Path;
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use synapse_parity::evaluator::{fixture_set_id, FixtureSet};
 use synapse_parity::manifest::ToleranceClass;
+use synapse_parity::qwen_asr_certification as parity;
 
 /// Rechecks a record's claims without executing the candidate or running Git.
 /// Only fixture corpus bytes come from the checkout; their paths and digests,
@@ -136,55 +138,67 @@ pub(crate) fn validate_record_claims(
     Ok(())
 }
 
-/// Requires exactly the cells declared by the compiled catalog and applies all
-/// per-record checks. A record's `passed` status alone never admits a cell.
-pub fn validate(
-    records: &[Record],
-    checkout: &Path,
-    assets: &Path,
-    catalog: &Catalog,
-) -> Result<Vec<(String, String)>> {
-    validate_records(
-        &records
-            .iter()
-            .cloned()
-            .map(CertificationRecord::Legacy)
-            .collect::<Vec<_>>(),
-        checkout,
-        assets,
-        catalog,
-    )
-}
-
+/// Requires a passing result for every cell the compiled catalog declares.
+///
+/// A result counts for as long as the engine code it tested ships: the
+/// catalog's fingerprint changes with that code, and only a record with the
+/// same fingerprint is evidence. The commit it was measured at doesn't matter,
+/// so a new package doesn't need the hardware again. Records of retired lanes
+/// and of earlier engine code are history and are passed over.
+///
+/// Returns each proven cell with the commit of its first accepted record.
 pub fn validate_records(
     records: &[CertificationRecord],
     checkout: &Path,
-    assets: &Path,
     catalog: &Catalog,
-) -> Result<Vec<(String, String)>> {
-    let required = derive_cells(&catalog.lanes)
-        .into_iter()
-        .map(|cell| (cell.row_id.clone(), cell.key().to_string()))
-        .collect::<BTreeSet<_>>();
-    let mut found = BTreeSet::new();
+) -> Result<Vec<Proven>> {
+    let cells = derive_cells(&catalog.lanes);
+    let mut proven = BTreeMap::new();
     for record in records {
-        let (row, model, _) = record.key();
-        let key = (row.to_string(), model.to_string());
-        if !required.contains(&key) {
+        let (row, model, commit) = record.key();
+        let current = cells.iter().any(|cell| {
+            cell.row_id == row && cell.key() == model && cell.fingerprint == record.fingerprint()
+        });
+        if !current {
+            continue;
+        }
+        record.validate_claims(checkout, catalog)?;
+        proven
+            .entry((row.to_string(), model.to_string()))
+            .or_insert_with(|| commit.to_string());
+    }
+    for cell in &cells {
+        if proven.contains_key(&(cell.row_id.clone(), cell.key().to_string())) {
+            continue;
+        }
+        let proven_elsewhere = cell.model == parity::MODEL
+            && proven.keys().any(|(row, model)| {
+                model == cell.key() && row_backend(row) == row_backend(&cell.row_id)
+            });
+        if !proven_elsewhere {
             return Err(refuse(format!(
-                "undeclared_certification_cell: {}/{}",
-                key.0, key.1
+                "missing_certification_cell: {}/{}",
+                cell.row_id,
+                cell.key()
             )));
         }
-        if !found.insert(key) {
-            return Err(refuse("duplicate_certification_cell"));
-        }
-        record.validate(checkout, assets, catalog)?;
     }
-    if let Some((row, model)) = required.difference(&found).next() {
-        return Err(refuse(format!("missing_certification_cell: {row}/{model}")));
-    }
-    Ok(found.into_iter().collect())
+    Ok(proven
+        .into_iter()
+        .map(|((row_id, model), source_commit)| Proven {
+            row_id,
+            model,
+            source_commit,
+        })
+        .collect())
+}
+
+/// A catalog cell with a passing result and the commit it was measured at.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Proven {
+    pub row_id: String,
+    pub model: String,
+    pub source_commit: String,
 }
 
 /// Neural Engine stress report kept at the root of a commit's evidence folder.
@@ -192,76 +206,73 @@ pub const COMMIT_STRESS_REPORT: &str = "ane-direct-stress.json";
 /// Release notes kept at the root of a commit's evidence folder.
 pub const COMMIT_RELEASE_NOTES: &str = "RELEASE-NOTES.md";
 
-/// Enumerates the evidence directory, including extra records, rather than
-/// reading only expected paths and silently overlooking an undeclared cell.
-pub fn validate_checkout(
-    checkout: &Path,
-    assets: &Path,
-    source: &str,
-    catalog: &Catalog,
-) -> Result<Vec<(String, String)>> {
-    if !hex(source, 40) {
-        return Err(refuse("invalid source commit"));
-    }
-    let directory = checkout.join("docs/evidence/certification").join(source);
-    if !directory.exists() {
-        return validate(&[], checkout, assets, catalog);
-    }
+/// Reads every commit's evidence folder and requires a result for each cell.
+/// A file that isn't where its own content says it belongs is refused.
+pub fn validate_checkout(checkout: &Path, catalog: &Catalog) -> Result<Vec<Proven>> {
     let mut records = Vec::new();
-    let rows = std::fs::read_dir(&directory).map_err(|error| refuse(error.to_string()))?;
-    for row in rows {
-        let row = row.map_err(|error| refuse(error.to_string()))?;
-        let file_type = row.file_type().map_err(|error| refuse(error.to_string()))?;
-        // The release gate keeps two non-record files beside the row folders:
-        // the Neural Engine stress report and the release notes. The Python
-        // tag check validates both; any other loose file is still refused.
-        if file_type.is_file()
-            && matches!(
-                row.file_name().to_str(),
-                Some(COMMIT_STRESS_REPORT | COMMIT_RELEASE_NOTES)
-            )
-        {
-            continue;
-        }
-        if !file_type.is_dir() {
+    for commit in entries(&checkout.join("docs/evidence/certification"))? {
+        let source = name(&commit)?;
+        if !hex(&source, 40) {
             return Err(refuse("record_path_mismatch"));
         }
-        let row_id = row
-            .file_name()
-            .into_string()
-            .map_err(|_| refuse("record_path_mismatch"))?;
-        for file in std::fs::read_dir(row.path()).map_err(|error| refuse(error.to_string()))? {
-            let file = file.map_err(|error| refuse(error.to_string()))?;
-            if !file
-                .file_type()
-                .map_err(|error| refuse(error.to_string()))?
-                .is_file()
+        for row in entries(&commit)? {
+            // The release gate keeps two non-record files beside the row
+            // folders. The Python tag check validates both; any other loose
+            // file is refused.
+            if row.is_file()
+                && matches!(
+                    name(&row)?.as_str(),
+                    COMMIT_STRESS_REPORT | COMMIT_RELEASE_NOTES
+                )
             {
+                continue;
+            }
+            if !row.is_dir() {
                 return Err(refuse("record_path_mismatch"));
             }
-            let path = file.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("json") {
-                return Err(refuse("record_path_mismatch"));
+            for file in entries(&row)? {
+                if !file.is_file() || file.extension().is_none_or(|suffix| suffix != "json") {
+                    return Err(refuse("record_path_mismatch"));
+                }
+                let bytes = std::fs::read(&file).map_err(|error| refuse(error.to_string()))?;
+                let value: serde_json::Value =
+                    serde_json::from_slice(&bytes).map_err(|error| refuse(error.to_string()))?;
+                // Earlier record formats lack fields that today's checks need.
+                if value["schema"] != RECORD_SCHEMA && value["schema"] != crate::qwen_asr::SCHEMA {
+                    continue;
+                }
+                let record: CertificationRecord =
+                    serde_json::from_value(value).map_err(|error| refuse(error.to_string()))?;
+                let (record_row, model, record_commit) = record.key();
+                if record_row != name(&row)?
+                    || Some(model) != file.file_stem().and_then(|stem| stem.to_str())
+                    || record_commit != source
+                {
+                    return Err(refuse("record_path_mismatch"));
+                }
+                records.push(record);
             }
-            let bytes = std::fs::read(&path).map_err(|error| refuse(error.to_string()))?;
-            // Check the version before decoding fields, so obsolete record fields
-            // cannot obscure the named schema refusal.
-            let value: serde_json::Value =
-                serde_json::from_slice(&bytes).map_err(|error| refuse(error.to_string()))?;
-            if value["schema"] != RECORD_SCHEMA && value["schema"] != crate::qwen_asr::SCHEMA {
-                return Err(refuse("record_schema_mismatch"));
-            }
-            let record: CertificationRecord =
-                serde_json::from_value(value).map_err(|error| refuse(error.to_string()))?;
-            let (record_row, model, commit) = record.key();
-            if record_row != row_id
-                || Some(model) != path.file_stem().and_then(|s| s.to_str())
-                || commit != source
-            {
-                return Err(refuse("record_path_mismatch"));
-            }
-            records.push(record);
         }
     }
-    validate_records(&records, checkout, assets, catalog)
+    validate_records(&records, checkout, catalog)
+}
+
+/// The paths in `directory`, sorted so that a refusal always names the same file.
+fn entries(directory: &Path) -> Result<Vec<PathBuf>> {
+    let mut paths = std::fs::read_dir(directory)
+        .and_then(|entries| {
+            entries
+                .map(|entry| entry.map(|entry| entry.path()))
+                .collect::<std::io::Result<Vec<_>>>()
+        })
+        .map_err(|error| refuse(format!("{}: {error}", directory.display())))?;
+    paths.sort();
+    Ok(paths)
+}
+
+fn name(path: &Path) -> Result<String> {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_string)
+        .ok_or_else(|| refuse("record_path_mismatch"))
 }

@@ -3,9 +3,9 @@ use crate::{refuse, validate_checkout, Catalog, Result};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-pub const USAGE: &str = "usage: ck-synapse certify source | ck-synapse certify validate --assets <dir> <checkout-root> (run with ckdev-synapse-certify)";
+pub const USAGE: &str = "usage: ck-synapse certify source | ck-synapse certify validate <checkout-root> (run with ckdev-synapse-certify)";
 
-/// Evidence is keyed by the embedded Git commit, never by a dirty or missing build identity.
+/// A build's commit counts only when its tree was clean.
 pub fn source_stamp<'a>(revision: Option<&'a str>, tree: Option<&str>) -> Option<&'a str> {
     revision.filter(|revision| {
         tree == Some("clean")
@@ -17,7 +17,7 @@ pub fn source_stamp<'a>(revision: Option<&'a str>, tree: Option<&str>) -> Option
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Source,
-    Validate { assets: PathBuf, checkout: PathBuf },
+    Validate { checkout: PathBuf },
 }
 
 pub fn parse(arguments: &[OsString]) -> Result<Option<Command>> {
@@ -28,16 +28,13 @@ pub fn parse(arguments: &[OsString]) -> Result<Option<Command>> {
     match arguments.get(1).and_then(|s| s.to_str()) {
         Some("source") if arguments.len() == 2 => Ok(Some(Command::Source)),
         Some("run") => Err(refuse("certify run moved to ckdev-synapse-certify run")),
-        Some("validate") if arguments.len() == 5 && arguments[2] == "--assets" => {
-            if arguments[3..]
-                .iter()
-                .any(|s| s.is_empty() || s.to_string_lossy().starts_with('-'))
-            {
+        Some("validate") if arguments.len() == 3 => {
+            let checkout = &arguments[2];
+            if checkout.is_empty() || checkout.to_string_lossy().starts_with('-') {
                 return Err(bad());
             }
             Ok(Some(Command::Validate {
-                assets: PathBuf::from(&arguments[3]),
-                checkout: PathBuf::from(&arguments[4]),
+                checkout: PathBuf::from(checkout),
             }))
         }
         _ => Err(bad()),
@@ -54,10 +51,8 @@ pub fn dispatch(
             let source = source.ok_or_else(|| refuse("candidate was built from a dirty tree or without git; source commit unavailable"))?;
             Ok(serde_json::Value::String(source.to_string()))
         }
-        Command::Validate { assets, checkout } => {
-            let source = source.ok_or_else(|| refuse("candidate was built from a dirty tree or without git; evidence cannot be bound to a commit"))?;
-            let eligible = validate_checkout(&checkout, &assets, source, catalog)?;
-            Ok(serde_json::json!({"source_commit": source, "eligible": eligible}))
+        Command::Validate { checkout } => {
+            Ok(serde_json::json!({"proven": validate_checkout(&checkout, catalog)?}))
         }
     }
 }
@@ -75,10 +70,7 @@ mod tests {
             Some(Command::Source)
         ));
         assert!(matches!(
-            parse(&args(&[
-                "certify", "validate", "--assets", "assets", "checkout"
-            ]))
-            .unwrap(),
+            parse(&args(&["certify", "validate", "checkout"])).unwrap(),
             Some(Command::Validate { .. })
         ));
         assert_eq!(parse(&args(&["restore-import"])).unwrap(), None);
@@ -127,9 +119,9 @@ mod tests {
     fn bad_arguments_are_typed_refusals() {
         for values in [
             vec!["certify"],
-            vec!["certify", "validate", "--assets"],
+            vec!["certify", "validate"],
             vec!["certify", "run", "--row", "ane-m5", "--row", "ane-m5"],
-            vec!["certify", "validate", "--assets", "--bad", "root"],
+            vec!["certify", "validate", "--bad"],
         ] {
             assert!(parse(&args(&values))
                 .unwrap_err()

@@ -24,7 +24,15 @@ def check_domain(binary):
     print(p.stdout, end='')
 
 
-def main(root):
+def check_source(binary, commit):
+    # Hardware records don't name the shipped programs, so this is what ties a
+    # package to the commit being released.
+    p = subprocess.run([str(binary), 'certify', 'source'], capture_output=True, text=True)
+    if p.returncode != 0 or p.stdout.strip() != commit:
+        raise ValueError(f'{binary.name}: built from {p.stdout.strip() or p.stderr!r}, expected {commit}')
+
+
+def main(root, commit):
     os_arch = root.name
     windows = os_arch.startswith('windows-')
     suffix = '.exe' if windows else ''
@@ -35,6 +43,7 @@ def main(root):
         os.environ.pop('LD_LIBRARY_PATH', None)
     module = root / ('ck-synapse' + suffix)
     check_domain(module)
+    check_source(module, commit)
     run(module, '--version', 0, 'ck-synapse ')
     run(root / ('ck-synapse-worker-llama' + suffix), '--version', 0, 'ck-synapse-worker-llama ')
     if os_arch == 'darwin-arm64':
@@ -72,4 +81,4 @@ def main(root):
 
 
 if __name__ == '__main__':
-    main(Path(sys.argv[1]).resolve())
+    main(Path(sys.argv[1]).resolve(), sys.argv[2])

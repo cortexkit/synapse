@@ -1,10 +1,30 @@
 # Backend certification
 
-Certification binds exact candidate artifacts, model/profile identity, hardware
-row, fixture corpus and source commit. A worker build or hosted protocol smoke is
-not a numerical hardware certification. Source records and offline validation
-live in `synapse-certify`; the non-shipped `ckdev-synapse-certify` runner produces
-hardware evidence using an isolated daemon and the extracted candidate assets.
+Certification compares an engine's results on real hardware with the original
+model's. Each engine is tested once per hardware row, and the result counts for
+every later release until that engine's code changes. A worker build or hosted
+protocol smoke is not a numerical hardware certification. Source records and
+offline validation live in `synapse-certify`; the non-shipped
+`ckdev-synapse-certify` runner produces hardware evidence using an isolated
+daemon and extracted release-candidate assets.
+
+## When hardware is needed again
+
+The catalog pins a fingerprint per lane. It covers the model, its quantization,
+the engine and the engine's revision, so it changes when the code that computes
+results changes. A record counts while its fingerprint equals the catalog's.
+
+- **New or changed engine code:** raise the engine's revision, and test each
+  hardware row of that engine once more before the next release.
+- **Everything else** (packaging, settings, memory handling, a dependency): the
+  existing records count. Instead, install the final packages on the computers at
+  hand and send each model one request. Its first load runs the self-check
+  against reference results, and `ck synapse models list` shows the outcome.
+- **The speech model with name lists** (`qwen3-asr-1.7b`) takes hours for its full
+  test. One row per engine proves it. The other rows of that engine need only the
+  short comparison: a handful of recordings, including one of 9.5 minutes with a
+  name list. It has passed for CUDA on Windows with NVIDIA, and for Vulkan on
+  Windows with NVIDIA and on Linux and Windows with AMD (22 December 2026).
 
 ## 1. Prepare a matching candidate and runner
 
@@ -20,10 +40,9 @@ cargo build --release --locked -p synapse-certify-runner
 Keep assets and scratch state on one filesystem: execution uses development-named
 hard links, and a cross-filesystem copy would no longer execute the attested file.
 The candidate's `certify source` stamp must match the runner's clean source.
-Dirty or missing provenance refuses validation.
+A candidate from a dirty tree or without git has no stamp and is refused.
 
-Checks: `shipped_validate_entry_point_accepts_a_complete_synthetic_matrix`,
-`validate_dispatch_without_clean_source_refuses_and_writes_nothing`, and
+Checks: `dirty_source_is_refused` in `crates/synapse-certify/src/command.rs`, and
 `executed_digest_is_extracted_file_not_zip_sidecar` in
 `crates/synapse-certify/tests/records.rs`. These check source binding and execution
 of the exact extracted bytes, rather than a rebuilt or copied candidate.
@@ -70,12 +89,15 @@ Checks: `producer_refuses_each_failed_gate_without_writing`,
 
 ## 3. Validate the canonical evidence tree
 
-Records belong at `docs/evidence/certification/<source>/<row>/<model>.json`.
-Validation enumerates all declared cells and rejects missing, extra, mismatched
-or failed records. It hashes extracted executable files, verifies sealed fixture
-bytes and admission/placement claims, and does not trust a checkout's modified
-fixture index. Schema-2 records remain historical and cannot certify a schema-3
-candidate.
+Records belong at `docs/evidence/certification/<source>/<row>/<model>.json`, where
+`<source>` is the commit they were measured at. Validation reads every commit's
+folder and requires a passing record with today's fingerprint for each declared
+cell. It checks the reference results against the digests compiled into the
+program, so an edited fixture or fixture index in the checkout is refused, and it
+checks the admission and placement claims. Records of retired lanes, of
+earlier engine code and of schema 2 stay as history and count for nothing. The
+runner has checked the digests of the executed programs before it wrote the
+record; validation doesn't repeat that, because a later package has other digests.
 
 Use a same-filesystem development link to the candidate executable:
 
@@ -84,15 +106,17 @@ Use a same-filesystem development link to the candidate executable:
 scratch=$(mktemp -d "$ASSETS/.validate.XXXXXX")
 ln "$ASSETS/$OS_ARCH/ck-synapse" "$scratch/ckdev-synapse"
 "$scratch/ckdev-synapse" certify source
-"$scratch/ckdev-synapse" certify validate --assets "$ASSETS" "$PWD"
+"$scratch/ckdev-synapse" certify validate "$PWD"
 rm "$scratch/ckdev-synapse"
 rmdir "$scratch"
 ```
 
 Checks: `canonical_checkout_round_trip_and_unknown_fields_rejected`,
 `shipped_validate_entry_point_accepts_a_complete_synthetic_matrix`,
+`a_result_counts_at_later_commits_until_the_engine_changes`,
 `validator_matrix_refuses_missing_declared_cell`,
-`validator_matrix_refuses_undeclared_record_file`, and `validator_refuses_schema_two`.
+`records_of_a_retired_lane_are_passed_over`, and
+`records_of_an_earlier_schema_are_history_not_evidence`.
 
 ## 4. Verify release evidence and reverse safely
 
@@ -105,13 +129,13 @@ python3 scripts/check-release-candidate.py --self-test
 python3 -m unittest discover -s bench/harness -p test_release_matrix.py -v
 ```
 
-The tag gate also checks benchmark/stress/transition evidence, release notes,
-artifact inventory and the evidence commit's relationship to its candidate.
-`test_source_parent_and_prior_evidence`, `test_raw_hardware_uuid_refused`, and
-`test_stress_transition_and_release_notes_required` prove these release refusals.
+The tag gate also checks benchmark and stress evidence, release notes, artifact
+inventory and the evidence commit's relationship to its candidate.
+`test_source_parent_and_prior_evidence`, `test_raw_hardware_uuid_refused`,
+`test_every_stress_report_must_pass_and_one_is_required` and
+`test_release_notes_required_for_the_released_commit` prove these release refusals.
 Synthetic fixtures prove validator decisions, not a real device's parity.
 
 To reverse an unpublished evidence attempt, remove only that attempt's records,
-links and scratch state. A changed backend or artifact requires a new source and
-complete derived matrix; never relabel old evidence or lower a tolerance to make
-a release pass. Keep unredacted operational run records privately.
+links and scratch state. Never relabel old evidence, keep an engine's revision
+after changing its code, or lower a tolerance to make a release pass. Keep unredacted operational run records privately.

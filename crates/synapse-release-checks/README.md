@@ -1,18 +1,21 @@
 # Tag-job gates
 
 These standard-library Python tools run on release runners without building any
-code. `check.py validate` checks the evidence commit, downloads' sidecars,
-inventory bindings and separate release gates, then runs the extracted Linux
-candidate's `ck-synapse certify validate` over the catalog-derived records. Artifact
-paths in records are relative to the extraction root, including the `os_arch`
-subdirectory. `smoke.py` checks exact refusal exits; `promote.py` rechecks the
+code. `check.py validate` checks the evidence commit, downloads' sidecars, the
+inventory and separate release gates, then runs the extracted Linux candidate's
+`ck-synapse certify validate` over all hardware records. `smoke.py` runs on each
+system and checks that the engine was built from the released commit, plus exact
+refusal exits; `promote.py` rechecks the
 sidecars after artifact transport and publishes the original archive bytes.
 
 Run fixtures with `python3 -m unittest discover -s crates/synapse-release-checks -v`.
 
 The separate evidence formats are JSON objects with the following fields:
 
-- Stress uses the field names defined in
+- Stress reports lie beside the records, at
+  `docs/evidence/certification/<commit>/ane-direct-stress.json`. At least one is
+  required while the catalog has Neural Engine lanes, and each must pass. A report
+  uses the field names defined in
   `crates/synapse-worker-ane-direct/tests/fixtures/ane-direct-stress.schema.json`.
   Every request must complete: `completed_count == request_count`, with empty
   `request_errors` and `no_ane_resources.count == 0`. Both `reranker_pool_check`
@@ -29,15 +32,15 @@ The separate evidence formats are JSON objects with the following fields:
   unavailable on AMD when its probe cannot run there, or measured on CUDA when
   its probe succeeds. These observations do not block release.
 
-`RELEASE-NOTES.md` must exist in the candidate's certification directory.
-Certification directories keyed by other source commits are
-ignored because their binary hashes do not certify this candidate.
+`RELEASE-NOTES.md` must exist in the certification directory of the commit being
+released. Hardware records may come from any commit; see
+[backend certification](../../docs/backend-certification.md).
 
 The CUDA boundary comes from `cuda_min_driver_api` in
 `bench/parity/models.json`. Profiles for models declaring a CUDA backend must
-agree, and each such model must have a passed CUDA record at exactly that driver
+agree, and each such model must have a CUDA record at exactly that driver
 API, not merely a newer one. Removing a catalog backend removes its cells and
-their evidence obligations; a leftover record for an undeclared cell is refused.
+their evidence obligations.
 
 Produce each declared cell with `ckdev-synapse-certify run --row <row> --model
 <catalog_id> --assets <aggregate-dir> --checkout <root> --mirror <dir>`. The mirror

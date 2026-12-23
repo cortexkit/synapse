@@ -44,11 +44,21 @@ impl CertificationRecord {
             Self::QuantizedTranscribe(r) => (&r.row_id, &r.model, &r.source_commit),
         }
     }
-    pub fn validate(&self, checkout: &Path, assets: &Path, catalog: &Catalog) -> Result<()> {
+    pub fn fingerprint(&self) -> &str {
         match self {
-            Self::Legacy(r) => crate::validate_record(r, checkout, assets, catalog),
-            Self::Transcribe(r) => validate_record(r, checkout, assets, catalog),
-            Self::QuantizedTranscribe(r) => r.validate(assets, catalog),
+            Self::Legacy(r) => &r.fingerprint,
+            Self::Transcribe(r) => &r.fingerprint,
+            Self::QuantizedTranscribe(r) => &r.fingerprint,
+        }
+    }
+    /// Checks what the record says about the engine. The digests of the
+    /// programs it ran are checked once, by the runner, before it writes the
+    /// record: a later package has other digests and the same engine.
+    pub fn validate_claims(&self, checkout: &Path, catalog: &Catalog) -> Result<()> {
+        match self {
+            Self::Legacy(r) => crate::validation::validate_record_claims(r, checkout, catalog),
+            Self::Transcribe(r) => validate_claims(r, &fixtures(checkout)?, catalog),
+            Self::QuantizedTranscribe(r) => r.validate_claims(catalog),
         }
     }
 }
@@ -839,98 +849,35 @@ mod tests {
         std::fs::write(assets.join("ck-synapse"), b"synthetic candidate bytes").unwrap();
         record.executed_artifacts[0].sha256 = crate::digest(&assets, "ck-synapse").unwrap();
         let records = [CertificationRecord::Transcribe(record.clone())];
+        let proven = crate::validate_records(&records, &root(), &catalog).unwrap();
+        assert_eq!(proven.len(), 1);
         assert_eq!(
-            crate::validate_records(&records, &root(), &assets, &catalog).unwrap(),
-            [("metal-m5".into(), speech::MODEL.into())]
+            (proven[0].row_id.as_str(), proven[0].model.as_str()),
+            ("metal-m5", speech::MODEL)
         );
-        assert!(crate::validate_records(&[], &root(), &assets, &catalog)
+        assert!(crate::validate_records(&[], &root(), &catalog)
             .unwrap_err()
             .to_string()
             .contains("missing_certification_cell"));
+        // The runner's own check, before it writes a record, covers the programs.
+        validate_record(&record, &root(), &assets, &catalog).unwrap();
         std::fs::write(assets.join("ck-synapse"), b"changed candidate bytes").unwrap();
-        assert!(
-            crate::validate_records(&records, &root(), &assets, &catalog)
-                .unwrap_err()
-                .to_string()
-                .contains("digest mismatch")
-        );
+        assert!(validate_record(&record, &root(), &assets, &catalog)
+            .unwrap_err()
+            .to_string()
+            .contains("digest mismatch"));
         std::fs::remove_dir_all(assets).unwrap();
     }
 
     #[test]
-    fn committed_legacy_records_roundtrip_without_changing_validation_policy() {
-        // This is the schema-3 serializer before speech records were introduced.
-        // Keep its field order frozen. serde_json's default float parser does not
-        // preserve every decimal in the original files, so compatibility means
-        // matching the old serializer, not silently enabling workspace-wide
-        // float parsing features that could change production fingerprints.
-        #[derive(Serialize, Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct RecordBeforeSpeech {
-            schema: u32,
-            row_id: String,
-            source_commit: String,
-            machine: serde_json::Value,
-            executed_artifacts: Vec<Artifact>,
-            model: String,
-            operation: String,
-            profile_id: String,
-            fingerprint: String,
-            parity: crate::Parity,
-            admission: crate::Admission,
-            status: String,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            placement: Option<crate::Placement>,
-        }
-        fn walk(path: &Path, files: &mut Vec<PathBuf>) {
-            for entry in std::fs::read_dir(path).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    walk(&path, files);
-                } else if path.extension().is_some_and(|e| e == "json") {
-                    files.push(path);
-                }
-            }
-        }
-        let mut files = vec![];
-        walk(&root().join("docs/evidence/certification"), &mut files);
-        let mut counts = [0, 0];
-        let catalog = catalog();
-        for path in files {
-            let bytes = std::fs::read(&path).unwrap();
-            let record: CertificationRecord = serde_json::from_slice(&bytes).unwrap();
-            let baseline: RecordBeforeSpeech = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(
-                serde_json::to_vec_pretty(&record).unwrap(),
-                serde_json::to_vec_pretty(&baseline).unwrap(),
-                "{}",
-                path.display()
+    fn committed_records_of_todays_engines_are_valid() {
+        // Every record is checked before a missing one is reported. A cell may
+        // lack its record between an engine change and that engine's test.
+        if let Err(error) = crate::validate_checkout(&root(), &catalog()) {
+            assert!(
+                error.to_string().contains("missing_certification_cell"),
+                "{error}"
             );
-            let CertificationRecord::Legacy(record) = record else {
-                panic!("unexpected speech record");
-            };
-            if record.schema == 2 {
-                assert_eq!(
-                    crate::validation::validate_record_claims(&record, &root(), &catalog)
-                        .unwrap_err()
-                        .to_string(),
-                    "certification_refused: record_schema_mismatch"
-                );
-                counts[0] += 1;
-            } else {
-                crate::validation::validate_record_claims(&record, &root(), &catalog).unwrap();
-                counts[1] += 1;
-                // Historical attested binaries are not repository fixtures. The
-                // full validator must still refuse rather than skip their hashes.
-                assert!(crate::validate_record(
-                    &record,
-                    &root(),
-                    &root().join("target/missing-historical-assets"),
-                    &catalog
-                )
-                .is_err());
-            }
         }
-        assert_eq!(counts, [8, 10]);
     }
 }

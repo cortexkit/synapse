@@ -1,10 +1,10 @@
 # Qwen3-ASR release certification
 
 Run the entry point named for the machine/backend combination, from the clean
-candidate-source checkout. Use Git Bash on Windows. The release checker requires
-the M5, Windows NVIDIA and Linux NVIDIA rows, as well as both AMD
-Vulkan cells declared by the catalog and machine list. MoltenVK can be run with
-the worker smoke test but never creates a release record.
+candidate-source checkout. Use Git Bash on Windows. A release needs one record per
+engine (Metal, CUDA, Vulkan), and that record counts until the engine's code
+changes; see [when hardware is needed again](../../../docs/backend-certification.md#when-hardware-is-needed-again).
+MoltenVK can be run with the worker smoke test but never creates a release record.
 
 ```sh
 bash bench/parity/certification/metal-m5.sh
@@ -43,7 +43,5 @@ The runner writes `docs/evidence/certification/<source>/<row>/qwen3-asr-1.7b.jso
 only after validation succeeds. It refuses to overwrite an existing record.
 Scratch under `crates/synapse-certify-runner/.live/` can contain public WAVs and
 transcripts and unapproved aggregate measurements; no per-clip output belongs
-in the release record. Validate the
-complete candidate set with `ck-synapse certify validate --assets <aggregate-dir>
-<checkout-root>` through the standard release check. An unexecuted row has no
-record and is not certified.
+in the release record. `ck-synapse certify validate <checkout-root>` checks all
+records together.
