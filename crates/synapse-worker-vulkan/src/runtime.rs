@@ -18,7 +18,7 @@ use synapse_parity::{
 
 use crate::{
     admission::{Adapter, Required},
-    driver_failure::{allocation_failure, QueueWaitFailed},
+    driver_failure::{first_with_room, QueueWaitFailed},
     Padded, SHADERS,
 };
 
@@ -662,45 +662,46 @@ impl Arena {
                 .raw
                 .get_physical_device_memory_properties(device.physical)
         };
-        let candidates: Vec<_> = props.memory_types[..props.memory_type_count as usize]
+        let mut candidates: Vec<_> = props.memory_types[..props.memory_type_count as usize]
             .iter()
             .enumerate()
+            .rev()
             .filter(|(i, m)| {
                 memory_type_bits & (1 << i) != 0
                     && m.heap_index == device.heap_index
                     && m.property_flags
                         .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
             })
-            .collect();
-        let (memory_type, memory_properties) = candidates
-            .iter()
-            .copied()
-            .max_by_key(|(_, m)| {
-                m.property_flags.contains(
+            .map(|(i, m)| {
+                let mapped = m.property_flags.contains(
                     vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-                )
+                );
+                (i as u32, mapped)
             })
-            .context("vulkan_insufficient_memory")?;
-        let mapped = memory_properties.property_flags.contains(
-            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-        );
-        let memory_type = memory_type as u32;
-        let memory = unsafe {
+            .collect();
+        candidates.sort_by_key(|&(_, mapped)| !mapped);
+        let (chosen, memory) = first_with_room(&candidates, |&(index, _)| unsafe {
             device.raw.allocate_memory(
                 &vk::MemoryAllocateInfo::default()
                     .allocation_size(self.driver_bytes)
-                    .memory_type_index(memory_type),
+                    .memory_type_index(index),
                 None,
             )
+        })?;
+        let (_, mapped) = chosen;
+        if candidates[0].1 && !mapped {
+            static NOTE: std::sync::Once = std::sync::Once::new();
+            NOTE.call_once(|| {
+                eprintln!("Vulkan: no room left in card memory that the host can map; using the other card memory");
+            });
         }
-        .map_err(allocation_failure)?;
         self.memory = memory;
         self.mapped = mapped;
         unsafe {
             device.raw.bind_buffer_memory(self.buffer, memory, 0)?;
         }
         #[cfg(test)]
-        speech_timing::report_arena(&self, memory_type, &props);
+        speech_timing::report_arena(&self, chosen.0, &props);
         Ok(self)
     }
 
