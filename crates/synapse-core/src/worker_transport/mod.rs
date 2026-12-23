@@ -1,3 +1,5 @@
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -54,9 +56,20 @@ pub fn worker_socket_path(runtime_dir: &Path, worker_id: &str) -> PathBuf {
     runtime_dir.join(format!("wk-{digest}.sock"))
 }
 
-/// Windows named pipe for the same worker id: `\\.\pipe\synapse-<digest>`.
+/// A new Windows named pipe for one start of this worker:
+/// `\\.\pipe\synapse-<digest>-<random>`.
+///
+/// Pipe names count for the whole computer, not for one user account. The random
+/// part keeps two people who run the same model from claiming the same name; the
+/// worker learns the full name from its command line.
 pub fn worker_pipe_name(worker_id: &str) -> String {
-    format!(r"\\.\pipe\synapse-{}", worker_endpoint_digest(worker_id))
+    // The standard library seeds `RandomState` from the operating system, so an
+    // empty hash is a random number without another dependency.
+    let random = RandomState::new().build_hasher().finish();
+    format!(
+        r"\\.\pipe\synapse-{}-{random:016x}",
+        worker_endpoint_digest(worker_id)
+    )
 }
 
 #[cfg(test)]
@@ -82,11 +95,10 @@ mod tests {
         assert!(name.ends_with(".sock"));
     }
 
-    #[cfg(windows)]
     #[test]
-    fn pipe_name_matches_contract() {
+    fn every_start_gets_its_own_pipe_name() {
         let name = worker_pipe_name("worker-a");
         assert!(name.starts_with(r"\\.\pipe\synapse-"));
-        assert_eq!(name, worker_pipe_name("worker-a"));
+        assert_ne!(name, worker_pipe_name("worker-a"));
     }
 }

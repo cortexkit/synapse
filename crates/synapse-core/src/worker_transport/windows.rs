@@ -319,6 +319,15 @@ mod tests {
         format!("{value:016x}")
     }
 
+    /// Two accounts on one computer share the pipe namespace, and both start the
+    /// same model under the same worker id.
+    #[tokio::test]
+    async fn two_engines_can_listen_for_the_same_worker_at_once() {
+        let runtime_dir = std::path::Path::new("unused");
+        let _first = prepare_listener(runtime_dir, "worker-a").expect("first engine");
+        prepare_listener(runtime_dir, "worker-a").expect("second engine");
+    }
+
     #[tokio::test]
     async fn pipe_framing_round_trip() {
         let worker_id = format!("framing-test-{}", test_nonce());
