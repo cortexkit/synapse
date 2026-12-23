@@ -101,6 +101,11 @@ def motor_command(command, *, cwd=None, vcpus=4, platform=None, timeout=3600,
     args += ["--timeout", str(timeout), "--cwd", str(Path.cwd() if cwd is None else cwd)]
     if net:
         args.append("--net")
+    elif platform is None and timeout <= 3600:
+        # A landing once waited 90 minutes for a server of our own. Rented ones
+        # take Linux jobs of up to an hour that need no network, and this
+        # repository is public.
+        args.append("--allow-spill")
     for path in return_paths:
         args += ["--return-path", str(path)]
     return args + ["--", *command]
