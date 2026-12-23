@@ -165,6 +165,11 @@ def require_inventory(inventory, candidate):
     print(f"checked {len(expected)} candidate assets and sidecars")
 
 
+# Panic messages carry source paths. The build keeps Cargo's sources outside
+# every home folder, so that a shipped program names no user of a computer.
+HOME_FOLDER = re.compile(rb"/(?:Users|home)/runner[\w-]*/|\\Users\\runner[\w~-]*\\", re.IGNORECASE)
+
+
 def require_package_inventory(inventory, platform, downloads):
     gate_path = Path(__file__).resolve().parents[1] / "crates/synapse-release-checks/check.py"
     spec = importlib.util.spec_from_file_location("release_checks", gate_path)
@@ -180,6 +185,10 @@ def require_package_inventory(inventory, platform, downloads):
     for name in sorted(expected):
         with zipfile.ZipFile(downloads / name) as archive:
             gate.require_notices(archive, name)
+            for member in archive.namelist():
+                if member.startswith("ck-") and (path := HOME_FOLDER.search(archive.read(member))):
+                    raise Refused(f"{name}: {member} names a home folder of the build machine: "
+                                  f"{path.group().decode()}")
     print(f"checked root {NOTICES} in {len(expected)} {platform} ZIPs")
 
 
@@ -321,6 +330,14 @@ class GuardSelfTests(unittest.TestCase):
                 with zipfile.ZipFile(root / name, "w") as archive:
                     archive.writestr(NOTICES, b"Fixture notices")
             require_package_inventory(inventory, platform, root)
+            for path in (b"/home/runner/.cargo/a.rs", b"C:\\Users\\RUNNER~1\\CARGO~1\\a.c"):
+                with zipfile.ZipFile(root / names[0], "w") as archive:
+                    archive.writestr(NOTICES, b"Fixture notices")
+                    archive.writestr("ck-synapse", b"\0" + path + b"\0")
+                self.assert_refused("home folder", require_package_inventory, inventory, platform, root)
+            with zipfile.ZipFile(root / names[0], "w") as archive:
+                archive.writestr(NOTICES, b"Fixture notices")
+                archive.writestr("ck-synapse", b"/opt/cargo/registry/a.rs")
             with zipfile.ZipFile(root / names[-1], "w") as archive:
                 archive.writestr("ck-synapse-worker-vulkan", b"worker")
             with self.assertRaisesRegex(ValueError, r"worker-vulkan.*: expected one root THIRD-PARTY-NOTICES\.md"):

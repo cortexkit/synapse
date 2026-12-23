@@ -120,6 +120,10 @@ jobs:
       PUBLIC_SOURCE_URL: https://github.com/cortexkit/synapse
       CUDA_RUST_VERSION: '1.100.0'
       PYTHON: ${{ startsWith(matrix.os_arch, 'windows-') && 'python' || 'python3' }}
+      # Outside the runner's home folder, whose name would end up in the
+      # programs through the source paths in panic messages. On macOS /tmp is
+      # a link, and the notices step compares resolved paths.
+      CARGO_HOME: ${{ startsWith(matrix.os_arch, 'windows-') && 'C:\cargo' || startsWith(matrix.os_arch, 'darwin-') && '/private/tmp/cargo' || '/tmp/cargo' }}
     steps:
       - uses: actions/checkout@v4
         with:
