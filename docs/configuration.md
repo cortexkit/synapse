@@ -4,9 +4,8 @@
 
 The CortexKit daemon manages Synapse settings. All fields are user-layer only
 and take effect when the supervised module restarts. Synapse does not read
-project settings, including `.cortexkit/synapse.jsonc`. Only one instance may
-hold the singleton lease on a machine; do not launch a second instance to apply
-a change.
+project settings, including `.cortexkit/synapse.jsonc`. Only one instance
+can run for each user account; do not launch a second instance to apply a change.
 
 The daemon's user-layer file is `cortexkit/synapse.jsonc` under its config home:
 

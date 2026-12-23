@@ -1009,7 +1009,7 @@ pub(crate) fn worker_runtime_dir(spec: &StoredModelConfig) -> PathBuf {
     spec.worker_runtime_dir
         .clone()
         .or_else(|| env::var_os(worker_runtime_dir_env_var(&spec.engine)).map(PathBuf::from))
-        .unwrap_or_else(|| env::temp_dir().join("synapse-workers"))
+        .unwrap_or_else(synapse_core::default_worker_runtime_dir)
 }
 
 struct TranscribeRuntimeConfig {

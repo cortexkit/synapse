@@ -38,8 +38,34 @@ pub fn prepare_listener(
     worker_id: &str,
 ) -> Result<(std::path::PathBuf, UnixListener), TransportError> {
     let socket_path = crate::worker_transport::worker_socket_path(runtime_dir, worker_id);
+    check_socket_path_len(&socket_path)?;
+    require_own_directory(runtime_dir)?;
     let listener = bind_listener(&socket_path)?;
     Ok((socket_path, listener))
+}
+
+/// Creates the socket directory for this user only, or checks an existing one.
+/// Whoever can write to it can replace a socket before the worker connects and
+/// read every request, so it must belong to this user and be closed to others.
+fn require_own_directory(dir: &std::path::Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let user = rustix::process::geteuid().as_raw();
+    let entry = std::fs::symlink_metadata(dir)?;
+    let target = std::fs::metadata(dir)?;
+    if entry.uid() != user || target.uid() != user || target.mode() & 0o002 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "worker runtime directory {} must belong to the current user and not be writable for others",
+                dir.display()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Size of `sockaddr_un.sun_path`; a socket path must be shorter, leaving room
@@ -360,6 +386,28 @@ mod tests {
             !dir.exists(),
             "nothing is created for a path that cannot bind"
         );
+    }
+
+    #[tokio::test]
+    async fn socket_directory_is_private_and_refused_if_others_can_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("syn-own-{}", std::process::id()));
+        let dir = root.join("runtime");
+        let (socket, listener) = prepare_listener(&dir, "worker").unwrap();
+        assert!(socket.exists());
+        let mode = |path: &std::path::Path| path.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        drop(listener);
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let error = prepare_listener(&dir, "worker").unwrap_err().to_string();
+        assert!(error.contains("not be writable for others"), "{error}");
+        std::fs::remove_dir_all(root).unwrap();
+
+        if !rustix::process::geteuid().is_root() {
+            let error = require_own_directory(std::path::Path::new("/usr")).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        }
     }
 
     fn binding() -> ExpectedHelloBinding {

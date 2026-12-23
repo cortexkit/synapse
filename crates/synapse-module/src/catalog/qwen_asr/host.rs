@@ -166,7 +166,7 @@ impl Host {
                 .ok_or_else(|| transient_model_load_error("Qwen3-ASR worker binary unavailable"))?;
             let runtime_dir = std::env::var_os(worker_runtime_dir_env_var(&backend.engine))
                 .map(Into::into)
-                .unwrap_or_else(|| std::env::temp_dir().join("synapse-workers"));
+                .unwrap_or_else(synapse_core::default_worker_runtime_dir);
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let mut config = WorkerHostConfig::new(binary, runtime_dir);
             config.worker_id = format!("synapse-{lane}-{}", NEXT.fetch_add(1, Ordering::Relaxed));

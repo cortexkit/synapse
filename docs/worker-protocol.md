@@ -59,6 +59,9 @@ The direct-ANE lifecycle is specified separately in [ANE serving](ane-serving.md
 
 Unix hosts use local sockets; Windows hosts use named pipes with the deterministic
 `\\.\pipe\synapse-<digest>` name. The same framing and handshake semantics apply.
+The sockets lie in `synapse-workers-<user number>` in the temp folder unless a
+worker runtime directory is set. Either one must belong to the current user and
+not be writable for others; the engine creates it with mode 0700.
 `pipe_name_matches_contract` proves naming; the Windows-only
 `pipe_framing_round_trip` proves a named-pipe JSON/raw-frame exchange.
 

@@ -191,7 +191,7 @@ Nothing. The engine asks for no approvals and needs no operating-system permissi
 - **Automated flows can only read its health.** An automated flow may call only the engine's diagnostics and events, and only when the flow is authorized by its owner. Every other operation, including all model work, is refused for flows.
 - **Child processes never inherit the launch secret.** The engine starts worker processes for some backends. It removes the secret the CortexKit service gave it at launch from each worker's environment before starting it.
 - **Threads are protected on Windows.** Each thread the engine starts denies other programs running as the same user the right to suspend it, read or change its state, or change its permissions. If that protection cannot be applied, the engine stops rather than run unprotected.
-- **Only one copy runs per computer.** The engine holds a computer-wide lock while it runs. A second copy exits at startup.
+- **Only one copy runs per user account.** The engine holds a lock while it runs, and a second copy exits at startup. Several people can each run their own engine on one computer. Its worker programs talk to it through a private folder that no other user can write to.
 - **Downloads are checked.** Every model file must match the size and SHA-256 checksum pinned in the catalog.
 
 ### Known limits

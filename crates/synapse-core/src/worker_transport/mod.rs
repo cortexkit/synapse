@@ -35,6 +35,19 @@ pub fn worker_endpoint_digest(worker_id: &str) -> String {
     hex::encode(&hasher.finalize()[..8])
 }
 
+/// Default directory for worker sockets.
+///
+/// Linux shares the temp folder between all users of a computer. With one name
+/// for everybody, the directory belongs to whoever starts first, and no other
+/// user's workers can connect.
+pub fn default_worker_runtime_dir() -> PathBuf {
+    #[cfg(unix)]
+    let name = format!("synapse-workers-{}", rustix::process::geteuid().as_raw());
+    #[cfg(not(unix))]
+    let name = "synapse-workers";
+    std::env::temp_dir().join(name)
+}
+
 /// Module-owned Unix socket path: `<runtime_dir>/wk-<digest>.sock`.
 pub fn worker_socket_path(runtime_dir: &Path, worker_id: &str) -> PathBuf {
     let digest = worker_endpoint_digest(worker_id);
