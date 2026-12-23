@@ -43,13 +43,7 @@ pub fn parse(arguments: &[OsString]) -> Result<Command> {
     }
     let row = row.ok_or_else(bad)?;
     let model = model.ok_or_else(bad)?;
-    if synapse_certify::row_backend(&row).is_none()
-        || !synapse_certify::self_check::manifest()?
-            .models
-            .contains_key(&model)
-    {
-        return Err(refuse("unknown certification row or model"));
-    }
+    synapse_certify::cell_model(&row, &model)?;
     let options = match (assets, checkout, mirror) {
         (Some(assets), Some(checkout), Some(mirror)) => Some(live::Options {
             assets,
@@ -257,6 +251,20 @@ mod tests {
                 mirror: "mirror".into()
             }
         );
+    }
+
+    #[test]
+    fn a_variant_lane_is_a_model_of_its_own_backend_only() {
+        let model = "gte-reranker-modernbert-base-metal-f16";
+        let command = parse(&args(&["run", "--row", "metal-m5", "--model", model])).unwrap();
+        assert_eq!(command.model, model);
+        for (row, model) in [
+            ("cuda-linux-nvidia", model),
+            ("metal-m5", "no-such-model"),
+            ("no-such-row", "gte-modernbert-base"),
+        ] {
+            assert!(parse(&args(&["run", "--row", row, "--model", model])).is_err());
+        }
     }
 
     #[test]
