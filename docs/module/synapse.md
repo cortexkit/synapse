@@ -52,7 +52,7 @@ It prints one usable backend per line (`metal`, `ane`, `cuda` or `vulkan`). If n
 
 ### Install a model
 
-Nothing downloads automatically. A model is installed only when you run the download yourself:
+Nothing downloads without your yes. `ck setup` offers the search models that your computer can run, with their sizes. To install a model later, or a speech model, run the download yourself:
 
 ```sh
 ck synapse models download <catalog-id>
