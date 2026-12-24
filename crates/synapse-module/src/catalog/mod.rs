@@ -1729,11 +1729,11 @@ mod tests {
     fn qwen3_ane_catalog_install_matches_golden_identity() {
         use super::fingerprint_anchors::qwen3_ane_golden;
         use crate::{
-            catalog_profile_lane_spec, catalog_runtime_tests::isolated_catalog_state,
-            local_file_url, sha256_file, CatalogProfile, InlineConfig, JobConfig,
+            catalog_profile_lane_spec, catalog_runtime_tests::isolated_catalog_state, sha256_file,
+            CatalogProfile, InlineConfig, JobConfig,
         };
         use std::{env, fs, path::PathBuf};
-        use synapse_core::{fingerprint::NumericProfile, ModelCacheIngest};
+        use synapse_core::fingerprint::NumericProfile;
 
         let assets = PathBuf::from(
             env::var_os("SYNAPSE_TOKEN_IDENTITY_ASSETS").expect("SYNAPSE_TOKEN_IDENTITY_ASSETS"),
@@ -1749,6 +1749,7 @@ mod tests {
             .unwrap();
         let backend = entry.backend("ane").unwrap();
         let files = entry.backend_files("ane");
+        fs::create_dir_all(state.model_cache.blob_path("placeholder").parent().unwrap()).unwrap();
         for (role, source) in [
             ("tokenizer", assets.join(&files["tokenizer"].sha256)),
             ("model", snapshot.join(&files["model"].path)),
@@ -1760,21 +1761,7 @@ mod tests {
                 "{role}"
             );
             assert_eq!(sha256_file(&source).unwrap(), file.sha256, "{role}");
-            state
-                .model_cache
-                .ingest(ModelCacheIngest {
-                    source_url: local_file_url(&source.canonicalize().unwrap()),
-                    expected_digest: Some(format!("sha256:{}", file.sha256)),
-                    format: if role == "model" {
-                        "safetensors"
-                    } else {
-                        "json"
-                    }
-                    .into(),
-                    tokenizer_path: None,
-                    pin_module_id: None,
-                })
-                .unwrap();
+            fs::copy(&source, state.model_cache.blob_path(&file.sha256)).unwrap();
         }
         let profile_id = backend.profile.as_deref().unwrap();
         let spec = catalog_profile_lane_spec(&state, entry, backend, profile_id, true).unwrap();

@@ -681,7 +681,7 @@ fn required_path(name: &str) -> Result<PathBuf> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    synapse_core::tls::install_default_crypto_provider();
+    synapse_module::tls::install_default_crypto_provider();
     ensure!(cfg!(target_os = "macos"), "load recording requires macOS");
     let workload = Arc::new(Workload::load(&required_path("SYNAPSE_HEADTOHEAD_INPUT")?)?);
     let out = required_path("SYNAPSE_HEADTOHEAD_OUT")?;

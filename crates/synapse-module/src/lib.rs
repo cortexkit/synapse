@@ -30,6 +30,7 @@ mod health;
 mod lane_certification;
 mod lane_pause;
 mod slot_wait;
+pub mod tls;
 pub use backend_check::check_backend;
 use backend_check::{
     backend_reason, catalog_floor_observations, detected_catalog_backends,

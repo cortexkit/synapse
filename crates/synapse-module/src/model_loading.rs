@@ -1030,7 +1030,6 @@ pub(crate) fn model_cache_load_error(error: ModelCacheError) -> WireOperationErr
         ModelCacheError::ArtifactInvalid(message) | ModelCacheError::InvalidSource(message) => {
             artifact_invalid_error(message)
         }
-        ModelCacheError::Tokenizer(error) => artifact_invalid_error(error.to_string()),
         ModelCacheError::NotFound(digest) => transient_model_load_error(format!(
             "cache artifact {digest} is missing; reacquire the model assets"
         )),
@@ -1039,9 +1038,6 @@ pub(crate) fn model_cache_load_error(error: ModelCacheError) -> WireOperationErr
             path,
             source,
         } => io_to_load_error(action, Path::new(&path), &source),
-        ModelCacheError::Download { url, message } => {
-            transient_model_load_error(format!("download {url}: {message}"))
-        }
         ModelCacheError::Json(error) => transient_model_load_error(error.to_string()),
         ModelCacheError::Lease(error) => transient_model_load_error(error.to_string()),
     }

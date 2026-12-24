@@ -58,12 +58,11 @@ fn catalog_transcribe_runtime_config_names_cached_assets() {
         fs::write(&source, bytes).unwrap();
         state
             .model_cache
-            .ingest(synapse_core::ModelCacheIngest {
+            .ingest_owned(synapse_core::OwnedCacheFile {
+                path: &source,
+                digest: &hex::encode(Sha256::digest(bytes)),
                 source_url: local_file_url(&source),
-                expected_digest: None,
                 format: format.into(),
-                tokenizer_path: None,
-                pin_module_id: None,
             })
             .unwrap()
             .digest

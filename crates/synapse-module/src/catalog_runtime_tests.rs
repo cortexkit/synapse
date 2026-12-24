@@ -428,25 +428,19 @@ fn release_catalog_gpu_worker_load_fixture() {
 }
 
 #[test]
-#[ignore = "downloads pinned real tokenizers; integrator must compare Linux and Windows output before merge"]
+#[ignore = "requires original pinned HF snapshots; integrator must compare Linux and Windows output before merge"]
 fn mint_release_catalog_fingerprints() {
+    let hub =
+        PathBuf::from(env::var_os("SYNAPSE_PINNED_HF_CACHE").expect("SYNAPSE_PINNED_HF_CACHE"));
     let (root, state) = isolated_catalog_state("mint-catalog-fingerprints", false);
     for entry in &state.runtime.release_catalog.models {
         let file = &entry.backend_files("cuda")["tokenizer"];
-        state
-            .model_cache
-            .ingest(synapse_core::ModelCacheIngest {
-                source_url: format!(
-                    "https://huggingface.co/{}/resolve/{}/{}",
-                    entry.upstream.hf_repo, entry.upstream.revision, file.path
-                ),
-                expected_digest: Some(format!("sha256:{}", file.sha256)),
-                format: "json".into(),
-                tokenizer_path: None,
-                pin_module_id: None,
-            })
-            .unwrap();
-        let tokenizer_path = state.model_cache.blob_path(&file.sha256);
+        let tokenizer_path = hub.join(format!(
+            "models--{}/snapshots/{}/{}",
+            entry.upstream.hf_repo.replace('/', "--"),
+            entry.upstream.revision,
+            file.path,
+        ));
         assert_eq!(
             fs::metadata(&tokenizer_path).unwrap().len(),
             file.size_bytes
@@ -520,16 +514,11 @@ fn catalog_original_snapshots_rebuild_ane_lane_pins() {
         if let Some(directory) = &packages {
             let package = directory.join(format!("{id}.safetensors"));
             if package.is_file() {
-                state
-                    .model_cache
-                    .ingest(synapse_core::ModelCacheIngest {
-                        source_url: local_file_url(&package),
-                        expected_digest: Some(package_digest.clone()),
-                        format: "safetensors".into(),
-                        tokenizer_path: None,
-                        pin_module_id: None,
-                    })
-                    .unwrap();
+                assert_eq!(
+                    sha256_file(&package).unwrap(),
+                    package_digest.trim_start_matches("sha256:")
+                );
+                fs::copy(&package, state.model_cache.blob_path(&package_digest)).unwrap();
             }
         }
         let spec = catalog_lane_spec(&state, entry, backend, true).unwrap();

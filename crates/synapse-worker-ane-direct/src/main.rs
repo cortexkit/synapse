@@ -18,7 +18,6 @@ mod qwen;
 mod worker;
 #[cfg(target_os = "macos")]
 fn main() -> anyhow::Result<()> {
-    synapse_core::tls::install_default_crypto_provider();
     if std::env::args_os()
         .skip(1)
         .any(|argument| argument == "--manifest")

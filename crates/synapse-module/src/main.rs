@@ -33,7 +33,7 @@ fn run(arguments: Vec<OsString>) {
         return;
     }
 
-    synapse_core::tls::install_default_crypto_provider();
+    synapse_module::tls::install_default_crypto_provider();
     if arguments.first().is_some_and(|first| is_cli_verb(first)) {
         run_cli(arguments);
         return;

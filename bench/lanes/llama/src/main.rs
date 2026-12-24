@@ -344,7 +344,7 @@ enum WarmupKind {
 }
 
 fn main() -> Result<()> {
-    synapse_core::tls::install_default_crypto_provider();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cli = Cli::parse();
     match cli.command {
         LaneCommand::Embed(args) => run_embed(args),

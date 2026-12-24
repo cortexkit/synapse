@@ -68,14 +68,14 @@ async fn model_cache_gc_sweep_reclaims_store_freelist_when_blobs_deleted() {
     let model_cache = Arc::new(ModelCache::new(&cache_root));
     std::fs::create_dir_all(&cache_root).unwrap();
     let blob_source = cache_root.join("test-blob.bin");
-    std::fs::write(&blob_source, b"test-model-artifact-payload").unwrap();
+    let bytes = b"test-model-artifact-payload";
+    std::fs::write(&blob_source, bytes).unwrap();
     model_cache
-        .ingest(synapse_core::ModelCacheIngest {
+        .ingest_owned(synapse_core::OwnedCacheFile {
+            path: &blob_source,
+            digest: &hex::encode(Sha256::digest(bytes)),
             source_url: format!("file://{}", blob_source.display()),
-            expected_digest: None,
             format: "bin".to_string(),
-            tokenizer_path: None,
-            pin_module_id: None,
         })
         .expect("ingest test artifact into model cache");
 

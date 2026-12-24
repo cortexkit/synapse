@@ -15,7 +15,6 @@ pub mod roots;
 pub mod scheduler;
 pub mod sidecar_spec;
 pub mod thread_guard;
-pub mod tls;
 pub mod tokenizer;
 pub mod worker_engine_names;
 pub mod worker_framing;

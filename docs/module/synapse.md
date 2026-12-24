@@ -75,7 +75,9 @@ To get the embedding model that other modules, such as the Context and Memory Ma
 
 The download command shows progress and finishes with a line such as `gte-modernbert-base is installed; lanes: gte-modernbert-base-metal`. Every file is checked against the size and SHA-256 checksum pinned in the catalog. A file that does not match is refused and is not used. If the connection drops or the computer sleeps, the download continues by itself where it stopped. If you press Ctrl-C, the command stops watching, but the download carries on in the background. To stop the download itself, run `ck synapse models cancel <catalog-id>`.
 
-A proxy that is set in the Windows or macOS network settings isn't used for downloads yet. If your network needs one, set the environment variable `HTTPS_PROXY` for the CortexKit service, for example to `http://proxy.example.com:8080`, and restart the service.
+Model downloads automatically use a manually configured proxy from the Windows or macOS network settings. To override it for HTTPS downloads, set `HTTPS_PROXY`, for example to `http://proxy.example.com:8080`. Automatic proxy configuration scripts and proxy auto-discovery aren't used. On Linux, set the environment variable; Linux desktop proxy settings aren't read.
+
+Set `HTTPS_PROXY` for your session so the CortexKit service can see it: use `~/.config/environment.d/` on Linux, `launchctl setenv` on macOS, or your user environment variables on Windows, then restart the service with the new environment. An `export` in `.bashrc` doesn't reach the service.
 
 A model loads the first time it is used and tests itself on your hardware before it serves its first result.
 
