@@ -79,8 +79,6 @@ A proxy that is set in the Windows or macOS network settings isn't used for down
 
 A model loads the first time it is used and tests itself on your hardware before it serves its first result.
 
-Some models are converted for your hardware at first use, and the converted copy stays on disk next to the download. It takes up to as much space as the download itself; for `qwen3-asr-1.7b` it takes about 3 GB.
-
 ### See what is installed
 
 Run `ck synapse models list`. It prints one row per catalog model with its id, task, download size, install state and the lanes that can run here, marking the default lane with `(default)`.

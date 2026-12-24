@@ -55,7 +55,7 @@ fn catalog_transcribe_runtime_config_names_cached_assets() {
         fs::write(&source, bytes).unwrap();
         state
             .model_cache
-            .ingest(ModelCacheIngest {
+            .ingest(synapse_core::ModelCacheIngest {
                 source_url: local_file_url(&source),
                 expected_digest: None,
                 format: format.into(),

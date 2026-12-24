@@ -435,7 +435,7 @@ fn mint_release_catalog_fingerprints() {
         let file = &entry.backend_files("cuda")["tokenizer"];
         state
             .model_cache
-            .ingest(ModelCacheIngest {
+            .ingest(synapse_core::ModelCacheIngest {
                 source_url: format!(
                     "https://huggingface.co/{}/resolve/{}/{}",
                     entry.upstream.hf_repo, entry.upstream.revision, file.path
@@ -522,7 +522,7 @@ fn catalog_original_snapshots_rebuild_ane_lane_pins() {
             if package.is_file() {
                 state
                     .model_cache
-                    .ingest(ModelCacheIngest {
+                    .ingest(synapse_core::ModelCacheIngest {
                         source_url: local_file_url(&package),
                         expected_digest: Some(package_digest.clone()),
                         format: "safetensors".into(),

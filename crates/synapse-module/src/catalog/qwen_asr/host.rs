@@ -37,10 +37,10 @@ use crate::{
     catalog_runtime::{
         catalog_transcribe_lane, catalog_wire_error, validate_catalog_lane_fingerprint,
     },
-    hash_model_file, resolve_worker_binary_sibling, sha256_file, sha256_hex, store, transcribe_self_check,
-    transient_model_load_error, verified_catalog_file_digest, verified_derived_file_digest,
-    worker_binary_env_var, worker_runtime_dir_env_var, ModuleState, WireOperationError,
-    QWEN_ASR_DERIVED,
+    hash_model_file, resolve_worker_binary_sibling, sha256_file, sha256_hex, store,
+    transcribe_self_check, transient_model_load_error, verified_catalog_file_digest,
+    verified_derived_file_digest, worker_binary_env_var, worker_runtime_dir_env_var, ModuleState,
+    WireOperationError, QWEN_ASR_DERIVED,
 };
 pub(crate) use observation::Command as ObservationCommand;
 

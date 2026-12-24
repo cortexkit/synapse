@@ -35,9 +35,9 @@ pub use catalog_downloads::{
     CatalogInstallMember, CatalogInstallRecord, DownloadAcquisition, DownloadAdmission,
     DownloadCleanup, DownloadEnd, DownloadJobRequest, DownloadKeyBinding, DownloadPublication,
     DownloadReuse, DownloadTransition, QuarantineReport, RegistrationReconciliation,
-    ABANDONED_DOWNLOAD_TTL_MS,    DOWNLOAD_JOB_KIND, DOWNLOAD_STATE_CANCELLED, DOWNLOAD_STATE_COMMITTED,
-    DOWNLOAD_STATE_DOWNLOADING, DOWNLOAD_STATE_FAILED, DOWNLOAD_STATE_QUEUED,
-    DOWNLOAD_STATE_VERIFYING, OWNED_EMBED_RERANK_ENGINES,
+    ABANDONED_DOWNLOAD_TTL_MS, DOWNLOAD_JOB_KIND, DOWNLOAD_STATE_CANCELLED,
+    DOWNLOAD_STATE_COMMITTED, DOWNLOAD_STATE_DOWNLOADING, DOWNLOAD_STATE_FAILED,
+    DOWNLOAD_STATE_QUEUED, DOWNLOAD_STATE_VERIFYING, OWNED_EMBED_RERANK_ENGINES,
 };
 pub use jobs::{
     CheckpointItem, JobAdmission, JobAttemptClaim, JobRecord, JOB_STATE_DONE,
