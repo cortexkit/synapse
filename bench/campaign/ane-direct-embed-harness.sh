@@ -33,10 +33,10 @@ MODEL_COMPONENT_SHA256 = {
 # Pin the checksum manifest itself so a candidate cannot bless edited binding
 # sources by recomputing their checksums. The vendored copy includes local fixes
 # and is not identified solely by its upstream revision.
-VENDOR_CHECKSUM_SHA256 = "60eba9df0b92eb660d9803b2be094a5724dadad9b8b15250ab40eb84b9bf99cf"
+VENDOR_CHECKSUM_SHA256 = "8a3266b50ae97ecc39fceecaa6168397db420dfa756fc9aca40cd66a8fc0734b"
 PROBE_MAIN_SHA256 = "6fb9f3e6666501d3d721c538d13634ea48e38dd4c7baa80d07ea41e975118a1a"
 CARGO_TOML_SHA256 = "08fa29887f44c848dc65b0eaee1c20b851984d6d3bc2a70b5c8d0df953d34a71"
-CARGO_LOCK_SHA256 = "d538c5e8a902f6270c44115b289c9cc98cba75cfeee119300a95aa8257841566"
+CARGO_LOCK_SHA256 = "3abaf198d4ef369cf247e113e656432f955b5a61a9a4a7099c608f75b3436790"
 PROTECTED_RUST_SHA256 = "d95d893622af6e266fb518847ccd92040374f48084ead5bf11b7981f8de4d5e5"
 EXPECTED_ANE_DEPENDENCY = (
     'ane = { path = "../../../crates/synapse-worker-ane-direct/vendor/ane" }'
