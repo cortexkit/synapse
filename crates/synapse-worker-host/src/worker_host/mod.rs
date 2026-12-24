@@ -439,6 +439,18 @@ impl WorkerHost {
         }
     }
 
+    fn model_quarantined(&self, model: &LoadedModel) -> bool {
+        self.loaded_models
+            .get(&model.model_id)
+            .is_some_and(|loaded| {
+                self.quarantined.contains(&loaded.crash_key)
+                    && self
+                        .quarantine_until
+                        .get(&loaded.crash_key)
+                        .is_none_or(|until| self.now() < *until)
+            })
+    }
+
     pub(super) async fn ensure_worker_model(
         &mut self,
         model: &LoadedModel,
@@ -607,17 +619,16 @@ impl WorkerEngine {
 
     /// Reads this model's crash fence without expiring it or restarting a worker.
     pub fn model_quarantined(&self, model: &LoadedModel) -> Result<bool, WorkerHostError> {
-        let host = self.lock_host()?;
-        Ok(host
-            .loaded_models
-            .get(&model.model_id)
-            .is_some_and(|loaded| {
-                host.quarantined.contains(&loaded.crash_key)
-                    && host
-                        .quarantine_until
-                        .get(&loaded.crash_key)
-                        .is_none_or(|until| host.now() < *until)
-            }))
+        Ok(self.lock_host()?.model_quarantined(model))
+    }
+
+    /// Like [`Self::model_quarantined`], but `None` instead of waiting while a
+    /// request or teardown holds the host.
+    pub fn try_model_quarantined(&self, model: &LoadedModel) -> Option<bool> {
+        self.host
+            .try_lock()
+            .ok()
+            .map(|host| host.model_quarantined(model))
     }
 
     pub fn ping(&self) -> Result<WorkerPing, WorkerHostError> {

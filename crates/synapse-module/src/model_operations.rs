@@ -1,44 +1,90 @@
 use super::*;
 
-impl EmbeddingModel {
-    pub(crate) fn execution_info(&self) -> ExecutionModelInfo {
-        match &self.backend {
-            EmbedBackend::Owned(engine) => {
-                if let Ok(engine) = engine.lock() {
-                    if let Some(info) = engine.model_info(&self.loaded_model) {
-                        return ExecutionModelInfo {
-                            dims: Some(info.dims),
-                            buckets: Some(info.buckets),
-                            dtype: Some(info.dtype.as_str().to_string()),
-                        };
-                    }
-                }
-                ExecutionModelInfo::default()
-            }
-            EmbedBackend::Worker(engine) => {
-                if let Ok(engine) = engine.lock() {
-                    if let Some(info) = engine.model_info(&self.loaded_model) {
-                        return ExecutionModelInfo {
-                            dims: Some(info.dims),
-                            buckets: info.buckets,
-                            dtype: None,
-                        };
-                    }
-                }
-                ExecutionModelInfo::default()
-            }
+/// What callers may ask about a loaded model without waiting for its engine.
+///
+/// The engine's mutex is held for the whole of a request, which can take
+/// minutes, so everything here is either fixed at load time or the last value
+/// that could be read.
+pub(crate) struct EngineView {
+    info: ExecutionModelInfo,
+    quarantined: AtomicBool,
+}
+
+impl EngineView {
+    /// Reads the facts of a model that was just loaded and isn't shared yet.
+    pub(crate) fn of_loaded(backend: &EmbedBackend, loaded: &LoadedModel) -> Self {
+        let info = match backend {
+            EmbedBackend::Owned(engine) => engine
+                .lock()
+                .ok()
+                .and_then(|engine| engine.model_info(loaded))
+                .map(|info| ExecutionModelInfo {
+                    dims: Some(info.dims),
+                    buckets: Some(info.buckets),
+                    dtype: Some(info.dtype.as_str().to_string()),
+                }),
+            EmbedBackend::Worker(engine) => engine
+                .lock()
+                .ok()
+                .and_then(|engine| engine.model_info(loaded))
+                .map(|info| ExecutionModelInfo {
+                    dims: Some(info.dims),
+                    buckets: info.buckets,
+                    dtype: None,
+                }),
             #[cfg(unix)]
-            EmbedBackend::DirectAne(engine) => ExecutionModelInfo {
+            EmbedBackend::DirectAne(engine) => Some(ExecutionModelInfo {
                 dims: Some(engine.serving.metadata.dims),
                 buckets: Some(engine.serving.metadata.buckets.clone()),
                 dtype: None,
-            },
+            }),
             #[cfg(feature = "test-support")]
-            EmbedBackend::TestDeterministic(_) => ExecutionModelInfo {
+            EmbedBackend::TestDeterministic(_) => Some(ExecutionModelInfo {
                 dims: Some(test_deterministic::dims()),
                 ..Default::default()
-            },
+            }),
+        };
+        Self {
+            info: info.unwrap_or_default(),
+            quarantined: AtomicBool::new(false),
         }
+    }
+}
+
+/// How to read a value that lives behind an engine's mutex.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EngineRead {
+    /// Answer at once, with the last known value if the engine is busy.
+    Now,
+    /// Wait for the running request. Only for background threads that must
+    /// not miss a change made during that request.
+    AfterRequest,
+}
+
+impl EmbeddingModel {
+    pub(crate) fn execution_info(&self) -> ExecutionModelInfo {
+        self.view.info.clone()
+    }
+
+    /// Whether the model's worker rests after repeated crashes.
+    pub(crate) fn worker_quarantined(&self, read: EngineRead) -> bool {
+        let EmbedBackend::Worker(engine) = &self.backend else {
+            return false;
+        };
+        let fresh = match read {
+            EngineRead::Now => engine
+                .try_lock()
+                .ok()
+                .and_then(|engine| engine.try_model_quarantined(&self.loaded_model)),
+            EngineRead::AfterRequest => engine
+                .lock()
+                .ok()
+                .and_then(|engine| engine.model_quarantined(&self.loaded_model).ok()),
+        };
+        if let Some(fresh) = fresh {
+            self.view.quarantined.store(fresh, Ordering::Relaxed);
+        }
+        self.view.quarantined.load(Ordering::Relaxed)
     }
 }
 

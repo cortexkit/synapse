@@ -788,7 +788,8 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   after the in-use check may an uninstalled entry return empty manifests and
   zero freed bytes. Malformed or unknown-field params remain channel errors;
   the listed semantic refusals are result-envelope wire errors with details.
-- **models.list** — catalog and per-model state and fingerprints. The top-level
+- **models.list** — catalog and per-model state and fingerprints. It never waits
+  for a running request. The top-level
   compatibility fields are `table_epoch: 2` and `alias_rows: []`; per-model
   `table_epoch` remains null where exposed.
   `inline_budget`, `recommended_batch`, per-row token ceiling (`max_tokens`), ceiling source

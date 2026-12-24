@@ -336,6 +336,7 @@ pub(crate) fn load_catalog_model_blocking(
             )))
         }
     };
+    let view = EngineView::of_loaded(&backend, &loaded_model);
     Ok(EmbeddingModel {
         model_id: spec.model_id.clone(),
         task,
@@ -345,6 +346,7 @@ pub(crate) fn load_catalog_model_blocking(
         fingerprint: spec.fingerprint.clone(),
         engine_identity: spec.engine_identity.clone(),
         owned_tokenizer_policy,
+        view,
     })
 }
 

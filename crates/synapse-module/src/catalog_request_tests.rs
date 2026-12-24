@@ -726,15 +726,18 @@ fn models_list_rows_carry_all_contract_fields_matching_enforced_sources() {
         384,
         vec![128, 256, 384, 512],
     );
+    let metal_backend = EmbedBackend::Owned(Arc::new(Mutex::new(metal_engine)));
+    let metal_view = EngineView::of_loaded(&metal_backend, &metal_loaded);
     let metal_model = Arc::new(EmbeddingModel {
         model_id: metal_spec.model_id.clone(),
         task: ModelTask::Embed,
         loaded_model: metal_loaded,
-        backend: EmbedBackend::Owned(Arc::new(Mutex::new(metal_engine))),
+        backend: metal_backend,
         tokenizer: make_test_tokenizer(&storage_dir, 512),
         fingerprint: metal_spec.fingerprint.clone(),
         engine_identity: metal_spec.engine_identity.clone(),
         owned_tokenizer_policy: None,
+        view: metal_view,
     });
 
     let mut ane_spec = catalog_fixture_config("qwen3-embedding-0.6b.owned-cuda");
@@ -759,15 +762,18 @@ fn models_list_rows_carry_all_contract_fields_matching_enforced_sources() {
         32,
         Some(vec![128, 256, 8192]),
     );
+    let ane_backend = EmbedBackend::Worker(Arc::new(Mutex::new(worker_engine)));
+    let ane_view = EngineView::of_loaded(&ane_backend, &ane_loaded);
     let ane_model = Arc::new(EmbeddingModel {
         model_id: ane_spec.model_id.clone(),
         task: ModelTask::Embed,
         loaded_model: ane_loaded,
-        backend: EmbedBackend::Worker(Arc::new(Mutex::new(worker_engine))),
+        backend: ane_backend,
         tokenizer: make_test_tokenizer(&storage_dir, 512),
         fingerprint: ane_spec.fingerprint.clone(),
         engine_identity: ane_spec.engine_identity.clone(),
         owned_tokenizer_policy: None,
+        view: ane_view,
     });
 
     let mut unloaded_spec = catalog_fixture_config("qwen3-embedding-0.6b.owned-cuda");
@@ -937,4 +943,66 @@ fn models_list_every_row_carries_max_tokens_and_matches_enforced_source() {
             );
         }
     }
+}
+
+/// An engine is locked for the whole of a request, so neither of these calls
+/// may ask it anything while one runs.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_busy_engine_delays_neither_models_list_nor_findings() {
+    let (root, descriptor) = test_storage_descriptor("busy-engine");
+    let state = catalog_test_state(&root, &descriptor, "gte-modernbert-base.owned-cuda");
+    let model = state.runtime.loaded_models()[0].clone();
+    let EmbedBackend::Worker(engine) = &model.backend else {
+        panic!("the fixture serves from a worker")
+    };
+    engine
+        .lock()
+        .unwrap()
+        .quarantine_transcribe_for_test(&model.loaded_model);
+    diagnostics_findings::refresh(&state);
+
+    let request = engine.lock().unwrap();
+    let (sent, received) = std::sync::mpsc::channel();
+    let caller = state.clone();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for method in ["models.list", "diagnostics.findings"] {
+            let reply = runtime.block_on(dispatch_request(
+                caller.clone(),
+                MethodEnvelope {
+                    method: method.into(),
+                    params: Value::Null,
+                },
+            ));
+            let _ = sent.send(response_result(reply, method));
+        }
+    });
+    let answer = |method: &str| {
+        received
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("{method} must not wait for a busy engine"))
+    };
+    let list = answer("models.list");
+    let row = list["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["model_id"] == "catalog-sequence-test")
+        .unwrap();
+    assert_eq!(row["dims"], 1);
+    let findings = answer("diagnostics.findings");
+    assert_eq!(findings["findings"][0]["check"], "worker_quarantined");
+    assert_eq!(
+        findings["findings"][0]["samples"],
+        json!([{"lane_id":"catalog-sequence-test","cached":false}]),
+        "a busy engine's last known state is still reported"
+    );
+    drop(request);
+    drop(model);
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
 }

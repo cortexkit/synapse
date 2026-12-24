@@ -95,6 +95,7 @@ fn fixture(lane: &str, assets: &Path) -> (PathBuf, Arc<ModuleState>, Capture) {
             Capture::Ane(control),
         )
     };
+    let view = EngineView::of_loaded(&engine_backend, &loaded_model);
     let model = Arc::new(EmbeddingModel {
         model_id: spec.model_id.clone(),
         task: if entry.task == "embed" {
@@ -108,6 +109,7 @@ fn fixture(lane: &str, assets: &Path) -> (PathBuf, Arc<ModuleState>, Capture) {
         fingerprint: spec.fingerprint.clone(),
         engine_identity: spec.engine_identity.clone(),
         owned_tokenizer_policy: policy,
+        view,
     });
     let job = state
         .store

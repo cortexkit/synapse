@@ -773,7 +773,8 @@ pub(crate) fn start_catalog_revalidation(state: Arc<ModuleState>) {
             Err(error) => {
                 tracing::warn!(target: "catalog", error = %error.message,
                     "catalog revalidation skipped: could not list lanes");
-                diagnostics_findings::refresh(&state);
+                let _ = tokio::task::spawn_blocking(move || diagnostics_findings::refresh(&state))
+                    .await;
                 return;
             }
         };
@@ -789,7 +790,7 @@ pub(crate) fn start_catalog_revalidation(state: Arc<ModuleState>) {
                     "catalog self-check at startup did not pass"),
             }
         }
-        diagnostics_findings::refresh(&state);
+        let _ = tokio::task::spawn_blocking(move || diagnostics_findings::refresh(&state)).await;
     });
 }
 

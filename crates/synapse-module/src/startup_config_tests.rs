@@ -643,11 +643,13 @@ pub(crate) fn catalog_test_model(dir: &Path, spec: &StoredModelConfig) -> Arc<Em
     let engine =
         WorkerEngine::new(WorkerHostConfig::new(worker, dir.join("worker-runtime"))).unwrap();
     let loaded = engine.insert_loaded_model_for_test("catalog-fixture".into(), 1, 8192, None);
+    let backend = EmbedBackend::Worker(Arc::new(Mutex::new(engine)));
+    let view = EngineView::of_loaded(&backend, &loaded);
     Arc::new(EmbeddingModel {
         model_id: spec.model_id.clone(),
         task: parse_model_task(Some(&spec.task), &spec.engine, &spec.model_id).unwrap(),
         loaded_model: loaded,
-        backend: EmbedBackend::Worker(Arc::new(Mutex::new(engine))),
+        backend,
         tokenizer: SanitizedTokenizer::from_file(
             &tokenizer_path,
             TokenizerConfig {
@@ -658,6 +660,7 @@ pub(crate) fn catalog_test_model(dir: &Path, spec: &StoredModelConfig) -> Arc<Em
         fingerprint: spec.fingerprint.clone(),
         engine_identity: spec.engine_identity.clone(),
         owned_tokenizer_policy: None,
+        view,
     })
 }
 

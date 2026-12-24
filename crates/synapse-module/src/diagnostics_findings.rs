@@ -78,7 +78,7 @@ struct Inputs {
     quarantined: Vec<(u64, Value)>,
 }
 
-fn inputs(state: &ModuleState, generated_at_ms: u64) -> Result<Inputs, ()> {
+fn inputs(state: &ModuleState, generated_at_ms: u64, read: EngineRead) -> Result<Inputs, ()> {
     // Unlike a diagnosis, an unreadable store is a failed query, not healthy evidence.
     state.store.storage_health_inputs().map_err(|_| ())?;
     let mut failed_checks = Vec::new();
@@ -97,19 +97,10 @@ fn inputs(state: &ModuleState, generated_at_ms: u64) -> Result<Inputs, ()> {
                 ));
             }
         }
-        let active = if let Some(model) = &slot.loaded {
-            if let EmbedBackend::Worker(engine) = &model.backend {
-                engine
-                    .lock()
-                    .map_err(|_| ())?
-                    .model_quarantined(&model.loaded_model)
-                    .map_err(|_| ())?
-            } else {
-                false
-            }
-        } else {
-            false
-        };
+        let active = slot
+            .loaded
+            .as_ref()
+            .is_some_and(|model| model.worker_quarantined(read));
         // Cold load failures retain a quarantine refusal but no fence expiry.
         // Label that cached evidence instead of claiming the fence is still active.
         let cached = cached_quarantine(&slot.state);
@@ -130,7 +121,7 @@ fn reply(state: &ModuleState, window_ms: u64, generated_at_ms: u64) -> Result<Va
     let Inputs {
         failed_checks,
         quarantined,
-    } = inputs(state, generated_at_ms)?;
+    } = inputs(state, generated_at_ms, EngineRead::Now)?;
     let mut findings = Vec::new();
     findings.extend(finding(
         "catalog_self_check_failed",
@@ -165,6 +156,9 @@ fn reply(state: &ModuleState, window_ms: u64, generated_at_ms: u64) -> Result<Va
     Ok(body["result"].take())
 }
 
+/// Recomputes the stored findings. It waits for a busy engine, because a worker
+/// signals its quarantine while the failed request still holds the engine, so
+/// call it from a thread that may block.
 pub(super) fn refresh(state: &ModuleState) {
     let _guard = state
         .runtime
@@ -175,7 +169,7 @@ pub(super) fn refresh(state: &ModuleState) {
         let Inputs {
             failed_checks,
             quarantined,
-        } = inputs(state, now_ms())?;
+        } = inputs(state, now_ms(), EngineRead::AfterRequest)?;
         let worst = if !failed_checks.is_empty() || !quarantined.is_empty() {
             "warn"
         } else {

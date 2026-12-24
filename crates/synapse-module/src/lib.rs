@@ -8,7 +8,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, LazyLock, Mutex, OnceLock,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -425,6 +425,7 @@ struct EmbeddingModel {
     fingerprint: Fingerprint,
     engine_identity: EngineIdentity,
     owned_tokenizer_policy: Option<OwnedTokenizerPolicy>,
+    view: EngineView,
 }
 
 #[derive(Clone, Debug, Default)]
