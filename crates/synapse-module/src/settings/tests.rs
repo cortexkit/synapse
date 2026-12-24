@@ -41,6 +41,8 @@ fn settings_schema_is_valid_and_matches_manifest() {
     });
     assert_eq!(schema, Some(checked.normalized()));
     assert!(checked.normalized()["properties"].get("knob").is_none());
+    // The model load timeout was the only setting here, and nothing read it.
+    assert!(checked.normalized()["properties"].get("worker").is_none());
     assert!(declared.project_dirs.is_empty());
     assert!(Path::new(&declared.user_file).ends_with(Path::new("cortexkit").join("synapse.jsonc")));
 }
@@ -183,13 +185,13 @@ fn retired_knob_is_refused_by_file_loader_and_managed_review() {
 
 #[test]
 fn settings_review_names_bad_type() {
-    let request = request(Some(r#"{"worker":{"load_timeout_ms":"fast"}}"#), None);
+    let request = request(Some(r#"{"inline":{"deadline_ms":"fast"}}"#), None);
     let reply = review(DEFAULT_MODULE_ID, request);
     assert!(reply.fields.is_empty());
     assert_eq!(reply.refusals.len(), 1);
     assert_eq!(reply.refusals[0].code, "value_invalid");
-    assert_eq!(reply.refusals[0].paths, ["/worker/load_timeout_ms"]);
-    assert!(reply.refusals[0].reasons[0].contains("load_timeout_ms"));
+    assert_eq!(reply.refusals[0].paths, ["/inline/deadline_ms"]);
+    assert!(reply.refusals[0].reasons[0].contains("deadline_ms"));
 }
 
 #[test]

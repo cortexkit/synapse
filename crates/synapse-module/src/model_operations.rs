@@ -623,11 +623,10 @@ pub(crate) async fn load_catalog_model_task(
     let model_cache = Arc::clone(&state.model_cache);
     let load_started = std::time::Instant::now();
     let microllm_max_tokens = state.runtime.microllm_max_tokens;
-    let worker_load_timeout = state.runtime.worker_load_timeout;
     let worker_forward_lines_per_sec = state.runtime.log.worker_forward_lines_per_sec;
     let worker_load_context = WorkerLoadContext {
         findings_changed: Some(state.runtime.findings_changed.clone()),
-        ..WorkerLoadContext::new(worker_load_timeout, worker_forward_lines_per_sec)
+        ..WorkerLoadContext::new(worker_forward_lines_per_sec)
     };
     let ane_supervisor = direct_ane_supervisor(&state.runtime, &spec.engine);
     let is_catalog = state.runtime.release_catalog.is_reserved_id(&model_id);

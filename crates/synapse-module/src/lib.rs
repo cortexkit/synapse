@@ -280,7 +280,6 @@ struct RuntimeState {
     embed_digest_writers: embed_job::DigestWriters,
     inline: InlineConfig,
     jobs: JobConfig,
-    worker_load_timeout: Duration,
     log: LogConfig,
     microllm_max_tokens: u32,
     cache_max_bytes: u64,

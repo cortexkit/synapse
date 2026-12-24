@@ -213,7 +213,7 @@ async fn capture_paged_job(samples: &mut Samples) {
         CatalogAwareModelSpec {
             stored: new_spec,
             catalog_lane: None,
-            worker_load_context: WorkerLoadContext::new(Duration::from_secs(10), 0),
+            worker_load_context: WorkerLoadContext::new(0),
         },
         state.model_cache.clone(),
         state.runtime.microllm_max_tokens,

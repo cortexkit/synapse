@@ -448,7 +448,6 @@ impl RuntimeState {
         let hf_endpoint = config.hf_endpoint;
         let inline = config.inline;
         let jobs = config.jobs;
-        let worker_load_timeout = Duration::from_millis(config.worker.load_timeout_ms);
         let log = config.log;
         let microllm_max_tokens = config.microllm_max_tokens;
         let cache_max_bytes = config.cache_max_bytes;
@@ -511,7 +510,6 @@ impl RuntimeState {
             embed_digest_writers: Default::default(),
             inline,
             jobs,
-            worker_load_timeout,
             log,
             microllm_max_tokens,
             cache_max_bytes,

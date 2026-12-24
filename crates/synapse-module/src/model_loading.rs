@@ -171,14 +171,12 @@ fn record_owned_package_roles(
 #[derive(Clone)]
 pub(crate) struct WorkerLoadContext {
     pub(crate) findings_changed: Option<Arc<Notify>>,
-    pub(crate) timeout: Duration,
     pub(crate) forward_lines_per_sec: u32,
 }
 
 impl WorkerLoadContext {
-    pub(crate) fn new(timeout: Duration, forward_lines_per_sec: u32) -> Self {
+    pub(crate) fn new(forward_lines_per_sec: u32) -> Self {
         Self {
-            timeout,
             findings_changed: None,
             forward_lines_per_sec,
         }
@@ -574,7 +572,6 @@ fn load_worker_backend_blocking(
             ))
         })?;
     let mut config = WorkerHostConfig::new(worker_bin, media_jobs::worker_runtime_dir(spec));
-    let _ = worker_load_context.timeout;
     config.worker_id = format!("synapse-{}-{}", spec.engine, spec.model_id);
     config.model_id = Some(spec.model_id.clone());
     config.catalog_lane = catalog_lane.map(str::to_owned);

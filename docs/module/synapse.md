@@ -316,19 +316,6 @@ Bulk scheduling quantum. How many tokens of a background embedding job the engin
 - Type: whole number, 0 or more
 - Default: `3072`
 
-### `/worker`
-
-Workers. Settings for the worker processes that run models on some backends. The field is below.
-
-### `/worker/load_timeout_ms`
-
-Model load timeout (ms). How long a worker may take to load a model.
-
-- Type: whole number (milliseconds), 0 or more
-- Default: `900000` (15 minutes)
-
-Raise it only if large models time out while loading on a slow disk.
-
 ### `/log`
 
 Logging. Performance and worker logging settings. The fields are below.

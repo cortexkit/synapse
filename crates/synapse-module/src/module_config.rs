@@ -7,7 +7,6 @@ pub(crate) const DEFAULT_MAX_QUEUE_MS: u64 = 5_000;
 pub(crate) const DEFAULT_DEADLINE_MS: u64 = 30_000;
 pub(crate) const DEFAULT_ESTIMATED_EXECUTION_MS: u64 = 25;
 pub(crate) const DEFAULT_MAX_CONCURRENT_WORKERS: usize = 2;
-pub(crate) const DEFAULT_WORKER_LOAD_TIMEOUT_MS: u64 = 900_000;
 pub(crate) const DEFAULT_WORKER_FORWARD_LINES_PER_SEC: u32 = 50;
 
 pub(crate) const DEFAULT_JOB_EXECUTION_TTL_MS: u64 = 24 * 60 * 60 * 1_000;
@@ -31,8 +30,6 @@ pub(crate) struct ModuleConfig {
     #[serde(default)]
     pub(crate) inline: InlineConfig,
     #[serde(default)]
-    pub(crate) worker: WorkerConfig,
-    #[serde(default)]
     pub(crate) ane_direct: AneDirectConfig,
     #[serde(default)]
     pub(crate) log: LogConfig,
@@ -51,7 +48,6 @@ impl Default for ModuleConfig {
             hf_endpoint: default_hf_endpoint(),
             preload_models: Vec::new(),
             inline: InlineConfig::default(),
-            worker: WorkerConfig::default(),
             ane_direct: AneDirectConfig::default(),
             log: LogConfig::default(),
             jobs: JobConfig::default(),
@@ -75,25 +71,6 @@ pub(crate) struct AneDirectConfig {
     // Packing is a per-device serving optimization, not part of numerical identity.
     #[serde(default)]
     pub(crate) tight_packing: bool,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct WorkerConfig {
-    #[serde(default = "default_worker_load_timeout_ms")]
-    pub(crate) load_timeout_ms: u64,
-}
-
-impl Default for WorkerConfig {
-    fn default() -> Self {
-        Self {
-            load_timeout_ms: default_worker_load_timeout_ms(),
-        }
-    }
-}
-
-fn default_worker_load_timeout_ms() -> u64 {
-    DEFAULT_WORKER_LOAD_TIMEOUT_MS
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]

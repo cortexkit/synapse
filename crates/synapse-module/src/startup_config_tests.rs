@@ -511,24 +511,6 @@ fn module_config_parses_log_settings() {
 }
 
 #[test]
-fn module_config_parses_worker_load_timeout() {
-    let default =
-        parse_module_config_json(r#"{}"#, "test").expect("default worker config should parse");
-    assert_eq!(
-        default.worker.load_timeout_ms,
-        DEFAULT_WORKER_LOAD_TIMEOUT_MS
-    );
-
-    let configured = parse_module_config_json(r#"{"worker":{"load_timeout_ms":240000}}"#, "test")
-        .expect("worker load timeout should parse");
-    assert_eq!(configured.worker.load_timeout_ms, 240_000);
-
-    let error = parse_module_config_json(r#"{"worker":{"load_timeout_mss":240000}}"#, "test")
-        .expect_err("unknown worker fields should fail");
-    assert!(error.to_string().contains("load_timeout_mss"));
-}
-
-#[test]
 fn module_config_parses_microllm_and_cache_fields() {
     let config = parse_module_config_json(
         r#"{

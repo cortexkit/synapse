@@ -132,9 +132,6 @@ pub(super) fn schema() -> &'static Schema {
                     "result_page_bytes": unsigned("Result page size", "Target size of a job result page, in bytes.", DEFAULT_JOB_RESULT_PAGE_BYTES),
                     "bulk_quantum_tokens": unsigned("Bulk scheduling quantum", "Token quantum when scheduling bulk jobs.", DEFAULT_JOB_BULK_QUANTUM_TOKENS)
                 })),
-                "worker": section("Workers", "Worker process settings.", json!({
-                    "load_timeout_ms": unsigned("Model load timeout (ms)", "Worker model load timeout in milliseconds.", DEFAULT_WORKER_LOAD_TIMEOUT_MS)
-                })),
                 "log": section("Logging", "Performance and worker logging settings.", json!({
                     "perf_interval_secs": unsigned("Performance summary interval (s)", "Interval for performance summaries in seconds; zero disables them.", 0),
                     "worker_forward_lines_per_sec": u32_field("Worker log lines per second", "Maximum forwarded log lines per second from a worker.", DEFAULT_WORKER_FORWARD_LINES_PER_SEC)

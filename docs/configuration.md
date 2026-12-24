@@ -37,7 +37,6 @@ fields into the existing user file, rather than overwriting it:
 {
   "microllm_max_tokens": 512,
   "cache_max_bytes": 34359738368,
-  "worker": { "load_timeout_ms": 900000 },
   "preload_models": [],
   "inline": {
     "max_items": 64,
