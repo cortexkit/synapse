@@ -506,15 +506,34 @@ mod tests {
         Manifest::load(&crate::parity_dir().join(MANIFEST_FILE)).unwrap()
     }
 
-    /// gte-modernbert-base shrunk to two layers of width 12, so the full
+    /// A pinned model shrunk to two layers of width 12, so the full
     /// conversion, rotation included, runs in milliseconds.
-    fn tiny_model(manifest: &Manifest) -> Model {
-        let mut model = manifest.model("gte-modernbert-base").unwrap().clone();
-        let params = &mut model.architecture.params;
-        params.insert("num_hidden_layers".into(), json!(2));
-        params.insert("hidden_size".into(), json!(12));
-        params.insert("intermediate_size".into(), json!(6));
-        params.insert("vocab_size".into(), json!(5));
+    fn tiny_model(manifest: &Manifest, slug: &str) -> Model {
+        let mut model = manifest.model(slug).unwrap().clone();
+        let mut sizes = vec![
+            ("num_hidden_layers", 2),
+            ("hidden_size", 12),
+            ("intermediate_size", 6),
+            ("vocab_size", 5),
+        ];
+        match model.architecture.family {
+            Family::Modernbert => {}
+            Family::Qwen3 => sizes.extend([
+                ("num_attention_heads", 2),
+                ("num_key_value_heads", 1),
+                ("head_dim", 4),
+            ]),
+            Family::ParakeetTdt => sizes.extend([
+                ("num_attention_heads", 2),
+                ("num_mel_bins", 8),
+                ("subsampling_conv_channels", 4),
+                ("decoder_hidden_size", 3),
+            ]),
+            Family::Qwen3Asr => panic!("Qwen3-ASR has no converted worker package"),
+        }
+        for (name, size) in sizes {
+            model.architecture.params.insert(name.into(), json!(size));
+        }
         model
     }
 
@@ -539,6 +558,17 @@ mod tests {
     fn tiny_checkpoint(model: &Model, dtype: StDType) -> Checkpoint {
         let mut tensors = BTreeMap::new();
         for (index, (name, shape)) in expected_tensors(model).unwrap().into_iter().enumerate() {
+            if name.ends_with(".num_batches_tracked") {
+                tensors.insert(
+                    name,
+                    PackageTensor {
+                        dtype: StDType::I64,
+                        shape,
+                        bytes: (1_i64 << 40).to_le_bytes().to_vec(),
+                    },
+                );
+                continue;
+            }
             let count = shape.iter().product::<u64>() as usize;
             let values: Vec<f32> = (0..count)
                 .map(|i| {
@@ -552,6 +582,11 @@ mod tests {
                         // Above halfway: nearest-even rounds up, toward-zero
                         // rounds down.
                         1.0 + 2f32.powi(-11) + 2f32.powi(-13)
+                    } else if i == 2 {
+                        // Subnormal in f16.
+                        1.3 * 2f32.powi(-20)
+                    } else if i == 3 {
+                        -0.0
                     } else {
                         ((i * 37 + index * 11) % 101) as f32 / 50.0 - 1.0
                     }
@@ -612,8 +647,15 @@ mod tests {
 
     fn fixture(profile_id: &str) -> Fixture {
         let manifest = manifest();
-        let model = tiny_model(&manifest);
-        let profile = manifest.profiles[profile_id].clone();
+        let mut profile = manifest.profiles[profile_id].clone();
+        let model = tiny_model(&manifest, &profile.model);
+        // The pinned lists may name layers the shrunk model does not have.
+        if let Fp32Tensors::List(kept) = &mut profile.fp32_tensors {
+            let present = expected_tensors(&model).unwrap();
+            kept.retain(|name| {
+                present.contains_key(name) || [ROTATION_IN_KEY, ROTATION_OUT_KEY].contains(&&**name)
+            });
+        }
         Fixture {
             model,
             profile,
@@ -629,6 +671,55 @@ mod tests {
         fault: &FoldFault,
     ) -> Vec<u8> {
         convert_with(&f.model, &f.id, &f.profile, checkpoint, q, rounding, fault).unwrap()
+    }
+
+    /// Digests of packages converted from shrunk checkpoints. Installed models
+    /// are recognised by the digest of their converted package, so a change
+    /// here means that every customer's converted models stop matching.
+    #[test]
+    fn converted_bytes_never_change() {
+        let mut actual = String::new();
+        for profile_id in [
+            "gte-modernbert-base.owned-cuda",
+            "gte-modernbert-base.owned-vulkan",
+            "gte-modernbert-base.ane-direct-worker",
+            "gte-reranker-modernbert-base.owned-cuda",
+            "gte-reranker-modernbert-base.owned-vulkan",
+            "gte-reranker-modernbert-base.ane-direct-worker",
+            "qwen3-embedding-0.6b.owned-cuda",
+            "qwen3-embedding-0.6b.owned-vulkan",
+            "qwen3-embedding-0.6b.ane-direct-worker",
+            "qwen3-reranker-0.6b.owned-cuda",
+            "qwen3-reranker-0.6b.owned-vulkan",
+            "qwen3-reranker-0.6b.ane-direct-worker",
+            "parakeet-tdt-0.6b-v3.owned-cuda",
+            "parakeet-tdt-0.6b-v3.owned-vulkan",
+            "parakeet-tdt-0.6b-v3.ane-direct-worker",
+        ] {
+            let f = fixture(profile_id);
+            let q = tiny_rotation();
+            let rotated = f.profile.rotation.as_deref() == Some(MODERNBERT_ROTATION);
+            for dtype in [StDType::F32, StDType::F16, StDType::Bf16] {
+                let package = convert_fixture(
+                    &f,
+                    &tiny_checkpoint(&f.model, dtype),
+                    rotated.then_some(q.as_slice()),
+                    Rounding::NearestEven,
+                    &FoldFault::None,
+                );
+                actual.push_str(&format!(
+                    "{profile_id} {} {}\n",
+                    dtype.as_str(),
+                    sha256_hex(&package)
+                ));
+            }
+        }
+        // Compared line by line, because a Windows checkout may end lines in CRLF.
+        let pinned = include_str!("../tests/fixtures/converted-package-digests.txt");
+        assert_eq!(
+            actual.lines().collect::<Vec<_>>(),
+            pinned.lines().collect::<Vec<_>>()
+        );
     }
 
     #[test]
