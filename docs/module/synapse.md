@@ -1,6 +1,6 @@
 # Local AI Engine
 
-The Local AI Engine (module id `synapse`) runs AI models on your own computer's GPU (Metal, CUDA or Vulkan). Other CortexKit modules send it text to embed or rerank, or audio to transcribe, and get results back without the data leaving the computer. It downloads a model only when you ask for one, checks every downloaded file against a pinned checksum, and tests each model on your hardware before it serves results. The program is called `ck-synapse`. To manage the engine, use `ck synapse`.
+The Local AI Engine (module id `synapse`) runs AI models on your own computer's GPU (Metal, CUDA or Vulkan). Other CortexKit modules send it text to embed or rerank, or audio to transcribe, and get results back without the data leaving the computer. It downloads a model only when it is asked to, checks every downloaded file against a pinned checksum, and tests each model on your hardware before it serves results. The program is called `ck-synapse`. To manage the engine, use `ck synapse`.
 
 ## What it does
 
@@ -33,6 +33,19 @@ The engine serves a fixed catalog of six models:
 
 The download sizes are the sums of the file sizes the catalog pins for each model. The exact number depends on which backends your computer can run.
 
+The engine prepares most models for your hardware when they are first used, and keeps the prepared copy next to the download. After that, a model takes about this much disk space in total:
+
+| Catalog id | macOS, on the GPU | macOS, on the Neural Engine | Linux and Windows |
+| --- | --- | --- | --- |
+| `qwen3-embedding-0.6b` | 2.4 GB | 2.7 GB | 2.4 GB |
+| `gte-modernbert-base` | 0.6 GB | 0.7 GB | 0.6 GB |
+| `gte-reranker-modernbert-base` | 0.6 GB | not available | 0.9 GB |
+| `qwen3-reranker-0.6b` | not available | 2.7 GB | 2.4 GB |
+| `parakeet-tdt-0.6b-v3` | 2.5 GB | 3.8 GB | 5.0 GB |
+| `qwen3-asr-1.7b` | 7.8 GB | not available | 7.8 GB |
+
+Add the space for `parakeet-tdt-0.6b-v3` to that of `qwen3-asr-1.7b`, which needs both. If you use a model on a second backend, it adds another prepared copy, but not another download. While a model is being prepared, it can need the space of its prepared copy once more. On a Mac, compiled programs for the GPU and the Neural Engine come on top.
+
 Parakeet TDT 0.6B v3 understands Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish and Ukrainian.
 
 Qwen3-ASR 1.7B needs Parakeet for its word timestamps, so downloading it also downloads Parakeet if it's missing. It understands the languages that both models know: Czech, Danish, Dutch, English, Finnish, French, German, Greek, Hungarian, Italian, Polish, Portuguese, Romanian, Russian, Spanish and Swedish. For a 10-minute recording it needs about 7 GB of free GPU memory.
@@ -52,7 +65,7 @@ It prints one usable backend per line (`metal`, `ane`, `cuda` or `vulkan`). If n
 
 ### Install a model
 
-Nothing downloads without your yes. `ck setup` offers the search models that your computer can run, with their sizes. To install a model later, or a speech model, run the download yourself:
+The engine never starts a download by itself. `ck setup` offers the search models that your computer can run, with their sizes. To install a model later, or a speech model, run the download yourself:
 
 ```sh
 ck synapse models download <catalog-id>
@@ -60,7 +73,9 @@ ck synapse models download <catalog-id>
 
 To get the embedding model that other modules, such as the Context and Memory Manager, use for search, run `ck synapse models download qwen3-embedding-0.6b`.
 
-The download command shows progress and finishes with a line such as `gte-modernbert-base is installed; lanes: gte-modernbert-base-metal`. Every file is checked against the size and SHA-256 checksum pinned in the catalog. A file that does not match is refused and is not used. If the connection drops or the computer sleeps, the download continues by itself where it stopped. If you press Ctrl-C, the command stops watching, but the download carries on in the background.
+The download command shows progress and finishes with a line such as `gte-modernbert-base is installed; lanes: gte-modernbert-base-metal`. Every file is checked against the size and SHA-256 checksum pinned in the catalog. A file that does not match is refused and is not used. If the connection drops or the computer sleeps, the download continues by itself where it stopped. If you press Ctrl-C, the command stops watching, but the download carries on in the background. To stop the download itself, run `ck synapse models cancel <catalog-id>`.
+
+A proxy that is set in the Windows or macOS network settings isn't used for downloads yet. If your network needs one, set the environment variable `HTTPS_PROXY` for the CortexKit service, for example to `http://proxy.example.com:8080`, and restart the service.
 
 A model loads the first time it is used and tests itself on your hardware before it serves its first result.
 
@@ -178,13 +193,13 @@ On the Neural Engine, each new input size is compiled the first time it is used.
 
 If `XDG_DATA_HOME` is set, it replaces `~/.local/share` on Linux, and on macOS for everything except downloaded models.
 
-- **The store** is included in CortexKit backups. It holds job and result records, not recordings.
+- **The store** is included in CortexKit backups. It holds job and result records. Recordings and transcripts are left out of the backup.
 - **Logs** are left out of backups.
-- **Speech uploads** hold the audio you send for transcription. The folder is owner-only: mode 0700 with 0600 files on Linux and macOS, and your user's private application-data permissions on Windows. Audio is kept only briefly. An unfinished upload is deleted an hour after its last data arrives. A finished upload is deleted about an hour after it was sent, or after its job ends or its result is last read, whichever is later. Speech uploads are never included in backups.
+- **Speech uploads** hold the audio you send for transcription. The folder is owner-only: mode 0700 with 0600 files on Linux and macOS, and your user's private application-data permissions on Windows. Recordings and their transcripts are kept for up to an hour, so that the module that asked can fetch the result. The hour starts again when the recording's job ends or its result is read. An unfinished upload is deleted an hour after its last data arrives. Recordings and transcripts are in no backup.
 
 ### What it asks approval for
 
-Nothing. The engine asks for no approvals and needs no operating-system permissions. Downloading a model needs no approval either: it happens only when you run the download yourself. Changes to its [settings](#settings) go through CortexKit's normal settings review.
+Nothing. The engine asks for no approvals and needs no operating-system permissions. Downloading a model needs no approval either: it starts when you run the download, or when another program that runs as you asks for it (see [Known limits](#known-limits)). Changes to its [settings](#settings) go through CortexKit's normal settings review.
 
 ### Protections
 
@@ -196,7 +211,8 @@ Nothing. The engine asks for no approvals and needs no operating-system permissi
 
 ### Known limits
 
-- Any local CortexKit module may call the engine. There is no per-module permission for embedding, reranking or speech-to-text.
+- Any program that runs as you, and any local CortexKit module, may use the engine. There are no separate permissions for embedding, reranking or speech-to-text.
+- The same programs can also download, remove and unload models, cancel a download, and pause the Neural Engine, without asking you. Automated flows can't.
 
 ## Settings
 
@@ -256,7 +272,9 @@ In-flight byte budget. The most bytes of direct requests the engine holds in pro
 
 ### `/inline/max_queue_ms`
 
-Queue wait limit (ms). How long a direct request may wait in the queue, when the caller does not set its own limit.
+Queue wait limit (ms). When a direct request arrives, the engine estimates how long it will wait, and refuses it at once if the estimate is above this limit. The estimate is `0` while another model run may start, and otherwise the value of `/inline/estimated_execution_ms`. It applies when the caller does not set its own limit.
+
+This does not limit how long an accepted request really waits. The request deadline below does that. Requests for the same model are served in the order they arrive, so a search can wait for a large batch.
 
 - Type: whole number (milliseconds), 0 or more
 - Default: `5000`
@@ -270,7 +288,7 @@ Request deadline (ms). The deadline for a direct request, when the caller does n
 
 ### `/inline/estimated_execution_ms`
 
-Estimated run time (ms). How long the engine assumes a direct request takes to run, when it decides whether a new request can still start in time.
+Estimated run time (ms). How long the engine assumes a direct request takes to run, when it decides whether a new request can still finish in time. It is also the estimated wait that the engine compares with the queue wait limit.
 
 - Type: whole number (milliseconds), 0 or more
 - Default: `25`
@@ -575,6 +593,10 @@ Downloads a catalog model and waits until it is installed. Progress goes to stan
 
 For a model that is already installed, the command checks its files and downloads again only what is damaged or missing. This check can take a while for a large model.
 
+#### `ck synapse models cancel <catalog-id>`
+
+Stops the running download of a model, also one that another program started. If no download of that model is running, or it finished in the meantime, the command says so and changes nothing. With `--json` it prints the final state of the download, or `not_running`.
+
 #### `ck synapse models remove <catalog-id>`
 
 Removes an installed model and prints one line such as `gte-modernbert-base removed; freed 301.6 MB`. With `--json` it prints the raw `models.remove` reply instead. A model still in use is not removed; the reply lists what holds it.
@@ -603,7 +625,7 @@ Shows, for each loaded model, how many requests are running and waiting, typical
 
 - **Programs.** Every worker program that belongs to this kind of computer is there. If one is missing, run `ck setup synapse`.
 - **GPU.** A supported GPU is there and its driver and libraries are found. A computer without a supported GPU gets a note, not an error.
-- **Store.** The store isn't newer than the installed program. While the engine is running, this check and the next one are skipped with a note.
+- **Store.** The store isn't newer than the installed program. While the engine is running, this check and the next one are skipped with a note. They run when the engine is stopped.
 - **Models.** The files of every installed model are there and have the right size. The complete check, `ck doctor --full`, also compares their checksums. If a file is missing or damaged, run `ck synapse models download <catalog-id>` again.
 
 The engine also reports the problems below as findings.
@@ -660,7 +682,7 @@ The recording is longer than the chosen backend allows, or the file is larger th
 
 #### Download failures
 
-- `download_failed`: the network failed, the server returned an error, or the disk is full. The message names the file and the cause. The engine has already tried again several times by then. Fix the cause and run the download again; it continues where it stopped, and everything that already arrived is reused. What nobody asks for again is deleted after seven days.
+- `download_failed`: the network failed, the server returned an error, or the disk is full. The message names the file and the cause. The engine has already tried again several times by then. Fix the cause and run the download again; it continues where it stopped, and everything that already arrived is reused. What nobody asks for again is deleted after seven days. If a browser on the same computer reaches the internet through a proxy, see [Install a model](#install-a-model).
 - `artifact_invalid`: a file did not match its pinned checksum. The bad file is deleted. Run the download again to replace it.
 
 `download_failed` with "the disk is full" can also appear when you use a model for the first time, because the engine then prepares a converted copy of it. Free some disk space and try again.

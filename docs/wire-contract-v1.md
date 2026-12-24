@@ -235,8 +235,12 @@ message. A failed download carries `error` beside `state` in its flat status.
 Checks: `embed_query_deadline_one_returns_typed_rejection` (skeleton e2e) and
 `catalog_multi_backend_resolver_refuses_substitution_before_load` (catalog e2e).
 
-deadline_ms (absolute budget), max_queue_ms (fast-fail bound — admission is
-atomic accept-or-reject against it), required_fingerprint,
+deadline_ms (absolute budget; the only bound on the real wait), max_queue_ms
+(compared once, at admission, with a predicted start delay: 0 while an execution
+permit is free, otherwise the configured `inline.estimated_execution_ms`,
+default 25. A greater prediction is refused with `deadline_exceeded`. The
+prediction ignores the queue of the lane, and an accepted request can wait
+longer than `max_queue_ms`), required_fingerprint,
  allow_equivalent (accepted and ignored),
 required_epoch, target_fingerprint (route only to an exact fingerprint match,
 else `substitution_rejected`).
@@ -690,9 +694,10 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   catalog Qwen rerank also includes `readout_ids: [yes, no]`. Legacy unframed
   worker rerank instead discloses `query_ids` and `candidate_ids` as sent. Disabled
   mode omits the block entirely and records nothing.
-- **embed.query** {model, text, …constraints} — interactive class, the
-  latency path. Full envelope incl. fingerprint/equivalent_to (one-comparison
-  hot path).
+- **embed.query** {model, text, …constraints} — one text, always answered
+  inline. Requests on a lane run in arrival order: a query has no priority over
+  batches, and can wait for them until its deadline. Full envelope
+  incl. fingerprint/equivalent_to.
 - **embed.batch** {model, items[{id, text}], request_key?, …} — inline when
   within both `inline_budget` limits (`max_items` and total `max_tokens`, from
   `models.list`); over either limit → job: {job_id} back immediately. A batch
@@ -725,8 +730,8 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
     `idempotency_conflict`. After a terminal restart failure, a fresh attempt
     keeps prior committed pages readable and resumes by item id.
 - **rerank.score** {model, query, candidates[], …} — RAW per-candidate
-  scores (no server-side ordering opinions); interactive ≤20 candidates,
-  bulk beyond. Requests exceeding either `inline_budget` limit from `models.list`
+  scores (no server-side ordering opinions). Requests exceeding either
+  `inline_budget` limit from `models.list`
   (defaults: 64 candidates, 8192 total tokens) are refused with `request_too_large`.
   The total sums the token count of each composed (query, candidate) pair,
   including the template, on catalog lanes. On other lanes, the total sums
@@ -760,6 +765,8 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   `device_below_floor` or `worker_missing`. `download_bytes` sums the sizes of
   distinct manifest files for runnable backends (zero with none). For Qwen3-ASR,
   this includes the files of any missing same-backend Parakeet installs.
+  `download_job_id` is present only while a download of the entry runs; it is the
+  id that `model.status` and `models.download.cancel` take.
   Catalog values and pinned upstream revisions come from the compiled document.
   Transcribe backend rows additionally carry their certified `max_duration_ms`;
   token-shaped limits are not part of those rows.
