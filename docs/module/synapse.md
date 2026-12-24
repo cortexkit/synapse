@@ -162,7 +162,7 @@ Speech-to-text takes WAV files (16-bit PCM or 32-bit float) at 8 to 192 kHz with
 | CUDA | 10 minutes (600,000 ms) |
 | Vulkan | 10 minutes (600,000 ms) |
 
-The Neural Engine limit is shorter because it is the longest length tested on that hardware. Longer audio is refused before any work starts; it is not cut or split. Each speech lane runs one recording at a time and queues at most 16 jobs. Stored speech uploads are limited to 1 GiB in total. There is no live (streaming) transcription.
+The Neural Engine limit is shorter because it is the longest length tested on that hardware. Longer audio is refused before any work starts; it is not cut or split. Each speech lane runs one recording at a time and queues at most 16 jobs. Stored recordings are limited to 1 GiB in total. If a new one doesn't fit, the engine first deletes recordings it has already transcribed; if that isn't enough, it refuses the new one and says when to try again. There is no live (streaming) transcription.
 
 **Lists of names.** `qwen3-asr-1.7b` takes up to 30 names or terms with a recording. If the list is longer, it uses the first 30, and the answer says how many it left out. `parakeet-tdt-0.6b-v3` refuses a recording that comes with a list.
 
@@ -188,16 +188,16 @@ On the Neural Engine, each new input size is compiled the first time it is used.
 
 | What | Linux | macOS | Windows |
 | --- | --- | --- | --- |
-| Store (job records, results, install records, self-check results) | `~/.local/share/cortexkit/synapse/store.db` | `~/.local/share/cortexkit/synapse/store.db` | `%LOCALAPPDATA%\cortexkit\synapse\store.db` |
+| Store (job records, embedding results, install records, self-check results) | `~/.local/share/cortexkit/synapse/store.db` | `~/.local/share/cortexkit/synapse/store.db` | `%LOCALAPPDATA%\cortexkit\synapse\store.db` |
 | Downloaded models | `~/.local/share/cortexkit/models` | `~/.local/share/cortexkit/models` | `%LOCALAPPDATA%\cortexkit\models` |
 | Logs | `~/.local/share/cortexkit/synapse/logs` | `~/.local/share/cortexkit/synapse/logs` | `%LOCALAPPDATA%\cortexkit\synapse\logs` |
-| Speech uploads | `~/.local/share/cortexkit/synapse/media-audio` | `~/.local/share/cortexkit/synapse/media-audio` | `%LOCALAPPDATA%\cortexkit\synapse\media-audio` |
+| Recordings and transcripts | `~/.local/share/cortexkit/synapse/media-audio` | `~/.local/share/cortexkit/synapse/media-audio` | `%LOCALAPPDATA%\cortexkit\synapse\media-audio` |
 
 If `XDG_DATA_HOME` is set, it replaces `~/.local/share` on Linux, and on macOS for everything except downloaded models.
 
-- **The store** is included in CortexKit backups. It holds job and result records. Recordings and transcripts are left out of the backup.
+- **The store** is included in CortexKit backups. It holds job records and the results of embedding jobs, including the ids that the caller gave its texts. It never holds the texts themselves, recordings or transcripts.
 - **Logs** are left out of backups.
-- **Speech uploads** hold the audio you send for transcription. The folder is owner-only: mode 0700 with 0600 files on Linux and macOS, and your user's private application-data permissions on Windows. Recordings and their transcripts are kept for up to an hour, so that the module that asked can fetch the result. The hour starts again when the recording's job ends or its result is read. An unfinished upload is deleted an hour after its last data arrives. Recordings and transcripts are in no backup.
+- **Recordings and transcripts** are the audio you send for transcription and the text that comes out. The folder is owner-only: mode 0700 with 0600 files on Linux and macOS, and your user's private application-data permissions on Windows. Both are kept only briefly. An unfinished upload is deleted 10 minutes after its last data arrives. A recording and its transcript are deleted about an hour after the recording was sent, or after its job ends or its transcript is last read, whichever is later. A recording can go sooner once it is transcribed, if a new one needs the space. Recordings and transcripts are never included in backups.
 
 ### What it asks approval for
 
@@ -681,6 +681,18 @@ A text is longer than the model's 8,192-token limit. The engine refuses it rathe
 #### `input_too_large` (speech)
 
 The recording is longer than the chosen backend allows, or the file is larger than 256 MiB. On the Neural Engine the limit is 81.85 seconds; on Metal, CUDA and Vulkan it is 10 minutes. Split the recording, or use a GPU lane for long recordings.
+
+#### `queue_full` (speech)
+
+Too many recordings are waiting, or the storage for recordings is full. Wait for the time the reply suggests and try again.
+
+#### `upload_gone` (speech)
+
+The recording is no longer stored, because its upload stopped for more than 10 minutes, the engine restarted during the upload, its time was over, or a newer recording needed the space. Send the recording again.
+
+#### `store_failure` (speech)
+
+The transcript could not be saved, most likely because the disk is full, or its file is missing or damaged. Free some disk space if needed, and send the recording again.
 
 #### Download failures
 

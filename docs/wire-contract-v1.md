@@ -334,7 +334,9 @@ all of these operations with `flow_scope_refused`.
   returned through `{output_object: {mime, bytes, sha256, object_id}}`, readable
   with `media.read`. For Parakeet, certification mode adds the observation
   descriptor below. Other statuses refuse with `job_not_done {status}`.
-  Unknown/foreign jobs refuse with `unknown_job`.
+  Unknown/foreign jobs refuse with `unknown_job`. A stored result that is
+  missing or damaged on disk refuses with permanent `store_failure`; only a new
+  job for the same recording helps.
   Parakeet words begin with the first emitted token and at every tokenizer
   piece starting with `▁`; other pieces join the current word. Each word is the
   trimmed tokenizer decode of its token ids. Start is 80 ms times the first
@@ -357,10 +359,13 @@ all of these operations with `flow_scope_refused`.
 - **media.upload_commit** {upload_id} — mutate; verifies size and lowercase hex
   SHA-256, then returns `{state: "committed", sha256, mime, bytes}`. The upload id
   becomes the object id. States are `open`, `committed`, `gone`. Unknown/foreign
-  uploads give `unknown_upload`; lost open uploads give `upload_gone`.
+  uploads give `unknown_upload`; an upload that expired, was lost on restart or
+  was deleted to make room gives `upload_gone`.
 - **media.read** {object_id, offset, length} — query; returns `{data}` base64,
-  with length 1–2,097,152 bytes. Unknown/foreign/gone objects give `unknown_object`;
-  uncommitted uploads give `upload_not_committed`. Object facts are authoritative;
+  with length 1–2,097,152 bytes. Unknown/foreign objects and
+  expired results give `unknown_object`; a recording that is no longer stored
+  gives `upload_gone` here and wherever a request names it; uncommitted uploads
+  give `upload_not_committed`. Object facts are authoritative;
   mismatches give `object_mismatch {field: "input.audio"}`.
 - **certify.transcribe_observation** {job_id, part, page} — query; available only
   in certification observation mode, otherwise `certify_observation_disabled`.
@@ -498,6 +503,7 @@ These execution failures are reported in `media.status`:
 | `engine_crashed` | `transient` | The companion could not load or run, or an engine failed during execution. |
 | `engine_empty_result` | `transient` | The companion heard speech but the job could not produce text with timed words. |
 | `decode_limit_reached` | `permanent` | Qwen3-ASR did not stop within its generation cap; no truncated result is returned. |
+| `store_failure` | `transient` | The outcome could not be written, for example because the disk is full. Submit the recording again as a new job. |
 | `artifact_invalid` | `permanent` | `failure.detail.reason` is `artifact_poisoned` if derived Qwen3-ASR artifacts did not match their pinned digests. |
 
 Companion failures include `failure.detail.companion_lane_id` and fail the
@@ -507,11 +513,15 @@ whole job. A companion device-memory failure can report `engine_crashed` with
 #### Admission limits and retention
 
 Each lane runs one transcription at a time and admits at most 16 non-terminal
-jobs; catalog jobs count against their selected lane. Upload reservations and
-stored audio total at most 1 GiB. Refusals beyond either bound are transient
-`queue_full` with `retry_after_ms`, before storing any job/audio. Accepted input
-is RIFF/WAVE PCM16 or float32 (including extensible variants), 8–192 kHz and
-1–8 channels, up to 256 MiB. Malformed, unsupported or non-finite WAV input
+jobs; catalog jobs count against their selected lane. Upload reservations,
+stored audio and stored results total at most 1 GiB. When new audio doesn't fit,
+recordings of finished jobs are deleted first, the longest unused first; their
+results stay, and replays compare hashes. Refusals beyond either bound are
+transient `queue_full` with `retry_after_ms`, before storing any job/audio. For
+the storage bound `retry_after_ms` is the time until the next stored object
+expires. A finished job's result of up to 3 MiB is always kept, even if it
+exceeds the bound. Accepted input is RIFF/WAVE PCM16 or float32 (including
+extensible variants), 8–192 kHz and 1–8 channels, up to 256 MiB. Malformed, unsupported or non-finite WAV input
 refuses `invalid_params {field: "audio"}` before engine work. A stated duration
 over the limit refuses `input_too_large {field: "input.audio", limit:
 "max_duration_ms"}` at submit. A decoded duration/frame overflow instead makes
@@ -545,23 +555,28 @@ limit when no cap is declared. `role.describe`, `models.catalog` and
 checks above use it. The cap is serving policy only: it changes no lane
 fingerprint, profile digest or installed-byte manifest digest.
 
-Audio bytes live only in owner-only `media-audio` beneath the data folder
-(0700 directory and 0600 files on Unix; the user data ACL on Windows), explicitly
-excluded from Engram backups. SQLite holds metadata, replay bindings and results,
-never inline recordings. Open uploads expire after one hour without append and
-become gone on restart. Committed uploads survive restart and remain at least
-one hour after commit, or the later of job end and last result/read. Terminal
-jobs/results/replays survive restart; queued/running jobs become failed with
-transient `module_restarted`. Retention sweeps remove expired audio and results;
-startup also removes orphaned audio. An expired job keeps only a replay
+Audio and results of any size live only in owner-only `media-audio` beneath the
+data folder (0700 directory and 0600 files on Unix; the user data ACL on
+Windows), explicitly excluded from Engram backups. A result is a file named
+`result-<id>.json`. SQLite, which backups include, holds states, times, sizes,
+hashes and replay bindings, never recordings or transcripts; only certification
+observation mode also stores its observation pages there. Open uploads expire
+after 10 minutes without append and become gone on restart. Committed uploads
+survive restart and remain at least one hour after commit, or the later of job
+end and last result/read, unless their job has finished and new audio needs the
+space. Terminal jobs/results/replays survive restart; queued/running jobs become
+failed with transient `module_restarted`. An outcome that the store refuses, for
+example on a full disk, is written again every 60 seconds; until then the job
+still shows as queued or running. Retention sweeps remove expired audio and
+results; startup also removes orphaned files. An expired job keeps only a replay
 tombstone (its replay binding and job id) for 24 hours after its result
 expires: a replay inside that window returns the original id, while
 `media.status`/`media.result` answer `unknown_job`. After the window the row is
 deleted and the `client_job_id` is free, so a replay starts new work. A gone
 object's row is kept for the same window, so a lost upload still answers
-`upload_gone`, then deleted. Audio whose file cannot be removed stays committed and counted
-against the 1 GiB bound, is retried by later sweeps, and does not fail other
-calls. These retention, replay and word-shape
+`upload_gone`, then deleted. An expired file that cannot be removed stays counted
+against the 1 GiB bound, is retried by later sweeps, and fails neither other
+calls nor the start. These retention, replay and word-shape
 rules apply to this media surface.
 
 #### Reading certification observation frames
@@ -680,7 +695,8 @@ New durable `embed.batch` submissions are refused before job diversion. Already
 queued jobs that encounter the fence fail transiently with the same `lane_paused`
 error; admitted execution drains normally. Replay the identical `embed.batch`
 request (same `request_key` and content) after the pause clears to start a fresh
-attempt and reuse retained checkpoints. Checkpoint reuse is bounded by job result retention.
+attempt that skips the items whose result pages are already stored. Reuse is
+bounded by job result retention.
 Pause/resume are mutate operations and therefore refused on flow-scoped routes.
 
 Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
