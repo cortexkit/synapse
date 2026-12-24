@@ -490,7 +490,7 @@ async fn transcribe_certification_measurements_freeze_and_observe_rerun_is_priva
         .await
         .unwrap_err()
         .0["code"],
-        "upload_gone"
+        "unknown_object"
     );
     state
         .store

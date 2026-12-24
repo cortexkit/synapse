@@ -68,38 +68,83 @@ async fn media_full_storage_gives_up_recordings_of_finished_jobs_oldest_first() 
         .unwrap();
     assert_eq!(replay["job_id"], *id, "a replay needs no audio");
     let read = json!({"object_id":object,"offset":0,"length":1});
-    let error = call(&state, "alice", "media.read", read).await.unwrap_err();
-    assert_eq!(error.0["code"], "upload_gone");
-    assert_eq!(error.0["detail"]["class"], "permanent");
+    let mut again = request("again");
+    again["input"]["audio"]["object_id"] = json!(object);
+    let audio = again["input"]["audio"].as_object_mut().unwrap();
+    audio.remove("data");
+    for (method, params) in [("media.read", read), ("media.submit", again)] {
+        let error = call(&state, "alice", method, params).await.unwrap_err();
+        assert_eq!(error.0["code"], "unknown_object", "{method}");
+        assert_eq!(error.0["detail"]["class"], "permanent", "{method}");
+        let message = error.0["message"].as_str().unwrap();
+        assert!(message.contains("Upload it again"), "{method}: {message}");
+    }
     cleanup(root, state).await;
 }
 
+async fn upload_state(state: &Arc<ModuleState>, upload: &Value) -> Value {
+    let params = json!({"upload_id":upload});
+    let status = call(state, "alice", "media.upload_status", params).await;
+    status.unwrap()["state"].clone()
+}
+
 #[tokio::test]
-async fn media_silent_upload_expires_after_ten_minutes_and_a_refusal_names_that_time() {
+async fn media_silent_upload_is_given_up_after_ten_minutes_only_for_space() {
     let (root, state) = fixture("media-upload-idle", true);
     let start = now_ms();
-    set_clock(&state, start);
-    let first = begin(&state, UPLOAD_MAX).await.unwrap()["upload_id"].clone();
-    set_clock(&state, start + 60_000);
-    for _ in 0..3 {
-        begin(&state, UPLOAD_MAX).await.unwrap();
+    let mut uploads = Vec::new();
+    for minute in [0, 1, 1, 1] {
+        set_clock(&state, start + minute * 60_000);
+        uploads.push(begin(&state, UPLOAD_MAX).await.unwrap()["upload_id"].clone());
     }
     let full = begin(&state, UPLOAD_MAX).await.unwrap_err();
     assert_eq!(full.0["code"], "queue_full");
     let wait = full.0["detail"]["retry_after_ms"].as_u64().unwrap();
     assert_eq!(wait, UPLOAD_IDLE_MS - 60_000);
 
-    set_clock(&state, start + 60_000 + wait);
+    // By now all four are silent for ten minutes. One is enough.
+    set_clock(&state, start + 60_000 + UPLOAD_IDLE_MS);
+    assert_eq!(upload_state(&state, &uploads[0]).await, "open");
     begin(&state, UPLOAD_MAX)
         .await
         .expect("room after the wait");
-    let status = call(
-        &state,
-        "alice",
-        "media.upload_status",
-        json!({"upload_id":first}),
-    );
-    assert_eq!(status.await.unwrap()["state"], "gone");
+    let mut states = Vec::new();
+    for upload in &uploads {
+        states.push(upload_state(&state, upload).await);
+    }
+    assert_eq!(states, ["gone", "open", "open", "open"]);
+    for (method, params) in [
+        ("media.upload_commit", json!({"upload_id":uploads[0]})),
+        (
+            "media.upload_append",
+            json!({"upload_id":uploads[0],"offset":0,"data":"AA=="}),
+        ),
+    ] {
+        let error = call(&state, "alice", method, params).await.unwrap_err();
+        assert_eq!(error.0["code"], "upload_gone", "{method}");
+    }
+
+    // Without pressure an upload keeps its hour.
+    set_clock(&state, start + 60_000 + RETENTION_MS - 1);
+    assert_eq!(upload_state(&state, &uploads[1]).await, "open");
+    set_clock(&state, start + 60_000 + RETENTION_MS);
+    assert_eq!(upload_state(&state, &uploads[1]).await, "gone");
+    cleanup(root, state).await;
+}
+
+#[tokio::test]
+async fn media_silent_upload_is_not_given_up_when_that_makes_too_little_room() {
+    let (root, state) = fixture("media-upload-in-vain", true);
+    let start = now_ms();
+    set_clock(&state, start);
+    let small = begin(&state, 1).await.unwrap()["upload_id"].clone();
+    set_clock(&state, start + UPLOAD_IDLE_MS);
+    for bytes in [UPLOAD_MAX, UPLOAD_MAX, UPLOAD_MAX, UPLOAD_MAX - 1] {
+        begin(&state, bytes).await.unwrap();
+    }
+    let full = begin(&state, UPLOAD_MAX).await.unwrap_err();
+    assert_eq!(full.0["detail"]["retry_after_ms"], UPLOAD_IDLE_MS);
+    assert_eq!(upload_state(&state, &small).await, "open");
     cleanup(root, state).await;
 }
 

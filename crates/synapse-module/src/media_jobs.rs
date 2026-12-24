@@ -24,9 +24,9 @@ mod tests;
 pub(super) use removal::{holders, QuietLane};
 
 const RETENTION_MS: u64 = 3_600_000;
-/// An unfinished upload that receives nothing for this long is given up. It
-/// reserves its full stated size, so a caller that crashed must not hold the
-/// space much longer.
+/// An unfinished upload may be given up once it has received nothing for this
+/// long, but only when another recording needs the space. It reserves its full
+/// stated size, so without this a caller that crashed blocks others for an hour.
 const UPLOAD_IDLE_MS: u64 = 10 * 60_000;
 /// How long an expired job keeps its replay tombstone (binding and id) and a
 /// gone object keeps its row, measured from the end of result retention.

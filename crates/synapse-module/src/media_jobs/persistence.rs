@@ -105,7 +105,9 @@ const IN_USE: &str =
 /// Checks that `bytes` more fit into the storage limit. If they don't, it
 /// first deletes recordings of finished jobs, the longest unused first: their
 /// result is stored, and a repeated submit compares hashes, so nothing needs
-/// the audio any more.
+/// the audio any more. After those it gives up uploads that have been silent
+/// for `UPLOAD_IDLE_MS`, the longest silent first. It deletes no more than the
+/// new recording needs, and nothing if that wouldn't make enough room.
 pub(super) fn capacity(state: &ModuleState, bytes: u64) -> Answer<()> {
     let reserved: u64 = db(state, |c| {
         c.query_row(
@@ -118,46 +120,56 @@ pub(super) fn capacity(state: &ModuleState, bytes: u64) -> Answer<()> {
     if missing == 0 {
         return Ok(());
     }
-    let finished: Vec<(String, u64)> = db(state, |c| {
+    let now = clock_ms(state);
+    // An open upload's row holds the end of its hour, counted from its last data.
+    let silent = sql_i64(now.saturating_add(RETENTION_MS - UPLOAD_IDLE_MS)).map_err(internal)?;
+    let expendable: Vec<(String, u64)> = db(state, |c| {
         let mut q = c.prepare(&format!(
-            "SELECT id,bytes FROM media_objects o WHERE kind='audio' AND state='committed'
-             AND EXISTS(SELECT 1 FROM media_jobs j WHERE j.object_id=o.id) AND NOT {IN_USE}
-             ORDER BY retained_ms,rowid"
+            "SELECT id,bytes FROM media_objects o WHERE kind='audio' AND (
+                 (state='committed' AND NOT {IN_USE}
+                  AND EXISTS(SELECT 1 FROM media_jobs j WHERE j.object_id=o.id))
+                 OR (state='open' AND retained_ms<=?1))
+             ORDER BY state='open',retained_ms,rowid"
         ))?;
         let rows = q
-            .query_map([], |r| Ok((r.get(0)?, row_u64(r, 1)?)))?
+            .query_map([silent], |r| Ok((r.get(0)?, row_u64(r, 1)?)))?
             .collect();
         rows
     })?;
-    for (id, size) in finished {
-        if missing == 0 {
-            break;
-        }
-        if delete_object(state, "audio", &id)? {
-            missing = missing.saturating_sub(size);
+    if expendable.iter().map(|(_, size)| size).sum::<u64>() >= missing {
+        for (id, size) in expendable {
+            if missing == 0 {
+                break;
+            }
+            if delete_object(state, "audio", &id)? {
+                missing = missing.saturating_sub(size);
+            }
         }
     }
     if missing == 0 {
         return Ok(());
     }
-    let now = clock_ms(state);
-    let next_expiry: Option<u64> = db(state, |c| {
+    // The next moment at which more space can be had: an object expires, or an
+    // upload has been silent long enough to be given up.
+    let next: Option<u64> = db(state, |c| {
         c.query_row(
             &format!(
-                "SELECT min(retained_ms) FROM media_objects o
+                "SELECT min(CASE WHEN state='open' AND retained_ms>?2
+                            THEN retained_ms-(?2-?1) ELSE retained_ms END)
+                 FROM media_objects o
                  WHERE state IN ('open','committed') AND retained_ms>?1 AND NOT {IN_USE}"
             ),
-            [sql_i64(now)?],
+            [sql_i64(now)?, silent],
             |r| row_optional_u64(r, 0),
         )
     })?;
     let mut full = fault("queue_full", None);
     full.0["message"] = json!(
-        "There is no room for another recording right now. Try again after the given wait, when an older one has expired."
+        "There is no room for another recording right now. Try again after the given wait, when an older one can make room."
     );
-    // Without an expiry in sight, all space belongs to jobs that are still
+    // Without such a moment in sight, all space belongs to jobs that are still
     // waiting or running; one of them may be done in a minute.
-    full.0["detail"]["retry_after_ms"] = json!(next_expiry.map_or(60_000, |at| at - now));
+    full.0["detail"]["retry_after_ms"] = json!(next.map_or(60_000, |at| at - now));
     Err(full)
 }
 #[derive(Debug)]
@@ -173,10 +185,11 @@ struct Object {
 fn object(state: &ModuleState, owner: &str, id: &str, code: &str) -> Answer<Object> {
     db(state, |c| c.query_row("SELECT id,mime,bytes,sha256,state,received,kind FROM media_objects WHERE owner=?1 AND id=?2", params![owner,id], |r| Ok(Object {id:r.get(0)?,mime:r.get(1)?,bytes:row_u64(r, 2)?,sha256:r.get(3)?,state:r.get(4)?,received:row_u64(r, 5)?,kind:r.get(6)?})).optional())?.ok_or_else(|| fault(code,None))
 }
-/// The recording was deleted: its time was over, or its job had finished and
-/// another recording needed the space.
-fn gone() -> Fault {
-    let mut error = fault("upload_gone", None);
+/// The recording was deleted: its time was over, or another one needed the
+/// space. `code` is `upload_gone` for the upload itself and `unknown_object` for
+/// a request that names it as an object, as the media contract has it.
+fn gone(code: &str) -> Fault {
+    let mut error = fault(code, None);
     error.0["message"] = json!("This recording is no longer stored. Upload it again.");
     error
 }
@@ -184,7 +197,7 @@ fn usable(o: &Object) -> Answer<()> {
     match o.state.as_str() {
         "committed" => Ok(()),
         "open" => Err(fault("upload_not_committed", None)),
-        "gone" if o.kind == "audio" => Err(gone()),
+        "gone" if o.kind == "audio" => Err(gone("unknown_object")),
         _ => Err(fault("unknown_object", None)),
     }
 }
@@ -226,7 +239,7 @@ pub(super) fn upload_begin(state: &ModuleState, owner: &str, p: Value) -> Answer
     let id = new_id(state)?;
     create(state, &id, &[])?;
     let result = mutate(state, |t| {
-        t.execute("INSERT INTO media_objects(id,owner,mime,bytes,sha256,state,retained_ms) VALUES(?1,?2,?3,?4,?5,'open',?6)",params![id,owner,p.mime,sql_i64(p.bytes)?,p.sha256,sql_i64(clock_ms(state).saturating_add(UPLOAD_IDLE_MS))?])?;
+        t.execute("INSERT INTO media_objects(id,owner,mime,bytes,sha256,state,retained_ms) VALUES(?1,?2,?3,?4,?5,'open',?6)",params![id,owner,p.mime,sql_i64(p.bytes)?,p.sha256,sql_i64(clock_ms(state).saturating_add(RETENTION_MS))?])?;
         Ok(())
     });
     if result.is_err() {
@@ -239,7 +252,7 @@ pub(super) fn upload_append(state: &ModuleState, owner: &str, p: Value) -> Answe
     let p: objects::UploadAppendRequest = parse(p, "params")?;
     let o = object(state, owner, &p.upload_id, "unknown_upload")?;
     match o.state.as_str() {
-        "gone" => return Err(gone()),
+        "gone" => return Err(gone("upload_gone")),
         "committed" => return Err(invalid("upload_id")),
         _ => {}
     }
@@ -270,7 +283,7 @@ pub(super) fn upload_append(state: &ModuleState, owner: &str, p: Value) -> Answe
             params![
                 o.id,
                 sql_i64(received)?,
-                sql_i64(clock_ms(state).saturating_add(UPLOAD_IDLE_MS))?
+                sql_i64(clock_ms(state).saturating_add(RETENTION_MS))?
             ],
         )?;
         Ok(())
@@ -286,7 +299,7 @@ pub(super) fn upload_commit(state: &ModuleState, owner: &str, p: Value) -> Answe
     let p: objects::UploadCommitRequest = parse(p, "params")?;
     let o = object(state, owner, &p.upload_id, "unknown_upload")?;
     if o.state == "gone" {
-        return Err(gone());
+        return Err(gone("upload_gone"));
     }
     if o.state == "open" {
         let bytes = fs::read(path(state, &o.id)?).map_err(internal)?;

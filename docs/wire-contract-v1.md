@@ -359,13 +359,12 @@ all of these operations with `flow_scope_refused`.
 - **media.upload_commit** {upload_id} — mutate; verifies size and lowercase hex
   SHA-256, then returns `{state: "committed", sha256, mime, bytes}`. The upload id
   becomes the object id. States are `open`, `committed`, `gone`. Unknown/foreign
-  uploads give `unknown_upload`; an upload that expired, was lost on restart or
-  was deleted to make room gives `upload_gone`.
+  uploads give `unknown_upload`; append or commit to an upload that expired, was
+  lost on restart or was deleted to make room gives `upload_gone`.
 - **media.read** {object_id, offset, length} — query; returns `{data}` base64,
-  with length 1–2,097,152 bytes. Unknown/foreign objects and
-  expired results give `unknown_object`; a recording that is no longer stored
-  gives `upload_gone` here and wherever a request names it; uncommitted uploads
-  give `upload_not_committed`. Object facts are authoritative;
+  with length 1–2,097,152 bytes. Unknown/foreign/gone objects give `unknown_object`
+  here and wherever a request names an object; uncommitted uploads give
+  `upload_not_committed`. Object facts are authoritative;
   mismatches give `object_mismatch {field: "input.audio"}`.
 - **certify.transcribe_observation** {job_id, part, page} — query; available only
   in certification observation mode, otherwise `certify_observation_disabled`.
@@ -516,10 +515,13 @@ Each lane runs one transcription at a time and admits at most 16 non-terminal
 jobs; catalog jobs count against their selected lane. Upload reservations,
 stored audio and stored results total at most 1 GiB. When new audio doesn't fit,
 recordings of finished jobs are deleted first, the longest unused first; their
-results stay, and replays compare hashes. Refusals beyond either bound are
+results stay, and replays compare hashes. After those, open uploads without an
+append for 10 minutes or longer are given up, the longest silent first. No more
+is deleted than the new audio needs, and nothing if that would not make enough
+room. Refusals beyond either bound are
 transient `queue_full` with `retry_after_ms`, before storing any job/audio. For
 the storage bound `retry_after_ms` is the time until the next stored object
-expires. A finished job's result of up to 3 MiB is always kept, even if it
+expires or the next open upload has been silent for 10 minutes. A finished job's result of up to 3 MiB is always kept, even if it
 exceeds the bound. Accepted input is RIFF/WAVE PCM16 or float32 (including
 extensible variants), 8–192 kHz and 1–8 channels, up to 256 MiB. Malformed, unsupported or non-finite WAV input
 refuses `invalid_params {field: "audio"}` before engine work. A stated duration
@@ -561,7 +563,8 @@ Windows), explicitly excluded from Engram backups. A result is a file named
 `result-<id>.json`. SQLite, which backups include, holds states, times, sizes,
 hashes and replay bindings, never recordings or transcripts; only certification
 observation mode also stores its observation pages there. Open uploads expire
-after 10 minutes without append and become gone on restart. Committed uploads
+after one hour without append, or from 10 minutes on if new audio needs the
+space, and become gone on restart. Committed uploads
 survive restart and remain at least one hour after commit, or the later of job
 end and last result/read, unless their job has finished and new audio needs the
 space. Terminal jobs/results/replays survive restart; queued/running jobs become
