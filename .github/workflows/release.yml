@@ -12,18 +12,20 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       source: ${{ steps.source.outputs.commit }}
+      version: ${{ steps.source.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Bind evidence to its sole source parent
+      - name: Find the commit whose packages this tag publishes
         id: source
         shell: bash
         run: |
           set -euo pipefail
-          S=$(python3 crates/synapse-release-checks/check.py source)
+          S=$(python3 crates/synapse-release-checks/check.py source --tag "$GITHUB_REF_NAME")
           echo "commit=$S" >> "$GITHUB_OUTPUT"
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Download immutable candidate bytes
@@ -109,12 +111,21 @@ jobs:
         with:
           name: verified-candidate
           path: verified
-      - name: Promote verified bytes and release notes
+      # Stops the release if the docs page that the text links to isn't public.
+      - name: Write the release's title and text
+        uses: cortexkit/commons/.github/actions/release-text@604fca676333ec6167d2fe912671bc6abbdc9235
+        with:
+          module-id: synapse
+          version: ${{ needs.validate.outputs.version }}
+          page: docs/module/synapse.md
+          manifest: verified/release-manifest.json
+          first-version: 0.1.0-alpha.3
+          changes: .cortexkit/release-notes/v${{ needs.validate.outputs.version }}.md
+      - name: Promote verified bytes
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          SOURCE: ${{ needs.validate.outputs.source }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          python3 crates/synapse-release-checks/promote.py "$TAG" "$SOURCE" verified
+          python3 crates/synapse-release-checks/promote.py "$TAG" verified release-text

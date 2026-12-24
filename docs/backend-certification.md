@@ -129,11 +129,11 @@ python3 scripts/check-release-candidate.py --self-test
 python3 -m unittest discover -s bench/harness -p test_release_matrix.py -v
 ```
 
-The tag gate also checks benchmark and stress evidence, release notes, artifact
-inventory and the evidence commit's relationship to its candidate.
-`test_source_parent_and_prior_evidence`, `test_raw_hardware_uuid_refused`,
-`test_every_stress_report_must_pass_and_one_is_required` and
-`test_release_notes_required_for_the_released_commit` prove these release refusals.
+The tag gate also checks benchmark and stress evidence, the artifact inventory, and
+that the tagged commit is the one the candidate packages were built from.
+`test_source_is_the_tagged_commit_or_the_parent_it_benchmarks`,
+`test_raw_hardware_uuid_refused` and
+`test_every_stress_report_must_pass_and_one_is_required` prove these refusals.
 Synthetic fixtures prove validator decisions, not a real device's parity.
 
 To reverse an unpublished evidence attempt, remove only that attempt's records,

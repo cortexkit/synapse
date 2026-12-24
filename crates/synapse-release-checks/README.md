@@ -1,7 +1,7 @@
 # Tag-job gates
 
 These standard-library Python tools run on release runners without building any
-code. `check.py validate` checks the evidence commit, downloads' sidecars, the
+code. `check.py validate` checks the checkout, the downloads' `.sha256` files, the
 inventory and separate release gates, then runs the extracted Linux candidate's
 `ck-synapse certify validate` over all hardware records. `smoke.py` runs on each
 system and checks that the engine was built from the released commit, plus exact
@@ -32,9 +32,10 @@ The separate evidence formats are JSON objects with the following fields:
   unavailable on AMD when its probe cannot run there, or measured on CUDA when
   its probe succeeds. These observations do not block release.
 
-`RELEASE-NOTES.md` must exist in the certification directory of the commit being
-released. Hardware records may come from any commit; see
-[backend certification](../../docs/backend-certification.md).
+Hardware records may come from any commit; see
+[backend certification](../../docs/backend-certification.md). The release's title
+and text come from commons' `release-text` step, which stops the release while the
+module's public docs page isn't online.
 
 The CUDA boundary comes from `cuda_min_driver_api` in
 `bench/parity/models.json`. Profiles for models declaring a CUDA backend must
@@ -48,9 +49,10 @@ contains `<hf_repo>/resolve/<revision>/<file>` paths. The runner exercises catal
 download and first-request lane loading, then requires a passing self-check and
 the catalog fingerprint throughout the fixture run. Only passed records ship.
 
-The evidence checkout must be the repository root and have a clean working tree.
-Its sole parent is the candidate's source commit; the evidence commit may change
-only `docs/evidence/`. The candidate CLI validates numerical parity against
-reference outputs, admission and ANE placement; these scripts do not infer
-hardware success from hosted no-GPU probes. A missing candidate release or any
-missing evidence is a hard failure, including docs-only tags.
+The checkout must be the repository root and have a clean working tree. Tag the
+commit that the candidate packages were built from. If that version needs a
+benchmark report, commit the report alone on top and tag that commit instead. The
+candidate CLI validates numerical parity against reference outputs, admission and
+placement on the Neural Engine; these scripts do not infer hardware success from
+hosted no-GPU probes. A missing candidate release or any missing evidence is a
+hard failure, including docs-only tags.

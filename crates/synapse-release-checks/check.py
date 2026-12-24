@@ -73,20 +73,22 @@ def release_version(root):
 
 
 def source(root):
+    """The commit whose packages a tag publishes: the tagged one, or its parent
+    if the tagged commit adds only the benchmark report of that parent."""
     require(Path(git(root, 'rev-parse', '--show-toplevel')).resolve() == root.resolve(),
             'checkout must be the repository root')
     require(not git(root, 'status', '--porcelain'), 'dirty checkout')
-    parents = git(root, 'rev-list', '--parents', '-n', '1', 'HEAD').split()
-    require(len(parents) == 2, 'evidence commit must have exactly one parent')
-    s = parents[1]
-    for path in git(root, 'diff', '--name-only', '--no-renames', s, 'HEAD').splitlines():
-        require(path.startswith('docs/evidence/'), 'non-evidence change: ' + path)
-        if path.startswith('docs/evidence/certification/'):
-            require(path.startswith('docs/evidence/certification/' + s + '/'), 'foreign certification change: ' + path)
-    return s
+    head, *parents = git(root, 'rev-list', '--parents', '-n', '1', 'HEAD').split()
+    if len(parents) == 1:
+        [parent] = parents
+        changed = git(root, 'diff', '--name-only', '--no-renames', parent, head).splitlines()
+        if changed and all(path.startswith(f'docs/evidence/benchmark/{parent}/') for path in changed):
+            return parent
+    return head
 
 
-def candidate_source(root):
+def candidate_source(root, tag):
+    require(tag == 'v' + release_version(root), f'tag {tag} does not name version {release_version(root)}')
     s = source(root)
     release = json.loads(subprocess.check_output(['gh', 'release', 'view', 'candidate-' + s, '--json', 'isDraft'], cwd=root))
     require(release['isDraft'] is True, 'candidate must be a draft release')
@@ -225,7 +227,6 @@ def evidence(root, s):
         require(stress, 'missing ANE stress evidence')
         for path in stress:
             stress_evidence(load(path))
-    require((results / s / 'RELEASE-NOTES.md').is_file(), 'missing release notes')
     report = root / 'docs/evidence/benchmark' / s / 'report.json'
     # A report that exists is always checked, even for a waived version.
     if report.exists() or release_version(root) not in BENCHMARK_WAIVERS:
@@ -235,13 +236,14 @@ def evidence(root, s):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('mode', choices=['source', 'validate', 'extract'])
+    parser.add_argument('--tag')
     parser.add_argument('--downloads', type=Path)
     parser.add_argument('--assets', type=Path)
     parser.add_argument('--os-arch')
     args = parser.parse_args()
     root = Path.cwd()
     if args.mode == 'source':
-        print(candidate_source(root))
+        print(candidate_source(root, args.tag))
         return
     s = source(root) if args.mode == 'validate' else None
     entries = load(root / 'bench/parity/release-assets.json')['assets']

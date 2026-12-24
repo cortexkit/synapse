@@ -168,10 +168,6 @@ class ReleaseChecks(unittest.TestCase):
         self.git('config', 'gc.auto', '0')
         (self.root / '.gitignore').write_text('ignored-checkout/\n')
         s = self.commit('source')
-        note = self.root / 'docs/evidence/note.md'
-        note.parent.mkdir(parents=True)
-        note.write_text('Evidence')
-        self.commit('evidence')
         self.assertEqual(check.source(self.root), s)
         return s
 
@@ -207,45 +203,28 @@ class ReleaseChecks(unittest.TestCase):
         catalog.parent.mkdir(parents=True)
         catalog.write_text(self.catalog_path.read_text())
         self.assertEqual(check.git(checkout, 'rev-parse', 'HEAD'), self.git('rev-parse', 'HEAD'))
-        self.assertEqual(check.git(checkout, 'rev-parse', 'HEAD^'), s)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), s)
         self.assertEqual(self.git('status', '--porcelain'), '')
         for entry in index.values():
             self.assertEqual(check.digest((checkout / 'bench/parity' / entry['path']).read_bytes()), entry['sha256'])
         with self.assertRaisesRegex(ValueError, 'checkout must be the repository root'):
             check.source(checkout)
 
-    def test_source_parent_and_prior_evidence(self):
-        self.git('init', '-q')
-        self.git('config', 'user.email', 'test@example.com')
-        self.git('config', 'user.name', 'test')
-        # The amends and the reset below can trigger git's automatic maintenance,
-        # which newer git runs detached in the background. A background writer can
-        # still be filling .git/objects/pack when the temporary directory is
-        # removed, failing cleanup with "Directory not empty". Keep the test repo
-        # free of background writers.
-        self.git('config', 'maintenance.auto', 'false')
-        self.git('config', 'gc.auto', '0')
-        prior = self.root / 'docs/evidence/certification' / ('1' * 40)
-        prior.mkdir(parents=True)
-        (prior / 'old.json').write_text('{}')
-        s = self.commit('source')
-        cert = self.root / 'docs/evidence/certification' / s
-        cert.mkdir()
-        (cert / 'new.json').write_text('{}')
-        self.commit('evidence')
+    def test_source_is_the_tagged_commit_or_the_parent_it_benchmarks(self):
+        s = self.source_fixture()
+        report = self.root / 'docs/evidence/benchmark' / s / 'report.json'
+        report.parent.mkdir(parents=True)
+        report.write_text('{}')
+        self.commit('benchmark')
         self.assertEqual(check.source(self.root), s)
-        (prior / 'old.json').write_text('{"changed":true}')
-        self.git('add', '.')
-        self.git('commit', '--amend', '--no-edit', '-q')
-        self.rejects(check.source, self.root)
-        (self.root / 'code.rs').write_text('bad')
-        self.git('add', '.')
-        self.git('commit', '--amend', '--no-edit', '-q')
-        self.rejects(check.source, self.root)
-        tree = self.git('rev-parse', 'HEAD^{tree}')
-        merged = self.git('commit-tree', tree, '-p', self.git('rev-parse', 'HEAD'), '-p', s, '-m', 'merge')
-        self.git('reset', '--hard', merged)
-        self.rejects(check.source, self.root)
+        # With any other change, the tagged commit needs packages of its own.
+        for path in ('docs/evidence/benchmark/other.json', 'code.rs'):
+            (self.root / path).write_text('{}')
+            self.git('add', '.')
+            self.git('commit', '--amend', '--no-edit', '-q')
+            with self.subTest(path=path):
+                self.assertEqual(check.source(self.root), self.git('rev-parse', 'HEAD'))
+            (self.root / path).unlink()
 
     def fixture_inventory(self):
         entries = check.load(REPO / 'bench/parity/release-assets.json')['assets']
@@ -403,9 +382,6 @@ class ReleaseChecks(unittest.TestCase):
         manifest = self.root / 'bench/parity/models.json'
         manifest.parent.mkdir(parents=True, exist_ok=True)
         manifest.write_text(json.dumps({'profiles': {m + '.owned-cuda': {'lane': 'owned-cuda', 'model': m, 'cuda_min_driver_api': 13020} for m in MODELS}}))
-        notes = cert.with_name(RELEASE) / 'RELEASE-NOTES.md'
-        notes.parent.mkdir()
-        notes.write_text('First release')
         report_dir = self.root / 'docs/evidence/benchmark' / RELEASE
         report_dir.mkdir(parents=True)
         (report_dir / 'report.json').write_text(json.dumps(self.report()))
@@ -514,6 +490,10 @@ class ReleaseChecks(unittest.TestCase):
 
     def test_promote_verifies_bytes_and_prunes_stale_assets(self):
         entries, _, download = self.fixture_inventory()
+        text = self.root / 'release-text'
+        text.mkdir()
+        (text / 'title.txt').write_text('Local AI Engine (Synapse) 1\n')
+        (text / 'text.md').write_text('Text')
         calls = []
         def gh(*args):
             calls.append(args)
@@ -522,9 +502,10 @@ class ReleaseChecks(unittest.TestCase):
             return ''
         with patch.object(promote, 'load', return_value={'assets': entries}), patch.object(promote, 'gh', side_effect=gh), patch.object(promote.subprocess, 'run') as run:
             run.return_value.returncode = 1
-            promote.main('v1', 'a' * 40, download)
+            promote.main('v1', download, text)
         self.assertIn(('delete-asset', 'v1', 'stale.zip', '--yes'), calls)
-        self.assertEqual(calls[-1][:4], ('edit', 'v1', '--draft=false', '--prerelease'))
+        self.assertEqual(calls[-1], ('edit', 'v1', '--draft=false', '--prerelease', '--title',
+                                     'Local AI Engine (Synapse) 1', '--notes-file', str(text / 'text.md')))
         upload = next(c for c in calls if c[0] == 'upload')
         self.assertIn(str(download / entries[0]['asset']), upload)
         for name in ('ck-synapse-worker-cuda-linux-arm64.zip', 'ck-synapse-worker-vulkan-windows-arm64.zip'):
@@ -532,7 +513,7 @@ class ReleaseChecks(unittest.TestCase):
             self.assertIn(str(download / (name + '.sha256')), upload)
         (download / entries[0]['asset']).write_bytes(b'corrupt')
         with patch.object(promote, 'load', return_value={'assets': entries}), patch.object(promote, 'gh') as gh_mock:
-            self.rejects(promote.main, 'v1', 'a' * 40, download)
+            self.rejects(promote.main, 'v1', download, text)
             gh_mock.assert_not_called()
 
     def test_tag_workflow_has_no_build_or_bypass(self):
@@ -552,22 +533,19 @@ class ReleaseChecks(unittest.TestCase):
         workflow = (Path(__file__).resolve().parents[2] / '.github/workflows/tests.yml').read_text()
         self.assertIn('unittest discover -s crates/synapse-release-checks', workflow)
 
-    def test_parent_without_candidate_release_fails(self):
-        with patch.object(check, 'source', return_value='a' * 40), patch.object(check.subprocess, 'check_output', side_effect=subprocess.CalledProcessError(1, ['gh'])):
-            with self.assertRaises(subprocess.CalledProcessError):
-                check.candidate_source(self.root)
-        with patch.object(check, 'source', return_value='a' * 40), patch.object(check.subprocess, 'check_output', return_value=b'{"isDraft":true}') as gh:
-            self.assertEqual(check.candidate_source(self.root), 'a' * 40)
+    def test_a_tag_needs_its_version_and_a_draft_candidate(self):
+        source = patch.object(check, 'source', return_value='a' * 40)
+        version = patch.object(check, 'release_version', return_value='1')
+        with source, version, patch.object(check.subprocess, 'check_output') as gh:
+            gh.return_value = b'{"isDraft":true}'
+            self.assertEqual(check.candidate_source(self.root, 'v1'), 'a' * 40)
             self.assertIn('candidate-' + 'a' * 40, gh.call_args.args[0])
-
-    def test_release_notes_required_for_the_released_commit(self):
-        cert, _ = self.evidence_fixture()
-        notes = cert.with_name(RELEASE) / 'RELEASE-NOTES.md'
-        notes.write_text('')
-        check.evidence(self.root, RELEASE)
-        notes.rename(cert / 'RELEASE-NOTES.md')
-        with self.assertRaisesRegex(ValueError, 'missing release notes'):
-            check.evidence(self.root, RELEASE)
+            self.rejects(check.candidate_source, self.root, 'v2')
+            gh.return_value = b'{"isDraft":false}'
+            self.rejects(check.candidate_source, self.root, 'v1')
+            gh.side_effect = subprocess.CalledProcessError(1, ['gh'])
+            with self.assertRaises(subprocess.CalledProcessError):
+                check.candidate_source(self.root, 'v1')
 
 
 if __name__ == '__main__':

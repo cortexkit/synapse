@@ -509,14 +509,13 @@ fn canonical_checkout_round_trip_and_unknown_fields_rejected() {
     for record in &records {
         write_record(record, &assets.0).unwrap();
     }
-    // The tag check requires the stress report and release notes beside the
-    // row folders, so the record walk must accept exactly those two files.
+    // The release check requires the stress report beside the row folders, so
+    // the record walk must accept that file and no other.
     let commit = assets
         .0
         .join("docs/evidence/certification")
         .join("a".repeat(40));
     std::fs::write(commit.join("ane-direct-stress.json"), "{}").unwrap();
-    std::fs::write(commit.join("RELEASE-NOTES.md"), "notes").unwrap();
     assert_eq!(validate_checkout(&assets.0, &catalog()).unwrap().len(), 30);
     std::fs::write(commit.join("stray.txt"), "x").unwrap();
     assert_eq!(

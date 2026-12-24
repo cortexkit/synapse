@@ -203,8 +203,6 @@ pub struct Proven {
 
 /// Neural Engine stress report kept at the root of a commit's evidence folder.
 pub const COMMIT_STRESS_REPORT: &str = "ane-direct-stress.json";
-/// Release notes kept at the root of a commit's evidence folder.
-pub const COMMIT_RELEASE_NOTES: &str = "RELEASE-NOTES.md";
 
 /// Reads every commit's evidence folder and requires a result for each cell.
 /// A file that isn't where its own content says it belongs is refused.
@@ -216,15 +214,9 @@ pub fn validate_checkout(checkout: &Path, catalog: &Catalog) -> Result<Vec<Prove
             return Err(refuse("record_path_mismatch"));
         }
         for row in entries(&commit)? {
-            // The release gate keeps two non-record files beside the row
-            // folders. The Python tag check validates both; any other loose
-            // file is refused.
-            if row.is_file()
-                && matches!(
-                    name(&row)?.as_str(),
-                    COMMIT_STRESS_REPORT | COMMIT_RELEASE_NOTES
-                )
-            {
+            // The release gate's Python check reads this report. Any other
+            // loose file is refused.
+            if row.is_file() && name(&row)? == COMMIT_STRESS_REPORT {
                 continue;
             }
             if !row.is_dir() {
