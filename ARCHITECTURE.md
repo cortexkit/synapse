@@ -124,7 +124,7 @@ rerank quality scoring.
 | Tokenizer | `crates/synapse-core/src/tokenizer.rs` | sanitized tokenization, digests, truncation disclosure |
 | Fingerprints | `crates/synapse-core/src/fingerprint.rs` | `NumericProfile`, `Fingerprint` |
 | Machine profile | `crates/synapse-core/src/machine_profile.rs` | profile fields and hash |
-| Scheduler | `crates/synapse-core/src/scheduler.rs` | `QueueClass`, aging arbitration |
+| Scheduler | `crates/synapse-core/src/scheduler.rs` | admission decision, `QueueClass`, `Turnstile` (searches pass waiting bulk work) |
 | Error codes | `crates/synapse-core/src/error_contract.rs` | `StableErrorCode` |
 | Worker protocol | `crates/synapse-core/src/worker_protocol.rs`, `worker_transport/` | messages, HELLO, socket and pipe transports |
 | Worker names | `crates/synapse-core/src/worker_engine_names.rs` | HELLO identities, binary names |
@@ -141,10 +141,10 @@ rerank quality scoring.
    prefer the task's catalog default among installed, runnable lanes), tokenizes
    the input with the sanitized tokenizer, and refuses rows over a catalog
    lane's 8,192-token limit with `sequence_too_long` before admission.
-3. Admission: the request enters the scheduler under a `QueueClass` (interactive,
-   decode, bulk, control). Batches over the inline budget become a durable job in the
-   store and the caller gets a `job_id` back; a `request_key` makes resubmission
-   idempotent.
+3. Admission: the request is accepted or refused under a `QueueClass`
+   (interactive for searches, bulk for the rest). Batches over the inline budget
+   become a durable job in the store and the caller gets a `job_id` back; a
+   `request_key` makes resubmission idempotent.
 4. The lane is made ready. Serving never downloads: a catalog model that isn't
    installed is refused with `model_not_installed`. The module verifies the installed
    files, loads the lane and runs its self-check on first use.

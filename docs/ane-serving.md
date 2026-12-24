@@ -154,12 +154,23 @@ completion cannot join or extend the cohort. Outside that bounded exception,
 resident traffic still yields to the starved FIFO budget head.
 
 Among unleased, non-handoff resident candidates, eviction prefers an **idle worker
-stream**, then a shape with **no queued demand**, then a non-smallest rung, then
-LRU. A model at its shape limit must evict one of its own shapes. Idle candidates
+stream**, then a shape with **no queued demand**, then a non-smallest rung, then a
+shape that **no search used in the last ten minutes**, then LRU. A search is an
+`embed.query`, or a `rerank.score` with up to 20 candidates; the ten minutes start
+when it releases the shape. So a batch of long texts normally leaves the shape that
+searches use in place. That is a preference, not a pin: when no other shape can go,
+this one does. The same order picks the shape to free after the worker reports that
+the Neural Engine is out of resources. A model at its shape limit must evict one of its own shapes. Idle candidates
 are reclaimed first, repeating if more executable budget is needed; a busy-stream
 victim remains available when idle candidates cannot free the required budget.
 Stream idleness is a scheduling hint, not an ownership guarantee: the actual RPC
 still acquires the stream mutex and holds it for the entire request/reply exchange.
+
+Inference exchanges on a worker stream don't run strictly in arrival order. Bulk
+exchanges queue at a second lock first, and only one of them at a time waits for the
+stream itself. A search therefore waits for at most two bulk exchanges: the running
+one and the next one. Shape loads and evictions take the stream directly, so a search
+can also wait for one of those.
 
 Portable checks include `joined_admission_hands_off_before_a_starved_head_and_excludes_newcomers`,
 `suspended_joiner_handoff_expires_without_an_external_wakeup`,
@@ -167,6 +178,8 @@ Portable checks include `joined_admission_hands_off_before_a_starved_head_and_ex
 `eviction_uses_a_busy_stream_when_it_is_the_only_option`. The compile queue is
 checked against a stand-in for the shared per-layer compiler, on a paused clock,
 by the tests in `crates/synapse-module/src/worker_host/compile_queue_tests.rs`.
+The order for searches is checked in
+`crates/synapse-worker-host/src/worker_host/search_priority_tests.rs`.
 
 ### Development hardware stress cases
 

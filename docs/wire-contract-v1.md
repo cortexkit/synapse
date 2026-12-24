@@ -724,9 +724,22 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   worker rerank instead discloses `query_ids` and `candidate_ids` as sent. Disabled
   mode omits the block entirely and records nothing.
 - **embed.query** {model, text, …constraints} — one text, always answered
-  inline. Requests on a lane run in arrival order: a query has no priority over
-  batches, and can wait for them until its deadline. Full envelope
-  incl. fingerprint/equivalent_to.
+  inline. Full envelope incl. fingerprint/equivalent_to.
+  - **Searches pass waiting batches.** A search is an `embed.query`, or a
+    `rerank.score` with up to 20 candidates. Everything else is bulk work. When a
+    search arrives, at most two bulk engine calls on its lane run before it: the
+    one that runs now and the one that is next. Requests that wait behind those
+    don't delay it. Searches run in arrival order among themselves, and bulk work
+    still gets its turn between them.
+  - One bulk engine call of `embed.batch` has at most 8 texts and 3,072 tokens
+    (or one longer text), so a large batch doesn't hold up a search as a whole.
+    A longer `rerank.score` and a `microllm.oneshot` are one engine call each.
+  - This is an order, not a time limit. All lanes share
+    `inline.max_concurrent_workers` execution permits. The same rule holds
+    there, but a bulk call ahead of the search on its lane can itself wait for
+    calls of other lanes, and a Qwen3-ASR recording keeps one permit until it is
+    done. On the Neural Engine, a search can also wait for a shape to load. Only
+    `deadline_ms` limits the whole wait.
 - **embed.batch** {model, items[{id, text}], request_key?, …} — inline when
   within both `inline_budget` limits (`max_items` and total `max_tokens`, from
   `models.list`); over either limit → job: {job_id} back immediately. A batch
@@ -765,6 +778,8 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   The total sums the token count of each composed (query, candidate) pair,
   including the template, on catalog lanes. On other lanes, the total sums
   query tokens + candidate tokens + 3 for each candidate.
+  Up to 20 candidates count as a search and pass waiting batches, as described
+  under `embed.query`; more candidates queue as bulk work.
   Catalog `qwen3-reranker-0.6b` declares ANE, CUDA and Vulkan lanes, but no Metal lane.
 - **microllm.oneshot** {model, prompt, max_tokens, grammar?, …} — greedy llama.cpp generation.
   `max_tokens` is capped by module config `microllm_max_tokens` (default 512);

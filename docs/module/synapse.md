@@ -280,7 +280,9 @@ In-flight byte budget. The most bytes of direct requests the engine holds in pro
 
 Queue wait limit (ms). When a direct request arrives, the engine estimates how long it will wait, and refuses it at once if the estimate is above this limit. The estimate is `0` while another model run may start, and otherwise the value of `/inline/estimated_execution_ms`. It applies when the caller does not set its own limit.
 
-This does not limit how long an accepted request really waits. The request deadline below does that. Requests for the same model are served in the order they arrive, so a search can wait for a large batch.
+This does not limit how long an accepted request really waits. The request deadline below does that.
+
+A search (one query, or a rerank request with up to 20 candidates) doesn't wait for a whole batch. Batches run in small steps, and when a search arrives, at most two steps of other work for the same model run before it. If more models are busy than `/inline/max_concurrent_workers` allows at once, those steps can take longer to start.
 
 - Type: whole number (milliseconds), 0 or more
 - Default: `5000`
