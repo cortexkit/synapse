@@ -116,13 +116,13 @@ use synapse_core::{
     worker_runtime_dir_env_var, AdmissionDecision, AdmissionRequest, CacheGcOutcome,
     CertifiedShapeEnvelope, Clock, CudaFloorDecision, EmbedEngine, EngineError, EngineErrorStage,
     EngineIdentity, ErrorClass, Fingerprint, FlashAttentionSetting, GenerateOutput,
-    GenerateRequest, LaneBudgetSnapshot, LaneScheduler, LoadedModel, MachineProfile, ModelCache,
-    ModelCacheError, NormalizationMode, NumericDType, NumericProfile, PoolingStrategy, QueueClass,
-    RerankRequest, ResponseEnvelope, ResponseProvenance, RuntimeConfig, SanitizedTokenizer,
-    SchedulerConfig, StableError, SystemMachineProfileCollector, ThreadPolicyClass, TokenBatch,
-    TokenizationError, TokenizedBatch, TokenizerConfig, TruncationDisclosure, ValidatedArtifact,
-    Vectors, WorkRequest, WorkerPooling, CUDA_WORKER_ENGINE, OWNED_CUDA_MINIMUM_DEVICE_CC,
-    OWNED_CUDA_MINIMUM_DRIVER_API, OWNED_CUDA_PTX_VIRTUAL_ARCH,
+    GenerateRequest, LaneBudgetSnapshot, LoadedModel, MachineProfile, ModelCache, ModelCacheError,
+    NormalizationMode, NumericDType, NumericProfile, PoolingStrategy, QueueClass, RerankRequest,
+    ResponseEnvelope, ResponseProvenance, RuntimeConfig, SanitizedTokenizer, StableError,
+    SystemMachineProfileCollector, ThreadPolicyClass, TokenBatch, TokenizationError,
+    TokenizedBatch, TokenizerConfig, TruncationDisclosure, Turnstile, ValidatedArtifact, Vectors,
+    WorkerPooling, CUDA_WORKER_ENGINE, OWNED_CUDA_MINIMUM_DEVICE_CC, OWNED_CUDA_MINIMUM_DRIVER_API,
+    OWNED_CUDA_PTX_VIRTUAL_ARCH,
 };
 use synapse_engine_owned::{
     engine_identity_with_projections, release_freed_memory, ModelFamily as OwnedFamily, OwnedDType,
@@ -259,7 +259,7 @@ struct RuntimeState {
     backends: backend_availability::BackendAvailability,
     catalog_locks: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     serving_gates: Mutex<BTreeMap<String, Arc<tokio::sync::RwLock<()>>>>,
-    lane_execution_locks: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    lane_execution_locks: Mutex<BTreeMap<String, Arc<LaneExecutionLock>>>,
     /// Each lane's in-flight numerical self-check, for callers to join.
     lane_checks: Mutex<BTreeMap<String, tokio::sync::watch::Receiver<LaneCheckOutcome>>>,
     validated_readiness: Mutex<ValidatedReadinessCache>,
@@ -295,6 +295,10 @@ struct RuntimeState {
     /// 4. `catalog_disk`.
     /// 5. The short maps below and SQLite.
     ///
+    /// The locks of a model run (see `lane_serving_gate`) come after a lane's
+    /// guards. Code that holds or waits for one of them, or for the turnstile in
+    /// front of it, takes no lock of steps 2 to 4.
+    ///
     /// Code holding `catalog_disk` may try a guard of step 1 but never waits
     /// for one. The media gate and `catalog_disk` are never held together: every
     /// speech call needs that gate. Both locks block their thread, so an async
@@ -314,6 +318,8 @@ struct RuntimeState {
     cache_max_bytes: u64,
     scheduler: Arc<Mutex<InlineScheduler>>,
     execution: Arc<Semaphore>,
+    /// Where bulk work queues before it joins the queue for `execution`.
+    execution_turnstile: Arc<Turnstile>,
     execution_stats: Arc<Mutex<InlineExecutionStats>>,
     control_loads: Arc<Semaphore>,
     ane_supervisor: Mutex<Option<worker_host::ane_residency::AneResidencySupervisor>>,
@@ -431,7 +437,6 @@ impl InlineAdmission {
 }
 
 struct InlineWorkBudget {
-    request_bytes: u64,
     deadline: Option<tokio::time::Instant>,
     job_id: String,
     started: Instant,
@@ -555,6 +560,8 @@ use catalog_remove::models_remove;
 
 #[cfg(test)]
 mod request_path_tests;
+#[cfg(test)]
+mod search_priority_tests;
 
 fn request_bytes_for_texts<'text>(texts: impl IntoIterator<Item = &'text str>) -> u64 {
     texts.into_iter().map(|text| text.len() as u64 + 128).sum()

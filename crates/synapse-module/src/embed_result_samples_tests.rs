@@ -238,12 +238,6 @@ async fn capture_paged_job(samples: &mut Samples) {
         &state.runtime,
         &model,
         tokenized.batch.clone(),
-        tokenized
-            .real_token_counts
-            .iter()
-            .map(|&n| u64::from(n))
-            .sum(),
-        request_bytes_for_texts(texts),
         embed_job::execution_deadline(&record),
         Some(&id),
     )

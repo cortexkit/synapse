@@ -217,6 +217,7 @@ pub(crate) async fn rerank_score(state: Arc<ModuleState>, params: Value) -> Hand
         &model,
         request,
         owned_pairs,
+        queue_class,
         Some(admission.deadline()),
         Some(&job_id),
     )
@@ -310,18 +311,30 @@ pub(crate) async fn execute_rerank(
     model: &EmbeddingModel,
     request: RerankRequest,
     owned_pairs: Option<Vec<Vec<u32>>>,
+    class: QueueClass,
     deadline: Option<tokio::time::Instant>,
     job_id: Option<&str>,
 ) -> Result<synapse_core::RerankScores, WireOperationError> {
-    execute_rerank_with_catalog_guard(runtime, model, request, owned_pairs, deadline, job_id, None)
-        .await
+    execute_rerank_with_catalog_guard(
+        runtime,
+        model,
+        request,
+        owned_pairs,
+        class,
+        deadline,
+        job_id,
+        None,
+    )
+    .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_rerank_with_catalog_guard(
     runtime: &RuntimeState,
     model: &EmbeddingModel,
     request: RerankRequest,
     owned_pairs: Option<Vec<Vec<u32>>>,
+    class: QueueClass,
     deadline: Option<tokio::time::Instant>,
     job_id: Option<&str>,
     held_guard: Option<HeldLaneGate>,
@@ -334,9 +347,9 @@ pub(crate) async fn execute_rerank_with_catalog_guard(
     let _activity = runtime.activity_telemetry.begin(&model.model_id);
     let catalog_lane = resolved_catalog_lane(runtime, &model.model_id).is_some();
     let (catalog_guard, lane_execution) =
-        lane_execution_guards(runtime, model, catalog_lane, held_guard, deadline).await?;
+        lane_execution_guards(runtime, model, catalog_lane, held_guard, class, deadline).await?;
     let fault_lane = catalog_lane.then(|| model.model_id.clone());
-    let permit = upfront_execution_permit(runtime, model, deadline).await?;
+    let permit = upfront_execution_permit(runtime, model, class, deadline).await?;
     let result = match &model.backend {
         #[cfg(feature = "test-support")]
         EmbedBackend::TestDeterministic(engine) => {
@@ -359,9 +372,10 @@ pub(crate) async fn execute_rerank_with_catalog_guard(
                 .infer_permitted(
                     pairs,
                     true,
+                    class,
                     deadline,
                     (catalog_guard, _activity),
-                    Some(direct_ane_permit_source(runtime)),
+                    Some(direct_ane_permit_source(runtime, class)),
                 )
                 .await
                 .map_err(|error| ane_lane_error_to_wire(error, &model.model_id))?;

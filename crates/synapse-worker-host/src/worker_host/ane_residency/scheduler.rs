@@ -1405,6 +1405,7 @@ impl Scheduler {
                             inner: inner.clone(),
                             key: key.clone(),
                             slot_id: slot.id,
+                            class: QueueClass::Bulk,
                             inventory: slot.inventory.clone(),
                         };
                         let compiled = self.waiters[&id].on_compile;
@@ -1574,7 +1575,8 @@ impl Scheduler {
         // When the model is at its own limit only one of its shapes frees the
         // slot it needs; otherwise any model's shape does. An idle stream
         // refunds promptly; queued demand and then the smallest rung break
-        // ties before LRU. Busy streams remain a last resort.
+        // ties, then a recent search, before LRU. Busy streams remain a last
+        // resort.
         let victim = state
             .slots
             .iter()
@@ -1585,7 +1587,7 @@ impl Scheduler {
                     && !state.recovering.contains(slot.worker.worker_id())
                     && (!model_full || candidate.model_ref == head.model_ref)
             })
-            .min_by_key(|(candidate, slot)| state.eviction_rank(candidate, slot))
+            .min_by_key(|(candidate, slot)| state.eviction_rank(candidate, slot, now))
             .map(|(candidate, slot)| {
                 (
                     candidate.clone(),
@@ -1716,6 +1718,7 @@ impl Scheduler {
                 state: SlotState::Admitting,
                 leases: 0,
                 last_used: tick,
+                searched_at: None,
                 inventory: None,
                 executables,
                 generation,
@@ -2614,6 +2617,7 @@ impl Scheduler {
                             inner: inner.clone(),
                             key: key.clone(),
                             slot_id,
+                            class: QueueClass::Bulk,
                             inventory: slot.inventory.clone(),
                         };
                         self.answer(

@@ -192,9 +192,8 @@ pub(crate) async fn embed_query(state: Arc<ModuleState>, params: Value) -> Handl
         model,
         ids,
         tokenized,
-        false,
+        QueueClass::Interactive,
         InlineWorkBudget {
-            request_bytes,
             deadline: Some(admission.deadline()),
             job_id,
             started,
@@ -406,9 +405,8 @@ pub(crate) async fn embed_batch(state: Arc<ModuleState>, params: Value) -> Handl
         model,
         ids,
         tokenized,
-        true,
+        QueueClass::Bulk,
         InlineWorkBudget {
-            request_bytes,
             deadline: Some(admission.deadline()),
             job_id,
             started,
@@ -422,11 +420,10 @@ async fn embed_tokenized(
     model: Arc<EmbeddingModel>,
     ids: Vec<String>,
     tokenized: TokenizedBatch,
-    use_bulk_quanta: bool,
+    class: QueueClass,
     budget: InlineWorkBudget,
 ) -> HandlerOutcome {
     let InlineWorkBudget {
-        request_bytes,
         deadline,
         job_id,
         started,
@@ -441,27 +438,30 @@ async fn embed_tokenized(
             "input_ids": tokenized.batch.items,
         })
     });
-    let vectors = match if use_bulk_quanta {
-        execute_embedding_quanta(
-            &state.runtime,
-            &model,
-            tokenized.batch,
-            total_tokens,
-            request_bytes,
-            deadline,
-            Some(&job_id),
-        )
-        .await
-    } else {
-        execute_embedding(
-            &state.runtime,
-            &model,
-            tokenized.batch,
-            deadline,
-            Some(&job_id),
-        )
-        .await
-    } {
+    let executed = match class {
+        QueueClass::Bulk => {
+            execute_embedding_quanta(
+                &state.runtime,
+                &model,
+                tokenized.batch,
+                deadline,
+                Some(&job_id),
+            )
+            .await
+        }
+        QueueClass::Interactive => {
+            execute_embedding(
+                &state.runtime,
+                &model,
+                tokenized.batch,
+                class,
+                deadline,
+                Some(&job_id),
+            )
+            .await
+        }
+    };
+    let vectors = match executed {
         Ok(vectors) => vectors,
         Err(error) => return failed_admitted_outcome(&state, &model, &job_id, started, error),
     };
@@ -570,6 +570,7 @@ pub(crate) async fn execute_embedding_with_catalog_guard(
     runtime: &RuntimeState,
     model: &EmbeddingModel,
     batch: TokenBatch,
+    class: QueueClass,
     deadline: Option<tokio::time::Instant>,
     job_id: Option<&str>,
     held_guard: Option<HeldLaneGate>,
@@ -584,11 +585,11 @@ pub(crate) async fn execute_embedding_with_catalog_guard(
     let lane_started = Instant::now();
     let catalog_lane = resolved_catalog_lane(runtime, &model.model_id).is_some();
     let (catalog_guard, lane_execution) =
-        lane_execution_guards(runtime, model, catalog_lane, held_guard, deadline).await?;
+        lane_execution_guards(runtime, model, catalog_lane, held_guard, class, deadline).await?;
     let fault_lane = catalog_lane.then(|| model.model_id.clone());
     ane_lane_timing("execution_lane_wait", &model.model_id, job_id, lane_started);
     let permit_started = Instant::now();
-    let permit = upfront_execution_permit(runtime, model, deadline).await?;
+    let permit = upfront_execution_permit(runtime, model, class, deadline).await?;
     ane_lane_timing(
         "execution_permit_wait",
         &model.model_id,
@@ -690,9 +691,10 @@ pub(crate) async fn execute_embedding_with_catalog_guard(
                     .serving
                     .infer_packed_permitted(
                         batch.items,
+                        class,
                         deadline,
                         (catalog_guard, _activity),
-                        Some(direct_ane_permit_source(runtime)),
+                        Some(direct_ane_permit_source(runtime, class)),
                     )
                     .await
             } else {
@@ -700,9 +702,10 @@ pub(crate) async fn execute_embedding_with_catalog_guard(
                     .infer_permitted(
                         batch.items,
                         false,
+                        class,
                         deadline,
                         (catalog_guard, _activity),
-                        Some(direct_ane_permit_source(runtime)),
+                        Some(direct_ane_permit_source(runtime, class)),
                     )
                     .await
             };

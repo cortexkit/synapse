@@ -49,7 +49,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AneWorkerChannel<S> {
         expected_frames: usize,
     ) -> Result<WorkerTranscription, AneResidencyError> {
         let generation = self.generation();
-        let mut guard = cancellable_wait(self.stream.lock()).await?;
+        let mut guard = cancellable_wait(
+            self.stream_turnstile
+                .wait(QueueClass::Bulk, self.stream.lock()),
+        )
+        .await?;
         let wire = WorkerRequest::Transcribe {
             req_id: self.next_req_id("transcribe"),
             model_ref: model_ref.into(),
@@ -160,6 +164,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AneServing<S> {
                     // Parakeet residency is measured in encoder frames, never mel frames.
                     &[expected_frames],
                     &serving.metadata.buckets,
+                    QueueClass::Bulk,
                     None,
                     |_, _| {
                         let serving = serving.clone();

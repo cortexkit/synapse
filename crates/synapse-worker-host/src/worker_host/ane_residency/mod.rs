@@ -18,8 +18,8 @@
 //! cold compile waits in the compile queue: at most one shape compiles at a
 //! time across all workers, and the queued compile with the smallest start
 //! key (arrival plus predicted cost) goes next. When the budget is full, the
-//! request at the head of that queue evicts the least recently used shape
-//! that has no lease.
+//! request at the head of that queue evicts a shape that has no lease, chosen
+//! by `State::eviction_rank`.
 //!
 //! Worker connections must not be held while waiting for admission: the
 //! request at the head may need to evict a shape on another worker. That is why
@@ -46,7 +46,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 #[cfg(any(test, feature = "test-support"))]
 use synapse_core::{read_json, read_raw, write_json, write_raw};
 use synapse_core::{
-    AnePlacementInventory, TransportError, WorkerRequest, WorkerResponse, ERR_ANE_LANE_BUSY,
+    AnePlacementInventory, QueueClass, TransportError, Turnstile, WorkerRequest, WorkerResponse,
+    ERR_ANE_LANE_BUSY,
 };
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -70,6 +71,11 @@ pub const ANE_ADMISSION_WAIT_TIMEOUT: std::time::Duration = std::time::Duration:
 // A closed cohort of single-flight joiners gets a scheduling turn, not an
 // indefinite residency pin. Late requests cannot renew this 250 ms grace.
 const ADMISSION_HANDOFF: std::time::Duration = std::time::Duration::from_millis(250);
+/// For this long after a search used a shape, eviction prefers another one, so
+/// that a batch of long texts doesn't throw out the short shape the next search
+/// needs. Only a preference: a searched shape still goes when no other
+/// candidate is left.
+const SEARCHED_SHAPE_PREFERENCE: std::time::Duration = std::time::Duration::from_secs(600);
 #[cfg(test)]
 mod admission_trace;
 mod load_metadata;
@@ -774,6 +780,8 @@ struct Slot {
     state: SlotState,
     leases: u32,
     last_used: u64,
+    /// When the last search that ran on this shape released it.
+    searched_at: Option<tokio::time::Instant>,
     inventory: Option<Arc<AnePlacementInventory>>,
     executables: usize,
     generation: u64,
@@ -1233,7 +1241,7 @@ impl State {
                     && !slot.handing_off(now)
                     && !self.recovering.contains(slot.worker.worker_id())
             })
-            .min_by_key(|(candidate, slot)| self.eviction_rank(candidate, slot))
+            .min_by_key(|(candidate, slot)| self.eviction_rank(candidate, slot, now))
             .map(|(candidate, slot)| {
                 (
                     candidate.clone(),
@@ -1346,11 +1354,19 @@ impl State {
         );
     }
 
-    fn eviction_rank(&self, key: &ShapeKey, slot: &Slot) -> (bool, bool, bool, u64) {
+    /// Orders eviction candidates; the smallest goes first.
+    fn eviction_rank(
+        &self,
+        key: &ShapeKey,
+        slot: &Slot,
+        now: tokio::time::Instant,
+    ) -> (bool, bool, bool, bool, u64) {
         (
             !slot.worker.stream_idle(),
             self.waiter_keys.values().any(|waiting| waiting == key),
             self.is_pinned(key),
+            slot.searched_at
+                .is_some_and(|at| now.saturating_duration_since(at) < SEARCHED_SHAPE_PREFERENCE),
             slot.last_used,
         )
     }
@@ -1915,6 +1931,20 @@ impl AneResidencySupervisor {
         shape: usize,
         request_deadline: Option<tokio::time::Instant>,
     ) -> Result<AneShapeLease, AneResidencyError> {
+        self.lease_for(worker, model_ref, shape, QueueClass::Bulk, request_deadline)
+            .await
+    }
+
+    /// [`Self::lease_until`] for a request of the given class. A search's lease
+    /// protects its shape for a while (see [`SEARCHED_SHAPE_PREFERENCE`]).
+    async fn lease_for(
+        &self,
+        worker: &Arc<dyn AneShapeWorker>,
+        model_ref: &str,
+        shape: usize,
+        class: QueueClass,
+        request_deadline: Option<tokio::time::Instant>,
+    ) -> Result<AneShapeLease, AneResidencyError> {
         // Tokio's clock, so that tests on a paused clock measure the same time
         // as the admission deadline.
         #[cfg(test)]
@@ -1927,7 +1957,11 @@ impl AneResidencySupervisor {
                 AneProgram::Single,
                 request_deadline,
             )
-            .await;
+            .await
+            .map(|mut lease| {
+                lease.class = class;
+                lease
+            });
         #[cfg(test)]
         let _ = ADMISSION_WAITS.try_with(|waits| {
             waits.lock().unwrap().push(AdmissionWait {
@@ -2084,6 +2118,7 @@ impl AneResidencySupervisor {
         &self,
         worker: &Arc<dyn AneShapeWorker>,
         model_ref: &str,
+        class: QueueClass,
     ) -> Result<Option<AneShapeLease>, AneResidencyError> {
         if self.inner.closed.load(Ordering::Acquire) {
             return Err(AneResidencyError::SchedulerStopped);
@@ -2116,6 +2151,7 @@ impl AneResidencySupervisor {
             inner: self.inner.clone(),
             key,
             slot_id: slot.id,
+            class,
             inventory: slot.inventory.clone(),
         }))
     }
@@ -2125,7 +2161,8 @@ impl AneResidencySupervisor {
         worker: &Arc<dyn AneShapeWorker>,
         model_ref: &str,
     ) -> Result<bool, AneResidencyError> {
-        let lease = self.try_packed_lease(worker, model_ref)?;
+        // Only a question, so not a search's use of the program.
+        let lease = self.try_packed_lease(worker, model_ref, QueueClass::Bulk)?;
         Ok(lease.is_some())
     }
 
@@ -2238,16 +2275,26 @@ impl AneResidencySupervisor {
         F: FnMut(usize, Vec<usize>) -> Fut,
         Fut: Future<Output = Result<Vec<T>, AneResidencyError>>,
     {
-        self.run_by_published_rung_until(worker, model_ref, lengths, ladder, None, run)
-            .await
+        self.run_by_published_rung_until(
+            worker,
+            model_ref,
+            lengths,
+            ladder,
+            QueueClass::Bulk,
+            None,
+            run,
+        )
+        .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn run_by_published_rung_until<T, F, Fut>(
         &self,
         worker: &Arc<dyn AneShapeWorker>,
         model_ref: &str,
         lengths: &[usize],
         ladder: &[usize],
+        class: QueueClass,
         deadline: Option<tokio::time::Instant>,
         mut run: F,
     ) -> Result<Vec<T>, AneResidencyError>
@@ -2279,7 +2326,9 @@ impl AneResidencySupervisor {
         let mut outputs: Vec<Option<T>> = (0..lengths.len()).map(|_| None).collect();
         for (rung, indices) in rungs {
             ensure_request_live()?;
-            let lease = self.lease_until(worker, model_ref, rung, deadline).await?;
+            let lease = self
+                .lease_for(worker, model_ref, rung, class, deadline)
+                .await?;
             if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
                 drop(lease);
                 return Err(lease_deadline_expired());
@@ -2349,6 +2398,7 @@ impl AneResidencySupervisor {
             inner: self.inner.clone(),
             key: key.clone(),
             slot_id: slot.id,
+            class: QueueClass::Bulk,
             inventory: slot.inventory.clone(),
         };
         let handoff_ended = member && slot.joined.is_empty();
@@ -2417,6 +2467,9 @@ pub struct AneShapeLease {
     inner: Arc<Inner>,
     key: ShapeKey,
     slot_id: u64,
+    /// Whose lease this is. Leases are granted as `Bulk`; `lease_for` then
+    /// records the class of the request.
+    class: QueueClass,
     inventory: Option<Arc<AnePlacementInventory>>,
 }
 
@@ -2446,6 +2499,9 @@ impl Drop for AneShapeLease {
         {
             slot.leases = slot.leases.saturating_sub(1);
             slot.last_used = now;
+            if self.class == QueueClass::Interactive {
+                slot.searched_at = Some(tokio::time::Instant::now());
+            }
         }
         drop(state);
         self.inner.changed.notify_waiters();
@@ -2732,6 +2788,10 @@ pub struct AneWorkerChannel<S> {
     worker_id: String,
     max_frame: u32,
     stream: tokio::sync::Mutex<Option<AneWorkerSession<S>>>,
+    /// Where bulk inference queues before it joins the queue for `stream`.
+    /// Admissions, evictions and recovery take the stream directly, because
+    /// requests wait for them.
+    stream_turnstile: Turnstile,
     connect: AneWorkerConnector<S>,
     loaded_models: Mutex<BTreeMap<String, WorkerRequest>>,
     faulted: std::sync::atomic::AtomicBool,
@@ -2776,6 +2836,7 @@ where
             worker_id: worker_id.into(),
             max_frame,
             stream: tokio::sync::Mutex::new(Some(stream)),
+            stream_turnstile: Turnstile::default(),
             connect,
             loaded_models: Mutex::new(BTreeMap::new()),
             faulted: std::sync::atomic::AtomicBool::new(false),
@@ -2992,7 +3053,7 @@ where
         self.stream_holder().compile_during(start, deadline)
     }
 
-    /// One inference exchange. Waiting for the stream (which an admission
+    /// One bulk inference exchange. Waiting for the stream (which an admission
     /// may hold for a whole compile) is bounded only by the request
     /// deadline: giving up before anything is written leaves the
     /// connection healthy, so it must not count as a transport fault. The
@@ -3010,19 +3071,28 @@ where
     where
         P: Future<Output = Result<ExchangePermit, AneResidencyError>>,
     {
-        self.exchange_inference_checked(request, raw, deadline, io_timeout, None, permit)
-            .await
-            .map(|(response, raw, _)| (response, raw))
+        self.exchange_inference_checked(
+            request,
+            raw,
+            QueueClass::Bulk,
+            deadline,
+            io_timeout,
+            None,
+            permit,
+        )
+        .await
+        .map(|(response, raw, _)| (response, raw))
     }
 
-    /// [`Self::exchange_inference`], also returning a serving reply's
-    /// decoded values, already checked to be finite, so the caller does not
-    /// decode and scan the frame a second time.
-    #[allow(clippy::type_complexity)]
+    /// [`Self::exchange_inference`] for a request of either class, also
+    /// returning a serving reply's decoded values, already checked to be
+    /// finite, so the caller does not decode and scan the frame a second time.
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
     async fn exchange_inference_checked<P>(
         &self,
         request: &WorkerRequest,
         raw: Option<&[u8]>,
+        class: QueueClass,
         deadline: Option<tokio::time::Instant>,
         io_timeout: std::time::Duration,
         expected_dims: Option<usize>,
@@ -3037,19 +3107,17 @@ where
         };
         let stream_wait = tokio::time::Instant::now();
         enter_wait(WaitPhase::Stream(stream_wait));
+        let stream = cancellable_wait(self.stream_turnstile.wait(class, self.stream.lock()));
         let mut guard = match deadline {
-            Some(deadline) => {
-                match tokio::time::timeout_at(deadline, cancellable_wait(self.stream.lock())).await
-                {
-                    Ok(guard) => guard?,
-                    Err(_) => {
-                        #[cfg(test)]
-                        self.pass_classify_gate(GateSite::Inner).await;
-                        return Err(deadline_expired(self.compile_during(stream_wait, deadline)));
-                    }
+            Some(deadline) => match tokio::time::timeout_at(deadline, stream).await {
+                Ok(guard) => guard?,
+                Err(_) => {
+                    #[cfg(test)]
+                    self.pass_classify_gate(GateSite::Inner).await;
+                    return Err(deadline_expired(self.compile_during(stream_wait, deadline)));
                 }
-            }
-            None => cancellable_wait(self.stream.lock()).await?,
+            },
+            None => stream.await?,
         };
         // A timer can expire in the same poll that grants the lock. Nothing
         // may be written after the deadline, and the admits that held the
@@ -3832,7 +3900,7 @@ impl DirectAneEngine {
         deadline: Option<tokio::time::Instant>,
         guards: G,
     ) -> Result<Vec<Vec<f32>>, AneResidencyError> {
-        self.infer_permitted(sequences, rerank, deadline, guards, None)
+        self.infer_permitted(sequences, rerank, QueueClass::Bulk, deadline, guards, None)
             .await
     }
 
@@ -3842,6 +3910,7 @@ impl DirectAneEngine {
         &self,
         sequences: Vec<Vec<u32>>,
         rerank: bool,
+        class: QueueClass,
         deadline: Option<tokio::time::Instant>,
         guards: G,
         permits: Option<PermitSource>,
@@ -3853,7 +3922,7 @@ impl DirectAneEngine {
             .expect("live ANE runtime")
             .spawn(async move {
                 serving
-                    .infer_permitted(sequences, rerank, deadline, guards, permits)
+                    .infer_permitted(sequences, rerank, class, deadline, guards, permits)
                     .await
             });
         // The request's abandonment guard lives in that task. Abort it when
@@ -4007,7 +4076,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AneServing<S> {
         deadline: Option<tokio::time::Instant>,
         guards: G,
     ) -> Result<Vec<Vec<f32>>, AneResidencyError> {
-        self.infer_permitted(sequences, rerank, deadline, guards, None)
+        self.infer_permitted(sequences, rerank, QueueClass::Bulk, deadline, guards, None)
             .await
     }
 
@@ -4019,11 +4088,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AneServing<S> {
         self: &Arc<Self>,
         sequences: Vec<Vec<u32>>,
         rerank: bool,
+        class: QueueClass,
         deadline: Option<tokio::time::Instant>,
         guards: G,
         permits: Option<PermitSource>,
     ) -> Result<Vec<Vec<f32>>, AneResidencyError> {
-        self.infer_mode(sequences, rerank, deadline, guards, permits, false)
+        self.infer_mode(sequences, rerank, class, deadline, guards, permits, false)
             .await
     }
 
@@ -4033,17 +4103,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AneServing<S> {
         self: &Arc<Self>,
         sequences: Vec<Vec<u32>>,
     ) -> Result<Vec<Vec<f32>>, AneResidencyError> {
-        self.infer_packed_permitted(sequences, None, (), None).await
+        self.infer_packed_permitted(sequences, QueueClass::Bulk, None, (), None)
+            .await
     }
 
     pub async fn infer_packed_permitted<G: Send + 'static>(
         self: &Arc<Self>,
         sequences: Vec<Vec<u32>>,
+        class: QueueClass,
         deadline: Option<tokio::time::Instant>,
         guards: G,
         permits: Option<PermitSource>,
     ) -> Result<Vec<Vec<f32>>, AneResidencyError> {
-        self.infer_mode(sequences, false, deadline, guards, permits, true)
+        self.infer_mode(sequences, false, class, deadline, guards, permits, true)
             .await
     }
 
@@ -4121,7 +4193,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AneServing<S> {
             let selected = indices.iter().map(|&i| fixture[i].clone()).collect();
             let fault_generation = worker.generation();
             let vectors = match self
-                .exchange_sequences_mode(selected, false, None, None, Some(passes))
+                .exchange_sequences_mode(
+                    selected,
+                    false,
+                    QueueClass::Bulk,
+                    None,
+                    None,
+                    Some(passes),
+                )
                 .await
             {
                 Ok(vectors) => vectors,
@@ -4162,10 +4241,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AneServing<S> {
         Ok(true)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn infer_mode<G: Send + 'static>(
         self: &Arc<Self>,
         sequences: Vec<Vec<u32>>,
         rerank: bool,
+        class: QueueClass,
         deadline: Option<tokio::time::Instant>,
         guards: G,
         permits: Option<PermitSource>,
@@ -4217,7 +4298,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AneServing<S> {
             let fault_generation = Arc::new(AtomicU64::new(worker.generation()));
             let result = if packing && !rerank {
                 serving
-                    .run_mixed(&worker, sequences, deadline, permits, &fault_generation)
+                    .run_mixed(
+                        &worker,
+                        sequences,
+                        class,
+                        deadline,
+                        permits,
+                        &fault_generation,
+                    )
                     .await
             } else {
                 serving
@@ -4227,6 +4315,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AneServing<S> {
                         &serving.metadata.model_ref,
                         &lengths,
                         &serving.metadata.buckets,
+                        class,
                         deadline,
                         |_, indices| {
                             fault_generation.store(worker.generation(), Ordering::Release);
@@ -4238,7 +4327,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AneServing<S> {
                                 .collect();
                             async move {
                                 serving
-                                    .exchange_sequences(selected, rerank, deadline, permits)
+                                    .exchange_sequences(selected, rerank, class, deadline, permits)
                                     .await
                             }
                         },
@@ -4275,10 +4364,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AneServing<S> {
         &self,
         sequences: Vec<Vec<u32>>,
         rerank: bool,
+        class: QueueClass,
         deadline: Option<tokio::time::Instant>,
         permits: Option<PermitSource>,
     ) -> Result<Vec<Vec<f32>>, AneResidencyError> {
-        self.exchange_sequences_mode(sequences, rerank, deadline, permits, None)
+        self.exchange_sequences_mode(sequences, rerank, class, deadline, permits, None)
             .await
     }
 
@@ -4286,6 +4376,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AneServing<S> {
         self: &Arc<Self>,
         worker: &Arc<dyn AneShapeWorker>,
         sequences: Vec<Vec<u32>>,
+        class: QueueClass,
         deadline: Option<tokio::time::Instant>,
         permits: Option<PermitSource>,
         fault_generation: &AtomicU64,
@@ -4320,9 +4411,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AneServing<S> {
                     }
                 }
                 ensure_request_live()?;
-                if let Some(lease) = self
-                    .supervisor
-                    .try_packed_lease(worker, &self.metadata.model_ref)?
+                if let Some(lease) =
+                    self.supervisor
+                        .try_packed_lease(worker, &self.metadata.model_ref, class)?
                 {
                     fault_generation.store(worker.generation(), Ordering::Release);
                     let (indices, passes) = packed_subset(&plan.passes);
@@ -4331,6 +4422,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AneServing<S> {
                         .exchange_sequences_mode(
                             selected,
                             false,
+                            class,
                             deadline,
                             permits.clone(),
                             Some(passes),
@@ -4362,6 +4454,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AneServing<S> {
                     &self.metadata.model_ref,
                     &selected_lengths,
                     &self.metadata.buckets,
+                    class,
                     deadline,
                     |_, indices| {
                         fault_generation.store(worker.generation(), Ordering::Release);
@@ -4371,7 +4464,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AneServing<S> {
                             .collect();
                         let permits = permits.clone();
                         async move {
-                            self.exchange_sequences(selected, false, deadline, permits)
+                            self.exchange_sequences(selected, false, class, deadline, permits)
                                 .await
                         }
                     },
@@ -4388,6 +4481,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AneServing<S> {
         &self,
         sequences: Vec<Vec<u32>>,
         rerank: bool,
+        class: QueueClass,
         deadline: Option<tokio::time::Instant>,
         permits: Option<PermitSource>,
         passes: Option<Vec<Vec<usize>>>,
@@ -4461,6 +4555,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AneServing<S> {
             .exchange_inference_checked(
                 &request,
                 Some(&raw),
+                class,
                 deadline,
                 self.metadata.timeout,
                 Some(if rerank { 1 } else { self.metadata.dims }),

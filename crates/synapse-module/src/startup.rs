@@ -555,6 +555,7 @@ impl RuntimeState {
             cache_max_bytes,
             scheduler,
             execution,
+            execution_turnstile: Default::default(),
             execution_stats,
             ane_supervisor: Mutex::new(None),
             #[cfg(all(unix, not(test)))]

@@ -432,7 +432,7 @@ async fn packed_fast_path_yields_to_starved_admission_and_serves_singles() {
     assert!(
         serving
             .supervisor
-            .try_packed_lease(&worker, PACKED_MODEL)
+            .try_packed_lease(&worker, PACKED_MODEL, QueueClass::Bulk)
             .unwrap()
             .is_none(),
         "new packed leases must not keep the starved head's only eviction victim busy"
@@ -610,6 +610,7 @@ async fn packed_cancelled_mixed_call_drains_with_one_lease_at_a_time() {
             serving
                 .infer_packed_permitted(
                     vec![vec![41; 127], vec![42; 129], vec![43; 257]],
+                    QueueClass::Bulk,
                     None,
                     (),
                     Some(permits),
@@ -680,6 +681,7 @@ async fn packed_preparation_stream_contention_keeps_shape_compiling_meaning() {
     let error = serving
         .infer_packed_permitted(
             vec![vec![41; 1]],
+            QueueClass::Bulk,
             Some(tokio::time::Instant::now() + Duration::from_millis(50)),
             (),
             None,
@@ -1076,6 +1078,7 @@ include!("../admission_tests.rs");
 include!("../compile_queue_tests.rs");
 include!("../compile_queue_fault_tests.rs");
 include!("../compile_cache_prewarm_tests.rs");
+include!("../search_priority_tests.rs");
 
 // These 20 ms admission waits run on tokio's paused clock. The mock worker
 // answers in process, so the first compile takes no virtual time, and only the
@@ -1323,7 +1326,14 @@ fn spawn_infer(
     let serving = serving.clone();
     tokio::spawn(async move {
         serving
-            .infer_permitted(vec![vec![1; tokens]], false, deadline, (), None)
+            .infer_permitted(
+                vec![vec![1; tokens]],
+                false,
+                QueueClass::Bulk,
+                deadline,
+                (),
+                None,
+            )
             .await
     })
 }
@@ -1368,7 +1378,14 @@ async fn expired_permit_wait_stays_deadline_exceeded_when_a_compile_starts_befor
         let serving = serving.clone();
         async move {
             serving
-                .infer_permitted(vec![vec![1]], false, in_150_ms(), (), Some(never))
+                .infer_permitted(
+                    vec![vec![1]],
+                    false,
+                    QueueClass::Bulk,
+                    in_150_ms(),
+                    (),
+                    Some(never),
+                )
                 .await
         }
     });

@@ -38,6 +38,7 @@ async fn profile_catalog_execution_reuses_the_self_check_lane_guard() {
                 TokenBatch {
                     items: vec![vec![1]],
                 },
+                QueueClass::Interactive,
                 None,
                 None,
                 Some(guard),
@@ -180,6 +181,7 @@ async fn assert_direct_ane_absolute_deadline(cold: bool) {
                 TokenBatch {
                     items: vec![vec![1]],
                 },
+                QueueClass::Interactive,
                 Some(deadline),
                 None,
             )
@@ -325,6 +327,7 @@ async fn embed_on_ane_lane(
         TokenBatch {
             items: vec![vec![1; tokens]],
         },
+        QueueClass::Interactive,
         deadline,
         None,
     )
@@ -411,6 +414,7 @@ async fn resolve_ready_ane_request(
         TokenBatch {
             items: vec![vec![1]],
         },
+        QueueClass::Interactive,
         Some(deadline),
         None,
     )
@@ -1228,6 +1232,7 @@ async fn packing_call(
         &state.runtime,
         &model,
         TokenBatch { items: rows },
+        QueueClass::Bulk,
         deadline,
         None,
     )
@@ -1411,8 +1416,6 @@ async fn tight_packing_prepares_after_self_check_and_preserves_bounded_dispatch(
             &fixture.state.runtime,
             &model,
             TokenBatch { items: rows },
-            2159,
-            1,
             None,
             None
         )
@@ -2657,10 +2660,16 @@ async fn serving_many_row_batches_after_the_check_passed_runs_no_check_and_one_w
             .await
             .unwrap();
         let items = (0..64).map(|row| vec![1; 8 + row % 24]).collect::<Vec<_>>();
-        let vectors =
-            execute_embedding(&state.runtime, &loaded, TokenBatch { items }, later(), None)
-                .await
-                .unwrap_or_else(|error| panic!("batch {batch}: {error:?}"));
+        let vectors = execute_embedding(
+            &state.runtime,
+            &loaded,
+            TokenBatch { items },
+            QueueClass::Bulk,
+            later(),
+            None,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("batch {batch}: {error:?}"));
         assert_eq!(vectors.len(), 64);
     }
     let checks_after_batches = state
@@ -2754,6 +2763,7 @@ async fn cancelled_direct_ane_keeps_module_permit_and_inflight_until_reply_drain
                         &model,
                         RerankRequest::default(),
                         Some(vec![vec![1]]),
+                        QueueClass::Interactive,
                         None,
                         None,
                     )
@@ -2766,6 +2776,7 @@ async fn cancelled_direct_ane_keeps_module_permit_and_inflight_until_reply_drain
                         TokenBatch {
                             items: vec![vec![1]],
                         },
+                        QueueClass::Interactive,
                         None,
                         None,
                     )

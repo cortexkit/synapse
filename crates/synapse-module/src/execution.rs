@@ -56,10 +56,13 @@ pub(crate) fn start_packed_preparation(runtime: &Arc<RuntimeState>, model: &Arc<
 
 pub(crate) async fn acquire_execution_permit(
     runtime: &RuntimeState,
+    class: QueueClass,
     deadline: Option<tokio::time::Instant>,
 ) -> Result<InlineExecutionPermit, WireOperationError> {
     acquire_execution_permit_from(
         runtime.execution.clone(),
+        &runtime.execution_turnstile,
+        class,
         Arc::clone(&runtime.execution_stats),
         deadline,
     )
@@ -72,15 +75,18 @@ pub(crate) async fn acquire_execution_permit(
 #[cfg(unix)]
 pub(crate) fn direct_ane_permit_source(
     runtime: &RuntimeState,
+    class: QueueClass,
 ) -> worker_host::ane_residency::PermitSource {
     use worker_host::ane_residency::{AneResidencyError, ExchangePermit};
     let execution = runtime.execution.clone();
+    let turnstile = Arc::clone(&runtime.execution_turnstile);
     let stats = Arc::clone(&runtime.execution_stats);
     Arc::new(move |deadline| {
         let execution = execution.clone();
+        let turnstile = Arc::clone(&turnstile);
         let stats = Arc::clone(&stats);
         Box::pin(async move {
-            acquire_execution_permit_from(execution, stats, deadline)
+            acquire_execution_permit_from(execution, &turnstile, class, stats, deadline)
                 .await
                 .map(|permit| Box::new(permit) as ExchangePermit)
                 .map_err(|error| {
@@ -96,6 +102,8 @@ pub(crate) fn direct_ane_permit_source(
 
 async fn acquire_execution_permit_from(
     execution: Arc<Semaphore>,
+    turnstile: &Turnstile,
+    class: QueueClass,
     execution_stats: Arc<Mutex<InlineExecutionStats>>,
     deadline: Option<tokio::time::Instant>,
 ) -> Result<InlineExecutionPermit, WireOperationError> {
@@ -103,12 +111,13 @@ async fn acquire_execution_permit_from(
         stats.waiters = stats.waiters.saturating_add(1);
     }
     let started = Instant::now();
+    let acquired = turnstile.wait(class, execution.acquire_owned());
     let permit_result = match deadline {
         Some(deadline) => {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            tokio::time::timeout(remaining, execution.acquire_owned()).await
+            tokio::time::timeout(remaining, acquired).await
         }
-        None => Ok(execution.acquire_owned().await),
+        None => Ok(acquired.await),
     };
     let wait_ms = started.elapsed().as_secs_f64() * 1_000.0;
     match permit_result {
@@ -167,10 +176,11 @@ pub(crate) async fn execute_embedding(
     runtime: &RuntimeState,
     model: &EmbeddingModel,
     batch: TokenBatch,
+    class: QueueClass,
     deadline: Option<tokio::time::Instant>,
     job_id: Option<&str>,
 ) -> Result<Vectors, WireOperationError> {
-    execute_embedding_with_catalog_guard(runtime, model, batch, deadline, job_id, None).await
+    execute_embedding_with_catalog_guard(runtime, model, batch, class, deadline, job_id, None).await
 }
 
 pub(crate) fn is_direct_ane(model: &EmbeddingModel) -> bool {
@@ -193,6 +203,7 @@ pub(crate) async fn lane_execution_guards(
     model: &EmbeddingModel,
     catalog_lane: bool,
     held_guard: Option<HeldLaneGate>,
+    class: QueueClass,
     deadline: Option<tokio::time::Instant>,
 ) -> Result<
     (
@@ -209,7 +220,7 @@ pub(crate) async fn lane_execution_guards(
         None => None,
     };
     let execution = if catalog_lane && !is_direct_ane(model) {
-        Some(acquire_lane_execution(runtime, &model.model_id, deadline).await?)
+        Some(acquire_lane_execution(runtime, &model.model_id, class, deadline).await?)
     } else {
         None
     };
@@ -222,12 +233,15 @@ pub(crate) async fn lane_execution_guards(
 pub(crate) async fn upfront_execution_permit(
     runtime: &RuntimeState,
     model: &EmbeddingModel,
+    class: QueueClass,
     deadline: Option<tokio::time::Instant>,
 ) -> Result<Option<InlineExecutionPermit>, WireOperationError> {
     if is_direct_ane(model) {
         Ok(None)
     } else {
-        acquire_execution_permit(runtime, deadline).await.map(Some)
+        acquire_execution_permit(runtime, class, deadline)
+            .await
+            .map(Some)
     }
 }
 

@@ -93,6 +93,7 @@ async fn owned_metal_calls_stop_waiting_at_the_deadline_and_drain_with_their_per
                     &model,
                     RerankRequest::default(),
                     Some(vec![vec![1, 2]]),
+                    QueueClass::Interactive,
                     expired,
                     None,
                 )
@@ -105,6 +106,7 @@ async fn owned_metal_calls_stop_waiting_at_the_deadline_and_drain_with_their_per
                     TokenBatch {
                         items: vec![vec![1, 2]],
                     },
+                    QueueClass::Interactive,
                     expired,
                     None,
                     None,

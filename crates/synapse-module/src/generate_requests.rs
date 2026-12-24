@@ -137,7 +137,7 @@ pub(crate) async fn microllm_oneshot(state: Arc<ModuleState>, params: Value) -> 
     let admission = match state.runtime.admit_inline_until(
         &model.model_id,
         Some(&job_id),
-        QueueClass::Interactive,
+        QueueClass::Bulk,
         request_bytes,
         request_deadline,
         params.max_queue_ms,
@@ -208,10 +208,17 @@ async fn execute_generate(
     let catalog_lane = resolved_catalog_lane(runtime, &model.model_id).is_some();
     // Serving-gate read guard, then the lane execution lock, then the
     // execution permit (see `lane_serving_gate`).
-    let (catalog_guard, lane_execution) =
-        lane_execution_guards(runtime, model, catalog_lane, None, deadline).await?;
+    let (catalog_guard, lane_execution) = lane_execution_guards(
+        runtime,
+        model,
+        catalog_lane,
+        None,
+        QueueClass::Bulk,
+        deadline,
+    )
+    .await?;
     let fault_lane = catalog_lane.then(|| model.model_id.clone());
-    let permit = acquire_execution_permit(runtime, deadline).await?;
+    let permit = acquire_execution_permit(runtime, QueueClass::Bulk, deadline).await?;
     let result = match &model.backend {
         #[cfg(unix)]
         EmbedBackend::DirectAne(_) => Err(artifact_invalid_error(

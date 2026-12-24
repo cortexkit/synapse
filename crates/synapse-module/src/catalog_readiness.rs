@@ -101,6 +101,13 @@ pub(crate) fn catalog_lane_lock(runtime: &RuntimeState, id: &str) -> Arc<tokio::
 //    call at a time, taken before the execution permit so a queued request
 //    does not hold a permit. Direct-ANE lanes skip it: their worker stream
 //    serialises calls, and they take the permit after that stream.
+//
+// The execution lock (or worker stream) and then the execution permit are the
+// last locks a call takes. Each has a turnstile in front of it, where bulk work
+// queues so that a search passes it: turnstile, its lock, next turnstile, its
+// lock. A turnstile is held only while waiting for the lock behind it, so
+// nothing may be acquired between the two (see `synapse_core::Turnstile`).
+//
 // No embedding or reranking path takes the lane lock while it holds a
 // serving-gate guard. A speech lane does: its job keeps the serving guard and
 // the host owner while a first load runs under the lane lock.
@@ -114,13 +121,20 @@ pub(crate) fn lane_serving_gate(runtime: &RuntimeState, id: &str) -> Arc<tokio::
         .clone()
 }
 
-fn lane_execution_lock(runtime: &RuntimeState, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+/// A lane's execution lock and the turnstile where bulk work queues for it.
+#[derive(Default)]
+pub(crate) struct LaneExecutionLock {
+    turnstile: Turnstile,
+    lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+fn lane_execution_lock(runtime: &RuntimeState, id: &str) -> Arc<LaneExecutionLock> {
     runtime
         .lane_execution_locks
         .lock()
         .expect("lane execution lock map")
         .entry(id.into())
-        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .or_default()
         .clone()
 }
 
@@ -163,11 +177,15 @@ pub(crate) async fn acquire_lane_serving(
 pub(crate) async fn acquire_lane_execution(
     runtime: &RuntimeState,
     lane: &str,
+    class: QueueClass,
     deadline: Option<tokio::time::Instant>,
 ) -> Result<tokio::sync::OwnedMutexGuard<()>, WireOperationError> {
-    let lock = lane_execution_lock(runtime, lane);
+    let execution = lane_execution_lock(runtime, lane);
+    let acquired = execution
+        .turnstile
+        .wait(class, execution.lock.clone().lock_owned());
     match deadline {
-        Some(deadline) => tokio::time::timeout_at(deadline, lock.lock_owned())
+        Some(deadline) => tokio::time::timeout_at(deadline, acquired)
             .await
             .map_err(|_| {
                 WireOperationError::from_stable(
@@ -175,7 +193,7 @@ pub(crate) async fn acquire_lane_execution(
                     format!("deadline exceeded waiting for catalog lane '{lane}'"),
                 )
             }),
-        None => Ok(lock.lock_owned().await),
+        None => Ok(acquired.await),
     }
 }
 
@@ -628,6 +646,7 @@ async fn numerical_profile_preload_check(
                 &state.runtime,
                 model,
                 tokenized.batch,
+                QueueClass::Bulk,
                 None,
                 None,
                 held_guard.clone(),
@@ -660,6 +679,7 @@ async fn numerical_profile_preload_check(
                     candidates: pairs.clone(),
                 },
                 Some(pairs),
+                QueueClass::Bulk,
                 None,
                 None,
                 held_guard.clone(),

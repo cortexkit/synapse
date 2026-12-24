@@ -273,8 +273,6 @@ async fn execute_embed_batch_job(
         &state.runtime,
         &work.model,
         work.tokenized.batch.clone(),
-        work.total_tokens,
-        work.request_bytes,
         deadline,
         Some(&job_id),
     )
@@ -367,49 +365,18 @@ pub(crate) async fn execute_embedding_quanta(
     runtime: &RuntimeState,
     model: &EmbeddingModel,
     batch: TokenBatch,
-    _total_tokens: u64,
-    request_bytes: u64,
     deadline: Option<tokio::time::Instant>,
     job_id: Option<&str>,
 ) -> Result<Vectors, WireOperationError> {
     let profile = embedding_profile_enabled();
     let started = Instant::now();
-    let item_count = batch.items.len();
-    let scheduler_quantum_tokens = runtime.jobs.bulk_quantum_tokens.max(1);
-    let engine_batch_tokens = scheduler_quantum_tokens.clamp(1, DEFAULT_ENGINE_BATCH_TOKEN_BUDGET);
+    let engine_batch_tokens = runtime
+        .jobs
+        .bulk_quantum_tokens
+        .clamp(1, DEFAULT_ENGINE_BATCH_TOKEN_BUDGET);
     let engine_batches = plan_embedding_engine_batches(&batch, engine_batch_tokens);
-    let mut scheduler = LaneScheduler::new(SchedulerConfig {
-        byte_budget: request_bytes.max(1),
-        bulk_quantum_tokens: scheduler_quantum_tokens,
-        max_concurrent_workers: 1,
-        default_execution_ms: runtime.inline.estimated_execution_ms,
-        ..SchedulerConfig::default()
-    });
-    // One scheduler dispatch represents one bounded engine batch. Accounting is
-    // deliberately independent of item lengths so length sorting can improve
-    // padding without causing the scheduler to finish before all items run.
-    let scheduled_tokens =
-        scheduler_quantum_tokens.saturating_mul(engine_batches.len().max(1) as u64);
-    scheduler
-        .admit(
-            &SystemClock,
-            WorkRequest {
-                queue_class: QueueClass::Bulk,
-                deadline_ms: None,
-                max_queue_ms: runtime.inline.max_queue_ms,
-                request_bytes,
-                token_cost: scheduled_tokens,
-                estimated_execution_ms: runtime.inline.estimated_execution_ms,
-                payload: (),
-            },
-        )
-        .map_err(|rejection| WireOperationError::from_stable(rejection.error, rejection.reason))?;
-
     let mut all_vectors = vec![Vec::new(); batch.items.len()];
-    let mut batch_cursor = 0_usize;
-    let mut dispatch_count = 0_usize;
-    let mut scheduler_wait_ms = 0.0_f64;
-    while batch_cursor < engine_batches.len() {
+    for (dispatch, indices) in engine_batches.iter().enumerate() {
         // Expired work starts no further quanta; an engine call already
         // dispatched drains under its own guards.
         if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
@@ -418,22 +385,6 @@ pub(crate) async fn execute_embedding_quanta(
                 "execution deadline passed between embedding quanta",
             ));
         }
-        let wait_started = Instant::now();
-        let Some(dispatch) = scheduler.next_dispatch(&SystemClock) else {
-            scheduler_wait_ms += wait_started.elapsed().as_secs_f64() * 1_000.0;
-            tokio::task::yield_now().await;
-            continue;
-        };
-        scheduler_wait_ms += wait_started.elapsed().as_secs_f64() * 1_000.0;
-        ane_lane_timing(
-            "bulk_scheduler_dispatch",
-            &model.model_id,
-            job_id,
-            wait_started,
-        );
-        dispatch_count += 1;
-        let indices = &engine_batches[batch_cursor];
-        batch_cursor += 1;
         let quantum_tokens = indices
             .iter()
             .map(|&index| batch.items[index].len().max(1) as u64)
@@ -443,13 +394,15 @@ pub(crate) async fn execute_embedding_quanta(
             .map(|&index| batch.items[index].clone())
             .collect::<Vec<_>>();
         let call_started = Instant::now();
-        let quantum_item_count = quantum_items.len();
+        // Each engine call takes and releases the lane and the permit by
+        // itself, so searches get their turn between two calls of a batch.
         let mut vectors = execute_embedding(
             runtime,
             model,
             TokenBatch {
                 items: quantum_items,
             },
+            QueueClass::Bulk,
             deadline,
             job_id,
         )
@@ -458,10 +411,9 @@ pub(crate) async fn execute_embedding_quanta(
         if profile {
             tracing::debug!(
                 target: "perf",
-                dispatch = dispatch_count,
-                items = quantum_item_count,
+                dispatch = dispatch + 1,
+                items = indices.len(),
                 tokens = quantum_tokens,
-                scheduler_quantum = dispatch.quantum_tokens,
                 engine_ms = format_args!("{:.3}", call_started.elapsed().as_secs_f64() * 1_000.0),
                 "quanta"
             );
@@ -469,18 +421,15 @@ pub(crate) async fn execute_embedding_quanta(
         for (&index, vector) in indices.iter().zip(vectors.drain(..)) {
             all_vectors[index] = vector;
         }
-        scheduler.complete_dispatch(&dispatch);
-        // Give the async runtime a boundary between bounded engine calls. The
-        // scheduler remains the source of class ordering and quantum fairness.
+        // Give the async runtime a boundary between bounded engine calls.
         tokio::task::yield_now().await;
     }
     ane_lane_timing("bulk_execution_total", &model.model_id, job_id, started);
     if profile {
         tracing::debug!(
             target: "perf",
-            total_items = item_count,
-            dispatches = dispatch_count,
-            scheduler_wait_ms = format_args!("{scheduler_wait_ms:.3}"),
+            total_items = batch.items.len(),
+            dispatches = engine_batches.len(),
             total_ms = format_args!("{:.3}", started.elapsed().as_secs_f64() * 1_000.0),
             "quanta"
         );

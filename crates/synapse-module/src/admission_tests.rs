@@ -255,7 +255,7 @@ async fn execution_permit_timeout_fires_when_all_permits_are_held() {
     }
     let start = tokio::time::Instant::now();
     let deadline = tokio::time::Instant::now() + Duration::from_millis(20);
-    let error = acquire_execution_permit(&runtime, Some(deadline))
+    let error = acquire_execution_permit(&runtime, QueueClass::Interactive, Some(deadline))
         .await
         .err()
         .expect("a saturated execution semaphore must time out");
@@ -268,10 +268,14 @@ async fn execution_permit_timeout_fires_when_all_permits_are_held() {
     );
 
     let zero_start = tokio::time::Instant::now();
-    let zero_error = acquire_execution_permit(&runtime, Some(tokio::time::Instant::now()))
-        .await
-        .err()
-        .expect("a saturated execution semaphore must reject a zero deadline");
+    let zero_error = acquire_execution_permit(
+        &runtime,
+        QueueClass::Interactive,
+        Some(tokio::time::Instant::now()),
+    )
+    .await
+    .err()
+    .expect("a saturated execution semaphore must reject a zero deadline");
     assert_eq!(zero_error.code, "deadline_exceeded");
     assert!(
         zero_start.elapsed() <= Duration::from_millis(500),

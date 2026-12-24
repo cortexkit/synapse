@@ -132,8 +132,11 @@ pub(super) async fn wait(
         Err(error) => return Some(Err(companion_failure(error, &id))),
     };
     let cached = wait_for_lane(state, job, &id).await?;
-    let permit =
-        wait_while_queued(state, job, state.runtime.execution.clone().acquire_owned()).await?;
+    let permit = state.runtime.execution_turnstile.wait(
+        QueueClass::Bulk,
+        state.runtime.execution.clone().acquire_owned(),
+    );
+    let permit = wait_while_queued(state, job, permit).await?;
     Some(
         permit
             .map(|_permit| Pass {

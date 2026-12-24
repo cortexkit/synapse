@@ -131,6 +131,7 @@ async fn serve_replay(
                 candidates: pairs.clone(),
             },
             Some(pairs),
+            QueueClass::Bulk,
             None,
             None,
         )

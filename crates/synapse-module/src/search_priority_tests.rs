@@ -1,0 +1,266 @@
+//! What a search can rely on while bulk work queues for the same lane or for
+//! the engine-wide execution permits.
+
+use super::*;
+use std::{any::Any, future::Future, pin::Pin, task::Poll};
+use tests::{response_result, test_machine_profile, test_module_state, test_storage_descriptor};
+
+type Held = Box<dyn Any>;
+type Waiter<'a> = Pin<Box<dyn Future<Output = Result<Held, WireOperationError>> + 'a>>;
+
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    Lane,
+    Permits,
+}
+
+async fn poll_once<F: Future + ?Sized>(mut future: Pin<&mut F>) -> Option<F::Output> {
+    std::future::poll_fn(|context| {
+        Poll::Ready(match future.as_mut().poll(context) {
+            Poll::Ready(output) => Some(output),
+            Poll::Pending => None,
+        })
+    })
+    .await
+}
+
+/// Callers of one lock. Nothing runs by itself: a caller queues when it joins,
+/// and the lock changes hands only in `finish_oldest`.
+struct Callers<'a> {
+    runtime: &'a RuntimeState,
+    place: Place,
+    waiting: Vec<(String, Waiter<'a>)>,
+    running: VecDeque<Held>,
+    started: Vec<String>,
+    failed: Vec<(String, String)>,
+}
+
+impl<'a> Callers<'a> {
+    /// Bulk calls hold everything there is to hold; the callers named in
+    /// `names` queue behind them in that order.
+    async fn behind_running_bulk(
+        runtime: &'a RuntimeState,
+        place: Place,
+        names: &[&str],
+    ) -> Callers<'a> {
+        let mut callers = Callers {
+            runtime,
+            place,
+            waiting: Vec::new(),
+            running: VecDeque::new(),
+            started: Vec::new(),
+            failed: Vec::new(),
+        };
+        let capacity = match place {
+            Place::Lane => 1,
+            Place::Permits => runtime.execution.available_permits(),
+        };
+        for _ in 0..capacity {
+            callers.join("running bulk", None).await;
+        }
+        assert_eq!(callers.running.len(), capacity);
+        callers.started.clear();
+        for name in names {
+            callers.join(name, None).await;
+        }
+        assert!(callers.started.is_empty());
+        callers
+    }
+
+    async fn join(&mut self, name: &str, deadline: Option<tokio::time::Instant>) {
+        let (runtime, place) = (self.runtime, self.place);
+        let class = if name.contains("bulk") {
+            QueueClass::Bulk
+        } else {
+            QueueClass::Interactive
+        };
+        let acquire = async move {
+            Ok(match place {
+                Place::Lane => {
+                    Box::new(acquire_lane_execution(runtime, "lane", class, deadline).await?)
+                        as Held
+                }
+                Place::Permits => {
+                    Box::new(acquire_execution_permit(runtime, class, deadline).await?)
+                }
+            })
+        };
+        self.waiting.push((name.to_string(), Box::pin(acquire)));
+        self.settle().await;
+    }
+
+    /// Polls every caller until none of them gets any further.
+    async fn settle(&mut self) {
+        let mut progress = true;
+        while progress {
+            progress = false;
+            for (name, mut waiter) in std::mem::take(&mut self.waiting) {
+                match poll_once(waiter.as_mut()).await {
+                    Some(Ok(held)) => {
+                        self.running.push_back(held);
+                        self.started.push(name);
+                        progress = true;
+                    }
+                    Some(Err(error)) => {
+                        self.failed.push((name, error.code));
+                        progress = true;
+                    }
+                    None => self.waiting.push((name, waiter)),
+                }
+            }
+            // A task that polls many locks without yielding is told "pending"
+            // by Tokio at some point, whatever the lock's state.
+            tokio::task::yield_now().await;
+        }
+    }
+
+    async fn finish_oldest(&mut self) {
+        drop(self.running.pop_front().expect("a running call"));
+        self.settle().await;
+    }
+}
+
+fn runtime() -> RuntimeState {
+    RuntimeState::from_catalog(ModuleConfig::default(), Vec::new()).unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_search_starts_after_at_most_two_bulk_calls() {
+    for place in [Place::Lane, Place::Permits] {
+        let runtime = runtime();
+        let mut callers = Callers::behind_running_bulk(
+            &runtime,
+            place,
+            &["bulk 1", "bulk 2", "bulk 3", "bulk 4", "search"],
+        )
+        .await;
+        callers.finish_oldest().await;
+        callers.finish_oldest().await;
+        assert_eq!(callers.started, ["bulk 1", "search"], "{place:?}");
+    }
+}
+
+/// With a search always waiting, searches and bulk calls take turns: neither
+/// waits for all of the other.
+#[tokio::test(start_paused = true)]
+async fn bulk_calls_get_their_turn_under_a_steady_stream_of_searches() {
+    for place in [Place::Lane, Place::Permits] {
+        let runtime = runtime();
+        let mut callers = Callers::behind_running_bulk(
+            &runtime,
+            place,
+            &["bulk 1", "bulk 2", "bulk 3", "search"],
+        )
+        .await;
+        for _ in 0..6 {
+            callers.finish_oldest().await;
+            if callers.waiting.iter().all(|(name, _)| name != "search") {
+                callers.join("search", None).await;
+            }
+        }
+        assert_eq!(
+            callers.started,
+            ["bulk 1", "search", "bulk 2", "search", "bulk 3", "search"],
+            "{place:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn bulk_waiters_that_go_away_block_nobody() {
+    for place in [Place::Lane, Place::Permits] {
+        let runtime = runtime();
+        let mut callers =
+            Callers::behind_running_bulk(&runtime, place, &["bulk at the lock"]).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        callers.join("expiring bulk", Some(deadline)).await;
+        callers.join("cancelled bulk", None).await;
+        callers.join("patient bulk", None).await;
+        callers.join("search", None).await;
+
+        // One is cancelled in the turnstile's queue and one while it holds the
+        // turnstile. That passes the turnstile to the third, which then expires.
+        for gone in ["cancelled bulk", "bulk at the lock"] {
+            callers.waiting.retain(|(name, _)| name != gone);
+        }
+        callers.settle().await;
+        assert!(callers.failed.is_empty(), "{place:?}");
+        tokio::time::advance(Duration::from_secs(1)).await;
+        callers.settle().await;
+        assert_eq!(
+            callers.failed,
+            [("expiring bulk".into(), "deadline_exceeded".into())],
+            "{place:?}"
+        );
+
+        callers.finish_oldest().await;
+        callers.finish_oldest().await;
+        assert_eq!(callers.started, ["search", "patient bulk"], "{place:?}");
+    }
+}
+
+/// Which requests count as a search. The execution turnstile is held for the
+/// whole test, so a bulk request runs into its deadline and a search passes.
+#[tokio::test(start_paused = true)]
+async fn queries_and_short_reranks_pass_the_turnstile_and_batches_queue_at_it() {
+    let (dir, descriptor) = test_storage_descriptor("search-priority");
+    let store = Arc::new(SynapseStore::open(&descriptor).unwrap());
+    let profile = test_machine_profile("search-priority");
+    store.observe_profile(&profile, 10, 1).unwrap();
+    let mut state = test_module_state(store, profile);
+    let config = ModuleConfig::default();
+    std::fs::write(
+        dir.join("tokenizer.json"),
+        br#"{"version":"1.0","truncation":null,"padding":null,"added_tokens":[],"normalizer":null,"pre_tokenizer":{"type":"WhitespaceSplit"},"post_processor":null,"decoder":null,"model":{"type":"WordLevel","vocab":{"[UNK]":0,"hello":1},"unk_token":"[UNK]"}}"#,
+    )
+    .unwrap();
+    let specs = ["embed", "rerank"]
+        .into_iter()
+        .enumerate()
+        .map(|(index, task)| {
+            let path = dir.join(format!("{task}.safetensors"));
+            std::fs::write(&path, task).unwrap();
+            let preload = serde_json::from_value(json!({
+                "model_id": format!("search-priority-{task}"),
+                "engine": test_deterministic::NAME,
+                "task": task,
+                "profile": test_deterministic::PROFILE,
+                "model_path": path,
+                "tokenizer_path": dir.join("tokenizer.json"),
+                "max_tokens": 16,
+            }))
+            .unwrap();
+            build_preload_catalog_model(index, preload, &config.inline, &config.jobs).unwrap()
+        })
+        .collect();
+    let inner = Arc::get_mut(&mut state).unwrap();
+    inner.model_cache = Arc::new(ModelCache::new(dir.join("cache")));
+    inner.runtime = Arc::new(RuntimeState::from_catalog(config, specs).unwrap());
+
+    let turnstile = state.runtime.execution_turnstile.clone();
+    let mut held = Box::pin(turnstile.wait(QueueClass::Bulk, std::future::pending::<()>()));
+    assert!(poll_once(held.as_mut()).await.is_none());
+
+    let query = json!({"model": "search-priority-embed", "text": "hello"});
+    let reply = response_result(embed_query(state.clone(), query).await, "embed.query");
+    assert!(reply["vectors"].is_array(), "{reply}");
+    let batch = json!({"model": "search-priority-embed", "texts": ["hello"]});
+    let reply = response_result(embed_batch(state.clone(), batch).await, "embed.batch");
+    assert_eq!(reply["error"]["code"], "deadline_exceeded", "{reply}");
+    for (candidates, search) in [(20, true), (21, false)] {
+        let params = json!({
+            "model": "search-priority-rerank",
+            "query": "hello",
+            "candidates": vec!["hello"; candidates],
+        });
+        let reply = response_result(rerank_score(state.clone(), params).await, "rerank.score");
+        if search {
+            assert_eq!(reply["scores"].as_array().unwrap().len(), candidates);
+        } else {
+            assert_eq!(reply["error"]["code"], "deadline_exceeded", "{reply}");
+        }
+    }
+    drop(held);
+    drop(state);
+    let _ = std::fs::remove_dir_all(dir);
+}
