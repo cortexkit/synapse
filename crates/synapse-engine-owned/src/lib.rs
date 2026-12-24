@@ -1074,8 +1074,6 @@ const fn package_revision(family: ModelFamily, projections: ProjectionDtype) -> 
     match family {
         // Long sequences: attention in parts, and one sequence to a graph.
         ModelFamily::Qwen3 => 6,
-        // Long sequences: attention in parts.
-        ModelFamily::GteModernBert => graph_revision(projections) + 1,
         _ => graph_revision(projections),
     }
 }
@@ -1724,12 +1722,13 @@ mod tests {
         );
         let qwen = name(ModelFamily::Qwen3, OwnedDType::F16, ProjectionDtype::F32);
         // Same weights, same dtype: the two ModernBERT graphs still get separate
-        // directories. All these graphs were rebuilt with the same results: the
-        // compiled ones have a newer revision than the engine identity (4 and 5),
-        // and the older ones are pruned.
-        assert!(f32_projections.starts_with("gte-modernbert-graph-v5-bucket-policy-v2-"));
+        // directories, and lanes without the opt-in keep the revision-4 key
+        // (gte-modernbert-graph-v4-...) that their cached executables live under.
+        assert!(f32_projections.starts_with("gte-modernbert-graph-v4-bucket-policy-v2-"));
         assert!(f16_projections
-            .starts_with("gte-modernbert-f16-projections-graph-v6-bucket-policy-v2-"));
+            .starts_with("gte-modernbert-f16-projections-graph-v5-bucket-policy-v2-"));
+        // Qwen3's graph was rebuilt with the same results: its compiled graphs have
+        // a newer revision than its engine identity, and the older ones are pruned.
         assert!(qwen.starts_with("qwen3-0.6b-graph-v6-bucket-policy-v2-"));
         let rebuilt = cache_root.join(qwen.replace("-graph-v6-", "-graph-v4-"));
         std::fs::create_dir_all(&rebuilt).unwrap();
@@ -1741,7 +1740,7 @@ mod tests {
         assert_ne!(f32_projections, f16_projections);
 
         // Resolving either graph's key, in either order, prunes neither: the
-        // revision-5 directory is not an older revision of the f16-projection graph.
+        // revision-4 directory is not an older revision of the f16-projection graph.
         for projections in [
             ProjectionDtype::F16,
             ProjectionDtype::F32,
@@ -1759,7 +1758,7 @@ mod tests {
         }
 
         // An older revision of the f16-projection graph itself is still stale.
-        let stale = cache_root.join(f16_projections.replace("-graph-v6-", "-graph-v5-"));
+        let stale = cache_root.join(f16_projections.replace("-graph-v5-", "-graph-v4-"));
         std::fs::create_dir_all(&stale).unwrap();
         name(
             ModelFamily::GteModernBert,

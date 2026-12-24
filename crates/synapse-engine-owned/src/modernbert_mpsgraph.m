@@ -216,46 +216,6 @@ static MPSGraphTensor *modernbert_rope(
     );
 }
 
-// The attention of some query rows over all keys and values.
-static MPSGraphTensor *modernbert_attention_rows(
-    MPSGraph *graph,
-    MPSGraphTensor *query,
-    MPSGraphTensor *key,
-    MPSGraphTensor *value,
-    MPSGraphTensor *mask,
-    double attention_scale,
-    MPSDataType data_type
-) {
-    if (@available(macOS 15.0, *)) {
-        // One operation of MPSGraph for scale, mask, softmax and the product with the
-        // values, so the score table is never a tensor of its own. It runs in f32; the
-        // context goes back to the graph's type.
-        MPSGraphTensor *context = [graph scaledDotProductAttentionWithQueryTensor:modernbert_cast(graph, query, MPSDataTypeFloat32)
-                                                                        keyTensor:modernbert_cast(graph, key, MPSDataTypeFloat32)
-                                                                      valueTensor:modernbert_cast(graph, value, MPSDataTypeFloat32)
-                                                                       maskTensor:mask
-                                                                            scale:(float)attention_scale
-                                                                             name:nil];
-        return modernbert_cast(graph, context, data_type);
-    }
-    key = [graph transposeTensor:key dimension:2 withDimension:3 name:nil];
-    MPSGraphTensor *scores = modernbert_matmul(graph, query, key, data_type);
-    scores = modernbert_cast(graph, scores, MPSDataTypeFloat32);
-    MPSGraphTensor *scale = [graph constantWithScalar:attention_scale dataType:MPSDataTypeFloat32];
-    scores = [graph multiplicationWithPrimaryTensor:scores secondaryTensor:scale name:nil];
-    scores = [graph additionWithPrimaryTensor:scores secondaryTensor:mask name:nil];
-    scores = [graph softMaxWithTensor:scores axis:3 name:nil];
-    scores = modernbert_cast(graph, scores, data_type);
-    return modernbert_matmul(graph, scores, value, data_type);
-}
-
-// Sequences longer than ATTENTION_WHOLE_LIMIT are calculated ATTENTION_ROWS
-// query rows at a time. On macOS 15, MPSGraph returns wrong numbers or NaN without
-// an error for a whole sequence of 8,192 tokens. A query row depends on no other,
-// so the parts give the same result, and they need far less memory.
-static const uint64_t ATTENTION_WHOLE_LIMIT = 1024;
-static const uint64_t ATTENTION_ROWS = 512;
-
 static void modernbert_plan_free(ModernBertPlan *plan) {
     if (plan == NULL) {
         return;
@@ -406,6 +366,7 @@ static ModernBertPlan *modernbert_plan_new(
     MPSShape *qkv_shape = @[ @(batch), @(seq), @3, @(heads), @(head_dim) ];
     MPSShape *head_shape = @[ @(batch), @(seq), @(heads), @(head_dim) ];
     double attention_scale = 1.0 / sqrt((double)head_dim);
+    MPSGraphTensor *scale = [plan->graph constantWithScalar:attention_scale dataType:MPSDataTypeFloat32];
     NSMutableArray<MPSGraphTensor *> *layer_outputs = [NSMutableArray arrayWithCapacity:(NSUInteger)layer_count];
     NSMutableArray<MPSGraphTensor *> *debug_outputs = [NSMutableArray array];
     NSMutableArray<NSString *> *debug_names = [NSMutableArray array];
@@ -443,20 +404,36 @@ static ModernBertPlan *modernbert_plan_new(
         key = modernbert_rope(plan->graph, key, cosine, sine, data_type);
         if (index == 0) { [debug_outputs addObject:query]; [debug_names addObject:@"query-rope"]; }
         MPSGraphTensor *mask = sliding ? plan->local_mask_tensor : plan->full_mask_tensor;
-        MPSGraphTensor *context;
-        if (seq <= ATTENTION_WHOLE_LIMIT) {
-            context = modernbert_attention_rows(plan->graph, query, key, value, mask, attention_scale, data_type);
+        MPSGraphTensor *context = nil;
+        if (@available(macOS 15.0, *)) {
+            // Fused scaled-dot-product attention: MPSGraph merges scale, mask add, softmax and
+            // the value matmul into one kernel instead of materializing the [B,H,S,S] score
+            // tensor. Q/K/V are cast to f32 for the fused op and the context is cast back to the
+            // graph dtype, so downstream ops are unchanged. The additive mask (full or local
+            // sliding-window) feeds the fused op directly, preserving ModernBERT's alternating
+            // global/local attention; layer 0 has no attention norm in either branch.
+            MPSGraphTensor *sdpa_query = modernbert_cast(plan->graph, query, MPSDataTypeFloat32);
+            MPSGraphTensor *sdpa_key = modernbert_cast(plan->graph, key, MPSDataTypeFloat32);
+            MPSGraphTensor *sdpa_value = modernbert_cast(plan->graph, value, MPSDataTypeFloat32);
+            context = [plan->graph scaledDotProductAttentionWithQueryTensor:sdpa_query
+                                                                  keyTensor:sdpa_key
+                                                                valueTensor:sdpa_value
+                                                                 maskTensor:mask
+                                                                      scale:(float)attention_scale
+                                                                       name:nil];
+            context = modernbert_cast(plan->graph, context, data_type);
+            if (index == 0) { [debug_outputs addObject:context]; [debug_names addObject:@"softmax"]; }
         } else {
-            NSMutableArray<MPSGraphTensor *> *row_parts = [NSMutableArray array];
-            for (uint64_t start = 0; start < seq; start += ATTENTION_ROWS) {
-                const NSInteger count = (NSInteger)MIN(ATTENTION_ROWS, seq - start);
-                MPSGraphTensor *query_rows = [plan->graph sliceTensor:query dimension:2 start:(NSInteger)start length:count name:nil];
-                MPSGraphTensor *mask_rows = [plan->graph sliceTensor:mask dimension:2 start:(NSInteger)start length:count name:nil];
-                [row_parts addObject:modernbert_attention_rows(plan->graph, query_rows, key, value, mask_rows, attention_scale, data_type)];
-            }
-            context = [plan->graph concatTensors:row_parts dimension:2 name:nil];
+            key = [plan->graph transposeTensor:key dimension:2 withDimension:3 name:nil];
+            MPSGraphTensor *scores = modernbert_matmul(plan->graph, query, key, data_type);
+            scores = modernbert_cast(plan->graph, scores, MPSDataTypeFloat32);
+            scores = [plan->graph multiplicationWithPrimaryTensor:scores secondaryTensor:scale name:nil];
+            scores = [plan->graph additionWithPrimaryTensor:scores secondaryTensor:mask name:nil];
+            scores = [plan->graph softMaxWithTensor:scores axis:3 name:nil];
+            if (index == 0) { [debug_outputs addObject:scores]; [debug_names addObject:@"softmax"]; }
+            scores = modernbert_cast(plan->graph, scores, data_type);
+            context = modernbert_matmul(plan->graph, scores, value, data_type);
         }
-        if (index == 0) { [debug_outputs addObject:context]; [debug_names addObject:@"softmax"]; }
         context = [plan->graph transposeTensor:context permutation:@[ @0, @2, @1, @3 ] name:nil];
         context = [plan->graph reshapeTensor:context withShape:plan->hidden_2d_shape name:nil];
         if (index == 0) { [debug_outputs addObject:context]; [debug_names addObject:@"context"]; }
