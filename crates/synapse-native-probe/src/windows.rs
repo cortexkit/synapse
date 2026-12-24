@@ -91,20 +91,25 @@ pub fn processor_architecture() -> io::Result<u16> {
     Ok(unsafe { reading.Anonymous.Anonymous.wProcessorArchitecture })
 }
 
-/// How long the computer has been running, without the time it slept or
-/// hibernated. `None` if Windows doesn't tell.
+/// How long the computer has slept or hibernated since it started, to within a
+/// few hundredths of a second. Zero if Windows doesn't tell.
 ///
-/// Rust's `Instant` counts that time on Windows.
-pub fn awake_time() -> Option<std::time::Duration> {
-    use windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
+/// Rust's `Instant` counts that time on Windows, unlike on macOS and Linux.
+pub fn time_asleep() -> std::time::Duration {
+    use windows_sys::Win32::System::{
+        SystemInformation::GetTickCount64, WindowsProgramming::QueryUnbiasedInterruptTime,
+    };
 
-    let mut ticks = 0;
-    // SAFETY: ticks is writable for this synchronous call, which does not
+    let mut awake_ticks = 0;
+    // SAFETY: awake_ticks is writable for this synchronous call, which does not
     // retain its pointer.
-    let ok = unsafe { QueryUnbiasedInterruptTime(&mut ticks) };
+    if unsafe { QueryUnbiasedInterruptTime(&mut awake_ticks) } == 0 {
+        return std::time::Duration::ZERO;
+    }
+    // SAFETY: the call takes nothing and can't fail.
+    let since_start_ms = unsafe { GetTickCount64() };
     // One tick is 100 ns.
-    (ok != 0)
-        .then(|| std::time::Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100))
+    std::time::Duration::from_millis(since_start_ms.saturating_sub(awake_ticks / 10_000))
 }
 
 /// Total physical memory in bytes, not available memory or commit capacity.
@@ -207,9 +212,9 @@ mod tests {
             9 | 12
         ));
         assert!(total_physical_memory().expect("GlobalMemoryStatusEx") > 0);
-        let first = awake_time().expect("QueryUnbiasedInterruptTime");
-        assert!(!first.is_zero());
-        assert!(awake_time().unwrap() >= first);
+        // Nothing puts the test's computer to sleep between the two readings.
+        let first = time_asleep();
+        assert!(time_asleep().abs_diff(first) < std::time::Duration::from_secs(1));
     }
 
     #[test]

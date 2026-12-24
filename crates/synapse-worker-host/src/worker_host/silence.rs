@@ -4,29 +4,29 @@ use std::{future::Future, time::Duration};
 
 use tokio::time::{timeout_at, Instant};
 
-/// Two clocks that agree while the computer is awake can still differ by their
-/// resolution and drift. A larger difference means that it slept.
+/// The two clocks behind `time_asleep` differ by their resolution, so a smaller
+/// change than this isn't sleep.
 const CLOCK_TOLERANCE: Duration = Duration::from_secs(1);
 
 pub(super) struct Silence {
     window: Duration,
     since: Instant,
-    awake_since: Option<Duration>,
-    awake: fn() -> Option<Duration>,
+    asleep_before: Duration,
+    asleep: fn() -> Duration,
 }
 
 impl Silence {
     /// Starts to count now.
     pub(super) fn new(window: Duration) -> Self {
-        Self::with_clock(window, awake_time)
+        Self::with_clock(window, time_asleep)
     }
 
-    fn with_clock(window: Duration, awake: fn() -> Option<Duration>) -> Self {
+    fn with_clock(window: Duration, asleep: fn() -> Duration) -> Self {
         Self {
             window,
             since: Instant::now(),
-            awake_since: awake(),
-            awake,
+            asleep_before: asleep(),
+            asleep,
         }
     }
 
@@ -39,33 +39,24 @@ impl Silence {
             if let Ok(done) = timeout_at(self.since + self.window, &mut work).await {
                 return Some(done);
             }
-            if !self.slept() {
+            if (self.asleep)() <= self.asleep_before + CLOCK_TOLERANCE {
                 return None;
             }
-            *self = Self::with_clock(self.window, self.awake);
-        }
-    }
-
-    fn slept(&self) -> bool {
-        match (self.awake_since, (self.awake)()) {
-            (Some(start), Some(now)) => {
-                self.since.elapsed() > now.saturating_sub(start) + CLOCK_TOLERANCE
-            }
-            _ => false,
+            *self = Self::with_clock(self.window, self.asleep);
         }
     }
 }
 
-/// How long the computer has been awake, or `None` where the tokio clock
-/// already stands still during sleep, as on macOS and Linux.
-fn awake_time() -> Option<Duration> {
+/// How long the computer has slept since it started. Always zero on macOS and
+/// Linux, where the tokio clock stands still during sleep anyway.
+fn time_asleep() -> Duration {
     #[cfg(target_os = "windows")]
     {
-        synapse_native_probe::windows::awake_time()
+        synapse_native_probe::windows::time_asleep()
     }
     #[cfg(not(target_os = "windows"))]
     {
-        None
+        Duration::ZERO
     }
 }
 
@@ -76,26 +67,20 @@ mod tests {
 
     thread_local! {
         static SLEPT: Cell<Duration> = const { Cell::new(Duration::ZERO) };
-        static BOOT: Instant = Instant::now();
-    }
-
-    /// Like the tokio clock, minus the time that a test says was slept.
-    fn awake() -> Option<Duration> {
-        Some(BOOT.with(Instant::elapsed) - SLEPT.get())
     }
 
     #[tokio::test(start_paused = true)]
     async fn time_asleep_does_not_count_as_silence() {
         const WINDOW: Duration = Duration::from_secs(120);
-        BOOT.with(|_| ());
+        let asleep = || SLEPT.get();
         // Awake the whole time: the worker is stuck.
-        let mut silence = Silence::with_clock(WINDOW, awake);
+        let mut silence = Silence::with_clock(WINDOW, asleep);
         let stuck = silence.bound(std::future::pending::<()>()).await;
         assert_eq!(stuck, None);
 
         // The computer slept for eight hours. The worker goes on afterwards and
         // answers within a new window.
-        let mut silence = Silence::with_clock(WINDOW, awake);
+        let mut silence = Silence::with_clock(WINDOW, asleep);
         let answer = silence
             .bound(async {
                 let night = Duration::from_secs(8 * 3600);
@@ -108,10 +93,11 @@ mod tests {
         assert_eq!(answer, Some("answer"));
 
         // A worker that stays silent after waking is still stopped.
-        let mut silence = Silence::with_clock(WINDOW, awake);
-        let woke = Instant::now() + Duration::from_secs(3600);
-        SLEPT.set(SLEPT.get() + Duration::from_secs(3600));
-        tokio::time::advance(Duration::from_secs(3600)).await;
+        let mut silence = Silence::with_clock(WINDOW, asleep);
+        let nap = Duration::from_secs(3600);
+        let woke = Instant::now() + nap;
+        SLEPT.set(SLEPT.get() + nap);
+        tokio::time::advance(nap).await;
         assert_eq!(silence.bound(std::future::pending::<()>()).await, None);
         assert!(woke.elapsed() >= WINDOW);
     }
