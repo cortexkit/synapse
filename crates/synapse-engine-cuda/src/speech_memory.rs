@@ -1,4 +1,4 @@
-use anyhow::{ensure, Result};
+use anyhow::Result;
 use synapse_core::SpeechMemoryRefusal;
 
 unsafe extern "C" {
@@ -8,7 +8,13 @@ unsafe extern "C" {
 pub(crate) fn load_free_bytes() -> Result<u64> {
     let (mut free, mut total) = (0, 0);
     let status = unsafe { cudaMemGetInfo(&mut free, &mut total) };
-    ensure!(status == 0, "cudaMemGetInfo failed with status {status}");
+    if status != 0 {
+        return Err(crate::CudaFailure::from_status(
+            status,
+            format!("cudaMemGetInfo failed with status {status}"),
+        )
+        .into());
+    }
     Ok(free as u64)
 }
 

@@ -176,10 +176,13 @@ pub fn floor_envelope_for_profile(
         }
         Err(error) => {
             let message = error.to_string();
-            let code = if message.starts_with("cuda_runtime_missing:") {
+            // The probe names a missing library, a missing driver or the
+            // driver's own error in its message. Anything else is a fault we
+            // can't name, not proof that there is no driver.
+            let code = if message.starts_with("cuda_") {
                 message.as_str()
             } else {
-                "cuda_no_driver"
+                "cuda_probe_failed"
             };
             json!({"status":"refused","code":code,"required":required,"observed":null})
         }

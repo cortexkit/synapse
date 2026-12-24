@@ -27,7 +27,7 @@ pub(super) fn load_transcribe(
     format: String,
     config: std::collections::BTreeMap<String, String>,
     max_frame: u32,
-) -> WorkerResponse {
+) -> Result<WorkerResponse> {
     use synapse_core::{
         RuntimeConfig, TranscribeRevision, ValidatedArtifact, CUDA_TRANSCRIBE_KERNEL_REVISION,
     };
@@ -76,9 +76,12 @@ pub(super) fn load_transcribe(
         }
         Ok(loaded)
     })();
-    result.unwrap_or_else(|e| {
+    result.or_else(|e| {
         if let Some(refusal) = e.downcast_ref::<synapse_core::SpeechMemoryRefusal>() {
-            return refusal.response(req_id);
+            return Ok(refusal.response(req_id));
+        }
+        if let Some(failure) = e.downcast_ref::<synapse_engine_cuda::CudaFailure>() {
+            return crate::failure::load_reply(req_id, failure);
         }
         let message = e.to_string();
         let code = match message.as_str() {
@@ -86,9 +89,10 @@ pub(super) fn load_transcribe(
             | "invalid_max_encoder_frames"
             | "package_digest_mismatch"
             | "model_unsupported" => message.as_str(),
+            code if code.starts_with("cuda_") => code,
             _ => "artifact_invalid",
         };
-        error_response(Some(req_id), code, &message)
+        Ok(error_response(Some(req_id), code, &message))
     })
 }
 
@@ -161,6 +165,11 @@ pub(super) fn serve_transcribe<S: Read + Write>(
                     &refusal.response(req_id),
                     max_frame,
                 )?);
+            }
+            #[cfg(feature = "cuda")]
+            if let Some(failure) = error.downcast_ref::<synapse_engine_cuda::CudaFailure>() {
+                let reply = crate::failure::inference_reply(req_id, failure)?;
+                return Ok(write_json_frame(stream, &reply, max_frame)?);
             }
             let message = error.to_string();
             let code = if message.starts_with("invalid_request") {

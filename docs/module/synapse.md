@@ -672,7 +672,7 @@ Someone paused the Neural Engine with `ck synapse lanes pause`. The reply says w
 
 #### `engine_crashed`
 
-A model failed while loading or running. Retry after a short wait. If its worker fails twice in a row, the lane goes into a 10-minute cool-down: requests are refused with `engine_crashed` and the time left, and the cool-down lifts by itself. Restarting the engine clears it at once. The engine never switches the request to another backend.
+A model failed while loading or running, or the GPU had too little free memory to load it. Retry after a short wait; closing other programs that use the GPU can help. If its worker fails twice in a row, the lane goes into a 10-minute cool-down: requests are refused with `engine_crashed` and the time left, and the cool-down lifts by itself. Restarting the engine clears it at once. The engine never switches the request to another backend.
 
 #### `sequence_too_long`
 

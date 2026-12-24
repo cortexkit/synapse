@@ -7,7 +7,9 @@ use anyhow::{Context, Result};
 use synapse_core::{decode_f32_frame, worker_framing_sync::read_frame, WorkerRequest};
 use synapse_engine_cuda::{manifest, qwen3_asr::OwnedCudaQwen3AsrEngine, HardwareFloorProbe};
 
-use super::{profile, refuse, run, AsrError, AsrRequest, WorkerResponse, ASR_ENCODER_WIDTH};
+use super::{
+    profile, refuse, run, AsrError, AsrRequest, CudaFailure, WorkerResponse, ASR_ENCODER_WIDTH,
+};
 use crate::{error_response, LoadEnvironment, LoadedEngine, LoadedModel, WorkerState};
 
 pub(crate) struct LoadedAsr {
@@ -36,26 +38,36 @@ pub(crate) fn load(
     digest: &str,
     config: &BTreeMap<String, String>,
     environment: LoadEnvironment,
-) -> WorkerResponse {
+) -> Result<WorkerResponse> {
     let started = Instant::now();
     let max_mel_frames = match profile::check_runtime(config, environment.max_frame) {
         Ok(frames) => frames,
-        Err(code) => return error_response(Some(req_id), code, "CUDA ASR LOAD profile refused"),
+        Err(code) => {
+            return Ok(error_response(
+                Some(req_id),
+                code,
+                "CUDA ASR LOAD profile refused",
+            ))
+        }
     };
     let verified =
         match profile::verify_package(Path::new(path), digest, &profile::pinned_manifest()) {
             Ok(verified) => verified,
             Err(error) => {
-                return error_response(Some(req_id), "package_digest_mismatch", &error.to_string())
+                return Ok(error_response(
+                    Some(req_id),
+                    "package_digest_mismatch",
+                    &error.to_string(),
+                ))
             }
         };
     let envelope = floor_envelope((environment.probe)());
     if envelope["status"] != "ok" {
-        return error_response(
+        return Ok(error_response(
             Some(req_id),
             envelope["code"].as_str().unwrap(),
             "CUDA floor refused ASR load",
-        );
+        ));
     }
     let resident_bound = match config
         .get(synapse_core::ASR_RESIDENT_BOUND_BYTES)
@@ -64,11 +76,11 @@ pub(crate) fn load(
     {
         Ok(bound) if bound != Some(0) => bound,
         _ => {
-            return error_response(
+            return Ok(error_response(
                 Some(req_id),
                 "asr_profile_invalid",
                 "invalid ASR resident memory bound",
-            )
+            ))
         }
     };
     let engine =
@@ -76,17 +88,23 @@ pub(crate) fn load(
             Ok(engine) => engine,
             Err(error) => {
                 if let Some(refusal) = error.downcast_ref::<synapse_core::SpeechMemoryRefusal>() {
-                    return refusal.response(req_id);
+                    return Ok(refusal.response(req_id));
                 }
+                if let Some(failure) = error.downcast_ref::<CudaFailure>() {
+                    return crate::failure::load_reply(req_id, failure);
+                }
+                let message = error.to_string();
                 let code = if matches!(
                     error.downcast_ref::<AsrError>(),
                     Some(AsrError::PackageDigestMismatch(_))
                 ) {
                     "package_digest_mismatch"
+                } else if message.starts_with("cuda_") {
+                    message.as_str()
                 } else {
                     "artifact_invalid"
                 };
-                return error_response(Some(req_id), code, &error.to_string());
+                return Ok(error_response(Some(req_id), code, &message));
             }
         };
     let model_ref = format!("{}:{digest}", profile::PROFILE);
@@ -124,7 +142,7 @@ pub(crate) fn load(
         *asr_revision = Some(profile::REVISION.into());
         *asr_residency = residency;
     }
-    response
+    Ok(response)
 }
 
 pub(crate) fn serve(

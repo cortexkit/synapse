@@ -16,6 +16,7 @@ use synapse_core::{
 };
 
 mod cuda;
+mod failure;
 pub mod manifest;
 mod model;
 pub mod qwen3_asr;
@@ -25,7 +26,8 @@ pub mod transcribe;
 
 #[cfg(all(feature = "cuda", windows))]
 pub use cuda::load_only_beside_program;
-pub use cuda::probe_hardware_floor;
+pub use cuda::{driver_identity, probe_hardware_floor};
+pub use failure::CudaFailure;
 
 pub const ENGINE_VERSION: &str = "owned-cuda-v1";
 /// The source revision from which the CUDA kernels were ported.
@@ -202,6 +204,13 @@ pub struct HardwareFloorProbe {
     pub compute_minor: u32,
 }
 
+/// The GPU and the exact driver release that serves it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct DriverIdentity {
+    pub device_name: String,
+    pub driver_version: String,
+}
+
 /// Hardware-floor predicate used by capability probes before worker creation.
 #[must_use]
 pub fn device_meets_floor(driver_api: u32, compute_major: u32, compute_minor: u32) -> bool {
@@ -327,6 +336,16 @@ impl OwnedCudaEmbedEngine {
         }
     }
 
+    /// Like [`Self::error`], but keep what a failed CUDA call means for this
+    /// process (see [`CudaFailure`]).
+    fn cuda_error(stage: EngineErrorStage, error: &anyhow::Error) -> EngineError {
+        #[cfg(any(test, all(feature = "cuda", not(target_os = "macos"))))]
+        let stage = error
+            .downcast_ref::<CudaFailure>()
+            .map_or(stage, CudaFailure::stage);
+        Self::error(stage, error.to_string())
+    }
+
     fn model_path(cfg: &RuntimeConfig) -> Result<PathBuf, EngineError> {
         cfg.values
             .get("model_path")
@@ -356,7 +375,7 @@ impl OwnedCudaEmbedEngine {
 
     fn load_cuda(&mut self, path: &Path, cfg: &RuntimeConfig) -> Result<LoadedModel, EngineError> {
         cuda::ensure_available()
-            .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?;
+            .map_err(|error| Self::cuda_error(EngineErrorStage::Load, &error))?;
         let profile = cfg
             .values
             .get("profile")
@@ -391,13 +410,13 @@ impl OwnedCudaEmbedEngine {
                 model: model::MiniLmModel::load(path)
                     .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?,
                 context: cuda::MiniLmContext::new(self.graphs)
-                    .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?,
+                    .map_err(|error| Self::cuda_error(EngineErrorStage::Load, &error))?,
             },
             ModelFamily::GteModernBert => LoadedFamily::GteModernBert {
                 model: model::ModernBertModel::load(path, profile.as_ref())
                     .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?,
                 context: cuda::ModernBertContext::new(self.graphs, precision(self.dtype))
-                    .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?,
+                    .map_err(|error| Self::cuda_error(EngineErrorStage::Load, &error))?,
             },
             ModelFamily::Qwen3 => {
                 if self.dtype != StorageDType::F16 {
@@ -410,7 +429,7 @@ impl OwnedCudaEmbedEngine {
                     model: model::Qwen3Model::load(path, profile.as_ref())
                         .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?,
                     context: cuda::Qwen3Context::new(self.graphs, precision(self.dtype))
-                        .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?,
+                        .map_err(|error| Self::cuda_error(EngineErrorStage::Load, &error))?,
                 }
             }
         };
@@ -517,7 +536,7 @@ impl EmbedEngine for OwnedCudaEmbedEngine {
             }
             LoadedFamily::Qwen3 { model, context } => model.embed(context, &batch.items),
         }
-        .map_err(|error| Self::error(EngineErrorStage::Inference, error.to_string()))
+        .map_err(|error| Self::cuda_error(EngineErrorStage::Inference, &error))
     }
 
     fn embed_one(&self, model: &LoadedModel, ids: TokenIds) -> Result<Vector, EngineError> {

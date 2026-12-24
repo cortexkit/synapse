@@ -182,7 +182,9 @@ message. A failed download carries `error` beside `state` in its flat status.
   never substitute catalog fingerprints.
 - `engine_crashed` — transient on catalog paths, `retry_after_ms: 250`, safe to
   retry; includes load/runtime failure or the 2000 ms self-check ceiling.
-  A Vulkan device-memory allocation refusal during load uses the same retry
+  A load whose worker crashes, stalls or can't use the GPU answers this code,
+  never `artifact_invalid`, because it says nothing about the model's files.
+  A CUDA or Vulkan device-memory allocation refusal during load uses the same retry
   delay with `detail.reason: "device_memory_exhausted"`; it does not add a crash strike.
   A quarantined worker also uses this code, never `probe_required`:
   `retry_after_ms` is the remaining time in its fixed ten-minute cool-down and
@@ -191,7 +193,8 @@ message. A failed download carries `error` beside `state` in its flat status.
   expiry starts a fresh worker with zero strikes. Unload/reload or a module
   restart clears quarantine immediately.
   Worker crash, protocol fault and no-progress hang each add one consecutive
-  strike; two strikes quarantine. Only fully drained successful serving work
+  strike; two strikes quarantine. A CUDA or Vulkan worker that can't use the GPU
+  any more, for example after a driver reset, ends itself and counts as a crash. Only fully drained successful serving work
   (embed, rerank/score or generation) clears strikes. LOAD/reload, PING,
   admission/eviction and setup never clear them. Caller-deadline expiry on live
   work neither strikes nor clears; its eventual detached serving success does.

@@ -122,9 +122,11 @@ mod enabled {
     fn native_error() -> anyhow::Error {
         // The native error is a thread-local NUL-terminated string, valid until
         // the next call on this thread. Copy it before making another call.
-        anyhow::anyhow!(unsafe { CStr::from_ptr(synapse_parakeet_error()) }
-            .to_string_lossy()
-            .into_owned())
+        crate::CudaFailure::from_native(
+            unsafe { CStr::from_ptr(synapse_parakeet_error()) }
+                .to_string_lossy()
+                .into_owned(),
+        )
     }
     fn checked(status: i32) -> Result<()> {
         if status == 0 {
@@ -227,13 +229,15 @@ mod enabled {
             let mut joint = GpuJoint {
                 context: &context,
                 logits: vec![0.; 8198],
+                failure: None,
             };
             let mut progress_error = None;
             let decoded = synapse_speech::greedy(&mut joint, valid, request.observe, |_| {
                 if progress_error.is_none() {
                     progress_error = progress().err();
                 }
-            })?;
+            })
+            .map_err(|error| joint.failure.take().unwrap_or_else(|| error.into()))?;
             if let Some(error) = progress_error {
                 return Err(error);
             }
@@ -277,33 +281,39 @@ mod enabled {
     struct GpuJoint<'a> {
         context: &'a ContextHandle,
         logits: Vec<f32>,
+        /// The native error behind a failed step. The decoder's own error type
+        /// can't carry it, and it decides whether this process can go on.
+        failure: Option<anyhow::Error>,
+    }
+    impl GpuJoint<'_> {
+        fn step(&mut self, status: i32) -> synapse_speech::Result<()> {
+            checked(status).map_err(|error| {
+                self.failure = Some(error);
+                synapse_speech::Error::InvalidJoint("CUDA neural operation failed")
+            })
+        }
     }
     impl Joint for GpuJoint<'_> {
         fn reset(&mut self) -> synapse_speech::Result<()> {
-            checked(unsafe { synapse_parakeet_predict(self.context.0.as_ptr(), 8192, 1) })
-                .map_err(speech_error)
+            self.step(unsafe { synapse_parakeet_predict(self.context.0.as_ptr(), 8192, 1) })
         }
         fn evaluate(&mut self, frame: usize) -> synapse_speech::Result<JointLogits<'_>> {
-            checked(unsafe {
+            let status = unsafe {
                 synapse_parakeet_joint(
                     self.context.0.as_ptr(),
                     frame as i32,
                     self.logits.as_mut_ptr(),
                 )
-            })
-            .map_err(speech_error)?;
+            };
+            self.step(status)?;
             Ok(JointLogits {
                 tokens: &self.logits[..8193],
                 durations: &self.logits[8193..],
             })
         }
         fn accept(&mut self, token: u32) -> synapse_speech::Result<()> {
-            checked(unsafe { synapse_parakeet_predict(self.context.0.as_ptr(), token as i32, 0) })
-                .map_err(speech_error)
+            self.step(unsafe { synapse_parakeet_predict(self.context.0.as_ptr(), token as i32, 0) })
         }
-    }
-    fn speech_error(_: anyhow::Error) -> synapse_speech::Error {
-        synapse_speech::Error::InvalidJoint("CUDA neural operation failed")
     }
     fn engine_error(stage: EngineErrorStage, error: anyhow::Error) -> EngineError {
         EngineError {

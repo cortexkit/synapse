@@ -105,7 +105,8 @@ fn asr_load_refuses_self_consistent_manifest_naming_foreign_file() {
                 probe: || panic!("foreign manifest must be refused before probing CUDA"),
                 max_frame: DEFAULT_MAX_FRAME_BYTES,
             },
-        );
+        )
+        .unwrap();
         assert!(
             matches!(response, WorkerResponse::Err { code, .. } if code == "package_digest_mismatch")
         );
@@ -247,4 +248,26 @@ fn asr_transcribe_without_stop_returns_decode_limit_reached_not_partial_tokens()
         WorkerResponse::Err { req_id: Some(req_id), code, .. }
         if req_id == "no-stop" && code == "decode_limit_reached"));
     assert_eq!(wire.position() as usize, bytes.len());
+}
+
+#[test]
+fn asr_transcribe_ends_the_session_when_cuda_is_lost_but_not_when_memory_is_full() {
+    const LIMIT: u32 = DEFAULT_MAX_FRAME_BYTES;
+    let mut bytes = Vec::new();
+    let lost = CudaFailure::ProcessUnusable("the launch timed out and was terminated".into());
+    let ended = run(&mut bytes, LIMIT, "lost", request(false, None), |_, _| {
+        Err(lost.clone().into())
+    });
+    assert_eq!(ended.unwrap_err().downcast_ref(), Some(&lost));
+    assert!(bytes.is_empty(), "a lost GPU must not be answered");
+
+    run(&mut bytes, LIMIT, "full", request(false, None), |_, _| {
+        Err(CudaFailure::OutOfMemory("out of memory".into()).into())
+    })
+    .unwrap();
+    assert!(
+        matches!(read_json_frame(&mut Cursor::new(&bytes), LIMIT).unwrap(),
+        WorkerResponse::Err { req_id: Some(req_id), code, .. }
+        if req_id == "full" && code == "engine_crashed")
+    );
 }

@@ -37,7 +37,7 @@ async fn vulkan_load_oom_is_retryable_without_counting_as_a_crash() {
         let code = if artifact_path == "fixture-oom" {
             VULKAN_LOAD_DEVICE_MEMORY_EXHAUSTED
         } else {
-            "vulkan_load_failed"
+            artifact_path.strip_prefix("fixture-").unwrap()
         };
         (
             WorkerResponse::Err {
@@ -87,16 +87,64 @@ async fn vulkan_load_oom_is_retryable_without_counting_as_a_crash() {
     );
     assert!(wire.safe_to_retry_same_request);
     let error = host
-        .load_model(&artifact, &cfg("fixture-bad-artifact"))
+        .load_model(&artifact, &cfg("fixture-package_digest_mismatch"))
         .await
         .unwrap_err();
     let wire =
         crate::worker_error_to_wire(error.to_engine_error(EngineErrorStage::Load), Some(lane));
     assert_eq!(wire.code, "artifact_invalid");
+    for code in ["vulkan_load_failed", "cuda_probe_failed:CUDA_ERROR_UNKNOWN"] {
+        let error = host
+            .load_model(&artifact, &cfg(&format!("fixture-{code}")))
+            .await
+            .unwrap_err();
+        let wire =
+            crate::worker_error_to_wire(error.to_engine_error(EngineErrorStage::Load), Some(lane));
+        assert_eq!(wire.code, "engine_crashed", "{code}");
+        assert!(matches!(wire.class, crate::ErrorClass::Transient));
+        assert!(wire.safe_to_retry_same_request);
+    }
     assert_eq!(host.health_snapshot().crash_count_window, 0);
     assert_eq!(host.health_snapshot().quarantined_models, 0);
     drop(host);
-    assert_eq!(peer.await.unwrap().len(), 4);
+    assert_eq!(peer.await.unwrap().len(), 6);
+}
+
+// A worker that dies or stops reporting while it loads proves nothing about the
+// model's files, so the caller is told to try again, not that the model is bad.
+#[tokio::test(start_paused = true)]
+async fn a_worker_that_dies_or_stalls_while_loading_is_retryable() {
+    let artifact = synapse_core::ValidatedArtifact {
+        digest: "mock".into(),
+        format: "safetensors".into(),
+    };
+    let cfg = RuntimeConfig {
+        values: BTreeMap::from([("artifact_path".into(), "fixture".into())]),
+    };
+    for stalls in [false, true] {
+        let mut host = WorkerHost::new(WorkerHostConfig::new("/bin/false", std::env::temp_dir()));
+        // This worker reads the request and never answers. Ending its task
+        // closes the connection, as a dying process does.
+        let worker =
+            crate::worker_host::test_support::attach_mock_worker_frames(&mut host, |_, _| vec![]);
+        if !stalls {
+            worker.abort();
+            let _ = worker.await;
+        }
+        let error = host.load_model(&artifact, &cfg).await.unwrap_err();
+        assert!(
+            matches!(&error, WorkerHostError::EngineCrashed { stage, .. } if stage == "load"),
+            "{error}"
+        );
+        assert_eq!(host.health_snapshot().crash_count_window, 1);
+        let wire = crate::worker_error_to_wire(
+            error.to_engine_error(EngineErrorStage::Load),
+            Some("catalog-test-cuda"),
+        );
+        assert_eq!(wire.code, "engine_crashed", "stalls: {stalls}");
+        assert!(matches!(wire.class, crate::ErrorClass::Transient));
+        assert!(wire.retry_after_ms.is_some() && wire.safe_to_retry_same_request);
+    }
 }
 
 #[tokio::test]

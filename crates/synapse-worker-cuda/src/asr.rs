@@ -6,7 +6,10 @@ use synapse_core::{
     encode_asr_tokens_frame, encode_f32_frame, AsrTokenObservation, WorkerProgressPhase,
     WorkerResponse, ASR_ENCODER_WIDTH,
 };
-use synapse_engine_cuda::qwen3_asr::{AsrError, AsrOutput, AsrRequest};
+use synapse_engine_cuda::{
+    qwen3_asr::{AsrError, AsrOutput, AsrRequest},
+    CudaFailure,
+};
 
 use crate::error_response;
 
@@ -50,6 +53,10 @@ fn run(
                     &refusal.response(req_id.into()),
                     max_frame,
                 )?);
+            }
+            if let Some(failure) = error.downcast_ref::<CudaFailure>() {
+                let reply = crate::failure::inference_reply(req_id.into(), failure)?;
+                return Ok(write_json_frame(stream, &reply, max_frame)?);
             }
             let message = error.to_string();
             return refuse(stream, max_frame, req_id, inference_error(&error), &message);

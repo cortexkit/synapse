@@ -242,7 +242,8 @@ fn load_state(manifest: &Value, profile_id: &str, maximum: u64) -> WorkerState {
             ("max_encoder_frames".into(), maximum.to_string()),
         ]),
         DEFAULT_MAX_FRAME_BYTES,
-    );
+    )
+    .unwrap();
     assert!(started.elapsed().as_secs() < 600);
     let WorkerResponse::Loaded {
         transcribe_revision: Some(revision),

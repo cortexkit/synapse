@@ -5,6 +5,7 @@ mod enabled {
 
     use anyhow::{bail, ensure, Result};
 
+    use crate::failure::{driver_check_code, CudaFailure};
     use crate::model::{ModernBertLayer, Qwen3Layer};
     use crate::Precision;
 
@@ -60,11 +61,8 @@ mod enabled {
         use std::sync::LazyLock;
         static HANDLE: LazyLock<usize> = LazyLock::new(|| {
             #[cfg(unix)]
-            unsafe {
-                unsafe extern "C" {
-                    fn dlopen(name: *const c_char, flags: i32) -> *mut c_void;
-                }
-                dlopen(c"libcuda.so.1".as_ptr(), 2) as usize
+            {
+                open_library(c"libcuda.so.1") as usize
             }
             #[cfg(windows)]
             {
@@ -77,27 +75,39 @@ mod enabled {
         Ok(*HANDLE as *mut c_void)
     }
 
-    fn driver_symbol(name: &std::ffi::CStr) -> Result<*mut c_void> {
-        let library = driver_library()?;
+    #[cfg(unix)]
+    fn open_library(name: &CStr) -> *mut c_void {
+        unsafe extern "C" {
+            fn dlopen(name: *const c_char, flags: i32) -> *mut c_void;
+        }
+        unsafe { dlopen(name.as_ptr(), 2) }
+    }
+
+    fn driver_symbol(name: &CStr) -> Result<*mut c_void> {
+        let symbol = library_symbol(driver_library()?, name);
+        if symbol.is_null() {
+            bail!("cuda_no_driver");
+        }
+        Ok(symbol)
+    }
+
+    /// The address of `name` in a library that stays loaded, or null.
+    fn library_symbol(library: *mut c_void, name: &CStr) -> *mut c_void {
         #[cfg(unix)]
-        let symbol = unsafe {
+        unsafe {
             unsafe extern "C" {
                 fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
             }
             dlsym(library, name.as_ptr())
-        };
+        }
         #[cfg(windows)]
-        let symbol = unsafe {
+        unsafe {
             #[link(name = "kernel32")]
             unsafe extern "system" {
                 fn GetProcAddress(handle: *mut c_void, name: *const c_char) -> *mut c_void;
             }
             GetProcAddress(library, name.as_ptr())
-        };
-        if symbol.is_null() {
-            bail!("cuda_no_driver");
         }
-        Ok(symbol)
     }
     macro_rules! driver_api {
         ($name:ident($($arg:ident: $ty:ty),*)) => {
@@ -117,6 +127,8 @@ mod enabled {
     driver_api!(cuCtxSetCurrent(context: *mut c_void));
     driver_api!(cuDevicePrimaryCtxRetain(context: *mut *mut c_void, device: i32));
     driver_api!(cuDevicePrimaryCtxRelease(device: i32));
+    driver_api!(cuDeviceGetName(name: *mut c_char, len: i32, device: i32));
+    driver_api!(cuGetErrorName(status: i32, name: *mut *const c_char));
     driver_api!(cuGetErrorString(status: i32, message: *mut *const c_char));
 
     struct DeviceBinding {
@@ -129,13 +141,13 @@ mod enabled {
     /// process. Every path that calls CUDA or cuBLAS must come through here
     /// first, so that a missing library is a Rust error that names the file.
     fn ensure_libraries_loaded() -> Result<()> {
+        driver_library()?;
         #[cfg(target_os = "linux")]
         {
             use std::sync::LazyLock;
             unsafe extern "C" {
                 fn synapse_cublas_load() -> *const c_char;
             }
-            driver_library()?;
             static CUBLAS: LazyLock<Result<(), String>> = LazyLock::new(|| {
                 let missing = unsafe { synapse_cublas_load() };
                 if missing.is_null() {
@@ -195,12 +207,17 @@ mod enabled {
         }
 
         pub(super) fn driver() -> *mut c_void {
+            from_driver_package("nvcuda.dll")
+        }
+
+        /// Load a library that the graphics driver installs.
+        pub(super) fn from_driver_package(name: &str) -> *mut c_void {
             let flags = if ONLY_BESIDE_PROGRAM.load(Ordering::Relaxed) {
                 LOAD_LIBRARY_SEARCH_SYSTEM32
             } else {
                 0
             };
-            load_library(Path::new("nvcuda.dll"), flags)
+            load_library(Path::new(name), flags)
         }
 
         /// Resolve explicitly before touching a delay import so failure is a Rust
@@ -233,7 +250,6 @@ mod enabled {
             if let Err(message) = &*LOADED {
                 bail!("{message}");
             }
-            super::driver_library()?;
             Ok(())
         }
     }
@@ -303,44 +319,115 @@ mod enabled {
     /// no weights are mapped. The reading is what the floor predicate is
     /// applied to, which is why it reports the raw numbers rather than a
     /// verdict.
+    ///
+    /// cuBLAS comes last, and only for a driver and GPU that can serve: someone
+    /// with an old driver has to be told about the driver first, not to install
+    /// libraries that wouldn't help yet.
     pub fn probe_hardware_floor() -> Result<crate::HardwareFloorProbe> {
-        ensure_libraries_loaded()?;
         driver_symbol(c"cuInit")?;
-        cuda_driver_check(unsafe { cuInit(0) }, "cuInit")?;
         let mut driver_api = 0;
-        cuda_driver_check(
-            unsafe { cuDriverGetVersion(&mut driver_api) },
-            "cuDriverGetVersion",
-        )?;
+        driver_probe_check(unsafe { cuDriverGetVersion(&mut driver_api) })?;
+        driver_probe_check(unsafe { cuInit(0) })?;
         let mut device = 0;
-        cuda_driver_check(unsafe { cuDeviceGet(&mut device, 0) }, "cuDeviceGet")?;
+        driver_probe_check(unsafe { cuDeviceGet(&mut device, 0) })?;
         let mut major = 0;
-        cuda_driver_check(
-            unsafe {
-                cuDeviceGetAttribute(
-                    &mut major,
-                    CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR,
-                    device,
-                )
-            },
-            "cuDeviceGetAttribute(COMPUTE_CAPABILITY_MAJOR)",
-        )?;
+        driver_probe_check(unsafe {
+            cuDeviceGetAttribute(
+                &mut major,
+                CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR,
+                device,
+            )
+        })?;
         let mut minor = 0;
-        cuda_driver_check(
-            unsafe {
-                cuDeviceGetAttribute(
-                    &mut minor,
-                    CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR,
-                    device,
-                )
-            },
-            "cuDeviceGetAttribute(COMPUTE_CAPABILITY_MINOR)",
-        )?;
-        Ok(crate::HardwareFloorProbe {
+        driver_probe_check(unsafe {
+            cuDeviceGetAttribute(
+                &mut minor,
+                CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR,
+                device,
+            )
+        })?;
+        let reading = crate::HardwareFloorProbe {
             driver_api: driver_api as u32,
             compute_major: major as u32,
             compute_minor: minor as u32,
+        };
+        if crate::manifest::default_floor().accepts(reading) {
+            ensure_libraries_loaded()?;
+        }
+        Ok(reading)
+    }
+
+    /// Turn a failed driver call of the hardware check into the check's code.
+    fn driver_probe_check(status: i32) -> Result<()> {
+        if status == 0 {
+            return Ok(());
+        }
+        let mut raw = std::ptr::null();
+        let name = unsafe {
+            if cuGetErrorName(status, &mut raw) != 0 || raw.is_null() {
+                format!("status {status}")
+            } else {
+                CStr::from_ptr(raw).to_string_lossy().into_owned()
+            }
+        };
+        bail!(driver_check_code(status, &name))
+    }
+
+    /// Name the GPU and its driver release, after a hardware check that passed.
+    /// `None` if either is unknown.
+    ///
+    /// CUDA itself reports only the API version, which many driver releases
+    /// share. The exact release comes from the management library that every
+    /// driver installs beside CUDA.
+    pub fn driver_identity() -> Option<crate::DriverIdentity> {
+        let mut device = 0;
+        let mut name = [0 as c_char; 256];
+        let named = unsafe {
+            cuDeviceGet(&mut device, 0) == 0
+                && cuDeviceGetName(name.as_mut_ptr(), name.len() as i32, device) == 0
+        };
+        let device_name = named.then(|| text(&name)).filter(|name| !name.is_empty())?;
+        Some(crate::DriverIdentity {
+            device_name,
+            driver_version: driver_release()?,
         })
+    }
+
+    fn driver_release() -> Option<String> {
+        #[cfg(unix)]
+        let library = open_library(c"libnvidia-ml.so.1");
+        #[cfg(windows)]
+        let library = windows_libraries::from_driver_package("nvml.dll");
+        if library.is_null() {
+            return None;
+        }
+        let symbol = |name| Some(library_symbol(library, name)).filter(|s| !s.is_null());
+        // These three signatures are part of NVML's stable C interface.
+        type Plain = unsafe extern "C" fn() -> i32;
+        type Version = unsafe extern "C" fn(*mut c_char, u32) -> i32;
+        let start: Plain = unsafe { std::mem::transmute(symbol(c"nvmlInit_v2")?) };
+        let version: Version =
+            unsafe { std::mem::transmute(symbol(c"nvmlSystemGetDriverVersion")?) };
+        let stop: Plain = unsafe { std::mem::transmute(symbol(c"nvmlShutdown")?) };
+        if unsafe { start() } != 0 {
+            return None;
+        }
+        let mut release = [0 as c_char; 80];
+        let status = unsafe { version(release.as_mut_ptr(), release.len() as u32) };
+        unsafe { stop() };
+        (status == 0)
+            .then(|| text(&release))
+            .filter(|release| !release.is_empty())
+    }
+
+    /// The text before the first NUL of a buffer that a C function filled.
+    fn text(buffer: &[c_char]) -> String {
+        let bytes: Vec<u8> = buffer
+            .iter()
+            .map(|&c| c as u8)
+            .take_while(|&byte| byte != 0)
+            .collect();
+        String::from_utf8_lossy(&bytes).trim().to_owned()
     }
 
     pub struct MiniLmContext {
@@ -412,7 +499,7 @@ mod enabled {
                     params.as_ptr(),
                 )
             };
-            check_status(status, "CUDA MiniLM encoder")?;
+            check_status(status)?;
             Ok(output.chunks_exact(hidden).map(<[f32]>::to_vec).collect())
         }
     }
@@ -503,7 +590,7 @@ mod enabled {
                     hidden_states.as_mut_ptr(),
                 )
             };
-            check_status(status, "CUDA ModernBERT encoder")
+            check_status(status)
         }
     }
 
@@ -626,7 +713,7 @@ mod enabled {
                     output.as_mut_ptr(),
                 )
             };
-            check_status(status, "CUDA Qwen3 encoder")
+            check_status(status)
         }
     }
 
@@ -644,9 +731,9 @@ mod enabled {
         }
     }
 
-    fn check_status(status: i32, operation: &str) -> Result<()> {
+    fn check_status(status: i32) -> Result<()> {
         if status != 0 {
-            bail!("{operation} failed with status {status}: {}", last_error());
+            return Err(last_error());
         }
         Ok(())
     }
@@ -661,7 +748,7 @@ mod enabled {
                     CStr::from_ptr(raw).to_string_lossy()
                 }
             };
-            bail!("{operation} failed with status {status}: {message}");
+            return Err(call_failure(status, operation, &message));
         }
         Ok(())
     }
@@ -676,9 +763,17 @@ mod enabled {
                     CStr::from_ptr(raw).to_string_lossy()
                 }
             };
-            bail!("{operation} failed with status {status}: {message}");
+            return Err(call_failure(status, operation, &message));
         }
         Ok(())
+    }
+
+    fn call_failure(status: i32, operation: &str, message: &str) -> anyhow::Error {
+        CudaFailure::from_status(
+            status,
+            format!("{operation} failed with status {status}: {message}"),
+        )
+        .into()
     }
 
     fn last_error() -> anyhow::Error {
@@ -687,7 +782,7 @@ mod enabled {
             if raw.is_null() {
                 anyhow::anyhow!("unknown CUDA error")
             } else {
-                anyhow::anyhow!(CStr::from_ptr(raw).to_string_lossy().into_owned())
+                CudaFailure::from_native(CStr::from_ptr(raw).to_string_lossy().into_owned())
             }
         }
     }
@@ -782,6 +877,10 @@ mod enabled {
         bail!("owned CUDA requires a non-macOS build with cargo feature `cuda`")
     }
 
+    pub fn driver_identity() -> Option<crate::DriverIdentity> {
+        None
+    }
+
     pub struct MiniLmContext;
     impl MiniLmContext {
         pub fn new(_graphs: bool) -> Result<Self> {
@@ -863,5 +962,6 @@ mod enabled {
 #[cfg(all(feature = "cuda", windows))]
 pub use enabled::load_only_beside_program;
 pub use enabled::{
-    ensure_available, probe_hardware_floor, MiniLmContext, ModernBertContext, Qwen3Context,
+    driver_identity, ensure_available, probe_hardware_floor, MiniLmContext, ModernBertContext,
+    Qwen3Context,
 };

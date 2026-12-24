@@ -2,6 +2,8 @@
 
 #[cfg(any(test, all(feature = "cuda", not(target_os = "macos"))))]
 mod asr;
+#[cfg(any(feature = "cuda", test))]
+mod failure;
 mod transcribe;
 #[cfg(feature = "cuda")]
 use transcribe::load_transcribe;
@@ -30,7 +32,7 @@ use synapse_core::{EmbedEngine, RuntimeConfig, TokenBatch, ValidatedArtifact};
 use synapse_engine_cuda::manifest::Profile;
 use synapse_engine_cuda::manifest::{floor_envelope, manifest_digest};
 #[cfg(feature = "cuda")]
-use synapse_engine_cuda::{ModelFamily, OwnedCudaEmbedEngine};
+use synapse_engine_cuda::{CudaFailure, ModelFamily, OwnedCudaEmbedEngine};
 
 const KERNEL_REVISION: &str = "4d0ded67c30286fe2be37cc7413359ad745dd751";
 
@@ -105,13 +107,20 @@ fn probe_floor() -> Result<()> {
         .map(|pair| pair[1].as_str());
     let observed = synapse_engine_cuda::probe_hardware_floor();
     #[cfg(all(feature = "cuda", not(target_os = "macos")))]
-    let envelope = if model == Some(asr::MODEL) {
+    let mut envelope = if model == Some(asr::MODEL) {
         asr::floor_envelope(observed)
     } else {
         floor_envelope(observed, model)
     };
     #[cfg(not(all(feature = "cuda", not(target_os = "macos"))))]
-    let envelope = floor_envelope(observed, model);
+    let mut envelope = floor_envelope(observed, model);
+    if envelope["status"] == "ok" {
+        // The module repeats a model's self-check when either of these changes.
+        if let Some(driver) = synapse_engine_cuda::driver_identity() {
+            envelope["observed"]["device_name"] = driver.device_name.into();
+            envelope["observed"]["driver_version"] = driver.driver_version.into();
+        }
+    }
     println!("{}", envelope);
     if envelope["status"] != "ok" {
         std::process::exit(2);
@@ -217,7 +226,7 @@ fn worker_request_loop_with_probe<S: Read + Write>(
                     format,
                     runtime_config,
                     LoadEnvironment { probe, max_frame },
-                ),
+                )?,
                 None,
             ),
             WorkerRequest::EmbedBatch {
@@ -263,7 +272,7 @@ fn worker_request_loop_with_probe<S: Read + Write>(
                         if writer.failed() {
                             anyhow::bail!("progress stream write failed");
                         }
-                        result
+                        result?
                     }
                     Err(message) => (
                         error_response(Some(req_id), "invalid_request", &message),
@@ -385,7 +394,7 @@ fn worker_request_loop_with_probe<S: Read + Write>(
                             if writer.failed() {
                                 anyhow::bail!("progress stream write failed");
                             }
-                            result
+                            result?
                         }
                         Err(error) => {
                             (error_response(Some(req_id), "invalid_request", error), None)
@@ -421,7 +430,7 @@ fn handle_load_with_probe(
     format: String,
     runtime_config: BTreeMap<String, String>,
     environment: LoadEnvironment,
-) -> WorkerResponse {
+) -> Result<WorkerResponse> {
     let LoadEnvironment { probe, max_frame } = environment;
     if format == synapse_core::QWEN3_ASR_FORMAT {
         #[cfg(all(feature = "cuda", not(target_os = "macos")))]
@@ -434,25 +443,25 @@ fn handle_load_with_probe(
             LoadEnvironment { probe, max_frame },
         );
         #[cfg(not(all(feature = "cuda", not(target_os = "macos"))))]
-        return error_response(
+        return Ok(error_response(
             Some(req_id),
             synapse_core::ERR_MODEL_UNSUPPORTED,
             "Qwen3-ASR is not supported by this worker",
-        );
+        ));
     }
     if artifact_path.trim().is_empty() || format.trim().is_empty() {
-        return error_response(
+        return Ok(error_response(
             Some(req_id),
             "artifact_invalid",
             "model artifact path and format are required",
-        );
+        ));
     }
     if artifact_digest.trim().is_empty() {
-        return error_response(
+        return Ok(error_response(
             Some(req_id),
             "artifact_invalid",
             "model artifact digest is required",
-        );
+        ));
     }
 
     #[cfg(not(feature = "cuda"))]
@@ -466,11 +475,11 @@ fn handle_load_with_probe(
             probe,
             max_frame,
         );
-        error_response(
+        Ok(error_response(
             Some(req_id),
             "backend_missing",
             "owned-CUDA worker was built without the cuda feature",
-        )
+        ))
     }
 
     #[cfg(feature = "cuda")]
@@ -488,15 +497,15 @@ fn handle_load_with_probe(
             ),
         ) {
             Ok(p) => p,
-            Err(e) => return error_response(Some(req_id), &e.to_string(), &e.to_string()),
+            Err(e) => return Ok(error_response(Some(req_id), &e.to_string(), &e.to_string())),
         };
         let envelope = synapse_engine_cuda::manifest::floor_envelope_for_profile(probe(), &profile);
         if envelope["status"] != "ok" {
-            return error_response(
+            return Ok(error_response(
                 Some(req_id),
                 envelope["code"].as_str().unwrap(),
                 "CUDA floor refused load",
-            );
+            ));
         }
         if profile.operation() == "transcribe" {
             return load_transcribe(
@@ -513,11 +522,11 @@ fn handle_load_with_probe(
             Some("modernbert") => ModelFamily::GteModernBert,
             Some("qwen3") => ModelFamily::Qwen3,
             _ => {
-                return error_response(
+                return Ok(error_response(
                     Some(req_id),
                     "model_unsupported",
                     "unsupported manifest family",
-                )
+                ))
             }
         };
         let mut engine = OwnedCudaEmbedEngine::serving(family);
@@ -540,22 +549,27 @@ fn handle_load_with_probe(
         ) {
             Ok(model) => model,
             Err(error) => {
+                if let Some(failure) = CudaFailure::from_engine_error(&error) {
+                    return failure::load_reply(req_id, &failure);
+                }
                 let code = match error.message.as_str() {
                     "model_unsupported"
                     | "operation_mismatch"
                     | "package_digest_mismatch"
                     | "head_tensor_missing" => error.message.as_str(),
+                    // The driver or its libraries refused, not the package.
+                    code if code.starts_with("cuda_") => code,
                     _ => "artifact_invalid",
                 };
-                return error_response(Some(req_id), code, &error.message);
+                return Ok(error_response(Some(req_id), code, &error.message));
             }
         };
         let Some(_) = engine.dimensions(&engine_model) else {
-            return error_response(
+            return Ok(error_response(
                 Some(req_id),
                 "artifact_invalid",
                 "owned-CUDA engine did not report embedding dimensions",
-            );
+            ));
         };
         let dims = profile.model["output"]["dimension"].as_u64().unwrap() as usize;
         let model_ref = engine_model.model_id.clone();
@@ -568,14 +582,14 @@ fn handle_load_with_probe(
                 engine_model,
             },
         });
-        WorkerResponse::loaded(
+        Ok(WorkerResponse::loaded(
             req_id,
             model_ref,
             dims,
             started.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
             None,
             None,
-        )
+        ))
     }
 }
 
@@ -607,48 +621,48 @@ fn handle_sequences(
     ids: &[u32],
     rerank: bool,
     progress: &mut dyn FnMut() -> Result<(), String>,
-) -> (WorkerResponse, Option<Vec<f32>>) {
+) -> Result<(WorkerResponse, Option<Vec<f32>>)> {
     #[cfg(not(feature = "cuda"))]
     let _ = progress;
     let Some(model) = state.loaded.as_ref() else {
-        return (
+        return Ok((
             error_response(
                 Some(req_id),
                 "model_not_loaded",
                 "no model specification is loaded",
             ),
             None,
-        );
+        ));
     };
     if model.model_ref != model_ref {
-        return (
+        return Ok((
             error_response(Some(req_id), "model_not_loaded", "unknown model reference"),
             None,
-        );
+        ));
     }
     let expected_ids = items.iter().map(|item| item.n_tokens).sum::<usize>();
     if expected_ids != ids.len() || items.iter().any(|item| item.n_tokens == 0) {
-        return (
+        return Ok((
             error_response(
                 Some(req_id),
                 "invalid_request",
                 "token-id frame does not match non-empty item lengths",
             ),
             None,
-        );
+        ));
     }
 
     #[cfg(not(feature = "cuda"))]
     {
         let _ = (model, ids, rerank);
-        (
+        Ok((
             error_response(
                 Some(req_id),
                 "backend_missing",
                 "owned-CUDA worker was built without the cuda feature",
             ),
             None,
-        )
+        ))
     }
 
     #[cfg(feature = "cuda")]
@@ -660,37 +674,37 @@ fn handle_sequences(
             engine_model,
         } = &model.engine
         else {
-            return (
+            return Ok((
                 error_response(
                     Some(req_id),
                     "operation_mismatch",
                     "transcribe model cannot serve token requests",
                 ),
                 None,
-            );
+            ));
         };
         if (operation == "rerank") != rerank {
-            return (
+            return Ok((
                 error_response(
                     Some(req_id),
                     "operation_mismatch",
                     "request does not match manifest operation",
                 ),
                 None,
-            );
+            ));
         }
         if items
             .iter()
             .any(|item| item.n_tokens > synapse_engine_cuda::manifest::max_context_tokens())
         {
-            return (
+            return Ok((
                 error_response(
                     Some(req_id),
                     "sequence_too_long",
                     "input exceeds 8192 tokens",
                 ),
                 None,
-            );
+            ));
         }
         let mut offset = 0;
         let batch = TokenBatch {
@@ -704,39 +718,49 @@ fn handle_sequences(
                 })
                 .collect(),
         };
-        match forward_with_progress(progress, || {
-            engine
-                .embed_batch(engine_model, batch)
-                .map_err(|error| error.message)
-        }) {
-            Ok(vectors)
-                if vectors.len() == items.len()
-                    && vectors.iter().all(|vector| vector.len() == *dims) =>
-            {
-                let values = vectors.into_iter().flatten().collect();
-                (
-                    if rerank {
-                        WorkerResponse::Scores { req_id }
-                    } else {
-                        WorkerResponse::Vectors {
-                            req_id,
-                            dims: *dims,
-                            n: items.len(),
-                        }
-                    },
-                    Some(values),
-                )
-            }
-            Ok(_) => (
-                error_response(
-                    Some(req_id),
-                    "engine_crashed",
-                    "owned-CUDA engine returned an unexpected vector shape",
+        let mut failure = None;
+        Ok(
+            match forward_with_progress(progress, || {
+                engine.embed_batch(engine_model, batch).map_err(|error| {
+                    failure = CudaFailure::from_engine_error(&error);
+                    error.message
+                })
+            }) {
+                Ok(vectors)
+                    if vectors.len() == items.len()
+                        && vectors.iter().all(|vector| vector.len() == *dims) =>
+                {
+                    let values = vectors.into_iter().flatten().collect();
+                    (
+                        if rerank {
+                            WorkerResponse::Scores { req_id }
+                        } else {
+                            WorkerResponse::Vectors {
+                                req_id,
+                                dims: *dims,
+                                n: items.len(),
+                            }
+                        },
+                        Some(values),
+                    )
+                }
+                Ok(_) => (
+                    error_response(
+                        Some(req_id),
+                        "engine_crashed",
+                        "owned-CUDA engine returned an unexpected vector shape",
+                    ),
+                    None,
                 ),
-                None,
-            ),
-            Err(error) => (error_response(Some(req_id), "engine_crashed", &error), None),
-        }
+                Err(error) => (
+                    match failure {
+                        Some(failure) => failure::inference_reply(req_id, &failure)?,
+                        None => error_response(Some(req_id), "engine_crashed", &error),
+                    },
+                    None,
+                ),
+            },
+        )
     }
 }
 
@@ -844,7 +868,8 @@ mod tests {
                 probe: || panic!("unsupported ASR LOAD must not probe CUDA"),
                 max_frame: DEFAULT_MAX_FRAME_BYTES,
             },
-        );
+        )
+        .unwrap();
         assert!(
             matches!(response, WorkerResponse::Err { req_id: Some(req_id), code, .. }
             if req_id == "asr-load" && code == synapse_core::ERR_MODEL_UNSUPPORTED)
@@ -867,7 +892,8 @@ mod tests {
                 probe: synapse_engine_cuda::probe_hardware_floor,
                 max_frame: DEFAULT_MAX_FRAME_BYTES,
             },
-        );
+        )
+        .unwrap();
         assert!(
             matches!(response, WorkerResponse::Err { ref code, .. } if code == "backend_missing")
         );
@@ -1024,7 +1050,8 @@ mod load_floor_tests {
                 probe: no_driver,
                 max_frame: DEFAULT_MAX_FRAME_BYTES,
             },
-        );
+        )
+        .unwrap();
         assert!(matches!(response,WorkerResponse::Err{code,..} if code=="cuda_no_driver"));
     }
 }

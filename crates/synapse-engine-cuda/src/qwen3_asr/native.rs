@@ -73,7 +73,9 @@ fn checked(status: i32) -> Result<()> {
     }
     // The native diagnostic is a thread-local NUL-terminated string.
     let message = unsafe { CStr::from_ptr(synapse_cuda_asr_error()) };
-    Err(anyhow!(message.to_string_lossy().into_owned()))
+    Err(crate::CudaFailure::from_native(
+        message.to_string_lossy().into_owned(),
+    ))
 }
 
 struct Model(NonNull<c_void>);

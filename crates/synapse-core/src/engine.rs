@@ -20,14 +20,18 @@ pub enum EngineRiskClass {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EngineErrorStage {
+    /// A load that failed because of the model's files or configuration.
     Load,
+    /// A load that failed because the worker or the GPU did, not the files.
+    WorkerLoad,
     DeviceMemoryExhausted,
     Inference,
     Unload,
     WorkerCrash,
 }
 
-/// Worker LOAD reply code for a device allocation refused by the Vulkan driver.
+/// Worker LOAD reply code for a device allocation that the GPU driver refused.
+/// The CUDA worker sends the same code as the Vulkan worker, which had it first.
 pub const VULKAN_LOAD_DEVICE_MEMORY_EXHAUSTED: &str = "vulkan_device_memory_exhausted";
 
 /// Retry delay for a speech engine's pre-allocation memory refusal.
