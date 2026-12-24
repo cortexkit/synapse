@@ -8,7 +8,9 @@ use synapse_core::{
     AsrTranscribeOutput, AsrTranscribeRequest,
 };
 use synapse_quant::{
-    q8asr::load_verified_asr_artifacts, q8ingest::Q8IngestRegistry, ArtifactError,
+    q8asr::{load_verified_asr_artifacts, FileDigest},
+    q8ingest::Q8IngestRegistry,
+    ArtifactError,
 };
 
 use crate::speech_memory::{self, MemoryRefusal, ReadFreeBytes, READ_FREE_BYTES};
@@ -43,22 +45,30 @@ pub struct MetalAsrStageTiming {
 }
 
 impl MetalAsrEngine {
-    /// Verify the derived artifacts on every load. The cache root is the same
-    /// directory used by the quantizer, not the directory of a derived object.
+    /// Verify the derived artifacts on every load, reading their digests through
+    /// `digest`. The cache root is the same directory used by the quantizer, not
+    /// the directory of a derived object.
     pub fn load(
         checkpoint: &Path,
         artifact_cache: &Path,
         lane: &str,
         resident_bound_bytes: u64,
+        digest: FileDigest<'_>,
     ) -> Result<Self, AsrEngineError> {
         admit_load(lane, resident_bound_bytes, READ_FREE_BYTES, || {
-            Self::load_model(checkpoint, artifact_cache, lane)
+            Self::load_model(checkpoint, artifact_cache, lane, digest)
         })
     }
 
-    fn load_model(checkpoint: &Path, artifact_cache: &Path, lane: &str) -> anyhow::Result<Self> {
+    fn load_model(
+        checkpoint: &Path,
+        artifact_cache: &Path,
+        lane: &str,
+        digest: FileDigest<'_>,
+    ) -> anyhow::Result<Self> {
         let mut registry = Q8IngestRegistry::default();
-        let artifacts = load_verified_asr_artifacts(checkpoint, artifact_cache, &mut registry)?;
+        let artifacts =
+            load_verified_asr_artifacts(checkpoint, artifact_cache, &mut registry, digest)?;
         let decoder = MetalDecoder::load(checkpoint, &artifacts)?;
         let encoder = MetalEncoder::load(&artifacts.f16_path)?;
         let mut load_memory = decoder.load_memory();

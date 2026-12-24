@@ -26,7 +26,12 @@ impl SynapseStore {
                 m.manifest_digest=catalog_file_verifications.manifest_digest AND
                 m.backend=catalog_file_verifications.backend AND
                 m.path=catalog_file_verifications.path AND
-                m.digest=catalog_file_verifications.expected_sha256)",
+                m.digest=catalog_file_verifications.expected_sha256)
+                AND NOT (path LIKE 'derived:%' AND EXISTS (
+                SELECT 1 FROM catalog_installs i WHERE
+                i.catalog_id=catalog_file_verifications.catalog_id AND
+                i.manifest_digest=catalog_file_verifications.manifest_digest AND
+                i.backend=catalog_file_verifications.backend))",
                 [],
             )?;
             let mut stmt = tx.prepare(

@@ -119,24 +119,26 @@ pub(crate) fn assemble_owned_model_package(
     }
     fs::create_dir_all(&temporary)
         .map_err(|error| io_to_load_error("create owned package temp", &temporary, &error))?;
-    fs::copy(model_path, temporary.join("model.safetensors"))
-        .map_err(|error| io_to_load_error("copy owned model", model_path, &error))?;
-    fs::copy(&config.path, temporary.join("config.json"))
-        .map_err(|error| io_to_load_error("copy owned config", &config.path, &error))?;
-    record_owned_package_roles(&temporary, spec)?;
-    match fs::rename(&temporary, &package_root) {
-        Ok(()) => {}
-        Err(_) if package_root.is_dir() => {
-            let _ = fs::remove_dir_all(&temporary);
-        }
-        Err(error) => {
-            return Err(io_to_load_error(
+    let assembled = (|| {
+        fs::copy(model_path, temporary.join("model.safetensors"))
+            .map_err(|error| io_to_load_error("copy owned model", model_path, &error))?;
+        fs::copy(&config.path, temporary.join("config.json"))
+            .map_err(|error| io_to_load_error("copy owned config", &config.path, &error))?;
+        record_owned_package_roles(&temporary, spec)?;
+        match fs::rename(&temporary, &package_root) {
+            Err(error) if !package_root.is_dir() => Err(io_to_load_error(
                 "publish owned model package",
                 &package_root,
                 &error,
-            ))
+            )),
+            // Published here, or by another load of the same package.
+            _ => Ok(()),
         }
-    }
+    })();
+    // Gone already after a successful rename. After any failure the partial copy
+    // of a whole model must not keep its disk space.
+    let _ = fs::remove_dir_all(&temporary);
+    assembled?;
     Ok(package_root)
 }
 

@@ -156,12 +156,27 @@ fn sharded_asr_has_seven_linears_and_head_and_canonical_f16_remainder() {
             synapse_parity::safetensors::write_package(F16_PROFILE, &canonical)
         );
         let mut registry = Q8IngestRegistry::new();
-        load_with_pins(&root, &root.join("cache"), &mut registry, "source", &pins).unwrap();
+        load_with_pins(
+            &root,
+            &root.join("cache"),
+            &mut registry,
+            "source",
+            &pins,
+            &hash_file,
+        )
+        .unwrap();
         assert!(
-            load_with_pins(&root, &root.join("cache"), &mut registry, "source", &pins)
-                .unwrap()
-                .q8
-                .reused
+            load_with_pins(
+                &root,
+                &root.join("cache"),
+                &mut registry,
+                "source",
+                &pins,
+                &hash_file
+            )
+            .unwrap()
+            .q8
+            .reused
         );
         fs::remove_dir_all(root).unwrap();
     }
@@ -173,7 +188,15 @@ fn trusted_cached_asr_tampering_fails_closed_for_each_derived_file() {
         let root = checkpoint(true);
         let (q8, f16, pins) = derive(&root);
         let mut registry = Q8IngestRegistry::new();
-        load_with_pins(&root, &root.join("cache"), &mut registry, "source", &pins).unwrap();
+        load_with_pins(
+            &root,
+            &root.join("cache"),
+            &mut registry,
+            "source",
+            &pins,
+            &hash_file,
+        )
+        .unwrap();
         assert_eq!(
             registry
                 .entry("source", QUANTIZER_REVISION)
@@ -186,8 +209,15 @@ fn trusted_cached_asr_tampering_fails_closed_for_each_derived_file() {
         let last = bytes.len() - 1;
         bytes[last] ^= 1;
         fs::write(path, bytes).unwrap();
-        let error =
-            load_with_pins(&root, &root.join("cache"), &mut registry, "source", &pins).unwrap_err();
+        let error = load_with_pins(
+            &root,
+            &root.join("cache"),
+            &mut registry,
+            "source",
+            &pins,
+            &hash_file,
+        )
+        .unwrap_err();
         assert_eq!(
             error.downcast_ref::<ArtifactError>(),
             Some(&ArtifactError::ArtifactPoisoned)
@@ -215,6 +245,7 @@ fn cold_asr_load_rejects_wrong_pin_and_missing_or_corrupt_shard() {
         &mut Q8IngestRegistry::new(),
         "source",
         &pins,
+        &hash_file,
     )
     .unwrap_err();
     assert_eq!(
@@ -227,6 +258,30 @@ fn cold_asr_load_rejects_wrong_pin_and_missing_or_corrupt_shard() {
     assert!(derive_q8_error(&root));
     fs::remove_file(shard).unwrap();
     assert!(derive_q8_error(&root));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_recorded_digest_spares_reading_unchanged_derived_files_again() {
+    let root = checkpoint(true);
+    let (q8, f16, pins) = derive(&root);
+    // Different bytes prove below that neither file was read again.
+    fs::write(&q8.object_path, b"not read").unwrap();
+    fs::write(&f16, b"not read").unwrap();
+    let asked = std::cell::RefCell::new(Vec::new());
+    load_with_pins(
+        &root,
+        &root.join("cache"),
+        &mut Q8IngestRegistry::new(),
+        "source",
+        &pins,
+        &|path, expected| {
+            asked.borrow_mut().push(path.to_path_buf());
+            Ok(expected.to_owned())
+        },
+    )
+    .unwrap();
+    assert_eq!(asked.into_inner(), [q8.object_path, f16]);
     fs::remove_dir_all(root).unwrap();
 }
 

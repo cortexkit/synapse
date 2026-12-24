@@ -46,12 +46,14 @@ impl MetalAsrTranscribeHost {
         artifact_cache: &std::path::Path,
         lane: &str,
         resident_bound_bytes: u64,
+        digest: synapse_quant::q8asr::FileDigest<'_>,
     ) -> Result<Self, synapse_core::AsrEngineError> {
         let engine = synapse_engine_owned::qwen3_asr::MetalAsrEngine::load(
             checkpoint,
             artifact_cache,
             lane,
             resident_bound_bytes,
+            digest,
         )?;
         Ok(Self { engine })
     }

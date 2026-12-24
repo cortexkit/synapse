@@ -135,33 +135,56 @@ fn remove_owned_package_directory(path: &Path) -> std::io::Result<u64> {
     Ok(bytes)
 }
 
-/// Deletes folders of removed models that an earlier removal left behind.
-///
-/// They only take disk space, so one that can't be deleted (on Windows a virus
-/// scanner can hold a file open) waits for a later start and never stops this one.
-pub(crate) fn sweep_owned_package_orphans(cache: &Path) {
-    let skipped = |path: &Path, error: std::io::Error| {
-        tracing::warn!(target: "maintenance", path = %path.display(), %error,
-            "leftovers of removed models could not be deleted; a later start tries again");
-    };
-    for directory in ["owned-metal-models", "owned-metal-packages"] {
-        let directory = cache.join(directory);
-        let entries = match fs::read_dir(&directory) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                skipped(&directory, error);
-                continue;
-            }
-        };
+/// The folder with the weights that Qwen3-ASR's loads convert from its download.
+pub(crate) const QWEN_ASR_DERIVED: &str = "qwen3-asr-derived";
+
+/// Deletes what an earlier run left unfinished when it was stopped: half-built
+/// packages, half-converted weights and half-deleted folders. Nothing else ever
+/// looks for these names, and they can be as large as a model. Runs at startup,
+/// before any load could own such a file. One that can't be deleted now is
+/// logged and left for the next start.
+pub(crate) fn sweep_unfinished_model_files(cache: &Path) {
+    let removing = |name: &str| name.starts_with('.') && name.contains(".removing-");
+    sweep_directory(&cache.join("owned-metal-models"), &|name, is_dir| {
+        is_dir && (removing(name) || (name.starts_with('.') && name.ends_with(".tmp")))
+    });
+    sweep_directory(&cache.join("owned-metal-packages"), &|name, is_dir| {
+        is_dir && removing(name)
+    });
+    sweep_directory(cache, &|name, is_dir| {
+        is_dir && removing(name) && name.starts_with(&format!(".{QWEN_ASR_DERIVED}."))
+    });
+    let converted = cache
+        .join(QWEN_ASR_DERIVED)
+        .join(synapse_quant::q8artifact::CACHE_DIRECTORY);
+    if let Ok(entries) = fs::read_dir(converted) {
         for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let orphan = name.starts_with('.') && name.contains(".removing-");
-            if orphan && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                if let Err(error) = fs::remove_dir_all(entry.path()) {
-                    skipped(&entry.path(), error);
-                }
-            }
+            sweep_directory(&entry.path(), &|name, is_dir| {
+                !is_dir && name.ends_with(".tmp")
+            });
+        }
+    }
+}
+
+fn sweep_directory(directory: &Path, leftover: &dyn Fn(&str, bool) -> bool) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if !leftover(&entry.file_name().to_string_lossy(), kind.is_dir()) {
+            continue;
+        }
+        let removed = if kind.is_dir() {
+            fs::remove_dir_all(entry.path())
+        } else {
+            fs::remove_file(entry.path())
+        };
+        if let Err(error) = removed {
+            tracing::warn!(target: "maintenance", path = %entry.path().display(), %error,
+                "could not delete an unfinished model file");
         }
     }
 }

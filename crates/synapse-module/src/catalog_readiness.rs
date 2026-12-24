@@ -1502,10 +1502,40 @@ pub(crate) fn verified_catalog_file_digest<E: std::fmt::Display>(
     path: &Path,
     hash: impl FnOnce(&Path) -> Result<String, E>,
 ) -> Result<Option<String>, WireOperationError> {
+    recorded_file_digest(store, install, member_path, expected, path, hash, |stamp| {
+        store.record_catalog_file_verification(install, member_path, expected, stamp)
+    })
+}
+
+/// [`verified_catalog_file_digest`] for a file built from an install, which has
+/// no member row to belong to. `name` tells the install's built files apart.
+pub(crate) fn verified_derived_file_digest<E: std::fmt::Display>(
+    store: &SynapseStore,
+    install: &store::CatalogInstallRecord,
+    name: &str,
+    expected: &str,
+    path: &Path,
+    hash: impl FnOnce(&Path) -> Result<String, E>,
+) -> Result<Option<String>, WireOperationError> {
+    let record = store::derived_verification_path(name);
+    recorded_file_digest(store, install, &record, expected, path, hash, |stamp| {
+        store.record_catalog_derived_verification(install, name, expected, stamp)
+    })
+}
+
+fn recorded_file_digest<E: std::fmt::Display>(
+    store: &SynapseStore,
+    install: &store::CatalogInstallRecord,
+    record_path: &str,
+    expected: &str,
+    path: &Path,
+    hash: impl FnOnce(&Path) -> Result<String, E>,
+    remember: impl FnOnce(&[String; 5]) -> Result<(), SynapseStoreError>,
+) -> Result<Option<String>, WireOperationError> {
     let stamp = catalog_file_stamp(path);
     if let Some(stamp) = &stamp {
         if store
-            .catalog_file_verified(install, member_path, expected, stamp)
+            .catalog_file_verified(install, record_path, expected, stamp)
             .map_err(catalog_store_error)?
         {
             return Ok(Some(expected.to_owned()));
@@ -1516,9 +1546,7 @@ pub(crate) fn verified_catalog_file_digest<E: std::fmt::Display>(
         // Taken before the hash: a later change gives the file another stamp,
         // so what is recorded here can never vouch for changed bytes.
         if let Some(stamp) = &stamp {
-            store
-                .record_catalog_file_verification(install, member_path, expected, stamp)
-                .map_err(catalog_store_error)?;
+            remember(stamp).map_err(catalog_store_error)?;
         }
     }
     Ok(digest)

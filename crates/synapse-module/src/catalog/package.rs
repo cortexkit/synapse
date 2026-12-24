@@ -6,8 +6,21 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{CatalogBackend, CatalogEntry, CatalogFile};
-use crate::{artifact_invalid_error, catalog_artifact_error, io_to_load_error, sha256_file};
+use crate::{artifact_invalid_error, catalog_artifact_error, catalog_file_stamp, io_to_load_error};
 use crate::{ModelCache, WireOperationError};
+
+/// Reads the digest of one of an install's files.
+pub(crate) trait PackageDigests {
+    /// The downloaded file, in the blob folder.
+    fn downloaded(
+        &self,
+        file: &CatalogFile,
+        path: &Path,
+    ) -> Result<Option<String>, WireOperationError>;
+    /// A copy of it in the assembled package.
+    fn copied(&self, file: &CatalogFile, path: &Path)
+        -> Result<Option<String>, WireOperationError>;
+}
 
 /// Assemble only the ten original Qwen3-ASR source files pinned in the parity
 /// manifest, retaining their names (including the shard index). This is not a
@@ -19,9 +32,10 @@ pub(crate) fn assemble_source_package(
     entry: &CatalogEntry,
     backend: &CatalogBackend,
     cache: &ModelCache,
+    digests: &dyn PackageDigests,
 ) -> Result<PathBuf, WireOperationError> {
     validate_source_pins(entry, backend)?;
-    assemble_verified_files(entry, backend, cache)
+    assemble_verified_files(entry, backend, cache, digests)
 }
 
 pub(super) fn validate_source_pins(
@@ -66,11 +80,36 @@ pub(super) fn validate_source_pins(
     super::validate_file_roles(entry).map_err(|error| artifact_invalid_error(error.to_string()))
 }
 
-fn verify_file(path: &Path, file: &CatalogFile) -> Result<(), WireOperationError> {
+fn check_file(
+    path: &Path,
+    file: &CatalogFile,
+    digest: impl FnOnce(&CatalogFile, &Path) -> Result<Option<String>, WireOperationError>,
+) -> Result<(), WireOperationError> {
     let size = fs::metadata(path).ok().map(|metadata| metadata.len());
-    let digest = sha256_file(path).ok();
+    let digest = digest(file, path)?;
     if size != Some(file.size_bytes) || digest.as_deref() != Some(file.sha256.as_str()) {
         return Err(catalog_artifact_error(file, digest, size));
+    }
+    Ok(())
+}
+
+/// Checks the downloaded files and the package's names for them. A name that is
+/// a hard link of its download is that same file, so checking it once is enough.
+fn check_package(
+    files: &BTreeMap<&str, &CatalogFile>,
+    package: &Path,
+    cache: &ModelCache,
+    digests: &dyn PackageDigests,
+) -> Result<(), WireOperationError> {
+    for (name, file) in files {
+        let blob = cache.blob_path(&file.sha256);
+        check_file(&blob, file, |file, path| digests.downloaded(file, path))?;
+        let assembled = package.join(name);
+        let linked = catalog_file_stamp(&assembled)
+            .is_some_and(|stamp| catalog_file_stamp(&blob) == Some(stamp));
+        if !linked {
+            check_file(&assembled, file, |file, path| digests.copied(file, path))?;
+        }
     }
     Ok(())
 }
@@ -79,22 +118,18 @@ fn assemble_verified_files(
     entry: &CatalogEntry,
     backend: &CatalogBackend,
     cache: &ModelCache,
+    digests: &dyn PackageDigests,
 ) -> Result<PathBuf, WireOperationError> {
     let files = entry
         .backend_named_files(&backend.backend)
         .collect::<BTreeMap<_, _>>();
-    // Hash source blobs even when an assembled directory exists: a previously
-    // trusted cache record must not hide a missing or modified shard.
-    for file in files.values() {
-        verify_file(&cache.blob_path(&file.sha256), file)?;
-    }
     let packages = cache.root().join("owned-metal-models");
     let key = entry.manifest_digest();
     let package = packages.join(&key);
     if package.is_dir() {
-        for (name, file) in &files {
-            verify_file(&package.join(name), file)?;
-        }
+        // Downloads are checked even when an assembled directory exists: it
+        // must not hide a missing or modified shard.
+        check_package(&files, &package, cache, digests)?;
         return Ok(package);
     }
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -107,29 +142,38 @@ fn assemble_verified_files(
         .map_err(|error| io_to_load_error("create ASR source package", &temporary, &error))?;
     let result = (|| {
         for (name, file) in &files {
+            let blob = cache.blob_path(&file.sha256);
+            let size = fs::metadata(&blob).ok().map(|metadata| metadata.len());
+            if size != Some(file.size_bytes) {
+                let digest = digests.downloaded(file, &blob)?;
+                return Err(catalog_artifact_error(file, digest, size));
+            }
             let destination = temporary.join(name);
-            fs::copy(cache.blob_path(&file.sha256), &destination)
-                .map_err(|error| io_to_load_error("copy ASR source file", &destination, &error))?;
-            verify_file(&destination, file)?;
+            // A link costs no disk space. Some file systems have none, and then
+            // the package needs a copy of its own.
+            if fs::hard_link(&blob, &destination).is_err() {
+                fs::copy(&blob, &destination).map_err(|error| {
+                    io_to_load_error("copy ASR source file", &destination, &error)
+                })?;
+            }
         }
         // Reuse the existing package garbage collector's roots descriptor, so
         // every shard and sidecar keeps the assembled directory alive.
-        let mut digests = files.values().map(|file| &file.sha256).collect::<Vec<_>>();
-        digests.sort();
-        digests.dedup();
-        let roots = temporary.join("role-digests.json");
+        let mut roots = files.values().map(|file| &file.sha256).collect::<Vec<_>>();
+        roots.sort();
+        roots.dedup();
+        let descriptor = temporary.join("role-digests.json");
         fs::write(
-            &roots,
-            serde_json::to_vec(&digests).expect("source digests"),
+            &descriptor,
+            serde_json::to_vec(&roots).expect("source digests"),
         )
-        .map_err(|error| io_to_load_error("write ASR source roots", &roots, &error))?;
+        .map_err(|error| io_to_load_error("write ASR source roots", &descriptor, &error))?;
+        // Only now, because making a link changes the times by which a checked
+        // file is recognised later.
+        check_package(&files, &temporary, cache, digests)?;
         match fs::rename(&temporary, &package) {
             Ok(()) => {}
-            Err(_) if package.is_dir() => {
-                for (name, file) in &files {
-                    verify_file(&package.join(name), file)?;
-                }
-            }
+            Err(_) if package.is_dir() => check_package(&files, &package, cache, digests)?,
             Err(error) => {
                 return Err(io_to_load_error(
                     "publish ASR source package",
@@ -147,7 +191,36 @@ fn assemble_verified_files(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sha256_hex;
+    use crate::{sha256_file, sha256_hex};
+    use std::cell::RefCell;
+
+    /// Hashes every file and lists the ones it was asked for.
+    #[derive(Default)]
+    struct Hashed(RefCell<Vec<PathBuf>>);
+
+    impl Hashed {
+        fn hash(&self, path: &Path) -> Result<Option<String>, WireOperationError> {
+            self.0.borrow_mut().push(path.to_path_buf());
+            Ok(sha256_file(path).ok())
+        }
+    }
+
+    impl PackageDigests for Hashed {
+        fn downloaded(
+            &self,
+            _: &CatalogFile,
+            path: &Path,
+        ) -> Result<Option<String>, WireOperationError> {
+            self.hash(path)
+        }
+        fn copied(
+            &self,
+            _: &CatalogFile,
+            path: &Path,
+        ) -> Result<Option<String>, WireOperationError> {
+            self.hash(path)
+        }
+    }
 
     fn fixture() -> (CatalogEntry, CatalogBackend) {
         let mut entry = super::super::compiled_catalog().unwrap().models[0].clone();
@@ -216,7 +289,7 @@ mod tests {
         }
 
         fn assemble(&self) -> Result<PathBuf, WireOperationError> {
-            assemble_verified_files(&self.entry, &self.backend, &self.cache)
+            assemble_verified_files(&self.entry, &self.backend, &self.cache, &Hashed::default())
         }
 
         fn shard(&self) -> &CatalogFile {
@@ -308,7 +381,7 @@ mod tests {
             altered.backends[0].family = Some(family.into());
             let cache = ModelCache::new("unused-cache");
             assert_eq!(
-                assemble_source_package(&altered, &altered.backends[0], &cache)
+                assemble_source_package(&altered, &altered.backends[0], &cache, &Hashed::default())
                     .unwrap_err()
                     .code,
                 "artifact_invalid"
@@ -404,9 +477,48 @@ mod tests {
     fn catalog_multishard_cached_package_is_rehashed() {
         let installed = Installed::new();
         let package = installed.assemble().unwrap();
-        fs::write(package.join(&installed.shard().path), b"modified").unwrap();
+        // A file system without hard links leaves a copy that can change alone.
+        let copy = package.join(&installed.shard().path);
+        fs::remove_file(&copy).unwrap();
+        fs::write(&copy, b"modified").unwrap();
         let error = installed.assemble().unwrap_err();
         assert_eq!(error.code, "artifact_invalid");
         assert_eq!(error.details.unwrap()["file"], installed.shard().path);
+    }
+
+    #[test]
+    fn catalog_multishard_package_shares_its_files_with_the_download() {
+        let installed = Installed::new();
+        let hashed = Hashed::default();
+        let package = assemble_verified_files(
+            &installed.entry,
+            &installed.backend,
+            &installed.cache,
+            &hashed,
+        )
+        .unwrap();
+        for file in &installed.entry.files {
+            assert_eq!(
+                catalog_file_stamp(&package.join(&file.path)),
+                catalog_file_stamp(&installed.cache.blob_path(&file.sha256)),
+                "{} takes disk space of its own",
+                file.path
+            );
+        }
+        // Each file was read once, not once per name.
+        assert_eq!(hashed.0.borrow().len(), installed.entry.files.len());
+    }
+
+    #[test]
+    fn catalog_multishard_failed_assembly_leaves_nothing_behind() {
+        let installed = Installed::new();
+        fs::write(
+            installed.cache.blob_path(&installed.shard().sha256),
+            vec![b'x'; installed.shard().size_bytes as usize],
+        )
+        .unwrap();
+        installed.assemble().unwrap_err();
+        let packages = installed.root.join("owned-metal-models");
+        assert_eq!(fs::read_dir(packages).unwrap().count(), 0);
     }
 }

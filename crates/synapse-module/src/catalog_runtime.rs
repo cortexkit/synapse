@@ -831,7 +831,7 @@ pub(crate) async fn revalidate_catalog_lane(
 }
 
 pub(crate) fn startup_catalog_runtime(state: &ModuleState) -> Result<(), ModuleError> {
-    sweep_owned_package_orphans(state.model_cache.root());
+    sweep_unfinished_model_files(state.model_cache.root());
     for (path, error) in state.model_cache.remove_interrupted_files() {
         tracing::warn!(target: "maintenance", path = %path.display(), %error,
             "could not delete a file that an interrupted process left");

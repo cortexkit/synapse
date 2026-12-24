@@ -789,6 +789,41 @@ impl SynapseStore {
         Ok(())
     }
 
+    /// Remember that a file built from an install (not downloaded with it) was
+    /// hashed and matched `expected`. The row's path is
+    /// [`derived_verification_path`], which [`Self::catalog_file_verified`]
+    /// takes to look it up again.
+    pub fn record_catalog_derived_verification(
+        &self,
+        install: &CatalogInstallRecord,
+        name: &str,
+        expected: &str,
+        stamp: &[String; 5],
+    ) -> Result<(), SynapseStoreError> {
+        self.store.with_conn_fenced(|tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO catalog_file_verifications
+                 SELECT catalog_id, manifest_digest, backend, ?4, ?5, ?6, ?7, ?8, ?9, ?10
+                 FROM catalog_installs WHERE catalog_id=?1 AND manifest_digest=?2
+                 AND backend=?3",
+                params![
+                    install.catalog_id,
+                    install.manifest_digest,
+                    install.backend,
+                    derived_verification_path(name),
+                    expected,
+                    stamp[0],
+                    stamp[1],
+                    stamp[2],
+                    stamp[3],
+                    stamp[4]
+                ],
+            )?;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
     /// Every install record of a catalog entry, current and stale manifests
     /// alike, with its member rows.
     pub fn catalog_installs(
@@ -926,6 +961,12 @@ impl SynapseStore {
             .with_conn_fenced(|tx| active_download_job_tx(tx, request_digest))?;
         Ok(job)
     }
+}
+
+/// The verification-row path of a file built from an install. The prefix keeps
+/// it apart from the install's downloaded members, whose paths have no colon.
+pub fn derived_verification_path(name: &str) -> String {
+    format!("derived:{name}")
 }
 
 fn download_end_columns(

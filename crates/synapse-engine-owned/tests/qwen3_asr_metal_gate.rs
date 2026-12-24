@@ -143,6 +143,7 @@ impl Gate {
             "qwen3-asr-1.7b-metal",
             // Catalog Metal lane's asr.resident_device.bound_bytes.
             3_758_096_384,
+            &synapse_quant::q8asr::hash_file,
         )?;
         eprintln!("post_load={:?}", engine.load_memory());
         Ok(Self {

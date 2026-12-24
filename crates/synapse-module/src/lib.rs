@@ -519,6 +519,8 @@ impl Clock for SystemClock {
 mod catalog_lane_tests;
 
 mod catalog_remove;
+#[cfg(test)]
+mod catalog_remove_tests;
 
 #[cfg(test)]
 mod request_path_tests;

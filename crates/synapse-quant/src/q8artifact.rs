@@ -108,6 +108,25 @@ pub fn derive_q8(
     source_manifest_digest: &str,
     quantizer_revision: &str,
 ) -> Result<CachedQ8Artifact> {
+    derive_q8_reading(
+        source_path,
+        cache_root,
+        family,
+        source_manifest_digest,
+        quantizer_revision,
+        &sha256_file,
+    )
+}
+
+/// [`derive_q8`], reading a cached object's digest through `digest`.
+pub(super) fn derive_q8_reading(
+    source_path: &Path,
+    cache_root: &Path,
+    family: QuantizerFamily,
+    source_manifest_digest: &str,
+    quantizer_revision: &str,
+    digest: &dyn Fn(&Path) -> Result<String>,
+) -> Result<CachedQ8Artifact> {
     ensure!(
         !source_manifest_digest.trim().is_empty(),
         "Q8 source manifest digest must not be empty"
@@ -135,6 +154,7 @@ pub fn derive_q8(
         family,
         source_manifest_digest,
         quantizer_revision,
+        digest,
     )? {
         return Ok(cached);
     }
@@ -209,25 +229,35 @@ pub fn derive_q8(
         evictable: true,
     };
     let metadata_bytes = serde_json::to_vec_pretty(&metadata).context("serialize Q8 lineage")?;
-    {
+    let written = (|| -> Result<()> {
         let mut file = File::create(&temp_metadata)
             .with_context(|| format!("create private Q8 lineage {}", temp_metadata.display()))?;
         file.write_all(&metadata_bytes)
             .context("write private Q8 lineage")?;
         file.sync_all().context("sync private Q8 lineage")?;
+        Ok(())
+    })();
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temp_object);
+        let _ = fs::remove_file(&temp_metadata);
+        return Err(error);
     }
 
     // The object becomes loadable only when its matching lineage sidecar is
     // published. The sidecar rename is deliberately last.
     let _ = fs::remove_file(&object_path);
     let _ = fs::remove_file(&metadata_path);
-    fs::rename(&temp_object, &object_path).with_context(|| {
-        format!(
-            "publish Q8 object {} -> {}",
-            temp_object.display(),
-            object_path.display()
-        )
-    })?;
+    if let Err(error) = fs::rename(&temp_object, &object_path) {
+        let _ = fs::remove_file(&temp_object);
+        let _ = fs::remove_file(&temp_metadata);
+        return Err(error).with_context(|| {
+            format!(
+                "publish Q8 object {} -> {}",
+                temp_object.display(),
+                object_path.display()
+            )
+        });
+    }
     if let Err(error) = fs::rename(&temp_metadata, &metadata_path) {
         let _ = fs::remove_file(&object_path);
         let _ = fs::remove_file(&temp_metadata);
@@ -355,6 +385,7 @@ fn load_cached_artifact(
     family: QuantizerFamily,
     source_manifest_digest: &str,
     quantizer_revision: &str,
+    digest: &dyn Fn(&Path) -> Result<String>,
 ) -> Result<Option<CachedQ8Artifact>> {
     if !object_path.is_file() || !metadata_path.is_file() {
         return Ok(None);
@@ -378,7 +409,7 @@ fn load_cached_artifact(
     {
         return Ok(None);
     }
-    let actual_digest = sha256_file(object_path)?;
+    let actual_digest = digest(object_path)?;
     Ok(Some(CachedQ8Artifact {
         derived_digest: actual_digest,
         object_path: object_path.to_path_buf(),

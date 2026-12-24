@@ -38,10 +38,21 @@ pub struct VerifiedAsrArtifacts {
     pub f16_path: PathBuf,
 }
 
-/// Derive missing files and hash both files on *every* load, cold or cached.
+/// Returns a file's SHA-256 as bare hex. Called with the file and the digest it
+/// should have, so that an implementation can keep a record of files it already
+/// hashed and answer from it while a file is provably unchanged.
+pub type FileDigest<'a> = &'a dyn Fn(&Path, &str) -> Result<String>;
+
+/// Hash the file, whatever its digest should be.
+pub fn hash_file(path: &Path, _expected: &str) -> Result<String> {
+    q8artifact::sha256_file(path)
+}
+
+/// Derive missing files and check both files on *every* load, cold or cached.
 ///
 /// ASR engine and catalog callers must use this boundary so both artifact files
-/// are verified before their paths are returned. Unlike `load_or_ingest` alone,
+/// are verified before their paths are returned. `digest` reads each file's
+/// digest: [`hash_file`], or a caller's record of unchanged files. Unlike `load_or_ingest` alone,
 /// registry trust is not treated as evidence about the current file bytes.
 /// No path is returned on a mismatch; the typed cause is `ArtifactPoisoned`.
 /// Callers must propagate that error rather than using unverified artifacts.
@@ -49,6 +60,7 @@ pub fn load_verified_asr_artifacts(
     source: &Path,
     cache: &Path,
     registry: &mut Q8IngestRegistry,
+    digest: FileDigest<'_>,
 ) -> Result<VerifiedAsrArtifacts> {
     let manifest: serde_json::Value =
         serde_json::from_str(include_str!("../../../bench/parity/models.json"))?;
@@ -57,7 +69,7 @@ pub fn load_verified_asr_artifacts(
     let source_digest = model["checkpoint_digest"]
         .as_str()
         .context("missing ASR checkpoint digest")?;
-    load_with_pins(source, cache, registry, source_digest, &pins)
+    load_with_pins(source, cache, registry, source_digest, &pins, digest)
 }
 
 fn load_with_pins(
@@ -66,19 +78,28 @@ fn load_with_pins(
     registry: &mut Q8IngestRegistry,
     source_digest: &str,
     pins: &AsrArtifactPins,
+    digest: FileDigest<'_>,
 ) -> Result<VerifiedAsrArtifacts> {
-    let q8 = q8artifact::derive_q8(
+    let q8_pin = bare(&pins.q8_0_digest);
+    let f16_pin = bare(&pins.f16_digest);
+    let q8 = q8artifact::derive_q8_reading(
         source,
         cache,
         QuantizerFamily::Qwen3Asr,
         source_digest,
         &pins.quantizer_revision,
+        &|path| digest(path, q8_pin),
     )?;
     let f16_path = derive_f16(source, &q8)?;
     // Check the bytes, not lineage or the registry's previously settled digest.
-    let q8_digest = q8artifact::sha256_file(&q8.object_path)?;
-    let f16_digest = q8artifact::sha256_file(&f16_path)?;
-    let valid = q8_digest == bare(&pins.q8_0_digest) && f16_digest == bare(&pins.f16_digest);
+    // A reused object was just read for its digest; a new one is read back.
+    let q8_digest = if q8.reused {
+        q8.derived_digest.clone()
+    } else {
+        digest(&q8.object_path, q8_pin)?
+    };
+    let f16_digest = digest(&f16_path, f16_pin)?;
+    let valid = q8_digest == q8_pin && f16_digest == f16_pin;
     if !valid {
         registry.mark_corrupted(source_digest, &pins.quantizer_revision);
         return Err(ArtifactError::ArtifactPoisoned.into());

@@ -23,7 +23,13 @@ use synapse_worker_host::worker_host::{
     AsrTranscribeInput, WorkerEngine, WorkerHostConfig, WorkerHostError,
 };
 
-use super::{CatalogBackend, CatalogEntry};
+use super::{
+    super::{
+        package::{assemble_source_package, PackageDigests},
+        CatalogFile,
+    },
+    CatalogBackend, CatalogEntry,
+};
 #[path = "observation.rs"]
 mod observation;
 use crate::{
@@ -32,9 +38,10 @@ use crate::{
         catalog_transcribe_lane, catalog_wire_error, current_catalog_install,
         validate_catalog_lane_fingerprint,
     },
-    resolve_worker_binary_sibling, sha256_file, sha256_hex, transcribe_self_check,
-    transient_model_load_error, worker_binary_env_var, worker_runtime_dir_env_var, ModuleState,
-    WireOperationError,
+    hash_model_file, resolve_worker_binary_sibling, sha256_file, sha256_hex, store, transcribe_self_check,
+    transient_model_load_error, verified_catalog_file_digest, verified_derived_file_digest,
+    worker_binary_env_var, worker_runtime_dir_env_var, ModuleState, WireOperationError,
+    QWEN_ASR_DERIVED,
 };
 pub(crate) use observation::Command as ObservationCommand;
 
@@ -67,16 +74,19 @@ pub(crate) fn ensure_host(
                 .catalog_disk
                 .lock()
                 .expect("catalog disk lock");
-            if current_catalog_install(state, entry, &backend.backend)?.is_none() {
-                return Err(catalog_wire_error(
-                    "model_not_installed",
-                    serde_json::json!({"model_id":backend.lane_id(&entry.id)}),
-                    "Qwen3-ASR lane is not installed",
-                ));
-            }
-            let source =
-                super::super::package::assemble_source_package(entry, backend, &state.model_cache)?;
-            Host::load(state, entry, backend, &source)
+            let install =
+                current_catalog_install(state, entry, &backend.backend)?.ok_or_else(|| {
+                    catalog_wire_error(
+                        "model_not_installed",
+                        serde_json::json!({"model_id":backend.lane_id(&entry.id)}),
+                        "Qwen3-ASR lane is not installed",
+                    )
+                })?;
+            let digests = InstallDigests {
+                state,
+                install: &install,
+            };
+            Host::load(state, entry, backend, &digests)
         },
         |_| {},
         |host, cases, phase| {
@@ -88,34 +98,98 @@ pub(crate) fn ensure_host(
     )
 }
 
+/// Digests of the files behind an install, taken from the store's record of
+/// checked files while a file is unchanged.
+struct InstallDigests<'a> {
+    state: &'a ModuleState,
+    install: &'a store::CatalogInstallRecord,
+}
+
+impl InstallDigests<'_> {
+    fn built(
+        &self,
+        name: &str,
+        expected: &str,
+        path: &Path,
+    ) -> Result<Option<String>, WireOperationError> {
+        verified_derived_file_digest(
+            &self.state.store,
+            self.install,
+            name,
+            expected,
+            path,
+            hash_model_file,
+        )
+    }
+
+    /// For the two weight files converted from the source package.
+    fn converted(&self, path: &Path, expected: &str) -> anyhow::Result<String> {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        // A missing file has no digest, which matches no pin.
+        self.built(&format!("converted/{name}"), expected, path)
+            .map(Option::unwrap_or_default)
+            .map_err(|error| anyhow::anyhow!(error.message))
+    }
+}
+
+impl PackageDigests for InstallDigests<'_> {
+    fn downloaded(
+        &self,
+        file: &CatalogFile,
+        path: &Path,
+    ) -> Result<Option<String>, WireOperationError> {
+        verified_catalog_file_digest(
+            &self.state.store,
+            self.install,
+            &file.path,
+            &file.sha256,
+            path,
+            hash_model_file,
+        )
+    }
+
+    fn copied(
+        &self,
+        file: &CatalogFile,
+        path: &Path,
+    ) -> Result<Option<String>, WireOperationError> {
+        self.built(&format!("package/{}", file.path), &file.sha256, path)
+    }
+}
+
 impl Host {
     fn load(
         state: &ModuleState,
         entry: &CatalogEntry,
         backend: &CatalogBackend,
-        source: &Path,
+        digests: &InstallDigests<'_>,
     ) -> Result<Self, WireOperationError> {
         let declaration = backend
             .asr
             .as_ref()
             .ok_or_else(|| artifact_invalid_error("missing Qwen3-ASR declaration"))?;
         validate_catalog_lane_fingerprint(entry, backend, &declaration.fingerprint(backend))?;
+        let source = &assemble_source_package(entry, backend, &state.model_cache, digests)?;
         let read = |name| {
             fs::read(source.join(name)).map_err(|error| artifact_invalid_error(error.to_string()))
         };
         let tokenizer = Tokenizer::from_pinned_bytes(&read("vocab.json")?, &read("merges.txt")?)
             .map_err(|error| artifact_invalid_error(error.to_string()))?;
-        let cache = state.model_cache.root().join("qwen3-asr-derived");
+        let cache = state.model_cache.root().join(QWEN_ASR_DERIVED);
         let backend = if backend.backend == "metal" {
             #[cfg(target_os = "macos")]
             {
-                // This boundary hashes both derived weights before the Metal engine opens them.
+                // This boundary checks both derived weights before the Metal engine opens them.
                 Backend::Metal(
                     crate::transcribe_host::MetalAsrTranscribeHost::load(
                         source,
                         &cache,
                         &backend.lane_id(&entry.id),
                         declaration.resident_device.bound_bytes,
+                        &|path, expected| digests.converted(path, expected),
                     )
                     .map_err(metal_error)?,
                 )
@@ -125,7 +199,10 @@ impl Host {
         } else {
             let mut registry = Q8IngestRegistry::default();
             let verified =
-                load_verified_asr_artifacts(source, &cache, &mut registry).map_err(|error| {
+                load_verified_asr_artifacts(source, &cache, &mut registry, &|path, expected| {
+                    digests.converted(path, expected)
+                })
+                .map_err(|error| {
                     if matches!(
                         error.downcast_ref::<ArtifactError>(),
                         Some(ArtifactError::ArtifactPoisoned)
