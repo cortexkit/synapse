@@ -57,7 +57,8 @@ try {
     $version = Invoke-Worker $isolatedExe '--version'
     if ($version.Code -ne 0 -or $version.Out -notmatch '^ck-synapse-worker-cuda ') { throw "No-DLL version failed: $($version.Err)" }
     # The hardware check asks for the driver first, and a build computer has none.
-    # Loading the libraries is checked by itself, so it's proved here as well.
+    # --probe-libraries needs no driver, so both cases are proved here: the refusal
+    # without the DLLs, and that the packaged ones load.
     $missing = Invoke-Worker $isolatedExe '--probe-libraries'
     $missingFloor = $missing.Out | ConvertFrom-Json
     if ($missing.Code -ne 2 -or $missingFloor.status -ne 'refused' -or $missingFloor.code -ne 'cuda_runtime_missing:cublasLt64_13.dll') { throw "Missing-DLL refusal failed: $($missing.Code) $($missing.Out) $($missing.Err)" }
