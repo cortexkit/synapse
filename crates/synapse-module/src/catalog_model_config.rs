@@ -1221,10 +1221,10 @@ pub(crate) fn owned_cuda_catalog_config(
         }
     }
     if let Some(minimum_cuda_driver_api) = minimum_cuda_driver_api {
-        if minimum_cuda_driver_api != OWNED_CUDA_MINIMUM_DRIVER_API {
+        if minimum_cuda_driver_api != OWNED_CUDA_IDENTITY_DRIVER_API {
             return Err(ModuleError::Config(format!(
                 "owned-cuda requires minimum CUDA driver API {}, got {minimum_cuda_driver_api}",
-                OWNED_CUDA_MINIMUM_DRIVER_API
+                OWNED_CUDA_IDENTITY_DRIVER_API
             )));
         }
     }

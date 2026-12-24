@@ -22,11 +22,7 @@ pub(crate) fn floor_envelope(observed: Result<HardwareFloorProbe>) -> serde_json
         id: profile::PROFILE.into(),
         model: manifest::MANIFEST["models"][profile::MODEL].clone(),
         package_digest: profile::hash(&serde_json::to_vec(&profile::pinned_manifest()).unwrap()),
-        floor: manifest::HardwareFloor {
-            driver_api: 13_020,
-            compute_major: 7,
-            compute_minor: 5,
-        },
+        floor: manifest::default_floor(),
     };
     manifest::floor_envelope_for_profile(observed, &profile)
 }

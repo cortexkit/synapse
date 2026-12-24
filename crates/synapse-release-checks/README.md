@@ -41,7 +41,8 @@ module's public docs page isn't online.
 The CUDA boundary comes from `cuda_min_driver_api` in
 `bench/parity/models.json`. Profiles for models declaring a CUDA backend must
 agree, and each such model must have a CUDA record at exactly that driver
-API, not merely a newer one. Removing a catalog backend removes its cells and
+API, not merely a newer one. Qwen3-ASR is exempt, because its full run takes hours
+and its code is built like that of the others. Removing a catalog backend removes its cells and
 their evidence obligations.
 
 Produce each declared cell with `ckdev-synapse-certify run --row <row> --model

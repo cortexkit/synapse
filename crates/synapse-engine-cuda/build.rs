@@ -56,6 +56,14 @@ fn main() {
         });
 
     let mut build = cc::Build::new();
+    // Ready-made code for every GPU generation: code for x.0 runs on all of x.
+    // A driver translates PTX only from a toolkit no newer than itself, so with
+    // PTX alone a CUDA 13.0 driver would refuse kernels built with toolkit 13.2.
+    for generation in ["75", "80", "90", "100", "110", "120"] {
+        build.flag(format!(
+            "-gencode=arch=compute_{generation},code=sm_{generation}"
+        ));
+    }
     build
         .compiler(&nvcc)
         .cpp(true)
@@ -64,9 +72,10 @@ fn main() {
         .extra_warnings(false)
         .include("src/port")
         .include(&include)
-        // V1 distributes virtual PTX only. Do not add an sm_* SASS image here.
+        // PTX for GPUs newer than this toolkit. Their drivers are newer too.
         .flag("-gencode=arch=compute_75,code=compute_75")
         .flag("-O3")
+        .flag("--threads=4")
         .flag("-Wno-deprecated-gpu-targets")
         .file("src/port/cuda_minilm.cu")
         .file("src/port/cuda_modernbert.cu")

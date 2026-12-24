@@ -521,10 +521,16 @@ impl Manifest {
                 })?)
                 .expect("rotation serializes"),
             };
+        let mut declared = serde_json::to_value(profile).expect("profile serializes");
+        // Which drivers may run a lane changes none of its results. So the entry
+        // keeps the minimum that the CUDA fingerprints were fixed with.
+        if profile.cuda_min_driver_api.is_some() {
+            declared["cuda_min_driver_api"] = json!(13020);
+        }
         Ok(json!({
             "schema": self.schema,
             "profile_id": profile_id,
-            "profile": profile,
+            "profile": declared,
             "model_slug": profile.model,
             "model": model,
             "rotation": rotation,

@@ -205,7 +205,7 @@ async fn catalog_transcribe_fingerprint_mismatch_refuses_download_before_engine_
     runtime.backends.set_runnable(["cuda"]);
     runtime.backends.set_observed(
         "cuda",
-        json!({"driver_api":13020,"compute_capability":{"major":7,"minor":5}}),
+        json!({"driver_api":13000,"compute_capability":{"major":7,"minor":5}}),
     );
     let entry = runtime
         .release_catalog
@@ -315,8 +315,8 @@ fn catalog_transcribe_floors_use_manifest_values_and_require_observations() {
     }
     let cuda = CatalogProfile::load(&format!("{SPEECH}.owned-cuda")).unwrap();
     for observed in [
-        json!({"driver_api":13019,"compute_capability":{"major":7,"minor":5}}),
-        json!({"driver_api":13020,"compute_capability":{"major":7,"minor":4}}),
+        json!({"driver_api":12090,"compute_capability":{"major":7,"minor":5}}),
+        json!({"driver_api":13000,"compute_capability":{"major":7,"minor":4}}),
     ] {
         assert_eq!(
             profile_floor_reason(cuda.profile(), &observed)
@@ -327,7 +327,7 @@ fn catalog_transcribe_floors_use_manifest_values_and_require_observations() {
     }
     assert!(profile_floor_reason(
         cuda.profile(),
-        &json!({"driver_api":13020,"compute_capability":{"major":8,"minor":0}})
+        &json!({"driver_api":13000,"compute_capability":{"major":8,"minor":0}})
     )
     .is_none());
     let vulkan = CatalogProfile::load(&format!("{SPEECH}.owned-vulkan")).unwrap();

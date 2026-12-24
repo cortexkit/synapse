@@ -121,8 +121,8 @@ use synapse_core::{
     ResponseEnvelope, ResponseProvenance, RuntimeConfig, SanitizedTokenizer, StableError,
     SystemMachineProfileCollector, ThreadPolicyClass, TokenBatch, TokenizationError,
     TokenizedBatch, TokenizerConfig, TruncationDisclosure, Turnstile, ValidatedArtifact, Vectors,
-    WorkerPooling, CUDA_WORKER_ENGINE, OWNED_CUDA_MINIMUM_DEVICE_CC, OWNED_CUDA_MINIMUM_DRIVER_API,
-    OWNED_CUDA_PTX_VIRTUAL_ARCH,
+    WorkerPooling, CUDA_WORKER_ENGINE, OWNED_CUDA_IDENTITY_DRIVER_API,
+    OWNED_CUDA_MINIMUM_DEVICE_CC, OWNED_CUDA_PTX_VIRTUAL_ARCH,
 };
 use synapse_engine_owned::{
     engine_identity_with_projections, release_freed_memory, ModelFamily as OwnedFamily, OwnedDType,

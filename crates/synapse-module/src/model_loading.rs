@@ -744,7 +744,7 @@ pub(crate) fn model_runtime_config(
                 .build_flags
                 .get("minimum_cuda_driver_api")
                 .cloned()
-                .unwrap_or_else(|| OWNED_CUDA_MINIMUM_DRIVER_API.to_string()),
+                .unwrap_or_else(|| OWNED_CUDA_IDENTITY_DRIVER_API.to_string()),
         );
     }
     if spec.engine == "owned-metal" {

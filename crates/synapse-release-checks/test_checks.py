@@ -45,7 +45,7 @@ class ReleaseChecks(unittest.TestCase):
             function(*args)
 
     def cuda_records(self) -> list[dict[str, Any]]:
-        return [dict(row_id=row, model=model, machine={'driver_api': 13020}, fingerprint='pin')
+        return [dict(row_id=row, model=model, machine={'driver_api': 13000}, fingerprint='pin')
                 for row, model in self.cells() if row.startswith('cuda-')]
 
     def report(self) -> dict[str, Any]:
@@ -356,11 +356,11 @@ class ReleaseChecks(unittest.TestCase):
                 self.rejects(check.stress_evidence, stress)
 
     def test_driver_floor_from_agreeing_profiles(self):
-        profiles = {m + '.owned-cuda': {'lane': 'owned-cuda', 'model': m, 'cuda_min_driver_api': 13020} for m in MODELS}
+        profiles = {m + '.owned-cuda': {'lane': 'owned-cuda', 'model': m, 'cuda_min_driver_api': 13000} for m in MODELS}
         (self.root / 'bench/parity').mkdir(parents=True)
         manifest = self.root / 'bench/parity/models.json'
         manifest.write_text(json.dumps({'profiles': profiles}))
-        self.assertEqual(check.cuda_driver_floor(self.root, self.cells()), 13020)
+        self.assertEqual(check.cuda_driver_floor(self.root, self.cells()), 13000)
         for p in profiles.values():
             p['cuda_min_driver_api'] = 13040
         manifest.write_text(json.dumps({'profiles': profiles}))
@@ -379,7 +379,7 @@ class ReleaseChecks(unittest.TestCase):
         (cert / 'ane-direct-stress.json').write_text(json.dumps(self.stress_fixture()))
         manifest = self.root / 'bench/parity/models.json'
         manifest.parent.mkdir(parents=True, exist_ok=True)
-        manifest.write_text(json.dumps({'profiles': {m + '.owned-cuda': {'lane': 'owned-cuda', 'model': m, 'cuda_min_driver_api': 13020} for m in MODELS}}))
+        manifest.write_text(json.dumps({'profiles': {m + '.owned-cuda': {'lane': 'owned-cuda', 'model': m, 'cuda_min_driver_api': 13000} for m in MODELS}}))
         report_dir = self.root / 'docs/evidence/benchmark' / RELEASE
         report_dir.mkdir(parents=True)
         (report_dir / 'report.json').write_text(json.dumps(self.report()))
@@ -402,7 +402,7 @@ class ReleaseChecks(unittest.TestCase):
         for r in records:
             if r['model'] == MODELS[0] and r['row_id'] == 'cuda-windows-nvidia':
                 r['fingerprint'] = 'earlier engine'
-        with self.assertRaisesRegex(ValueError, 'missing CUDA 13020 boundary: ' + MODELS[0]):
+        with self.assertRaisesRegex(ValueError, 'missing CUDA 13000 boundary: ' + MODELS[0]):
             check.cuda_driver_boundary(self.root, records)
 
     def test_every_stress_report_must_pass_and_one_is_required(self):

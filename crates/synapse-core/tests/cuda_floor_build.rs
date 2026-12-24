@@ -20,7 +20,7 @@ fn every_cuda_profile_agrees_with_public_floor_constants() {
         5
     );
     let floor = floor_build::collect_cuda_floor(&manifest).unwrap();
-    assert_eq!(floor, [13020, 7, 5]);
+    assert_eq!(floor, [13000, 7, 5]);
     assert_eq!(synapse_core::OWNED_CUDA_MINIMUM_DRIVER_API, floor[0]);
     assert_eq!(
         synapse_core::OWNED_CUDA_MINIMUM_DEVICE_CC,

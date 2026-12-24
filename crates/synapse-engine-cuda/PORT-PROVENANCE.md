@@ -23,7 +23,7 @@ The production-only files make only seam and distribution changes:
 
 | file | classification | change |
 | --- | --- | --- |
-| `build.rs` | packaging | compiles the retained kernels as a production crate, emits compute-75 virtual PTX only, links the CUDA runtime statically on Linux, and links the CUDA runtime and cuBLAS libraries on Windows |
+| `build.rs` | packaging | compiles the retained kernels as a production crate, emits ready-made code for every GPU generation from 7.5 on and compute-75 virtual PTX for later ones, links the CUDA runtime statically on Linux, and links the CUDA runtime and cuBLAS libraries on Windows |
 | `src/cublas_linux.cpp` | wiring | defines the cuBLAS functions the kernels call on Linux and forwards them, arguments unchanged, to the cuBLAS libraries opened at run time |
 | `src/cuda.rs` | FFI, visibility | gives the existing C ABI typed Rust wrappers and keeps a default-disabled cross-platform stub; the wrappers do not alter kernel arguments or arithmetic |
 | `src/model.rs` | wiring | loads production safetensors packages, prepares canonical token-id inputs, and maps each family model to its existing kernel ABI; host-side embedding lookup and normalization are seam preparation, not kernel changes |
@@ -36,8 +36,8 @@ there is no arithmetic-class difference.
 ## Distribution identity
 
 - Backend: `cuda-ptx`
-- PTX virtual architecture: `compute_75` (no SASS or per-device fatbins)
+- PTX virtual architecture: `compute_75`, beside ready-made code for each GPU generation
 - Minimum device compute capability: `7.5`
-- Minimum CUDA driver API: `12040`
+- Minimum CUDA driver API: `13000`
 - Risk class: `abort_capable`
 - C1/C2/C3 resolved storage dtype: `f16`

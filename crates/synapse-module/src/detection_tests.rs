@@ -212,7 +212,7 @@ impl Drop for Stub {
 }
 
 fn cuda_ok() -> Value {
-    json!({"status":"ok", "code":"ok", "required":{"driver_api":13020,"compute_capability":{"major":7,"minor":5}},
+    json!({"status":"ok", "code":"ok", "required":{"driver_api":13000,"compute_capability":{"major":7,"minor":5}},
         "observed":{"driver_api":13030,"compute_capability":{"major":8,"minor":9}}})
 }
 
@@ -540,7 +540,7 @@ fn parity_manifest_pins_equal_cuda_floors() {
         .collect();
     // One CUDA profile per model: four token models and Parakeet.
     assert_eq!(cuda.len(), 5);
-    assert_eq!(baseline, [13020, 7, 5]);
+    assert_eq!(baseline, [13000, 7, 5]);
     for (id, profile) in cuda {
         assert_eq!(floor(profile), baseline, "{id}");
     }

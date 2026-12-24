@@ -129,7 +129,7 @@ On macOS, `gte-reranker-modernbert-base` has two lanes on the GPU: `gte-reranker
 
 Arm64 GPU backends ship as experimental: we haven't tested them on reference hardware yet. Each model still compares its results with known ones on your computer before it serves (see [Self-checks](#self-checks)).
 
-CUDA needs an NVIDIA GPU with compute capability 7.5 or newer and a driver that supports CUDA 13.2 (driver API 13020) or newer. Vulkan needs a hardware GPU from a supported vendor; software renderers are refused. Each model's Vulkan backend needs its own amount of GPU memory, so a small GPU can run `gte-modernbert-base` and still be refused for a larger model. The speech model's CUDA and Vulkan lanes have their own, separate minimum device requirements.
+CUDA needs an NVIDIA GPU with compute capability 7.5 or newer and a driver that supports CUDA 13.0 or newer, which means driver 580 or newer. Vulkan needs a hardware GPU from a supported vendor; software renderers are refused. Each model's Vulkan backend needs its own amount of GPU memory, so a small GPU can run `gte-modernbert-base` and still be refused for a larger model. The speech model's CUDA and Vulkan lanes have their own, separate minimum device requirements.
 
 On Linux, CUDA also needs NVIDIA's CUDA 13 math libraries (`libcublas.so.13` and
 `libcublasLt.so.13`) on the computer. Without them, the engine uses Vulkan. The

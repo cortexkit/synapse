@@ -94,7 +94,7 @@ result envelope below. In particular, undeclared engines use `unsupported`
   or reduce the generation limit, before resubmitting.
 - `owned_cuda_unsupported` — class `permanent`. Emitted before an owned-CUDA
   worker is created when capability gating finds no usable CUDA capability
-  evidence, a driver API below 13020 (CUDA 13.2), or compute capability below 7.5.
+  evidence, a driver API below 13000 (CUDA 13.0), or compute capability below 7.5.
   **Consumer disposition:** do not retry on the unchanged host; select a
   non-CUDA lane or provide a compatible driver and device before retrying.
 - `model_not_installed` — class `permanent`, no `retry_after_ms`, not safe to

@@ -7,7 +7,7 @@ use crate::{worker_engine_names::CUDA_WORKER_ENGINE, EngineIdentity};
 
 /// The stable engine name used by the module and every owned-CUDA record.
 pub const OWNED_CUDA_ENGINE: &str = CUDA_WORKER_ENGINE;
-/// The backend identity describes PTX executed by the CUDA driver JIT.
+/// Names the backend in fingerprints. The worker also carries ready-made code.
 pub const OWNED_CUDA_BACKEND: &str = "cuda-ptx";
 pub const OWNED_CUDA_PTX_VIRTUAL_ARCH: &str = "compute_75";
 pub const OWNED_CUDA_MINIMUM_DEVICE_CC: f32 =
@@ -15,6 +15,11 @@ pub const OWNED_CUDA_MINIMUM_DEVICE_CC: f32 =
         + build_floor_integer(env!("SYNAPSE_CUDA_MIN_COMPUTE_MINOR")) as f32 / 10.0;
 pub const OWNED_CUDA_MINIMUM_DRIVER_API: u32 =
     build_floor_integer(env!("SYNAPSE_CUDA_MIN_DRIVER_API"));
+
+/// The driver version named in the identity, and so in fingerprints and stored
+/// lanes. It stays as it was when those were fixed: accepting older drivers, as
+/// [`OWNED_CUDA_MINIMUM_DRIVER_API`] may, changes no result.
+pub const OWNED_CUDA_IDENTITY_DRIVER_API: u32 = 13_020;
 
 // The build script validates JSON and agreement across every CUDA profile.
 // This conversion only reads its decimal environment values, keeping the
@@ -151,7 +156,7 @@ pub fn owned_cuda_engine_identity(
     build_flags.insert("minimum_device_cc".to_string(), "7.5".to_string());
     build_flags.insert(
         "minimum_cuda_driver_api".to_string(),
-        OWNED_CUDA_MINIMUM_DRIVER_API.to_string(),
+        OWNED_CUDA_IDENTITY_DRIVER_API.to_string(),
     );
     build_flags.insert("risk_class".to_string(), "abort_capable".to_string());
     build_flags.insert(
@@ -222,20 +227,20 @@ mod tests {
     #[test]
     fn floor_rejects_driver_boundary_and_accepts_it_at_the_floor() {
         assert_eq!(
-            evaluate_cuda_floor(13019, 7, 5, None).refusal_code(),
+            evaluate_cuda_floor(12090, 7, 5, None).refusal_code(),
             Some("cuda_driver_too_old")
         );
-        assert!(evaluate_cuda_floor(13020, 7, 5, None).is_supported());
+        assert!(evaluate_cuda_floor(13000, 7, 5, None).is_supported());
     }
 
     #[test]
     fn floor_rejects_compute_boundary_and_accepts_above_it() {
         assert_eq!(
-            evaluate_cuda_floor(13020, 7, 4, None).refusal_code(),
+            evaluate_cuda_floor(13000, 7, 4, None).refusal_code(),
             Some("cuda_compute_capability_too_low")
         );
-        assert!(evaluate_cuda_floor(13020, 7, 5, None).is_supported());
-        assert!(evaluate_cuda_floor(13020, 8, 0, None).is_supported());
+        assert!(evaluate_cuda_floor(13000, 7, 5, None).is_supported());
+        assert!(evaluate_cuda_floor(13000, 8, 0, None).is_supported());
     }
 
     #[test]

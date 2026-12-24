@@ -238,7 +238,7 @@ def main():
                                   "tau_margin": subset["tau_margin"], "confirmations": contract,
                                   "self_check": artifact(subset_path, root)}}
         if lane == "owned-cuda":
-            profile.update(cuda_min_compute_major=7, cuda_min_compute_minor=5, cuda_min_driver_api=13020)
+            profile.update(cuda_min_compute_major=7, cuda_min_compute_minor=5, cuda_min_driver_api=13000)
         if lane == "owned-vulkan":
             profile.update(vulkan_min_device_local_bytes=3276015104, vulkan_min_storage_buffer_range=134217728)
         if lane == "ane-direct-worker":
