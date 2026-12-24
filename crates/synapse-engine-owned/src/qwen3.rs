@@ -375,8 +375,10 @@ impl Model {
 impl ModelFamily for Model {
     /// From 512 tokens on, a full graph of eight sequences takes at least as long
     /// as eight runs of one, a partly filled one takes much longer, because its
-    /// empty rows are calculated too, and it needs several times the memory. The
-    /// vectors are the same bit for bit.
+    /// empty rows are calculated too, and it needs several times the memory. A
+    /// sequence gets the same bits either way at the same padded length. Alone, it
+    /// is never padded to the length of a longer neighbour, which moves a vector
+    /// by about a millionth.
     fn longest_grouped_sequence(&self) -> usize {
         448
     }

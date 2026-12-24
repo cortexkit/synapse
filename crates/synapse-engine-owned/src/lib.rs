@@ -1727,7 +1727,16 @@ mod tests {
         assert!(f32_projections.starts_with("gte-modernbert-graph-v4-bucket-policy-v2-"));
         assert!(f16_projections
             .starts_with("gte-modernbert-f16-projections-graph-v5-bucket-policy-v2-"));
-        assert!(qwen.starts_with("qwen3-0.6b-graph-v4-bucket-policy-v2-"));
+        // Qwen3's graph was rebuilt with the same results: its compiled graphs have
+        // a newer revision than its engine identity, and the older ones are pruned.
+        assert!(qwen.starts_with("qwen3-0.6b-graph-v6-bucket-policy-v2-"));
+        let rebuilt = cache_root.join(qwen.replace("-graph-v6-", "-graph-v4-"));
+        std::fs::create_dir_all(&rebuilt).unwrap();
+        name(ModelFamily::Qwen3, OwnedDType::F16, ProjectionDtype::F32);
+        assert!(
+            !rebuilt.exists(),
+            "graphs compiled before the rebuild survived"
+        );
         assert_ne!(f32_projections, f16_projections);
 
         // Resolving either graph's key, in either order, prunes neither: the
