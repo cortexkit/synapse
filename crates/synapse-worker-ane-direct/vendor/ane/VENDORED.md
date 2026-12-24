@@ -33,9 +33,9 @@ Local compatibility changes:
 - A read-only `Graph::source_payload` accessor exposes the exact submitted MIL
   and weight bytes for resource-limit diagnostics; it does not change compilation.
 - `metal` uses the containing workspace's 0.29 API (the binding builds against
-  it); `hf-hub` enables only the synchronous `ureq` transport, and `tokenizers`
-  disables default features, retaining `onig`. This avoids introducing unused
-  asynchronous/download/trainer infrastructure into the serving binary.
+  it). The binding never downloads models, so the unused `hf-hub` dependency
+  is omitted. `tokenizers` disables default features, retaining `onig` without
+  the unused trainer infrastructure.
 - Local modification, not upstream behaviour: `client::compile_network` removes
   each layer program's compiler temp directory (`<temp>/<hex identifier>/`,
   holding `model.mil`, `weights/weight.bin` and the compiler's `net.plist` and
