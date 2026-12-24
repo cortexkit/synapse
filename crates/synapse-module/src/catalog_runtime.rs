@@ -669,7 +669,15 @@ pub(crate) async fn models_catalog(state: Arc<ModuleState>, params: Value) -> Ha
             }
             let download_bytes =
                 crate::catalog_downloads::catalog_download_bytes(&state, entry, &runnable)?;
-            rows.push(json!({"id":entry.id,"task":entry.task,"name":entry.name,"description":entry.description,"default_for_task":entry.default_for_task,"upstream":entry.upstream,"manifest_digest":manifest,"download_bytes":download_bytes,"install_state":install_state,"backends":backends}));
+            let mut row = json!({"id":entry.id,"task":entry.task,"name":entry.name,"description":entry.description,"default_for_task":entry.default_for_task,"upstream":entry.upstream,"manifest_digest":manifest,"download_bytes":download_bytes,"install_state":install_state,"backends":backends});
+            if let Some(job) = state
+                .store
+                .active_download_job(&catalog_request_digest(entry))
+                .map_err(catalog_store_error)?
+            {
+                row["download_job_id"] = json!(job.job_id);
+            }
+            rows.push(row);
         }
         rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
         Ok::<_, WireOperationError>(

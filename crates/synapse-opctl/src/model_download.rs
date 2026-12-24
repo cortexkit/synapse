@@ -68,7 +68,8 @@ pub(super) async fn run(
         signal = tokio::signal::ctrl_c() => {
             signal.context("listen for Ctrl-C")?;
             bail!("stopped watching {catalog_id}. An accepted download continues in the background. \
-                   Run `ck synapse models download {catalog_id}` again to resume watching.");
+                   Run `ck synapse models download {catalog_id}` again to resume watching, \
+                   or `ck synapse models cancel {catalog_id}` to stop the download.");
         }
         result = download => result,
     }

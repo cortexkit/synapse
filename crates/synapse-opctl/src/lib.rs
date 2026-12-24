@@ -15,6 +15,7 @@ use subc_client_rs::{discover, CallError, CallOptions, ConsumerOptions, SubcCons
 use subc_protocol::{BindIdentity, RouteTarget};
 
 mod embed_batch;
+mod model_cancel;
 mod model_download;
 
 const MODULE_ID: &str = "synapse";
@@ -74,6 +75,8 @@ enum ModelsCommand {
     List,
     /// Download a model and watch until it is installed.
     Download { catalog_id: String },
+    /// Stop the running download of a model.
+    Cancel { catalog_id: String },
     /// Remove an installed model.
     Remove { catalog_id: String },
 }
@@ -234,6 +237,9 @@ async fn execute(
             ModelsCommand::List => call(consumer, identity, "models.list", json!({})).await,
             ModelsCommand::Download { catalog_id } => {
                 return model_download::run(consumer, identity, catalog_id, raw_json).await;
+            }
+            ModelsCommand::Cancel { catalog_id } => {
+                return model_cancel::run(consumer, identity, catalog_id, raw_json).await;
             }
             ModelsCommand::Remove { catalog_id } if !raw_json => {
                 return models_remove_view(consumer, identity, catalog_id).await;

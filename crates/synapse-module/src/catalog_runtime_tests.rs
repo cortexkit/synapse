@@ -982,6 +982,46 @@ async fn catalog_load_rejects_fingerprint_mismatch_before_engine_invocation() {
 }
 
 #[tokio::test]
+async fn the_catalog_names_a_models_download_only_while_it_runs() {
+    let (root, state) = isolated_catalog_state("running-download", true);
+    let id = "gte-modernbert-base";
+    let entry = state.runtime.release_catalog.entry(id).unwrap();
+    let job = state
+        .store
+        .admit_download_job(&store::DownloadJobRequest {
+            request_key: "running",
+            request_digest: &catalog_request_digest(entry),
+            module_generation: 1,
+            params_json: &json!({}),
+            now_ms: 1,
+            result_retention_ttl_ms: 60_000,
+            entry_complete: false,
+        })
+        .unwrap();
+    let job_id = job.record().job_id.clone();
+    let running = async || {
+        let result = response_result(
+            models_catalog(state.clone(), json!({})).await,
+            "models.catalog",
+        );
+        let rows = result["models"].as_array().unwrap().clone();
+        rows.into_iter()
+            .filter(|row| row.get("download_job_id").is_some())
+            .map(|row| (row["id"].clone(), row["download_job_id"].clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(running().await, [(json!(id), json!(job_id))]);
+    let ended = response_result(
+        models_download_cancel(state.clone(), json!({"job_id": job_id})).await,
+        "models.download.cancel",
+    );
+    assert_eq!(ended["state"], "cancelled");
+    assert!(running().await.is_empty());
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn catalog_no_accelerator_lists_every_entry_and_refuses_downloads() {
     let (root, state) = isolated_catalog_state("no-accelerator", false);
     let result = response_result(
