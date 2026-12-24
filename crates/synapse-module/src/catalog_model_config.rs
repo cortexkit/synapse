@@ -1524,39 +1524,22 @@ pub(crate) fn catalog_profile_lane_spec(
         // the same function used by hardware certification and verify the
         // converted package's checksum before caching it. The normal model cache
         // lets reloads and garbage collection manage those same bytes.
-        let temporary = state.model_cache.root().join(format!(
-            "catalog-convert-{}-{}.safetensors",
-            std::process::id(),
-            now_ms()
-        ));
-        let ingested = synapse_parity::convert::convert_profile_file(
-            profile.typed,
-            profile_id,
-            &source,
-            &temporary,
-        )
-        .map_err(|error| artifact_invalid_error(error.to_string()))
-        .and_then(|_| {
-            state
-                .model_cache
-                .ingest(synapse_core::ModelCacheIngest {
-                    source_url: local_file_url(&temporary),
-                    expected_digest: Some(digest.clone()),
-                    format: "safetensors".into(),
-                    tokenizer_path: None,
-                    pin_module_id: None,
+        publish_converted_package(&state.model_cache, &digest, &source, |output| {
+            use synapse_parity::convert::{convert_profile_file, ConvertError};
+            convert_profile_file(profile.typed, profile_id, &source, output)
+                .map(|package| package.sha256)
+                .map_err(|error| match error {
+                    ConvertError::Write(error) => conversion_write_error(&error),
+                    ConvertError::Checkpoint(error) => artifact_invalid_error(error.to_string()),
                 })
-                .map_err(|error| artifact_invalid_error(error.to_string()))
-        });
-        let _ = fs::remove_file(&temporary);
-        ingested?;
+        })?;
     }
     if entry.task == "transcribe" {
         let config = profile
             .transcribe_config()
             .map_err(|error| artifact_invalid_error(error.to_string()))?;
         if verify
-            && sha256_file(&tokenizer_path).ok().as_deref()
+            && settled_file_digest(&tokenizer_path, hash_model_file)?.as_deref()
                 != Some(files["tokenizer"].sha256.as_str())
         {
             return Err(artifact_invalid_error(

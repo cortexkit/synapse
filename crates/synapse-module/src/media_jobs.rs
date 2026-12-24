@@ -930,7 +930,8 @@ fn ensure_host(
             Ok(())
         }
         Err(error) => {
-            if error.code == "engine_crashed" {
+            // A full disk is remembered too: each attempt converts the model anew.
+            if matches!(error.code.as_str(), "engine_crashed" | "download_failed") {
                 let delay = error.retry_after_ms.unwrap_or(1000);
                 cached.retry = Some((
                     Instant::now() + Duration::from_millis(delay),
@@ -1107,7 +1108,13 @@ fn load_host(
     use transcribe_host::{
         ObservationMode, TranscribeHost, TranscribeHostError, TranscribeProfile,
     };
-    let err = |e: WireOperationError| TranscribeHostError::Profile(e.message);
+    let err = |e: WireOperationError| {
+        if e.code == "download_failed" {
+            TranscribeHostError::StorageFull(e.message)
+        } else {
+            TranscribeHostError::Profile(e.message)
+        }
+    };
     let spec = catalog_profile_lane_spec(
         state,
         entry,

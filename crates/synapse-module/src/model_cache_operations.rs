@@ -169,6 +169,13 @@ pub(crate) fn cache_error_to_wire(error: ModelCacheError) -> WireOperationError 
             error.to_string(),
         );
     }
+    if error.is_storage_full() {
+        return storage_full_error(
+            None,
+            "the disk is full, so the file could not be added to the model cache; free some \
+             space and try again",
+        );
+    }
     WireOperationError::from_stable(StableError::artifact_invalid(), error.to_string())
 }
 

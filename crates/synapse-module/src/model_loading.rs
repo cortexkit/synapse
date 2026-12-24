@@ -1050,11 +1050,15 @@ pub(crate) fn io_to_load_error(
     path: &Path,
     source: &std::io::Error,
 ) -> WireOperationError {
-    if source.raw_os_error() == Some(28) {
-        return transient_model_load_error(format!(
-            "disk is full while {action} {}: {source}",
-            path.display()
-        ));
+    if synapse_core::is_storage_full(source) {
+        return storage_full_error(
+            None,
+            format!(
+                "the disk is full, so the model could not be prepared for use ({action} {}); \
+                 free some space and try again",
+                path.display()
+            ),
+        );
     }
     transient_model_load_error(format!("{action} {}: {source}", path.display()))
 }

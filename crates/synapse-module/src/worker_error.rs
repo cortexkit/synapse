@@ -68,5 +68,8 @@ pub(super) fn transcribe_load_error_to_wire(error: TranscribeHostError) -> WireO
     if let Some(wire) = transcribe_worker_memory_error(&error) {
         return wire;
     }
+    if let TranscribeHostError::StorageFull(message) = error {
+        return crate::storage_full_error(None, message);
+    }
     WireOperationError::from_stable(StableError::engine_crashed(Some(1000)), error.to_string())
 }

@@ -1491,16 +1491,19 @@ pub(crate) fn catalog_file_stamp(path: &Path) -> Option<[String; 5]> {
     }
 }
 
-pub(crate) fn verified_catalog_file_digest(
+/// The SHA-256 of an installed file, or `None` when it is missing. Whoever gets
+/// another hash than expected may delete the file as damaged, so a file that
+/// could not be read, or that changed meanwhile, is a transient error instead.
+pub(crate) fn verified_catalog_file_digest<E: std::fmt::Display>(
     store: &SynapseStore,
     install: &store::CatalogInstallRecord,
     member_path: &str,
     expected: &str,
     path: &Path,
-    hash: impl FnOnce(&Path) -> Option<String>,
+    hash: impl FnOnce(&Path) -> Result<String, E>,
 ) -> Result<Option<String>, WireOperationError> {
-    let before = catalog_file_stamp(path);
-    if let Some(stamp) = &before {
+    let stamp = catalog_file_stamp(path);
+    if let Some(stamp) = &stamp {
         if store
             .catalog_file_verified(install, member_path, expected, stamp)
             .map_err(catalog_store_error)?
@@ -1508,14 +1511,11 @@ pub(crate) fn verified_catalog_file_digest(
             return Ok(Some(expected.to_owned()));
         }
     }
-    let digest = hash(path);
-    let after = catalog_file_stamp(path);
-    // A file modified while hashing cannot certify the bytes subsequently loaded.
-    if before != after {
-        return Ok(None);
-    }
+    let digest = settled_file_digest(path, hash)?;
     if digest.as_deref() == Some(expected) {
-        if let Some(stamp) = &after {
+        // Taken before the hash: a later change gives the file another stamp,
+        // so what is recorded here can never vouch for changed bytes.
+        if let Some(stamp) = &stamp {
             store
                 .record_catalog_file_verification(install, member_path, expected, stamp)
                 .map_err(catalog_store_error)?;
@@ -1601,7 +1601,7 @@ async fn ensure_catalog_lane_ready_owned(
                 let hash_started = std::time::Instant::now();
                 let digest = verified_catalog_file_digest(
                     &state.store, &install, &file.path, &file.sha256, &path,
-                    |path| sha256_file(path).ok(),
+                    hash_model_file,
                 )?;
                 catalog_validation_timing(&lane, &file.path, hash_started);
                 if size != Some(file.size_bytes)

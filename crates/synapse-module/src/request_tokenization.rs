@@ -104,7 +104,7 @@ pub(super) fn preflight_catalog_sequences(
             &file.path,
             &file.sha256,
             &path,
-            |path| sha256_file(path).ok(),
+            hash_model_file,
         )?;
         if size != Some(file.size_bytes) || digest.as_deref() != Some(file.sha256.as_str()) {
             let error = catalog_artifact_error(file, digest, size);

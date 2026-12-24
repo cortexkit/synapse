@@ -45,7 +45,7 @@ fn catalog_verification_unchanged_cold_load_skips_hash_and_removal_clears_row() 
         let result =
             crate::verified_catalog_file_digest(&store, &install, "weights", &digest, &path, |p| {
                 calls.set(calls.get() + 1);
-                crate::sha256_file(p).ok()
+                crate::sha256_file(p)
             })
             .unwrap();
         assert_eq!(result.as_deref(), Some(digest.as_str()));
@@ -67,9 +67,14 @@ fn catalog_verification_unchanged_cold_load_skips_hash_and_removal_clears_row() 
 #[test]
 fn catalog_verification_touch_forces_rehash() {
     let (root, store, install, path, digest) = verification_fixture();
-    crate::verified_catalog_file_digest(&store, &install, "weights", &digest, &path, |p| {
-        crate::sha256_file(p).ok()
-    })
+    crate::verified_catalog_file_digest(
+        &store,
+        &install,
+        "weights",
+        &digest,
+        &path,
+        crate::sha256_file,
+    )
     .unwrap();
     let old = std::fs::metadata(&path).unwrap().modified().unwrap();
     std::fs::File::options()
@@ -82,7 +87,7 @@ fn catalog_verification_touch_forces_rehash() {
     let result =
         crate::verified_catalog_file_digest(&store, &install, "weights", &digest, &path, |p| {
             calls.set(calls.get() + 1);
-            crate::sha256_file(p).ok()
+            crate::sha256_file(p)
         })
         .unwrap();
     assert_eq!(
@@ -112,14 +117,15 @@ fn catalog_verification_file_changed_during_hash_is_not_recorded() {
                 .unwrap()
                 .set_modified(old + std::time::Duration::from_secs(1))
                 .unwrap();
-            Some(digest.clone())
-        })
-        .unwrap();
-    assert_eq!(result, None, "a file changed mid-hash must not verify");
+            Ok::<_, std::io::Error>(digest.clone())
+        });
+    // Neither verified nor condemned: the file may be fine by now.
+    let error = result.expect_err("a file changed mid-hash must not verify");
+    assert_eq!(error.class, crate::ErrorClass::Transient);
     let calls = std::cell::Cell::new(0);
     crate::verified_catalog_file_digest(&store, &install, "weights", &digest, &path, |p| {
         calls.set(calls.get() + 1);
-        crate::sha256_file(p).ok()
+        crate::sha256_file(p)
     })
     .unwrap();
     assert_eq!(calls.get(), 1, "no verification row may have been recorded");
@@ -130,9 +136,14 @@ fn catalog_verification_file_changed_during_hash_is_not_recorded() {
 #[test]
 fn catalog_verification_content_change_with_restored_mtime_is_refused() {
     let (root, store, install, path, digest) = verification_fixture();
-    crate::verified_catalog_file_digest(&store, &install, "weights", &digest, &path, |p| {
-        crate::sha256_file(p).ok()
-    })
+    crate::verified_catalog_file_digest(
+        &store,
+        &install,
+        "weights",
+        &digest,
+        &path,
+        crate::sha256_file,
+    )
     .unwrap();
     let old = std::fs::metadata(&path).unwrap().modified().unwrap();
     std::fs::write(&path, b"tampered").unwrap();
@@ -147,7 +158,7 @@ fn catalog_verification_content_change_with_restored_mtime_is_refused() {
     let result =
         crate::verified_catalog_file_digest(&store, &install, "weights", &digest, &path, |p| {
             calls.set(calls.get() + 1);
-            crate::sha256_file(p).ok()
+            crate::sha256_file(p)
         })
         .unwrap();
     assert_ne!(
@@ -163,9 +174,14 @@ fn catalog_verification_content_change_with_restored_mtime_is_refused() {
 #[test]
 fn catalog_verification_startup_discards_orphaned_rows() {
     let (root, store, install, path, digest) = verification_fixture();
-    crate::verified_catalog_file_digest(&store, &install, "weights", &digest, &path, |p| {
-        crate::sha256_file(p).ok()
-    })
+    crate::verified_catalog_file_digest(
+        &store,
+        &install,
+        "weights",
+        &digest,
+        &path,
+        crate::sha256_file,
+    )
     .unwrap();
     store.sqlite().with_conn_fenced(|tx| {
             tx.execute("INSERT INTO catalog_file_verifications VALUES ('orphan','manifest','metal','weights',?1,'1','2','3','4','5')", params![digest])?;

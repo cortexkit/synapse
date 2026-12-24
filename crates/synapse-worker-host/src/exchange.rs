@@ -165,6 +165,9 @@ pub enum TranscribeHostError {
     DurationLimit(DurationLimit),
     #[error("transcribe_profile_invalid: {0}")]
     Profile(String),
+    /// The disk was full when the model had to be prepared for this computer.
+    #[error("{0}")]
+    StorageFull(String),
     #[error("{0}")]
     Worker(#[from] WorkerHostError),
     #[error("{0:?}")]

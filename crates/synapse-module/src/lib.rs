@@ -569,6 +569,8 @@ pub use catalog_runtime::certification_catalog;
 use catalog_runtime::*;
 mod catalog_downloads;
 use catalog_downloads::*;
+mod catalog_storage;
+use catalog_storage::*;
 mod catalog_readiness;
 use catalog_readiness::*;
 use certify_observations::attach_certify_observation;
