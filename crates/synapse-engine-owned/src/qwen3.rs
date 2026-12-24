@@ -5,6 +5,7 @@
 //! the whole decoder stack through the Qwen3-specific block hook.
 
 use std::any::Any;
+use std::ffi::c_void;
 use std::path::Path;
 use std::time::Instant;
 
@@ -12,9 +13,9 @@ use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 
 use super::{
-    get_tensor, load_safetensor_map, normalize_l2, resolve_model_root, BLayout, BatchShape,
-    BlockBackend, BlockForwardRequest, KernelProvider, MetalExecutionConfig, ModelFamily,
-    Precision, Tensor,
+    normalize_l2, resolve_model_root, safetensor_files, BLayout, BatchShape, BlockBackend,
+    BlockForwardRequest, Checkpoint, KernelProvider, MappedTensor, MetalExecutionConfig,
+    ModelFamily, Precision, Tensor,
 };
 
 /// One padded forward pass: hidden states, attention mask, padded batch and
@@ -38,7 +39,9 @@ struct Config {
 pub(crate) struct Model {
     config: Config,
     eos_token_id: u32,
-    embeddings: Tensor,
+    /// The token table. The CPU looks up a few rows per request, so it stays in
+    /// the mapped file: at f32 it would take hundreds of megabytes of memory.
+    embeddings: MappedTensor,
     pub(crate) layers: Vec<Layer>,
     final_norm: RmsNorm,
     readout: Option<(Vec<f32>, Vec<f32>)>,
@@ -68,8 +71,86 @@ pub(crate) struct RmsNorm {
     pub(crate) eps: f32,
 }
 
+impl Layer {
+    fn weights_mut(&mut self) -> [&mut Tensor; 11] {
+        [
+            &mut self.input_norm.weight,
+            &mut self.post_attention_norm.weight,
+            &mut self.q_proj.tensor,
+            &mut self.q_norm.weight,
+            &mut self.k_proj.tensor,
+            &mut self.k_norm.weight,
+            &mut self.v_proj.tensor,
+            &mut self.o_proj.tensor,
+            &mut self.gate_proj.tensor,
+            &mut self.up_proj.tensor,
+            &mut self.down_proj.tensor,
+        ]
+    }
+}
+
+/// The weights of one layer as the MPSGraph bridge reads them: addresses in
+/// host memory, or the handles that the bridge returned for its own copies.
+#[repr(C)]
+struct LayerParams {
+    input_norm: *const c_void,
+    post_attention_norm: *const c_void,
+    q_weight: *const c_void,
+    q_norm: *const c_void,
+    k_weight: *const c_void,
+    k_norm: *const c_void,
+    v_weight: *const c_void,
+    o_weight: *const c_void,
+    gate_weight: *const c_void,
+    up_weight: *const c_void,
+    down_weight: *const c_void,
+}
+
+impl LayerParams {
+    fn from_layer(
+        layer: &Layer,
+        pointer: impl Fn(&Tensor) -> Result<*const c_void>,
+    ) -> Result<Self> {
+        Ok(Self {
+            input_norm: pointer(&layer.input_norm.weight)?,
+            post_attention_norm: pointer(&layer.post_attention_norm.weight)?,
+            q_weight: pointer(&layer.q_proj.tensor)?,
+            q_norm: pointer(&layer.q_norm.weight)?,
+            k_weight: pointer(&layer.k_proj.tensor)?,
+            k_norm: pointer(&layer.k_norm.weight)?,
+            v_weight: pointer(&layer.v_proj.tensor)?,
+            o_weight: pointer(&layer.o_proj.tensor)?,
+            gate_weight: pointer(&layer.gate_proj.tensor)?,
+            up_weight: pointer(&layer.up_proj.tensor)?,
+            down_weight: pointer(&layer.down_proj.tensor)?,
+        })
+    }
+}
+
+struct ResidentWeights {
+    layers: Vec<LayerParams>,
+    final_norm: *const c_void,
+}
+
+/// Hand every weight to `upload`, which copies it, and return the handles.
+/// Each converted weight is dropped before the next one is read.
+fn upload_weights(
+    layers: &[Layer],
+    final_norm: &RmsNorm,
+    upload: impl Fn(&[u16]) -> Result<*const c_void>,
+) -> Result<ResidentWeights> {
+    let upload = |weight: &Tensor| upload(&weight.source()?.f16_bits());
+    Ok(ResidentWeights {
+        layers: layers
+            .iter()
+            .map(|layer| LayerParams::from_layer(layer, upload))
+            .collect::<Result<_>>()?,
+        final_norm: upload(&final_norm.weight)?,
+    })
+}
+
 impl Model {
-    pub(crate) fn load(path: &Path, precision: super::Precision) -> Result<Self> {
+    pub(crate) fn load(path: &Path) -> Result<Self> {
         let root = resolve_model_root(path)?;
         let config_path = root.join("config.json");
         let config: Config = serde_json::from_str(
@@ -77,12 +158,11 @@ impl Model {
                 .with_context(|| format!("read config {}", config_path.display()))?,
         )
         .with_context(|| format!("parse config {}", config_path.display()))?;
-        Self::load_with_config(path, precision, config, None)
+        Self::load_with_config(path, config, None)
     }
 
     fn load_with_config(
         path: &Path,
-        precision: Precision,
         config: Config,
         model: Option<&serde_json::Value>,
     ) -> Result<Self> {
@@ -102,12 +182,12 @@ impl Model {
                 .is_multiple_of(config.num_key_value_heads),
             "Qwen3 query heads must divide evenly across KV heads"
         );
-        let tensors = load_safetensor_map(&root, path)?;
-        let embeddings = get_qwen_tensor(&tensors, "embed_tokens.weight")?;
+        let checkpoint = Checkpoint::open(&safetensor_files(&root, path)?)?;
+        let embeddings = checkpoint.get("embed_tokens.weight")?.clone();
         ensure!(
-            embeddings.shape == vec![config.vocab_size, config.hidden_size],
+            embeddings.shape() == [config.vocab_size, config.hidden_size],
             "Qwen3 embedding shape {:?} does not match config",
-            embeddings.shape
+            embeddings.shape()
         );
 
         let mut layers = Vec::with_capacity(config.num_hidden_layers);
@@ -115,77 +195,58 @@ impl Model {
             let prefix = format!("layers.{index}");
             layers.push(Layer {
                 input_norm: load_norm(
-                    &tensors,
+                    &checkpoint,
                     &format!("{prefix}.input_layernorm"),
                     config.rms_norm_eps,
                 )?,
                 post_attention_norm: load_norm(
-                    &tensors,
+                    &checkpoint,
                     &format!("{prefix}.post_attention_layernorm"),
                     config.rms_norm_eps,
                 )?,
-                q_proj: load_weight(&tensors, &format!("{prefix}.self_attn.q_proj"))?,
+                q_proj: load_weight(&checkpoint, &format!("{prefix}.self_attn.q_proj"))?,
                 q_norm: load_norm(
-                    &tensors,
+                    &checkpoint,
                     &format!("{prefix}.self_attn.q_norm"),
                     config.rms_norm_eps,
                 )?,
-                k_proj: load_weight(&tensors, &format!("{prefix}.self_attn.k_proj"))?,
+                k_proj: load_weight(&checkpoint, &format!("{prefix}.self_attn.k_proj"))?,
                 k_norm: load_norm(
-                    &tensors,
+                    &checkpoint,
                     &format!("{prefix}.self_attn.k_norm"),
                     config.rms_norm_eps,
                 )?,
-                v_proj: load_weight(&tensors, &format!("{prefix}.self_attn.v_proj"))?,
-                o_proj: load_weight(&tensors, &format!("{prefix}.self_attn.o_proj"))?,
-                gate_proj: load_weight(&tensors, &format!("{prefix}.mlp.gate_proj"))?,
-                up_proj: load_weight(&tensors, &format!("{prefix}.mlp.up_proj"))?,
-                down_proj: load_weight(&tensors, &format!("{prefix}.mlp.down_proj"))?,
+                v_proj: load_weight(&checkpoint, &format!("{prefix}.self_attn.v_proj"))?,
+                o_proj: load_weight(&checkpoint, &format!("{prefix}.self_attn.o_proj"))?,
+                gate_proj: load_weight(&checkpoint, &format!("{prefix}.mlp.gate_proj"))?,
+                up_proj: load_weight(&checkpoint, &format!("{prefix}.mlp.up_proj"))?,
+                down_proj: load_weight(&checkpoint, &format!("{prefix}.mlp.down_proj"))?,
             });
         }
         validate_layers(&config, &layers)?;
-        if matches!(precision, super::Precision::F16) {
-            for layer in &mut layers {
-                layer.input_norm.weight.prepare_metal_f16();
-                layer.post_attention_norm.weight.prepare_metal_f16();
-                layer.q_proj.tensor.prepare_metal_f16();
-                layer.q_norm.weight.prepare_metal_f16();
-                layer.k_proj.tensor.prepare_metal_f16();
-                layer.k_norm.weight.prepare_metal_f16();
-                layer.v_proj.tensor.prepare_metal_f16();
-                layer.o_proj.tensor.prepare_metal_f16();
-                layer.gate_proj.tensor.prepare_metal_f16();
-                layer.up_proj.tensor.prepare_metal_f16();
-                layer.down_proj.tensor.prepare_metal_f16();
-            }
-        }
 
         let eos_token_id = config
             .eos_token_id
             .context("Qwen3 embedding config is missing eos_token_id")?;
-        let mut final_norm = load_norm(&tensors, "norm", config.rms_norm_eps)?;
-        if matches!(precision, super::Precision::F16) {
-            final_norm.weight.prepare_metal_f16();
-        }
+        let final_norm = load_norm(&checkpoint, "norm", config.rms_norm_eps)?;
         let readout = model
             .filter(|m| m["operation"] == "rerank")
             .map(|model| -> Result<_> {
                 let spec = &model["grammar"]["readout"];
                 let key = spec["weight"].as_str().context("missing readout weight")?;
-                let weight = tensors
-                    .get(key)
+                let weight = checkpoint
+                    .exact(key)
                     .context("head_tensor_missing: manifest readout key")?;
                 ensure!(
-                    weight.shape == vec![config.vocab_size, config.hidden_size],
+                    weight.shape() == [config.vocab_size, config.hidden_size],
                     "readout shape mismatch"
                 );
                 let row = |name: &str| -> Result<Vec<f32>> {
                     let id = spec[name]["id"].as_u64().context("missing readout id")? as usize;
                     ensure!(id < config.vocab_size, "readout id outside vocabulary");
-                    Ok(
-                        weight.data[id * config.hidden_size..(id + 1) * config.hidden_size]
-                            .to_vec(),
-                    )
+                    let mut row = vec![0.0; config.hidden_size];
+                    weight.row(id, &mut row);
+                    Ok(row)
                 };
                 Ok((row("yes")?, row("no")?))
             })
@@ -245,18 +306,9 @@ impl Model {
                     "token id {id} outside Qwen3 vocab"
                 );
 
-                let source = id * hidden;
                 let target = (row * seq + col) * hidden;
-                let output = &mut hidden_states[target..target + hidden];
-                if self.embeddings.data.is_empty() {
-                    // This is the same widening used by the safetensors loader.
-                    let bits = self.embeddings.metal_f16_bits()?;
-                    for (value, &bits) in output.iter_mut().zip(&bits[source..source + hidden]) {
-                        *value = half::f16::from_bits(bits).to_f32();
-                    }
-                } else {
-                    output.copy_from_slice(&self.embeddings.data[source..source + hidden]);
-                }
+                self.embeddings
+                    .row(id, &mut hidden_states[target..target + hidden]);
             }
         }
         if crate::embed_profile_enabled() {
@@ -326,11 +378,6 @@ impl ModelFamily for Model {
         if self.readout.is_some() || !matches!(provider.dtype, super::Precision::F16) {
             return Ok(false);
         }
-        // The CPU gather still needs the token table. A source F16 table can
-        // be widened per row; do not round any F32 or BF16 table to F16.
-        if self.embeddings.metal_f16_bits.is_some() {
-            self.embeddings.data = Vec::new();
-        }
         provider.block_forward(BlockForwardRequest {
             family: self.family_name(),
             create_context: new_block_context,
@@ -338,9 +385,18 @@ impl ModelFamily for Model {
                 context
                     .downcast_mut::<MetalContext>()
                     .context("Qwen3 provider returned the wrong block context type")?
-                    .prepare_resident_weights(&mut self.layers, &mut self.final_norm)
+                    .prepare_resident_weights(&self.layers, &self.final_norm)
             },
         })
+    }
+
+    fn load_host_weights(&mut self, form: Precision) {
+        for layer in &mut self.layers {
+            for weight in layer.weights_mut() {
+                weight.load_host(form);
+            }
+        }
+        self.final_norm.weight.load_host(form);
     }
 
     fn supports_rerank(&self) -> bool {
@@ -421,8 +477,8 @@ pub(super) fn detect_config(config: &serde_json::Value) -> bool {
             })
 }
 
-pub(super) fn load_family(path: &Path, precision: Precision) -> Result<Box<dyn ModelFamily>> {
-    Ok(Box::new(Model::load(path, precision)?))
+pub(super) fn load_family(path: &Path) -> Result<Box<dyn ModelFamily>> {
+    Ok(Box::new(Model::load(path)?))
 }
 
 fn new_block_context(
@@ -433,29 +489,15 @@ fn new_block_context(
     Ok(Box::new(MetalContext::new(precision, execution)?))
 }
 
-fn get_qwen_tensor(
-    tensors: &std::collections::HashMap<String, Tensor>,
-    name: &str,
-) -> Result<Tensor> {
-    get_tensor(tensors, name)
-}
-
-fn load_weight(
-    tensors: &std::collections::HashMap<String, Tensor>,
-    prefix: &str,
-) -> Result<Weight> {
+fn load_weight(checkpoint: &Checkpoint, prefix: &str) -> Result<Weight> {
     Ok(Weight {
-        tensor: get_qwen_tensor(tensors, &format!("{prefix}.weight"))?,
+        tensor: Tensor::mapped(checkpoint.get(&format!("{prefix}.weight"))?),
     })
 }
 
-fn load_norm(
-    tensors: &std::collections::HashMap<String, Tensor>,
-    prefix: &str,
-    eps: f32,
-) -> Result<RmsNorm> {
+fn load_norm(checkpoint: &Checkpoint, prefix: &str, eps: f32) -> Result<RmsNorm> {
     Ok(RmsNorm {
-        weight: get_qwen_tensor(tensors, &format!("{prefix}.weight"))?,
+        weight: Tensor::mapped(checkpoint.get(&format!("{prefix}.weight"))?),
         eps,
     })
 }
@@ -626,7 +668,7 @@ fn linear(
         output,
         input,
         values,
-        &weight.tensor.data,
+        weight.tensor.values()?,
         BLayout::RowMajorNkTransposed,
         &mut output_values,
     )?;
@@ -639,10 +681,11 @@ fn rms_norm_rows(data: &mut [f32], rows: usize, width: usize, norm: &RmsNorm) ->
         "RMSNorm weight shape mismatch"
     );
     ensure!(data.len() == rows * width, "RMSNorm data shape mismatch");
+    let weights = norm.weight.values()?;
     for row in data.chunks_exact_mut(width) {
         let mean_square = row.iter().map(|value| value * value).sum::<f32>() / width as f32;
         let inv = 1.0 / (mean_square + norm.eps).sqrt();
-        for (value, weight) in row.iter_mut().zip(&norm.weight.data) {
+        for (value, weight) in row.iter_mut().zip(weights) {
             *value *= inv * weight;
         }
     }
@@ -802,27 +845,7 @@ mod metal {
     use super::super::{
         decode_f16_bits, encode_f16_bits, Execution, MetalExecutionConfig, Precision,
     };
-    use super::{Layer, RmsNorm, Tensor};
-
-    #[repr(C)]
-    struct LayerParams {
-        input_norm: *const c_void,
-        post_attention_norm: *const c_void,
-        q_weight: *const c_void,
-        q_norm: *const c_void,
-        k_weight: *const c_void,
-        k_norm: *const c_void,
-        v_weight: *const c_void,
-        o_weight: *const c_void,
-        gate_weight: *const c_void,
-        up_weight: *const c_void,
-        down_weight: *const c_void,
-    }
-
-    struct ResidentWeights {
-        layers: Vec<LayerParams>,
-        final_norm: *const c_void,
-    }
+    use super::{upload_weights, Layer, LayerParams, ResidentWeights, RmsNorm, Tensor};
 
     pub(crate) struct Context {
         raw: NonNull<c_void>,
@@ -857,42 +880,13 @@ mod metal {
 
         pub(super) fn prepare_resident_weights(
             &mut self,
-            layers: &mut [Layer],
-            final_norm: &mut RmsNorm,
+            layers: &[Layer],
+            final_norm: &RmsNorm,
         ) -> Result<()> {
-            let upload = |tensor: &mut Tensor| {
-                let context = self.raw.as_ptr();
-                let handle = crate::metal_residency::upload(
-                    context,
-                    synapse_qwen3_upload_weight,
-                    tensor.metal_f16_bits()?,
-                )?;
-                tensor.data = Vec::new();
-                tensor.metal_f16_bits = None;
-                Ok::<_, anyhow::Error>(handle)
-            };
-            let layers = layers
-                .iter_mut()
-                .map(|layer| {
-                    Ok(LayerParams {
-                        input_norm: upload(&mut layer.input_norm.weight)?,
-                        post_attention_norm: upload(&mut layer.post_attention_norm.weight)?,
-                        q_weight: upload(&mut layer.q_proj.tensor)?,
-                        q_norm: upload(&mut layer.q_norm.weight)?,
-                        k_weight: upload(&mut layer.k_proj.tensor)?,
-                        k_norm: upload(&mut layer.k_norm.weight)?,
-                        v_weight: upload(&mut layer.v_proj.tensor)?,
-                        o_weight: upload(&mut layer.o_proj.tensor)?,
-                        gate_weight: upload(&mut layer.gate_proj.tensor)?,
-                        up_weight: upload(&mut layer.up_proj.tensor)?,
-                        down_weight: upload(&mut layer.down_proj.tensor)?,
-                    })
-                })
-                .collect::<Result<_>>()?;
-            self.resident = Some(ResidentWeights {
-                layers,
-                final_norm: upload(&mut final_norm.weight)?,
-            });
+            let context = self.raw.as_ptr();
+            self.resident = Some(upload_weights(layers, final_norm, |bits: &[u16]| {
+                crate::metal_residency::upload(context, synapse_qwen3_upload_weight, bits)
+            })?);
             Ok(())
         }
 
@@ -957,26 +951,12 @@ mod metal {
                         Ok(if f16 {
                             tensor.metal_f16_bits()?.as_ptr().cast()
                         } else {
-                            tensor.data.as_ptr().cast()
+                            tensor.values()?.as_ptr().cast()
                         })
                     };
                     host_params = layers
                         .iter()
-                        .map(|layer| {
-                            Ok(LayerParams {
-                                input_norm: ptr(&layer.input_norm.weight)?,
-                                post_attention_norm: ptr(&layer.post_attention_norm.weight)?,
-                                q_weight: ptr(&layer.q_proj.tensor)?,
-                                q_norm: ptr(&layer.q_norm.weight)?,
-                                k_weight: ptr(&layer.k_proj.tensor)?,
-                                k_norm: ptr(&layer.k_norm.weight)?,
-                                v_weight: ptr(&layer.v_proj.tensor)?,
-                                o_weight: ptr(&layer.o_proj.tensor)?,
-                                gate_weight: ptr(&layer.gate_proj.tensor)?,
-                                up_weight: ptr(&layer.up_proj.tensor)?,
-                                down_weight: ptr(&layer.down_proj.tensor)?,
-                            })
-                        })
+                        .map(|layer| LayerParams::from_layer(layer, ptr))
                         .collect::<Result<Vec<_>>>()?;
                     (host_params.as_ptr(), ptr(&final_norm.weight)?)
                 }
@@ -1184,15 +1164,10 @@ mod tests {
     }
 }
 
-pub(super) fn load_catalog(
-    path: &Path,
-    precision: Precision,
-    model: &serde_json::Value,
-) -> Result<Box<dyn ModelFamily>> {
+pub(super) fn load_catalog(path: &Path, model: &serde_json::Value) -> Result<Box<dyn ModelFamily>> {
     let config = serde_json::from_value(crate::catalog::config(model))?;
     Ok(Box::new(Model::load_with_config(
         path,
-        precision,
         config,
         Some(model),
     )?))
@@ -1286,8 +1261,9 @@ mod rerank_tests {
             "num_hidden_layers":1,"head_dim":2,"norm_eps":0.000001,"rope_theta":10000.,"vocab_size":3,"eos_token_id":2
         }}, "grammar":{"pad":{"id":2},"readout":{"weight":"model.embed_tokens.weight","yes":{"id":0},"no":{"id":1}}}});
         let score = |m: &serde_json::Value| {
-            load_catalog(&path, Precision::F32, m)
-                .unwrap()
+            let mut model = load_catalog(&path, m).unwrap();
+            model.load_host_weights(Precision::F32);
+            model
                 .rerank_batch(
                     &mut super::super::CpuProvider,
                     &[vec![1, 0]],
@@ -1299,7 +1275,7 @@ mod rerank_tests {
         assert!((tied - 0.8044295).abs() < 1e-5);
         std::fs::write(path.join("config.json"), b"tampered config").unwrap();
         assert_eq!(score(&model), tied);
-        assert!(Model::load(&path, Precision::F32).is_err());
+        assert!(Model::load(&path).is_err());
         model["grammar"]["readout"]["weight"] = json!("lm_head.weight");
         assert!((score(&model) - (1. - tied)).abs() < 1e-6);
         std::fs::remove_dir_all(path).unwrap();
@@ -1319,5 +1295,143 @@ mod rerank_tests {
         assert!((scores[0] - 0.7310586).abs() < 1e-6);
         let full_vocab_yes = 2f32.exp() / (2f32.exp() + 1f32.exp() + 20f32.exp());
         assert!((scores[0] - full_vocab_yes).abs() > 0.7);
+    }
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use std::cell::RefCell;
+
+    use safetensors::tensor::Dtype;
+    use serde_json::json;
+
+    use super::super::{held, mapped_weights::tests::Fixture};
+    use super::*;
+
+    const WIDTH: usize = 32;
+    const VOCABULARY: usize = 1024;
+    const LAYERS: usize = 6;
+    /// In the order in which the GPU gets them.
+    const LAYER_WEIGHTS: [&str; 11] = [
+        "input_layernorm",
+        "post_attention_layernorm",
+        "self_attn.q_proj",
+        "self_attn.q_norm",
+        "self_attn.k_proj",
+        "self_attn.k_norm",
+        "self_attn.v_proj",
+        "self_attn.o_proj",
+        "mlp.gate_proj",
+        "mlp.up_proj",
+        "mlp.down_proj",
+    ];
+
+    fn uploaded_names() -> Vec<String> {
+        (0..LAYERS)
+            .flat_map(|layer| {
+                LAYER_WEIGHTS.map(|weight| format!("model.layers.{layer}.{weight}.weight"))
+            })
+            .chain(["model.norm.weight".to_owned()])
+            .collect()
+    }
+
+    fn fixture(dtype: Dtype) -> Fixture {
+        let names = uploaded_names();
+        let mut shapes: Vec<(&str, &[usize])> = names
+            .iter()
+            .map(|name| -> (&str, &[usize]) {
+                if name.contains("norm") {
+                    (name, &[WIDTH])
+                } else {
+                    (name, &[WIDTH, WIDTH])
+                }
+            })
+            .collect();
+        shapes.push(("model.embed_tokens.weight", &[VOCABULARY, WIDTH]));
+        Fixture::filled(dtype, &shapes)
+    }
+
+    fn catalog() -> serde_json::Value {
+        json!({"operation": "embed", "grammar": {"pad": {"id": 0}}, "architecture": {
+            "family": "qwen3", "params": {"hidden_size": WIDTH, "intermediate_size": WIDTH,
+                "num_attention_heads": 1, "num_key_value_heads": 1, "num_hidden_layers": LAYERS,
+                "head_dim": WIDTH, "norm_eps": 0.000001, "rope_theta": 10000.0,
+                "vocab_size": VOCABULARY, "eos_token_id": 2}}})
+    }
+
+    fn load(fixture: &Fixture) -> Model {
+        let config = serde_json::from_value(crate::catalog::config(&catalog())).unwrap();
+        Model::load_with_config(fixture.path(), config, Some(&catalog())).unwrap()
+    }
+
+    #[test]
+    fn loading_holds_one_converted_weight_at_a_time() {
+        for dtype in [Dtype::F32, Dtype::F16, Dtype::BF16] {
+            let fixture = fixture(dtype);
+            let uploads = RefCell::new(Vec::new());
+            let (model, peak) = held::peak(|| {
+                let model = load(&fixture);
+                let resident = upload_weights(&model.layers, &model.final_norm, |bits| {
+                    uploads.borrow_mut().push(bits.to_vec());
+                    Ok(std::ptr::without_provenance(uploads.borrow().len()))
+                })
+                .unwrap();
+                assert_eq!(resident.layers.len(), LAYERS);
+                assert_eq!(resident.final_norm.addr(), uploads.borrow().len());
+                model
+            });
+            let one_weight = WIDTH * WIDTH * size_of::<u16>();
+            assert!(
+                (one_weight..=2 * one_weight).contains(&peak),
+                "{dtype:?}: held {peak} bytes at once, one weight has {one_weight}"
+            );
+            // Converting every weight before the first upload must be over that
+            // limit, or the check above could not fail.
+            let ((), all_first) = held::peak(|| {
+                let converted: Vec<_> = model
+                    .layers
+                    .iter()
+                    .map(|layer| layer.q_proj.tensor.source().unwrap().f16_bits())
+                    .collect();
+                assert_eq!(converted.len(), LAYERS);
+            });
+            assert_eq!(all_first, LAYERS * one_weight);
+
+            let names = uploaded_names();
+            let uploads = uploads.into_inner();
+            assert_eq!(uploads.len(), names.len());
+            for (name, uploaded) in names.iter().zip(&uploads) {
+                assert_eq!(
+                    *uploaded,
+                    fixture.expected_f16_bits(name),
+                    "{dtype:?} {name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn host_weights_have_the_form_their_provider_reads() {
+        for dtype in [Dtype::F32, Dtype::F16, Dtype::BF16] {
+            let fixture = fixture(dtype);
+            let name = "model.layers.3.mlp.up_proj.weight";
+            let mut model = load(&fixture);
+            let weight = |model: &Model| model.layers[3].up_proj.tensor.clone();
+            assert!(weight(&model).values().is_err() && weight(&model).metal_f16_bits().is_err());
+            model.load_host_weights(Precision::F32);
+            assert_eq!(
+                weight(&model).values().unwrap(),
+                fixture.expected_values(name)
+            );
+            assert!(weight(&model).metal_f16_bits().is_err());
+
+            let mut model = load(&fixture);
+            model.load_host_weights(Precision::F16);
+            assert!(weight(&model).values().is_err());
+            assert_eq!(
+                weight(&model).metal_f16_bits().unwrap(),
+                fixture.expected_f16_bits(name)
+            );
+        }
     }
 }

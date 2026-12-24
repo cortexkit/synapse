@@ -227,6 +227,7 @@ impl TranscribeEngine for OwnedMetalTranscribeEngine {
             self.next_model += 1;
             self.models
                 .insert(model_id.clone(), std::sync::Mutex::new(model));
+            crate::release_freed_memory();
             Ok(LoadedModel { model_id })
         }
         #[cfg(not(target_os = "macos"))]
@@ -246,7 +247,10 @@ impl TranscribeEngine for OwnedMetalTranscribeEngine {
 
     fn unload(&mut self, model: &LoadedModel) {
         #[cfg(target_os = "macos")]
-        self.models.remove(&model.model_id);
+        {
+            self.models.remove(&model.model_id);
+            crate::release_freed_memory();
+        }
         #[cfg(not(target_os = "macos"))]
         let _ = model;
     }

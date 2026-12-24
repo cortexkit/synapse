@@ -1,7 +1,9 @@
 #![allow(dead_code)]
 
 use std::any::Any;
+#[cfg(target_os = "macos")]
 use std::collections::HashMap;
+use std::ffi::c_void;
 use std::fs;
 use std::path::Path;
 use std::time::Instant;
@@ -12,9 +14,9 @@ use serde::Deserialize;
 #[cfg(target_os = "macos")]
 use super::{decode_f16_bits, encode_f16_bits, Execution};
 use super::{
-    get_tensor, load_safetensor_map, normalize_l2, resolve_model_root,
-    tensors_from_safetensors_bytes, BLayout, BatchShape, BlockBackend, BlockForwardRequest,
-    KernelProvider, MetalExecutionConfig, ModelFamily, Precision, Tensor,
+    normalize_l2, resolve_model_root, safetensor_files, BLayout, BatchShape, BlockBackend,
+    BlockForwardRequest, Checkpoint, KernelProvider, MappedTensor, MetalExecutionConfig,
+    ModelFamily, Precision, Tensor, Upload,
 };
 
 #[derive(Clone, Deserialize)]
@@ -88,9 +90,9 @@ struct Linear {
 }
 
 impl Linear {
-    fn load(tensors: &HashMap<String, Tensor>, name: &str) -> Result<Self> {
+    fn load(checkpoint: &Checkpoint, name: &str) -> Result<Self> {
         Ok(Self {
-            weight: get_tensor(tensors, &format!("{name}.weight"))?,
+            weight: Tensor::mapped(checkpoint.get(&format!("{name}.weight"))?),
         })
     }
 
@@ -110,7 +112,7 @@ impl Linear {
             output_size,
             input_size,
             input,
-            &self.weight.data,
+            self.weight.values()?,
             BLayout::RowMajorNkTransposed,
             &mut output,
         );
@@ -144,7 +146,6 @@ enum AttentionType {
 }
 
 impl AttentionType {
-    #[cfg(target_os = "macos")]
     fn metal_value(self) -> i32 {
         match self {
             Self::Full => 0,
@@ -163,7 +164,9 @@ impl AttentionType {
 
 struct ModernBertModel {
     config: ModernBertConfig,
-    embeddings: Tensor,
+    /// The token table. The CPU looks up a few rows per request, so it stays in
+    /// the mapped file: at f32 it would take hundreds of megabytes of memory.
+    embeddings: MappedTensor,
     embedding_norm: Vec<f32>,
     layers: Vec<Layer>,
     final_norm: Vec<f32>,
@@ -171,16 +174,91 @@ struct ModernBertModel {
     catalog_readout: bool,
 }
 
+/// The weights of one layer as the MPSGraph bridge reads them: addresses in
+/// host memory, or the handles that the bridge returned for its own copies.
+#[repr(C)]
+struct ModernBertLayerParams {
+    qkv_weight: *const c_void,
+    attention_output_weight: *const c_void,
+    attention_norm_weight: *const c_void,
+    mlp_input_weight: *const c_void,
+    mlp_output_weight: *const c_void,
+    mlp_norm_weight: *const c_void,
+    attention_type: i32,
+}
+
+impl ModernBertLayerParams {
+    fn from_layer(
+        layer: &Layer,
+        projection: impl Fn(&Tensor) -> Result<*const c_void>,
+        norm: impl Fn(&[f32]) -> Result<*const c_void>,
+    ) -> Result<Self> {
+        Ok(Self {
+            qkv_weight: projection(&layer.qkv.weight)?,
+            attention_output_weight: projection(&layer.attention_output.weight)?,
+            attention_norm_weight: match &layer.attention_norm {
+                Some(weight) => norm(weight)?,
+                None => std::ptr::null(),
+            },
+            mlp_input_weight: projection(&layer.mlp_input.weight)?,
+            mlp_output_weight: projection(&layer.mlp_output.weight)?,
+            mlp_norm_weight: norm(&layer.mlp_norm)?,
+            attention_type: layer.attention_type.metal_value(),
+        })
+    }
+}
+
+struct ResidentWeights {
+    layers: Vec<ModernBertLayerParams>,
+    final_norm: *const f32,
+    head_dense: *const f32,
+    head_norm: *const f32,
+    classifier_weight: *const f32,
+}
+
+/// Hand every weight to `upload`, which copies it, and return the handles.
+/// Each converted weight is dropped before the next one is read. Only the
+/// encoder's projections follow the model's precision; the norms and the
+/// classification head are f32 in every graph.
+fn upload_weights(
+    model: &ModernBertModel,
+    precision: Precision,
+    upload: impl Fn(Upload<'_>) -> Result<*const c_void>,
+) -> Result<ResidentWeights> {
+    let head = model
+        .classification_head
+        .as_ref()
+        .context("missing ModernBERT classifier")?;
+    let vector = |values: &[f32]| upload(Upload::F32(values));
+    let projection = |weight: &Tensor| {
+        let source = weight.source()?;
+        match precision {
+            Precision::F32 => upload(Upload::F32(&source.values())),
+            Precision::F16 => upload(Upload::F16(&source.f16_bits())),
+        }
+    };
+    Ok(ResidentWeights {
+        layers: model
+            .layers
+            .iter()
+            .map(|layer| ModernBertLayerParams::from_layer(layer, projection, vector))
+            .collect::<Result<_>>()?,
+        final_norm: vector(&model.final_norm)?.cast(),
+        head_dense: vector(&head.dense.weight.source()?.values())?.cast(),
+        head_norm: vector(&head.norm)?.cast(),
+        classifier_weight: vector(&head.classifier_weight)?.cast(),
+    })
+}
+
 impl ModernBertModel {
-    fn load(path: &Path, precision: Precision) -> Result<Self> {
+    fn load(path: &Path) -> Result<Self> {
         let model_root = resolve_model_root(path)?;
         let config = load_config(&model_root)?;
-        Self::load_with_config(path, precision, config, false)
+        Self::load_with_config(path, config, false)
     }
 
     fn load_with_config(
         path: &Path,
-        precision: Precision,
         config: ModernBertConfig,
         catalog_readout: bool,
     ) -> Result<Self> {
@@ -207,40 +285,39 @@ impl ModernBertModel {
 
         // A manifest profile supplies the configuration and the tensor format;
         // installed cache blobs are named by digest, not by file extension.
-        let tensors = if catalog_readout && path.is_file() {
-            let bytes =
-                fs::read(path).with_context(|| format!("read safetensors {}", path.display()))?;
-            tensors_from_safetensors_bytes(path, &bytes)?
+        let files = if catalog_readout && path.is_file() {
+            vec![path.to_path_buf()]
         } else {
-            load_safetensor_map(&resolve_model_root(path)?, path)?
+            safetensor_files(&resolve_model_root(path)?, path)?
         };
-        let embeddings = get_tensor(&tensors, "embeddings.tok_embeddings.weight")?;
+        let checkpoint = Checkpoint::open(&files)?;
+        let embeddings = checkpoint.get("embeddings.tok_embeddings.weight")?.clone();
         ensure!(
-            embeddings.shape == vec![config.vocab_size, config.hidden_size],
+            embeddings.shape() == [config.vocab_size, config.hidden_size],
             "ModernBERT token embedding shape does not match config"
         );
-        let embedding_norm = vector(&tensors, "embeddings.norm.weight", config.hidden_size)?;
-        let final_norm = vector(&tensors, "final_norm.weight", config.hidden_size)?;
+        let embedding_norm = vector(&checkpoint, "embeddings.norm.weight", config.hidden_size)?;
+        let final_norm = vector(&checkpoint, "final_norm.weight", config.hidden_size)?;
         let layer_types = resolved_layer_types(&config)?;
         let mut layers = Vec::with_capacity(config.num_hidden_layers);
         for (index, &attention_type) in layer_types.iter().enumerate() {
             let prefix = format!("layers.{index}");
             layers.push(Layer {
-                qkv: Linear::load(&tensors, &format!("{prefix}.attn.Wqkv"))?,
-                attention_output: Linear::load(&tensors, &format!("{prefix}.attn.Wo"))?,
+                qkv: Linear::load(&checkpoint, &format!("{prefix}.attn.Wqkv"))?,
+                attention_output: Linear::load(&checkpoint, &format!("{prefix}.attn.Wo"))?,
                 attention_norm: (index > 0)
                     .then(|| {
                         vector(
-                            &tensors,
+                            &checkpoint,
                             &format!("{prefix}.attn_norm.weight"),
                             config.hidden_size,
                         )
                     })
                     .transpose()?,
-                mlp_input: Linear::load(&tensors, &format!("{prefix}.mlp.Wi"))?,
-                mlp_output: Linear::load(&tensors, &format!("{prefix}.mlp.Wo"))?,
+                mlp_input: Linear::load(&checkpoint, &format!("{prefix}.mlp.Wi"))?,
+                mlp_output: Linear::load(&checkpoint, &format!("{prefix}.mlp.Wo"))?,
                 mlp_norm: vector(
-                    &tensors,
+                    &checkpoint,
                     &format!("{prefix}.mlp_norm.weight"),
                     config.hidden_size,
                 )?,
@@ -248,7 +325,7 @@ impl ModernBertModel {
             });
         }
 
-        let classification_head = if has_classification_head_tensors(&tensors) {
+        let classification_head = if has_classification_head_tensors(&checkpoint) {
             let pooling = config
                 .classifier_pooling
                 .as_deref()
@@ -266,29 +343,20 @@ impl ModernBertModel {
                 !config.classifier_bias && !config.norm_bias,
                 "ModernBERT classifier dense/norm biases are not supported"
             );
-            let classifier = get_tensor(&tensors, "classifier.weight")?;
+            let classifier = checkpoint.get("classifier.weight")?;
             ensure!(
-                classifier.shape == vec![1, config.hidden_size],
+                classifier.shape() == [1, config.hidden_size],
                 "ModernBERT classifier weight must have shape [1, hidden_size]"
             );
             Some(ClassificationHead {
-                dense: Linear::load(&tensors, "head.dense")?,
-                norm: vector(&tensors, "head.norm.weight", config.hidden_size)?,
-                classifier_weight: classifier.data,
-                classifier_bias: vector(&tensors, "classifier.bias", 1)?[0],
+                dense: Linear::load(&checkpoint, "head.dense")?,
+                norm: vector(&checkpoint, "head.norm.weight", config.hidden_size)?,
+                classifier_weight: classifier.values().into_vec(),
+                classifier_bias: vector(&checkpoint, "classifier.bias", 1)?[0],
             })
         } else {
             None
         };
-
-        if matches!(precision, Precision::F16) {
-            for layer in &mut layers {
-                layer.qkv.weight.prepare_metal_f16();
-                layer.attention_output.weight.prepare_metal_f16();
-                layer.mlp_input.weight.prepare_metal_f16();
-                layer.mlp_output.weight.prepare_metal_f16();
-            }
-        }
 
         Ok(Self {
             config,
@@ -444,11 +512,11 @@ impl ModernBertModel {
         for (row, &token_id) in input_ids.iter().enumerate() {
             let token = token_id as usize;
             ensure!(
-                token < self.embeddings.dim(0),
+                token < self.config.vocab_size,
                 "token id {token} outside vocabulary"
             );
-            current[row * hidden..(row + 1) * hidden]
-                .copy_from_slice(&self.embeddings.data[token * hidden..(token + 1) * hidden]);
+            self.embeddings
+                .row(token, &mut current[row * hidden..(row + 1) * hidden]);
         }
         layer_norm(
             &mut current,
@@ -852,7 +920,7 @@ fn add_in_place(destination: &mut [f32], source: &[f32]) {
     }
 }
 
-fn has_classification_head_tensors(tensors: &HashMap<String, Tensor>) -> bool {
+fn has_classification_head_tensors(checkpoint: &Checkpoint) -> bool {
     [
         "head.dense.weight",
         "head.norm.weight",
@@ -860,28 +928,21 @@ fn has_classification_head_tensors(tensors: &HashMap<String, Tensor>) -> bool {
         "classifier.bias",
     ]
     .iter()
-    .any(|name| has_tensor(tensors, name))
+    .any(|name| checkpoint.contains(name))
 }
 
-fn has_tensor(tensors: &HashMap<String, Tensor>, base_name: &str) -> bool {
-    [
-        base_name.to_string(),
-        format!("bert.{base_name}"),
-        format!("model.{base_name}"),
-        format!("model.bert.{base_name}"),
-    ]
-    .iter()
-    .any(|candidate| tensors.contains_key(candidate))
-}
-
-fn vector(tensors: &HashMap<String, Tensor>, name: &str, expected: usize) -> Result<Vec<f32>> {
-    let tensor = get_tensor(tensors, name)?;
-    let values = tensor.as_vector()?.to_vec();
+fn vector(checkpoint: &Checkpoint, name: &str, expected: usize) -> Result<Vec<f32>> {
+    let tensor = checkpoint.get(name)?;
     ensure!(
-        values.len() == expected,
+        tensor.shape().len() == 1,
+        "expected vector tensor, got {:?}",
+        tensor.shape()
+    );
+    ensure!(
+        tensor.shape()[0] == expected,
         "ModernBERT vector {name} shape mismatch"
     );
-    Ok(values)
+    Ok(tensor.values().into_vec())
 }
 
 fn load_config(model_root: &Path) -> Result<ModernBertConfig> {
@@ -896,8 +957,8 @@ pub(super) fn detect_config(config: &serde_json::Value) -> bool {
     config.get("model_type").and_then(serde_json::Value::as_str) == Some("modernbert")
 }
 
-pub(super) fn load_family(path: &Path, precision: Precision) -> Result<Box<dyn ModelFamily>> {
-    Ok(Box::new(ModernBertModel::load(path, precision)?))
+pub(super) fn load_family(path: &Path) -> Result<Box<dyn ModelFamily>> {
+    Ok(Box::new(ModernBertModel::load(path)?))
 }
 
 impl ModelFamily for ModernBertModel {
@@ -916,6 +977,23 @@ impl ModelFamily for ModernBertModel {
                     .prepare_resident_weights(self)
             },
         })
+    }
+
+    fn load_host_weights(&mut self, form: Precision) {
+        for layer in &mut self.layers {
+            for projection in [
+                &mut layer.qkv,
+                &mut layer.attention_output,
+                &mut layer.mlp_input,
+                &mut layer.mlp_output,
+            ] {
+                projection.weight.load_host(form);
+            }
+        }
+        if let Some(head) = &mut self.classification_head {
+            // The classification head is f32 in every graph.
+            head.dense.weight.load_host(Precision::F32);
+        }
     }
 
     fn encode_hidden(
@@ -1008,15 +1086,6 @@ pub(crate) struct MetalContext {
     resident: Option<ResidentWeights>,
 }
 
-#[cfg(target_os = "macos")]
-struct ResidentWeights {
-    layers: Vec<ModernBertLayerParams>,
-    final_norm: *const f32,
-    head_dense: *const f32,
-    head_norm: *const f32,
-    classifier_weight: *const f32,
-}
-
 // The engine serializes all access to this context with its model mutex.
 #[cfg(target_os = "macos")]
 unsafe impl Send for MetalContext {}
@@ -1057,93 +1126,32 @@ impl MetalContext {
         removed
     }
 
-    fn prepare_resident_weights(&mut self, model: &mut ModernBertModel) -> Result<()> {
-        let upload = |values: &mut Vec<f32>| self.upload_and_release(values);
-        let upload_projection = |tensor: &mut Tensor| {
-            if matches!(self.precision, Precision::F32) {
-                return upload(&mut tensor.data);
-            }
-            let handle = crate::metal_residency::upload(
-                self.raw.as_ptr(),
-                synapse_modernbert_mps_upload_weight,
-                tensor.metal_f16_bits()?,
-            )?;
-            tensor.data = Vec::new();
-            tensor.metal_f16_bits = None;
-            Ok(handle)
-        };
-        let layers = model
-            .layers
-            .iter_mut()
-            .map(|layer| {
-                Ok(ModernBertLayerParams {
-                    qkv_weight: upload_projection(&mut layer.qkv.weight)?,
-                    attention_output_weight: upload_projection(&mut layer.attention_output.weight)?,
-                    attention_norm_weight: layer
-                        .attention_norm
-                        .as_mut()
-                        .map(upload)
-                        .transpose()?
-                        .unwrap_or(std::ptr::null()),
-                    mlp_input_weight: upload_projection(&mut layer.mlp_input.weight)?,
-                    mlp_output_weight: upload_projection(&mut layer.mlp_output.weight)?,
-                    mlp_norm_weight: upload(&mut layer.mlp_norm)?,
-                    attention_type: layer.attention_type.metal_value(),
-                })
-            })
-            .collect::<Result<_>>()?;
-        let head = model
-            .classification_head
-            .as_mut()
-            .context("missing ModernBERT classifier")?;
-        self.resident = Some(ResidentWeights {
-            layers,
-            final_norm: upload(&mut model.final_norm)?.cast(),
-            head_dense: upload(&mut head.dense.weight.data)?.cast(),
-            head_norm: upload(&mut head.norm)?.cast(),
-            classifier_weight: upload(&mut head.classifier_weight)?.cast(),
-        });
+    fn prepare_resident_weights(&mut self, model: &ModernBertModel) -> Result<()> {
+        let context = self.raw.as_ptr();
+        let copy = synapse_modernbert_mps_upload_weight;
+        let resident = upload_weights(model, self.precision, |weight: Upload<'_>| match weight {
+            Upload::F32(values) => crate::metal_residency::upload(context, copy, values),
+            Upload::F16(bits) => crate::metal_residency::upload(context, copy, bits),
+        })?;
+        self.resident = Some(resident);
         Ok(())
-    }
-
-    fn upload_and_release(&self, values: &mut Vec<f32>) -> Result<*const std::ffi::c_void> {
-        let handle = crate::metal_residency::upload(
-            self.raw.as_ptr(),
-            synapse_modernbert_mps_upload_weight,
-            values,
-        )?;
-        *values = Vec::new();
-        Ok(handle)
     }
 
     fn host_layer_params(
         precision: Precision,
         model: &ModernBertModel,
     ) -> Result<Vec<ModernBertLayerParams>> {
-        let projection = |tensor: &Tensor| -> Result<*const std::ffi::c_void> {
-            Ok(if matches!(precision, Precision::F16) {
-                tensor.metal_f16_bits()?.as_ptr().cast()
-            } else {
-                tensor.data.as_ptr().cast()
+        let projection = |tensor: &Tensor| -> Result<*const c_void> {
+            Ok(match precision {
+                Precision::F16 => tensor.metal_f16_bits()?.as_ptr().cast(),
+                Precision::F32 => tensor.values()?.as_ptr().cast(),
             })
         };
+        let norm = |values: &[f32]| -> Result<*const c_void> { Ok(values.as_ptr().cast()) };
         model
             .layers
             .iter()
-            .map(|layer| {
-                Ok(ModernBertLayerParams {
-                    qkv_weight: projection(&layer.qkv.weight)?,
-                    attention_output_weight: projection(&layer.attention_output.weight)?,
-                    attention_norm_weight: layer
-                        .attention_norm
-                        .as_ref()
-                        .map_or(std::ptr::null(), |weight| weight.as_ptr().cast()),
-                    mlp_input_weight: projection(&layer.mlp_input.weight)?,
-                    mlp_output_weight: projection(&layer.mlp_output.weight)?,
-                    mlp_norm_weight: layer.mlp_norm.as_ptr().cast(),
-                    attention_type: layer.attention_type.metal_value(),
-                })
-            })
+            .map(|layer| ModernBertLayerParams::from_layer(layer, projection, norm))
             .collect()
     }
 
@@ -1295,7 +1303,7 @@ impl MetalContext {
                 (
                     host_params.as_ptr(),
                     model.final_norm.as_ptr(),
-                    head.dense.weight.data.as_ptr(),
+                    head.dense.weight.values()?.as_ptr(),
                     head.norm.as_ptr(),
                     head.classifier_weight.as_ptr(),
                 )
@@ -1364,18 +1372,6 @@ impl Drop for MetalContext {
     fn drop(&mut self) {
         unsafe { synapse_modernbert_mps_context_free(self.raw.as_ptr()) };
     }
-}
-
-#[cfg(target_os = "macos")]
-#[repr(C)]
-struct ModernBertLayerParams {
-    qkv_weight: *const std::ffi::c_void,
-    attention_output_weight: *const std::ffi::c_void,
-    attention_norm_weight: *const std::ffi::c_void,
-    mlp_input_weight: *const std::ffi::c_void,
-    mlp_output_weight: *const std::ffi::c_void,
-    mlp_norm_weight: *const std::ffi::c_void,
-    attention_type: i32,
 }
 
 #[cfg(target_os = "macos")]
@@ -1538,13 +1534,9 @@ fn rope_tables(seq: usize, head_dim: usize, theta: f32) -> (Vec<f32>, Vec<f32>) 
     (cos, sin)
 }
 
-pub(super) fn load_catalog(
-    path: &Path,
-    precision: Precision,
-    model: &serde_json::Value,
-) -> Result<Box<dyn ModelFamily>> {
+pub(super) fn load_catalog(path: &Path, model: &serde_json::Value) -> Result<Box<dyn ModelFamily>> {
     let config = serde_json::from_value(crate::catalog::config(model))?;
-    let loaded = ModernBertModel::load_with_config(path, precision, config, true)?;
+    let loaded = ModernBertModel::load_with_config(path, config, true)?;
     ensure!(
         loaded.classification_head.is_some() == (model["operation"] == "rerank"),
         "operation_mismatch: classifier head"
@@ -1570,6 +1562,12 @@ mod tests {
         None,
         Complete,
         MissingClassifierWeight,
+    }
+
+    fn load_for_cpu(path: &Path) -> Result<ModernBertModel> {
+        let mut model = ModernBertModel::load(path)?;
+        model.load_host_weights(Precision::F32);
+        Ok(model)
     }
 
     struct ModelFixture {
@@ -1667,7 +1665,7 @@ mod tests {
     #[test]
     fn classifier_pooling_without_head_tensors_loads_embed_only() {
         let fixture = ModelFixture::new(HeadFixture::None, "gelu");
-        let model = ModernBertModel::load(fixture.path(), Precision::F32)
+        let model = load_for_cpu(fixture.path())
             .expect("embed checkpoint should load without classifier tensors");
         assert!(model.classification_head.is_none());
 
@@ -1689,12 +1687,12 @@ mod tests {
     #[test]
     fn classifier_tensors_load_head_and_enforce_config() {
         let fixture = ModelFixture::new(HeadFixture::Complete, "gelu");
-        let model = ModernBertModel::load(fixture.path(), Precision::F32)
+        let model = ModernBertModel::load(fixture.path())
             .expect("reranker checkpoint should load its classifier head");
         assert!(model.classification_head.is_some());
 
         let invalid = ModelFixture::new(HeadFixture::Complete, "relu");
-        let error = ModernBertModel::load(invalid.path(), Precision::F32)
+        let error = ModernBertModel::load(invalid.path())
             .err()
             .expect("classifier config mismatch must fail loading");
         assert!(error.to_string().contains("classifier activation relu"));
@@ -1703,8 +1701,9 @@ mod tests {
     #[test]
     fn f16_reranker_prepares_encoder_projections_but_keeps_classifier_f32() {
         let fixture = ModelFixture::new(HeadFixture::Complete, "gelu");
-        let model = ModernBertModel::load(fixture.path(), Precision::F16)
+        let mut model = ModernBertModel::load(fixture.path())
             .expect("f16 Metal encoder should load with a classifier");
+        model.load_host_weights(Precision::F16);
         let layer = &model.layers[0];
         for weight in [
             &layer.qkv.weight,
@@ -1713,12 +1712,14 @@ mod tests {
             &layer.mlp_output.weight,
         ] {
             assert_eq!(
-                weight.metal_f16_bits.as_deref().unwrap().len(),
-                weight.data.len()
+                weight.metal_f16_bits().unwrap().len(),
+                weight.shape.iter().product::<usize>()
             );
+            assert!(weight.data.is_empty(), "the f32 copy is not needed");
         }
         let head = model.classification_head.unwrap();
         assert!(head.dense.weight.metal_f16_bits.is_none());
+        assert_eq!(head.dense.weight.values().unwrap(), [1.0, 0.0, 0.0, 1.0]);
         assert_eq!(head.classifier_weight, [1.0, -1.0]);
     }
 
@@ -1742,35 +1743,141 @@ mod tests {
             params[key] = value;
         }
         let catalog = json!({"architecture": {"family": "modernbert", "params": params}, "operation": "rerank"});
-        let score = |model: Box<dyn ModelFamily>| {
+        let score = |path: &Path| {
+            let mut model = load_catalog(path, &catalog).unwrap();
+            model.load_host_weights(Precision::F32);
             model
                 .rerank_batch(&mut CpuProvider, &[vec![1, 2]], None)
                 .unwrap()
         };
-        let before = score(load_catalog(fixture.path(), Precision::F32, &catalog).unwrap());
+        let before = score(fixture.path());
         fs::write(fixture.path().join("config.json"), b"not json").unwrap();
-        assert_eq!(
-            before,
-            score(load_catalog(fixture.path(), Precision::F32, &catalog).unwrap())
-        );
-        assert!(ModernBertModel::load(fixture.path(), Precision::F32).is_err());
+        assert_eq!(before, score(fixture.path()));
+        assert!(ModernBertModel::load(fixture.path()).is_err());
         assert!((before[0] - 0.5).abs() < 1e-6);
         let blob = fixture.path().join("digest-named-blob");
         fs::rename(fixture.path().join("model.safetensors"), &blob).unwrap();
-        assert_eq!(
-            before,
-            score(load_catalog(&blob, Precision::F16, &catalog).unwrap())
-        );
+        assert_eq!(before, score(&blob));
     }
 
     #[test]
     fn partial_classifier_tensors_fail_loading() {
         let fixture = ModelFixture::new(HeadFixture::MissingClassifierWeight, "gelu");
-        let error = ModernBertModel::load(fixture.path(), Precision::F32)
+        let error = ModernBertModel::load(fixture.path())
             .err()
             .expect("partial reranker head must fail loading");
         assert!(error
             .to_string()
             .contains("missing tensor; tried classifier.weight"));
+    }
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use std::cell::RefCell;
+
+    use safetensors::tensor::Dtype;
+    use serde_json::json;
+
+    use super::super::{held, mapped_weights::tests::Fixture};
+    use super::*;
+
+    const WIDTH: usize = 32;
+    const VOCABULARY: usize = 2048;
+    const LAYERS: usize = 6;
+
+    /// Name, shape and whether the weight follows the model's precision, in the
+    /// order in which the GPU gets them.
+    fn uploaded() -> Vec<(String, Vec<usize>, bool)> {
+        let mut weights = Vec::new();
+        for layer in 0..LAYERS {
+            let mut push = |name: &str, shape: &[usize], projection| {
+                weights.push((
+                    format!("model.layers.{layer}.{name}.weight"),
+                    shape.to_vec(),
+                    projection,
+                ));
+            };
+            push("attn.Wqkv", &[3 * WIDTH, WIDTH], true);
+            push("attn.Wo", &[WIDTH, WIDTH], true);
+            if layer > 0 {
+                push("attn_norm", &[WIDTH], false);
+            }
+            push("mlp.Wi", &[2 * WIDTH, WIDTH], true);
+            push("mlp.Wo", &[WIDTH, WIDTH], true);
+            push("mlp_norm", &[WIDTH], false);
+        }
+        for (name, shape) in [
+            ("model.final_norm.weight", vec![WIDTH]),
+            ("head.dense.weight", vec![WIDTH, WIDTH]),
+            ("head.norm.weight", vec![WIDTH]),
+            ("classifier.weight", vec![1, WIDTH]),
+        ] {
+            weights.push((name.to_owned(), shape, false));
+        }
+        weights
+    }
+
+    #[test]
+    fn loading_holds_one_converted_weight_at_a_time() {
+        let config: ModernBertConfig = serde_json::from_value(json!({
+            "model_type": "modernbert", "hidden_size": WIDTH, "intermediate_size": WIDTH,
+            "num_hidden_layers": LAYERS, "num_attention_heads": 2, "vocab_size": VOCABULARY,
+            "max_position_embeddings": 64, "pad_token_id": 0, "classifier_pooling": "mean"
+        }))
+        .unwrap();
+        let weights = uploaded();
+        let mut shapes: Vec<(&str, &[usize])> = weights
+            .iter()
+            .map(|(name, shape, _)| (name.as_str(), shape.as_slice()))
+            .collect();
+        shapes.extend([
+            (
+                "model.embeddings.tok_embeddings.weight",
+                &[VOCABULARY, WIDTH][..],
+            ),
+            ("model.embeddings.norm.weight", &[WIDTH][..]),
+            ("classifier.bias", &[1][..]),
+        ]);
+        for (dtype, precision, width) in [
+            (Dtype::F16, Precision::F16, 2),
+            (Dtype::BF16, Precision::F16, 2),
+            (Dtype::F32, Precision::F16, 2),
+            (Dtype::F16, Precision::F32, 4),
+        ] {
+            let fixture = Fixture::filled(dtype, &shapes);
+            let uploads = RefCell::new(Vec::new());
+            let ((), peak) = held::peak(|| {
+                let model = ModernBertModel::load_with_config(fixture.path(), config.clone(), true)
+                    .unwrap();
+                upload_weights(&model, precision, |weight| {
+                    uploads.borrow_mut().push(match weight {
+                        Upload::F32(values) => {
+                            (32, values.iter().map(|value| value.to_bits()).collect())
+                        }
+                        Upload::F16(bits) => (16, bits.iter().copied().map(u32::from).collect()),
+                    });
+                    Ok(std::ptr::null())
+                })
+                .unwrap();
+            });
+            let largest = 3 * WIDTH * WIDTH * width;
+            assert!(
+                (largest..=2 * largest).contains(&peak),
+                "{dtype:?} at {precision:?}: held {peak} bytes at once, the largest weight has {largest}"
+            );
+            let uploads: Vec<(u32, Vec<u32>)> = uploads.into_inner();
+            assert_eq!(uploads.len(), weights.len());
+            for ((name, _, projection), uploaded) in weights.iter().zip(&uploads) {
+                let expected = if *projection && matches!(precision, Precision::F16) {
+                    let bits = fixture.expected_f16_bits(name);
+                    (16, bits.into_iter().map(u32::from).collect())
+                } else {
+                    let values = fixture.expected_values(name);
+                    (32, values.into_iter().map(f32::to_bits).collect())
+                };
+                assert_eq!(*uploaded, expected, "{dtype:?} at {precision:?}: {name}");
+            }
+        }
     }
 }

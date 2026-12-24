@@ -1,5 +1,5 @@
 use super::Progress;
-use crate::runtime::{safetensor_files, tensors_from_safetensors_bytes, Tensor};
+use crate::runtime::{safetensor_files, tensors_from_safetensors_bytes, MappedFile, Tensor};
 use crate::speech_memory::{self, ReadFreeBytes, READ_FREE_BYTES};
 use anyhow::{bail, ensure, Context as _, Result};
 use safetensors::tensor::{Dtype, SafeTensors};
@@ -197,38 +197,6 @@ fn admit_request<T>(
     run()
 }
 
-struct MappedWeights(NonNull<c_void>);
-
-impl MappedWeights {
-    fn open(path: &Path) -> Result<Self> {
-        let path = CString::new(path.as_os_str().as_encoded_bytes())?;
-        NonNull::new(unsafe { synapse_parakeet_map_weights(path.as_ptr()) })
-            .map(Self)
-            .with_context(|| {
-                format!(
-                    "map safetensors: {}",
-                    unsafe { CStr::from_ptr(synapse_parakeet_error()) }.to_string_lossy()
-                )
-            })
-    }
-
-    fn bytes(&self) -> &[u8] {
-        let mut len = 0;
-        // This owner keeps the read-only mapping alive until Drop. Tensor
-        // conversion copies bytes before the mapping is released.
-        unsafe {
-            let bytes = synapse_parakeet_mapped_bytes(self.0.as_ptr(), &mut len);
-            std::slice::from_raw_parts(bytes, len)
-        }
-    }
-}
-
-impl Drop for MappedWeights {
-    fn drop(&mut self) {
-        unsafe { synapse_parakeet_unmap_weights(self.0.as_ptr()) }
-    }
-}
-
 /// Reads the checkpoint through a read-only file mapping instead of a read
 /// buffer. A 2.5 GB read buffer, the converted host tensors and the GPU copies
 /// used to be alive at once. A read-only mapping is backed by the file itself,
@@ -242,7 +210,15 @@ fn load_weights(path: &Path, read_free: ReadFreeBytes) -> Result<HashMap<String,
     };
     let mappings = files
         .into_iter()
-        .map(|file| Ok((MappedWeights::open(&file)?, file)))
+        .map(|file| {
+            let mapping = MappedFile::open(&file).context("map safetensors")?;
+            ensure!(
+                !mapping.bytes().is_empty(),
+                "map safetensors: invalid safetensors file {}",
+                file.display()
+            );
+            Ok((mapping, file))
+        })
         .collect::<Result<Vec<_>>>()?;
     let mut sizes = HashMap::new();
     for (mapping, file) in &mappings {
@@ -438,9 +414,6 @@ fn matvec(weight: &[f32], input: &[f32], output: &mut [f32]) {
     }
 }
 unsafe extern "C" {
-    fn synapse_parakeet_map_weights(path: *const c_char) -> *mut c_void;
-    fn synapse_parakeet_mapped_bytes(raw: *mut c_void, len: *mut usize) -> *const u8;
-    fn synapse_parakeet_unmap_weights(raw: *mut c_void);
     fn cblas_sgemv(
         order: i32,
         trans: i32,
@@ -629,9 +602,7 @@ mod tests {
     #[test]
     fn mapped_weights_report_mapping_errors() {
         let fixture = Fixture::new();
-        let error = MappedWeights::open(&fixture.0.join("missing.safetensors"))
-            .err()
-            .unwrap();
+        let error = load_weights(&fixture.0.join("missing.safetensors"), available).unwrap_err();
         assert!(format!("{error:#}").contains("map safetensors: open"));
     }
 }

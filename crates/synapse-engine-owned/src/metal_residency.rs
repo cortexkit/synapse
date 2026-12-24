@@ -22,14 +22,15 @@ pub(crate) fn start_idle_sweeper(
             // Dropping the loaded model disconnects the channel and wakes the thread.
             while receiver.recv_timeout(SWEEP_INTERVAL) == Err(mpsc::RecvTimeoutError::Timeout) {
                 let Some(model) = model.upgrade() else { break };
-                match model.try_lock() {
-                    Ok(mut loaded) => {
-                        loaded.provider.sweep_idle_plans(idle_ms(Duration::ZERO));
-                    }
+                let freed_plans = match model.try_lock() {
+                    Ok(mut loaded) => loaded.provider.sweep_idle_plans(idle_ms(Duration::ZERO)),
                     // Inference already owns the context, possibly compiling a graph.
                     Err(TryLockError::WouldBlock) => continue,
                     Err(TryLockError::Poisoned(_)) => break,
                 };
+                if freed_plans > 0 {
+                    crate::release_freed_memory();
+                }
             }
         })?;
     Ok(stop)

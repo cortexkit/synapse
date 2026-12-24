@@ -9,10 +9,18 @@ use anyhow::{bail, ensure, Context, Result};
 use safetensors::tensor::{Dtype as SafeDtype, SafeTensors};
 use serde::{Deserialize, Serialize};
 
+#[path = "mapped_weights.rs"]
+mod mapped_weights;
 #[path = "modernbert.rs"]
 mod modernbert;
 #[path = "qwen3.rs"]
 mod qwen3;
+
+#[cfg(test)]
+use mapped_weights::held;
+#[cfg(target_os = "macos")]
+pub(crate) use mapped_weights::MappedFile;
+use mapped_weights::{Checkpoint, MappedTensor, Stored, Upload};
 
 pub(crate) const GRAPH_REVISION: u32 = 4;
 pub(crate) const BUCKET_POLICY_VERSION: u32 = 2;
@@ -121,10 +129,19 @@ pub(crate) trait ModelFamily: Send {
     fn supports_rerank(&self) -> bool {
         false
     }
+    /// Give the GPU its own copy of the weights, one at a time, straight from
+    /// the mapped file. `false` means that this model has no resident copy and
+    /// needs `load_host_weights` before its first forward pass.
     #[cfg(target_os = "macos")]
     fn prepare_resident_weights(&mut self, _provider: &mut MetalProvider) -> Result<bool> {
         Ok(false)
     }
+    /// Convert the weights that a provider reads from host memory. Loading a
+    /// model leaves them in the mapped file, because a model with a resident
+    /// copy never needs them here. `form` is what the provider multiplies in:
+    /// the CPU provider needs f32 whatever the model's precision is, and the
+    /// Metal provider needs that precision and nothing else.
+    fn load_host_weights(&mut self, _form: Precision) {}
     fn embed_batch(
         &self,
         provider: &mut dyn KernelProvider,
@@ -163,11 +180,11 @@ pub(crate) fn load_model_family(path: &Path, precision: Precision) -> Result<Box
     let registry = [
         FamilyRegistration {
             detect: modernbert::detect_config,
-            load: modernbert::load_family,
+            load: |path, _| modernbert::load_family(path),
         },
         FamilyRegistration {
             detect: qwen3::detect_config,
-            load: qwen3::load_family,
+            load: |path, _| qwen3::load_family(path),
         },
         FamilyRegistration {
             detect: detect_minilm_config,
@@ -1108,6 +1125,8 @@ pub(crate) struct Tensor {
     pub(crate) strides: Vec<usize>,
     pub(crate) data: Vec<f32>,
     pub(crate) metal_f16_bits: Option<Vec<u16>>,
+    /// Set while this is a weight that has not been converted for host use.
+    source: Option<MappedTensor>,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -1122,11 +1141,17 @@ struct ParamVector {
 }
 
 impl ParamVector {
-    fn new(values: Vec<f32>) -> Self {
-        Self {
+    fn load(source: &MappedTensor, precision: Precision) -> Result<Self> {
+        ensure!(
+            source.shape().len() == 1,
+            "expected vector tensor, got {:?}",
+            source.shape()
+        );
+        let values = source.values().into_vec();
+        Ok(Self {
+            metal_f16_bits: matches!(precision, Precision::F16).then(|| encode_f16_bits(&values)),
             values,
-            metal_f16_bits: None,
-        }
+        })
     }
 
     fn len(&self) -> usize {
@@ -1135,12 +1160,6 @@ impl ParamVector {
 
     fn as_slice(&self) -> &[f32] {
         &self.values
-    }
-
-    fn prepare_metal_f16(&mut self) {
-        if self.metal_f16_bits.is_none() {
-            self.metal_f16_bits = Some(encode_f16_bits(&self.values));
-        }
     }
 
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -1166,7 +1185,48 @@ impl Tensor {
             shape,
             data,
             metal_f16_bits: None,
+            source: None,
         })
+    }
+
+    /// A weight whose shape is known and whose values stay in the mapped file.
+    pub(crate) fn mapped(source: &MappedTensor) -> Self {
+        Self {
+            dtype: TensorDType::F32,
+            strides: row_major_strides(source.shape()),
+            shape: source.shape().to_vec(),
+            data: Vec::new(),
+            metal_f16_bits: None,
+            source: Some(source.clone()),
+        }
+    }
+
+    /// Where a weight lies that was not converted for host use.
+    pub(crate) fn source(&self) -> Result<&MappedTensor> {
+        self.source
+            .as_ref()
+            .context("weight is not in a mapped file")
+    }
+
+    /// Convert a mapped weight into the one form that its provider reads.
+    pub(crate) fn load_host(&mut self, form: Precision) {
+        let Some(source) = self.source.take() else {
+            return;
+        };
+        match form {
+            Precision::F32 => self.data = source.values().into_vec(),
+            Precision::F16 => self.metal_f16_bits = Some(source.f16_bits().into_vec()),
+        }
+    }
+
+    /// The f32 values, or an error if this weight has none in host memory.
+    pub(crate) fn values(&self) -> Result<&[f32]> {
+        ensure!(
+            self.data.len() == self.shape.iter().product::<usize>(),
+            "f32 values missing for tensor {:?}",
+            self.shape
+        );
+        Ok(&self.data)
     }
 
     pub(crate) fn zeros(shape: Vec<usize>) -> Self {
@@ -1177,6 +1237,7 @@ impl Tensor {
             shape,
             data: vec![0.0; len],
             metal_f16_bits: None,
+            source: None,
         }
     }
 
@@ -1184,27 +1245,11 @@ impl Tensor {
         self.shape[index]
     }
 
-    pub(crate) fn prepare_metal_f16(&mut self) {
-        if self.metal_f16_bits.is_none() {
-            self.metal_f16_bits = Some(encode_f16_bits(&self.data));
-        }
-    }
-
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn metal_f16_bits(&self) -> Result<&[u16]> {
         self.metal_f16_bits
             .as_deref()
             .context("f16 mirror missing for Metal tensor")
-    }
-
-    pub(crate) fn as_vector(&self) -> Result<&[f32]> {
-        self.ensure_f32_contiguous()?;
-        ensure!(
-            self.shape.len() == 1,
-            "expected vector tensor, got {:?}",
-            self.shape
-        );
-        Ok(&self.data)
     }
 
     pub(crate) fn matrix_shape(&self) -> Result<(usize, usize)> {
@@ -1292,7 +1337,8 @@ struct BertModel {
 }
 
 struct Embeddings {
-    word: Tensor,
+    /// Read row by row from the mapped file.
+    word: MappedTensor,
     position: Tensor,
     token_type: Tensor,
     layer_norm_weight: ParamVector,
@@ -1317,28 +1363,6 @@ struct Linear {
     bias: ParamVector,
 }
 
-impl EncoderLayer {
-    fn prepare_metal_f16(&mut self) {
-        self.query.prepare_metal_f16();
-        self.key.prepare_metal_f16();
-        self.value.prepare_metal_f16();
-        self.attention_output.prepare_metal_f16();
-        self.attention_ln_weight.prepare_metal_f16();
-        self.attention_ln_bias.prepare_metal_f16();
-        self.intermediate.prepare_metal_f16();
-        self.output.prepare_metal_f16();
-        self.output_ln_weight.prepare_metal_f16();
-        self.output_ln_bias.prepare_metal_f16();
-    }
-}
-
-impl Linear {
-    fn prepare_metal_f16(&mut self) {
-        self.weight.prepare_metal_f16();
-        self.bias.prepare_metal_f16();
-    }
-}
-
 impl BertModel {
     fn load(path: &Path, precision: Precision) -> Result<Self> {
         let model_root = resolve_model_root(path)?;
@@ -1360,26 +1384,32 @@ impl BertModel {
             "hidden size must divide heads"
         );
 
-        let tensors = load_safetensor_map(&model_root, path)?;
+        let checkpoint = Checkpoint::open(&safetensor_files(&model_root, path)?)?;
+        let param = |name: &str| ParamVector::load(checkpoint.get(name)?, precision);
+        let linear = |prefix: &str| -> Result<Linear> {
+            let source = checkpoint.get(&format!("{prefix}.weight"))?;
+            let mut weight = Tensor::new(source.shape().to_vec(), source.values().into_vec())?;
+            if matches!(precision, Precision::F16) {
+                weight.metal_f16_bits = Some(source.f16_bits().into_vec());
+            }
+            let bias = param(&format!("{prefix}.bias"))?;
+            Ok(Linear { weight, bias })
+        };
+        let table = |name: &str| -> Result<Tensor> {
+            let source = checkpoint.get(name)?;
+            Tensor::new(source.shape().to_vec(), source.values().into_vec())
+        };
         let embeddings = Embeddings {
-            word: get_tensor(&tensors, "embeddings.word_embeddings.weight")?,
-            position: get_tensor(&tensors, "embeddings.position_embeddings.weight")?,
-            token_type: get_tensor(&tensors, "embeddings.token_type_embeddings.weight")?,
-            layer_norm_weight: ParamVector::new(
-                get_tensor(&tensors, "embeddings.LayerNorm.weight")?
-                    .as_vector()?
-                    .to_vec(),
-            ),
-            layer_norm_bias: ParamVector::new(
-                get_tensor(&tensors, "embeddings.LayerNorm.bias")?
-                    .as_vector()?
-                    .to_vec(),
-            ),
+            word: checkpoint.get("embeddings.word_embeddings.weight")?.clone(),
+            position: table("embeddings.position_embeddings.weight")?,
+            token_type: table("embeddings.token_type_embeddings.weight")?,
+            layer_norm_weight: param("embeddings.LayerNorm.weight")?,
+            layer_norm_bias: param("embeddings.LayerNorm.bias")?,
         };
         ensure!(
-            embeddings.word.shape == vec![config.vocab_size, config.hidden_size],
+            embeddings.word.shape() == [config.vocab_size, config.hidden_size],
             "word embedding shape {:?} does not match config",
-            embeddings.word.shape
+            embeddings.word.shape()
         );
         ensure!(
             embeddings.position.dim(0) >= config.max_position_embeddings.min(512),
@@ -1394,48 +1424,17 @@ impl BertModel {
         for layer_index in 0..config.num_hidden_layers {
             let prefix = format!("encoder.layer.{layer_index}");
             layers.push(EncoderLayer {
-                query: Linear::load(&tensors, &format!("{prefix}.attention.self.query"))?,
-                key: Linear::load(&tensors, &format!("{prefix}.attention.self.key"))?,
-                value: Linear::load(&tensors, &format!("{prefix}.attention.self.value"))?,
-                attention_output: Linear::load(
-                    &tensors,
-                    &format!("{prefix}.attention.output.dense"),
-                )?,
-                attention_ln_weight: ParamVector::new(
-                    get_tensor(
-                        &tensors,
-                        &format!("{prefix}.attention.output.LayerNorm.weight"),
-                    )?
-                    .as_vector()?
-                    .to_vec(),
-                ),
-                attention_ln_bias: ParamVector::new(
-                    get_tensor(
-                        &tensors,
-                        &format!("{prefix}.attention.output.LayerNorm.bias"),
-                    )?
-                    .as_vector()?
-                    .to_vec(),
-                ),
-                intermediate: Linear::load(&tensors, &format!("{prefix}.intermediate.dense"))?,
-                output: Linear::load(&tensors, &format!("{prefix}.output.dense"))?,
-                output_ln_weight: ParamVector::new(
-                    get_tensor(&tensors, &format!("{prefix}.output.LayerNorm.weight"))?
-                        .as_vector()?
-                        .to_vec(),
-                ),
-                output_ln_bias: ParamVector::new(
-                    get_tensor(&tensors, &format!("{prefix}.output.LayerNorm.bias"))?
-                        .as_vector()?
-                        .to_vec(),
-                ),
+                query: linear(&format!("{prefix}.attention.self.query"))?,
+                key: linear(&format!("{prefix}.attention.self.key"))?,
+                value: linear(&format!("{prefix}.attention.self.value"))?,
+                attention_output: linear(&format!("{prefix}.attention.output.dense"))?,
+                attention_ln_weight: param(&format!("{prefix}.attention.output.LayerNorm.weight"))?,
+                attention_ln_bias: param(&format!("{prefix}.attention.output.LayerNorm.bias"))?,
+                intermediate: linear(&format!("{prefix}.intermediate.dense"))?,
+                output: linear(&format!("{prefix}.output.dense"))?,
+                output_ln_weight: param(&format!("{prefix}.output.LayerNorm.weight"))?,
+                output_ln_bias: param(&format!("{prefix}.output.LayerNorm.bias"))?,
             });
-        }
-
-        if matches!(precision, Precision::F16) {
-            for layer in &mut layers {
-                layer.prepare_metal_f16();
-            }
         }
 
         Ok(Self {
@@ -1520,7 +1519,7 @@ impl BertModel {
             for s in 0..seq {
                 let token_id = input_ids[b * seq + s] as usize;
                 ensure!(
-                    token_id < self.embeddings.word.dim(0),
+                    token_id < self.config.vocab_size,
                     "token id {token_id} outside vocab"
                 );
                 ensure!(
@@ -1528,10 +1527,11 @@ impl BertModel {
                     "position {s} outside position embeddings"
                 );
                 let out = (b * seq + s) * hidden;
-                for h in 0..hidden {
-                    x.data[out + h] = self.embeddings.word.data[token_id * hidden + h]
-                        + self.embeddings.position.data[s * hidden + h]
-                        + self.embeddings.token_type.data[h];
+                let row = &mut x.data[out..out + hidden];
+                self.embeddings.word.row(token_id, row);
+                for (h, value) in row.iter_mut().enumerate() {
+                    *value += self.embeddings.position.data[s * hidden + h];
+                    *value += self.embeddings.token_type.data[h];
                 }
             }
         }
@@ -1749,16 +1749,6 @@ fn encoder_layers_scalar_forward(
 }
 
 impl Linear {
-    fn load(tensors: &HashMap<String, Tensor>, prefix: &str) -> Result<Self> {
-        let weight = get_tensor(tensors, &format!("{prefix}.weight"))?;
-        let bias = ParamVector::new(
-            get_tensor(tensors, &format!("{prefix}.bias"))?
-                .as_vector()?
-                .to_vec(),
-        );
-        Ok(Self { weight, bias })
-    }
-
     fn forward(
         &self,
         provider: &mut dyn KernelProvider,
@@ -1929,19 +1919,6 @@ pub(crate) fn normalize_l2(vector: &mut [f32]) {
     }
 }
 
-pub(crate) fn load_safetensor_map(
-    model_root: &Path,
-    original_path: &Path,
-) -> Result<HashMap<String, Tensor>> {
-    let mut merged = HashMap::new();
-    for path in safetensor_files(model_root, original_path)? {
-        let bytes =
-            fs::read(&path).with_context(|| format!("read safetensors {}", path.display()))?;
-        merged.extend(tensors_from_safetensors_bytes(&path, &bytes)?);
-    }
-    Ok(merged)
-}
-
 /// The safetensors files holding a model: the file itself when `original_path`
 /// names one, else `model.safetensors`, else every shard the index lists.
 pub(crate) fn safetensor_files(model_root: &Path, original_path: &Path) -> Result<Vec<PathBuf>> {
@@ -2008,27 +1985,11 @@ pub(crate) fn tensors_from_safetensors_bytes(
 }
 
 fn tensor_from_view(dtype: SafeDtype, shape: &[usize], bytes: &[u8]) -> Result<Tensor> {
-    let values = match dtype {
-        SafeDtype::F32 => bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|chunk| f32::from_le_bytes(*chunk))
-            .collect(),
-        SafeDtype::F16 => bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|chunk| half::f16::from_bits(u16::from_le_bytes(*chunk)).to_f32())
-            .collect(),
-        SafeDtype::BF16 => bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|chunk| half::bf16::from_bits(u16::from_le_bytes(*chunk)).to_f32())
-            .collect(),
-        other => bail!("unsupported safetensor dtype {other:?}; expected f32/f16/bf16"),
-    };
+    let stored = Stored::from_dtype(dtype).with_context(|| {
+        format!("unsupported safetensor dtype {dtype:?}; expected f32/f16/bf16")
+    })?;
+    let mut values = vec![0.0; shape.iter().product()];
+    stored.widen(bytes, &mut values);
     let mut tensor = Tensor::new(shape.to_vec(), values)?;
     if matches!(dtype, SafeDtype::F16) {
         tensor.metal_f16_bits = Some(
@@ -2059,29 +2020,13 @@ pub(crate) fn resolve_model_root(path: &Path) -> Result<PathBuf> {
     )
 }
 
-pub(crate) fn get_tensor(tensors: &HashMap<String, Tensor>, base_name: &str) -> Result<Tensor> {
-    let candidates = [
-        base_name.to_string(),
-        format!("bert.{base_name}"),
-        format!("model.{base_name}"),
-        format!("model.bert.{base_name}"),
-    ];
-    for candidate in &candidates {
-        if let Some(tensor) = tensors.get(candidate) {
-            return Ok(tensor.clone());
-        }
-    }
-    bail!("missing tensor; tried {}", candidates.join(", "))
-}
-
 pub(crate) fn load_catalog_family(
     path: &Path,
-    precision: Precision,
     model: &serde_json::Value,
 ) -> Result<Box<dyn ModelFamily>> {
     match model["architecture"]["family"].as_str() {
-        Some("modernbert") => modernbert::load_catalog(path, precision, model),
-        Some("qwen3") => qwen3::load_catalog(path, precision, model),
+        Some("modernbert") => modernbert::load_catalog(path, model),
+        Some("qwen3") => qwen3::load_catalog(path, model),
         _ => bail!("model_unsupported"),
     }
 }

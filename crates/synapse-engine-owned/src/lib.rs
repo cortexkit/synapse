@@ -1,7 +1,7 @@
-#![cfg_attr(not(target_os = "macos"), forbid(unsafe_code))]
+#![cfg_attr(not(any(target_os = "macos", test)), forbid(unsafe_code))]
 
 use std::collections::{BTreeMap, HashMap};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 use std::env;
 use std::path::Path;
 #[cfg(target_os = "macos")]
@@ -19,17 +19,21 @@ use synapse_core::{
 };
 
 mod catalog;
+mod memory_relief;
 #[cfg(target_os = "macos")]
 mod metal_residency;
 #[cfg(any(target_os = "macos", test))]
 pub mod qwen3_asr;
-#[cfg(target_os = "macos")]
+// The tests that need no GPU also run where there is no Metal.
+#[cfg(any(target_os = "macos", test))]
 mod runtime;
 #[cfg(target_os = "macos")]
 mod speech_memory;
 #[cfg(all(feature = "test-support", target_os = "macos"))]
 mod token_capture_test_model;
 pub mod transcribe;
+
+pub use memory_relief::release_freed_memory;
 
 pub const ENGINE_VERSION: &str = "owned-metal-v1";
 // Bump whenever a compiled MPSGraph changes structure (ops added, removed, or reordered).
@@ -50,10 +54,10 @@ pub const DEFAULT_ATTENTION_UNITS: usize = 4_000_000;
 const MAX_SEQUENCE_BUCKETS: usize = 18;
 #[cfg(target_os = "macos")]
 const MAX_CACHED_BUCKET_SHAPES: usize = 36;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 const EMBED_PROFILE_ENV: &str = "SYNAPSE_EMBED_PROFILE";
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn embed_profile_enabled() -> bool {
     env::var_os(EMBED_PROFILE_ENV).is_some_and(|value| value.to_string_lossy() != "0")
 }
@@ -568,7 +572,7 @@ impl OwnedMetalEmbedEngine {
             .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?
             .with_f16_projections(projections == ProjectionDtype::F16);
         let mut family = if let Some((_, _, model)) = &catalog_model {
-            runtime::load_catalog_family(&model_path, precision(self.dtype), model)
+            runtime::load_catalog_family(&model_path, model)
         } else {
             runtime::load_model_family(&model_path, precision(self.dtype))
         }
@@ -599,6 +603,9 @@ impl OwnedMetalEmbedEngine {
         let sweep_enabled = family
             .prepare_resident_weights(&mut provider)
             .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?;
+        if !sweep_enabled {
+            family.load_host_weights(precision(self.dtype));
+        }
         let preload_ids = vec![vec![policy
             .terminal_token_id
             .unwrap_or(policy.pad_token_id)]];
@@ -630,6 +637,7 @@ impl OwnedMetalEmbedEngine {
             model.lock().expect("model not yet published").idle_sweeper = Some(sweeper);
         }
         self.models.insert(model_id.clone(), model);
+        release_freed_memory();
         Ok(LoadedModel { model_id })
     }
 
@@ -809,6 +817,7 @@ impl EmbedEngine for OwnedMetalEmbedEngine {
 
     fn unload(&mut self, model: &LoadedModel) {
         self.models.remove(&model.model_id);
+        release_freed_memory();
     }
 }
 
