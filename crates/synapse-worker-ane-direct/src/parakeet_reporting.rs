@@ -68,12 +68,10 @@ pub(super) fn wer_report(
             reference_edits += speech::word_edits(&truth, &speech::normalize_words(reference));
             actual_edits += speech::word_edits(&truth, &speech::normalize_words(actual));
         }
-        let rates = (words > 0).then(|| {
-            [
-                reference_edits as f64 / words as f64,
-                actual_edits as f64 / words as f64,
-            ]
-        });
+        let rates = (words > 0).then_some([
+            reference_edits as f64 / words as f64,
+            actual_edits as f64 / words as f64,
+        ]);
         let gate = speech::grade_wer(rows.iter().map(|(t, r, a)| (split.as_str(), *t, *r, *a)));
         let complete = rows.len() == *expected;
         report.insert(split.clone(), json!({"expected_cases": expected, "observed_cases": rows.len(),
@@ -187,13 +185,13 @@ pub(super) fn timing_report(cases: &[Value], population: &[Value], admissions: &
         };
         let setup: Vec<_> = admissions.iter().filter(|a| a["shape"] == rung).collect();
         let setup_seconds: f64 = setup.iter().filter_map(|a| a["seconds"].as_f64()).sum();
-        let estimate = (calls > 0 && work > 0.0 && prep_available).then(|| {
+        let estimate = (calls > 0 && work > 0.0 && prep_available).then_some(
             encoder / calls as f64 * full_calls as f64
                 + decode / work * full_work
                 + estimated_prepare
                 + estimated_grading
-                + setup_seconds
-        });
+                + setup_seconds,
+        );
         if let Some(seconds) = estimate {
             estimated_total += seconds;
             covered_cases += target.len();

@@ -1129,7 +1129,7 @@ async fn a_resting_speech_worker_is_a_finding_until_its_lane_retires() {
     };
     let woken = || {
         use std::future::Future;
-        let mut notified = Box::pin(state.runtime.findings_changed.notified());
+        let mut notified = std::pin::pin!(state.runtime.findings_changed.notified());
         notified
             .as_mut()
             .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
