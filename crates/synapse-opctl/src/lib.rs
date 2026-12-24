@@ -8,12 +8,13 @@ use std::{
 };
 
 use anyhow::{anyhow, bail, Context, Result};
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use subc_client_rs::{discover, CallError, CallOptions, ConsumerOptions, SubcConsumer};
 use subc_protocol::{BindIdentity, RouteTarget};
 
+mod embed_batch;
 mod model_download;
 
 const MODULE_ID: &str = "synapse";
@@ -163,35 +164,15 @@ enum AdmissionCommand {
 
 #[derive(Debug, Subcommand)]
 enum EmbedCommand {
-    /// Embed one or more texts.
+    /// Embed texts. Many texts become a background job.
     Batch(EmbedBatchArgs),
-}
-
-#[derive(Clone, Copy, Debug, ValueEnum)]
-#[value(rename_all = "lower")]
-enum InputType {
-    Document,
-    Query,
-}
-
-impl InputType {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Document => "document",
-            Self::Query => "query",
-        }
-    }
 }
 
 #[derive(Debug, Args)]
 struct EmbedBatchArgs {
-    /// Model id, lane id or fingerprint.
+    /// Model id or lane id, as `ck synapse models list` shows them.
     #[arg(long)]
     model: String,
-
-    /// Whether the texts are stored documents or search queries.
-    #[arg(long, value_enum)]
-    input_type: InputType,
 
     /// JSON Lines file with strings, or objects with `id` and `text`.
     #[arg(long)]
@@ -274,20 +255,9 @@ async fn execute(
             command: EmbedCommand::Batch(args),
         } => {
             let items = read_submitted_items(args)?;
-            let wire_items = items
-                .iter()
-                .map(|item| json!({ "id": item.id, "text": item.text }))
-                .collect::<Vec<_>>();
-            let mut response = call(
-                consumer,
-                identity,
-                "embed.batch",
-                json!({
-                    "model": args.model,
-                    "input_type": args.input_type.as_str(),
-                    "items": wire_items,
-                }),
-            )
+            let mut response = embed_batch::submit(&args.model, &items, async |params| {
+                call(consumer, identity, "embed.batch", params).await
+            })
             .await?;
             if response_error(response.primary()).is_none() {
                 verify_embedding_response(response.primary(), &items)?;
@@ -647,6 +617,10 @@ async fn models_remove_view(
 
 fn print_embedding_view(response: &Value, components: usize) {
     let result = response.get("result").unwrap_or(response);
+    if let Some(view) = embed_batch::job_view(response) {
+        println!("{view}");
+        return;
+    }
     if response_error(response).is_some() || result.get("vectors").is_none() {
         println!(
             "{}",
@@ -959,6 +933,17 @@ mod tests {
             Command::Models { command: ModelsCommand::Download { catalog_id } }
                 if catalog_id == "embedding"
         ));
+    }
+
+    #[test]
+    fn help_offers_only_what_the_engine_understands() {
+        let batch = |extra: &[&str]| {
+            let mut args = vec!["opctl", "embed", "batch", "--model", "m", "--text", "a"];
+            args.extend(extra);
+            Cli::try_parse_from(args)
+        };
+        assert!(batch(&[]).is_ok());
+        assert!(batch(&["--input-type", "query"]).is_err());
     }
 
     #[test]
