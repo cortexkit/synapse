@@ -1,11 +1,14 @@
 // Forwards the cuBLAS functions called by the kernels to the shared libraries,
 // which are opened at run time. The worker therefore starts, answers --version
-// and refuses with a clear reason on computers without cuBLAS.
+// and refuses with a clear reason on computers without cuBLAS. Our packages have
+// the libraries beside the worker; without them there, the system's are used.
 #include <cublas_v2.h>
 #include <cublasLt.h>
 
 #include <cstdio>
 #include <dlfcn.h>
+#include <string>
+#include <unistd.h>
 
 // One row per function: name, parameters, arguments. FORWARD below defines each
 // name as a C function, so the compiler refuses a row whose parameters differ
@@ -108,9 +111,20 @@ struct Functions {
 // Null until every function is resolved.
 Functions functions;
 
-void *open_library(const char *file) {
-  void *library = dlopen(file, RTLD_NOW | RTLD_LOCAL);
-  if (!library) std::fprintf(stderr, "cannot load %s: %s\n", file, dlerror());
+// The program's folder with a slash at the end if cuBLASLt lies there, or an
+// empty string. Both libraries come from one place, so their versions fit.
+std::string bundled_folder() {
+  char program[4096];
+  const ssize_t length = readlink("/proc/self/exe", program, sizeof program);
+  if (length <= 0 || length == sizeof program) return "";
+  std::string folder(program, length);
+  folder.resize(folder.rfind('/') + 1);
+  return access((folder + "libcublasLt.so.13").c_str(), F_OK) == 0 ? folder : "";
+}
+
+void *open_library(const std::string &path) {
+  void *library = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+  if (!library) std::fprintf(stderr, "cannot load %s: %s\n", path.c_str(), dlerror());
   return library;
 }
 
@@ -136,14 +150,15 @@ bool resolve(void *library, const char *file, const char *name, Function *out) {
 // Call it once, before any other thread uses cuBLAS.
 extern "C" const char *synapse_cublas_load() {
   Functions loaded{};
+  const std::string folder = bundled_folder();
   const char *file = "libcublasLt.so.13";
-  void *library = open_library(file);
+  void *library = open_library(folder + file);
   if (!library) return file;
   CUBLASLT_FUNCTIONS(RESOLVE)
   RESOLVE(cublasLtGetVersion, , )
   // libcublas depends on libcublasLt and binds to the copy opened above.
   file = "libcublas.so.13";
-  library = open_library(file);
+  library = open_library(folder + file);
   if (!library) return file;
   CUBLAS_FUNCTIONS(RESOLVE)
   functions = loaded;

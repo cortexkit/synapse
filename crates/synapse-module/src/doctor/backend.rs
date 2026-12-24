@@ -69,7 +69,7 @@ pub(super) fn backend_findings(rows: &[BackendStatus]) -> Vec<Finding> {
         match row.reason {
             Some("runtime_missing") if !any_runnable => {
                 let summary = match row.backend {
-                    "cuda" => "The Local AI Engine can't use an NVIDIA GPU because NVIDIA's cuBLAS 13 libraries are missing. Install them to run models on it.",
+                    "cuda" => "The Local AI Engine can't use an NVIDIA GPU because NVIDIA's cuBLAS 13 libraries are missing. Run `ck setup synapse` to put them back.",
                     "vulkan" => "The Local AI Engine can't use the GPU through Vulkan because the Vulkan loader is missing. Install the graphics driver's Vulkan support to run models on it.",
                     _ => "The Local AI Engine can't use this computer's GPU because a runtime library is missing.",
                 };

@@ -1,6 +1,6 @@
 [
   {
-    "name": "NVIDIA CUDA Toolkit (device library, headers and static CUDA runtime)",
+    "name": "NVIDIA CUDA Toolkit (device library, headers, CUDA runtime and cuBLAS)",
     "version": "13.2.1 (CUDA CRT and libNVVM 13.2.78)",
     "license": "LicenseRef-NVIDIA-CUDA-Toolkit-EULA",
     "source": "https://developer.download.nvidia.com/compute/cuda/redist/libnvvm/windows-x86_64/libnvvm-windows-x86_64-13.2.78-archive.zip",

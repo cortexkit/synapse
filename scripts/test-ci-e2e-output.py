@@ -253,18 +253,19 @@ cpio() { mkdir -p usr/lib64 && touch usr/lib64/libvulkan.so.1; }
                 self.assertEqual(llama_call[1:], ["Ninja", "D:/t", clang_cl, eh] if runner_os == "Windows"
                                  else [None, None, None, None])
 
-    def test_arm_smokes_use_packaged_assets_on_native_runners(self):
+    def test_linux_and_arm_smokes_use_packaged_assets_on_native_runners(self):
         candidate = yaml.safe_load((ROOT / ".github/workflows/release-candidate.yml").read_text())
         release = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
         steps = candidate["jobs"]["build"]["steps"]
         names = {s["name"]: i for i, s in enumerate(steps) if "name" in s}
         package = names["Package root-level binaries and shasum-format sidecars"]
-        smoke = names["Smoke-test packaged Arm binaries outside the asset directory"]
+        smoke = names["Smoke-test packaged Linux and Arm binaries outside the asset directory"]
         upload = names["Upload assets to candidate draft"]
         self.assertLess(package, smoke)
         self.assertLess(smoke, upload)
-        self.assertEqual(steps[smoke]["if"], "matrix.os_arch == 'linux-arm64' || matrix.os_arch == 'windows-arm64'")
+        self.assertEqual(steps[smoke]["if"], "runner.os == 'Linux' || matrix.os_arch == 'windows-arm64'")
         self.assertIn('extract --os-arch "$OS_ARCH" --downloads dist', steps[smoke]["run"])
+        self.assertIn('stage-linux-cuda-runtime.py "$staging"', steps[package]["run"])
         self.assertIn('smoke.py "$RUNNER_TEMP/extracted/$OS_ARCH" "$SOURCE_COMMIT"', steps[smoke]["run"])
         tag_smoke = release["jobs"]["smoke"]
         matrix = {row["arch"]: row["os"] for row in tag_smoke["strategy"]["matrix"]["include"]}

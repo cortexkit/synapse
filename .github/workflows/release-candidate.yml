@@ -508,6 +508,9 @@ jobs:
               staging="$(mktemp -d)"
               cp "$src" "$staging/"
               cp "release-notices/$bin/THIRD-PARTY-NOTICES.md" "$staging/"
+              if [ "$bin" = ck-synapse-worker-cuda ]; then
+                "$PYTHON" scripts/stage-linux-cuda-runtime.py "$staging" "${CUBLAS_DIR%/lib}"
+              fi
               (cd "$staging" && 7z a -tzip "$OLDPWD/dist/$asset" . >/dev/null)
               rm -rf "$staging"
             fi
@@ -639,8 +642,8 @@ jobs:
           # docs.cortexkit.io takes each module's page from its newest release.
           cp docs/module/synapse.md dist/module-synapse.md
           (cd dist && sha256sum module-synapse.md > module-synapse.md.sha256)
-      - name: Smoke-test packaged Arm binaries outside the asset directory
-        if: matrix.os_arch == 'linux-arm64' || matrix.os_arch == 'windows-arm64'
+      - name: Smoke-test packaged Linux and Arm binaries outside the asset directory
+        if: runner.os == 'Linux' || matrix.os_arch == 'windows-arm64'
         shell: bash
         env:
           OS_ARCH: ${{ matrix.os_arch }}

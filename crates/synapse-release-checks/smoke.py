@@ -60,11 +60,13 @@ def main(root, commit):
     cuda = root / ('ck-synapse-worker-cuda' + suffix)
     if cuda_shipped:
         run(cuda, '--probe-floor', 2, 'cuda_no_driver')
-    if windows and cuda_shipped:
+    if cuda_shipped:
         with tempfile.TemporaryDirectory() as empty:
             alone = Path(empty) / cuda.name
             alone.write_bytes(cuda.read_bytes())
-            run(alone, '--probe-libraries', 2, 'cuda_runtime_missing:cublasLt64_13.dll')
+            alone.chmod(0o755)
+            missing = 'cublasLt64_13.dll' if windows else 'libcublasLt.so.13'
+            run(alone, '--probe-libraries', 2, 'cuda_runtime_missing:' + missing)
         run(cuda, '--probe-libraries', 0, '"status":"ok"')
     vulkan = root / ('ck-synapse-worker-vulkan' + suffix)
     with tempfile.TemporaryDirectory() as empty:

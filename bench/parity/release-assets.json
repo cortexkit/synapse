@@ -44,7 +44,8 @@
       "os_arch": "linux-x64",
       "rows": [
         "cuda-linux-nvidia"
-      ]
+      ],
+      "runtime_files_from": "manifest.json"
     },
     {
       "asset": "ck-synapse-worker-vulkan-linux-x64.zip",
@@ -75,7 +76,8 @@
       "binary": "ck-synapse-worker-cuda",
       "binding": "exempt",
       "os_arch": "linux-arm64",
-      "reason": "Experimental platform; no linux-arm64 certification rows"
+      "reason": "Experimental platform; no linux-arm64 certification rows",
+      "runtime_files_from": "manifest.json"
     },
     {
       "asset": "ck-synapse-worker-vulkan-linux-arm64.zip",

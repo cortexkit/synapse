@@ -1229,6 +1229,12 @@ mod tests {
         let worker = assets.join("ck-synapse-worker-cuda");
         std::fs::write(&worker, "#!/bin/sh\n[ \"$1\" = '--probe-floor' ] || exit 2\nprintf '{\"status\":\"ok\",\"executable\":\"%s\"}\\n' \"$0\"\n").unwrap();
         std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(assets.join("libcublas.so.13"), b"library").unwrap();
+        std::fs::write(
+            assets.join("manifest.json"),
+            br#"{"runtime_files":[{"file":"libcublas.so.13"}]}"#,
+        )
+        .unwrap();
         let mut runner = LiveRunner::new(
             Options {
                 assets: root.join("assets"),
@@ -1274,9 +1280,10 @@ mod tests {
             std::fs::metadata(&alias).unwrap().ino()
         );
         assert_ne!(layout.candidate.parent(), alias.parent());
+        // The worker and its library.
         assert_eq!(
             std::fs::read_dir(alias.parent().unwrap()).unwrap().count(),
-            1
+            2
         );
         std::fs::remove_dir_all(root).unwrap();
     }

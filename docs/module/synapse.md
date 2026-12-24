@@ -133,9 +133,9 @@ Arm64 GPU backends on Linux and Windows ship as experimental: we haven't tested 
 
 CUDA needs an NVIDIA GPU with compute capability 7.5 or newer and a driver that supports CUDA 13.0 or newer, which means driver 580 or newer. Vulkan needs a hardware GPU from a supported vendor; software renderers are refused. Each model's Vulkan backend needs its own amount of GPU memory, so a small GPU can run `gte-modernbert-base` and still be refused for a larger model. The speech model's CUDA and Vulkan lanes have their own, separate minimum device requirements.
 
-On Linux, CUDA also needs NVIDIA's CUDA 13 math libraries (`libcublas.so.13` and
-`libcublasLt.so.13`) on the computer. Without them, the engine uses Vulkan. The
-Windows download includes them.
+CUDA also needs NVIDIA's CUDA 13 math libraries (cuBLAS). The download for NVIDIA
+GPUs includes them, about 400 MB (510 MB for Arm64). The driver is the only thing you
+install yourself. Computers without NVIDIA's driver don't download this part.
 
 The CUDA programs contain parts of NVIDIA's CUDA Toolkit. These parts are under
 NVIDIA's license, not the MIT license of the rest of the engine. You may use them
@@ -574,7 +574,7 @@ The reasons it can give:
 | `worker_missing` | The backend's worker program is not next to `ck-synapse`. Run `ck setup synapse`. |
 | `backend_not_built` | The worker program was built without this backend. |
 | `driver_missing` | No NVIDIA driver, or no Vulkan device, was found. |
-| `runtime_missing` | NVIDIA's cuBLAS 13 libraries (on Windows, the CUDA DLLs next to the worker program) are missing. |
+| `runtime_missing` | NVIDIA's cuBLAS 13 libraries next to the worker program are missing. |
 | `software_device` | The only Vulkan device is a software renderer. |
 | `device_unsupported` | The Vulkan device is from an unsupported vendor. |
 | `device_below_floor` | The GPU or its driver is older than the backend needs, or the GPU has too little memory. |

@@ -138,10 +138,15 @@ fn release_assets_give_every_candidate_exactly_one_entry() {
         windows_cuda.binary.as_deref(),
         Some("ck-synapse-worker-cuda.exe")
     );
-    assert_eq!(
-        windows_cuda.runtime_files_from.as_deref(),
-        Some("manifest.json")
-    );
+    for os_arch in ["windows-x64", "linux-x64", "linux-arm64"] {
+        let mut unlisted = inventory.clone();
+        let cuda = find(&unlisted, &format!("ck-synapse-worker-cuda-{os_arch}.zip"));
+        unlisted.assets[cuda].runtime_files_from = None;
+        expect_err(
+            check_release_assets(&unlisted, &registry),
+            "lists its runtime libraries",
+        );
+    }
 
     // An undeclared new worker fails.
     let mut undeclared = inventory.clone();

@@ -237,8 +237,9 @@ class ReleaseChecks(unittest.TestCase):
                     z.writestr(e['binary'], data)
                     z.writestr(check.NOTICES, f'Notices for {e["binary"]}')
                     if e.get('runtime_files_from'):
-                        z.writestr('runtime.dll', b'runtime')
-                        z.writestr('manifest.json', json.dumps({'worker_sha256': check.digest(data), 'runtime_files': [{'file': 'runtime.dll', 'sha256': check.digest(b'runtime')}]}))
+                        runtime = 'runtime.dll' if e['os_arch'].startswith('windows-') else 'libruntime.so.13'
+                        z.writestr(runtime, b'runtime')
+                        z.writestr('manifest.json', json.dumps({'worker_sha256': check.digest(data), 'runtime_files': [{'file': runtime, 'sha256': check.digest(b'runtime')}]}))
                         z.writestr('licenses/x-cuda_cudart/LICENSE', b'runtime terms')
             else:
                 p.write_text('{}')
@@ -301,17 +302,20 @@ class ReleaseChecks(unittest.TestCase):
         for entry in entries:
             self.assertNotEqual(entry.get('binary', '').removesuffix('.exe'), 'ck-synapse-opctl')
 
-    def test_worker_manifest_must_match_the_worker_and_every_dll(self):
+    def test_worker_manifest_must_match_the_worker_and_every_library(self):
         entries, assets, _ = self.fixture_inventory()
-        path = assets / 'windows-x64/manifest.json'
-        original = check.load(path)
-        for change in ({'runtime_files': []}, {'worker_sha256': '0' * 64}):
-            path.write_text(json.dumps(original | change))
-            self.rejects(check.inventory, entries, assets)
-        path.write_text(json.dumps(original))
-        check.inventory(entries, assets)
-        (assets / 'windows-x64/extra.dll').write_bytes(b'not listed')
-        self.rejects(check.inventory, entries, assets)
+        for system, extra in (('windows-x64', 'extra.dll'), ('linux-x64', 'libextra.so.13')):
+            with self.subTest(system=system):
+                path = assets / system / 'manifest.json'
+                original = check.load(path)
+                for change in ({'runtime_files': []}, {'worker_sha256': '0' * 64}):
+                    path.write_text(json.dumps(original | change))
+                    self.rejects(check.inventory, entries, assets)
+                path.write_text(json.dumps(original))
+                check.inventory(entries, assets)
+                (assets / system / extra).write_bytes(b'not listed')
+                self.rejects(check.inventory, entries, assets)
+                (assets / system / extra).unlink()
 
     def stress_fixture(self) -> dict[str, Any]:
         return dict(schema=1, kind='development', harness_profile='release', source_commit='a' * 40,

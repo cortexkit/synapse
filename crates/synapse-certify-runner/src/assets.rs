@@ -66,7 +66,7 @@ impl Layout {
                 file: format!("{os_arch}/{}", binary_file(row, role)),
             });
         }
-        if row == "cuda-windows-nvidia" {
+        if row.starts_with("cuda-") {
             let manifest: Value = serde_json::from_slice(
                 &std::fs::read(extracted.join("manifest.json"))
                     .map_err(|e| refuse(e.to_string()))?,

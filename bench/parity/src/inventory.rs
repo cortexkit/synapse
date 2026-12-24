@@ -285,8 +285,8 @@ pub struct AssetEntry {
     /// Rows whose `passed` records must carry this binary's extracted SHA-256.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rows: Vec<String>,
-    /// For the Windows CUDA zip: the DLLs bound to its rows are the set the
-    /// zip's `manifest.json` lists in `runtime_files` at tag time.
+    /// For the CUDA zips: the NVIDIA libraries in them are the set the zip's
+    /// `manifest.json` lists in `runtime_files` at tag time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_files_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -385,12 +385,19 @@ fn check_asset_entry(entry: &AssetEntry, registry: &MachineRegistry) -> Result<(
         })
         .map(|(id, _)| id.as_str())
         .collect();
+    if (stem == Some("ck-synapse-worker-cuda"))
+        != (entry.runtime_files_from.as_deref() == Some("manifest.json"))
+    {
+        return Err(perr!(
+            "every CUDA zip and no other lists its runtime libraries in manifest.json"
+        ));
+    }
     match entry.binding {
         Binding::Exempt => {
             if entry.reason.as_deref().is_none_or(str::is_empty) {
                 return Err(perr!("an exempt entry gives a reason"));
             }
-            if !entry.rows.is_empty() || entry.runtime_files_from.is_some() {
+            if !entry.rows.is_empty() {
                 return Err(perr!("an exempt entry binds no rows"));
             }
             if !expected_rows.is_empty() {
@@ -417,12 +424,6 @@ fn check_asset_entry(entry: &AssetEntry, registry: &MachineRegistry) -> Result<(
                 return Err(perr!(
                     "rows must be exactly {expected_rows:?}, found {:?}",
                     entry.rows
-                ));
-            }
-            let windows_cuda = stem == "ck-synapse-worker-cuda" && entry.os_arch == "windows-x64";
-            if windows_cuda != (entry.runtime_files_from.as_deref() == Some("manifest.json")) {
-                return Err(perr!(
-                    "only the Windows CUDA zip binds its runtime DLLs through manifest.json"
                 ));
             }
         }

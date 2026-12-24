@@ -135,15 +135,17 @@ def inventory(entries, assets):
             require(e['asset'] == f"{binary.removesuffix('.exe')}-{os_arch}.zip" and
                     binary.endswith('.exe') == os_arch.startswith('windows-'),
                     'zip name or executable differs from platform: ' + e['asset'])
-        if binary == 'ck-synapse-worker-cuda.exe':
+        if binary.removesuffix('.exe') == 'ck-synapse-worker-cuda':
             require(e.get('runtime_files_from') == 'manifest.json', 'missing runtime manifest')
         if e.get('runtime_files_from'):
             file = assets / os_arch / binary
             manifest = load(file.parent / e['runtime_files_from'])
             require(manifest['worker_sha256'] == digest(file.read_bytes()), 'worker manifest mismatch')
-            dlls = {p.name.lower(): digest(p.read_bytes()) for p in file.parent.rglob('*') if p.suffix.lower() == '.dll'}
+            libraries = {p.name.lower(): digest(p.read_bytes()) for p in file.parent.rglob('*')
+                         if p.suffix.lower() == '.dll' or '.so.' in p.name}
             listed = {a['file'].lower(): a['sha256'] for a in manifest['runtime_files']}
-            require(len(listed) == len(manifest['runtime_files']) and dlls == listed and 'nvcuda.dll' not in dlls, 'DLL manifest differs from zip')
+            require(listed and len(listed) == len(manifest['runtime_files']) and libraries == listed and
+                    not {'nvcuda.dll', 'libcuda.so.1'} & set(libraries), 'library manifest differs from zip')
 
 
 def benchmark(report, expected_cells):
