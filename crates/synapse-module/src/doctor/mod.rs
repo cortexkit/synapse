@@ -1,6 +1,7 @@
 //! Standalone, read-only doctor/v1 checks; never starts the module.
 
 mod backend;
+mod engine;
 mod models;
 mod store;
 #[cfg(test)]
@@ -53,7 +54,8 @@ fn check(mode: Mode) -> Result<Vec<Finding>, CheckError> {
             .map(|home| dunce::simplified(Path::new(&home)).to_path_buf())
         {
             if home.is_absolute() {
-                findings.extend(store::check(&home, mode)?);
+                let engine = engine::EngineFolders::from_process(&home).ok_or(CheckError)?;
+                findings.extend(store::check(&home, &engine, mode)?);
             }
         }
         Ok::<_, CheckError>(findings)

@@ -97,8 +97,12 @@ fn production_doctor_passes_read_only_conformance() {
     adapter.seed(&data, &config).unwrap();
     let output = Command::new(adapter.program())
         .env_clear()
-        .env("XDG_DATA_HOME", data)
+        .env("XDG_DATA_HOME", &data)
         .env("XDG_CONFIG_HOME", config)
+        // The person's own engine must not be found: it keeps its lock and its
+        // models under these folders on macOS and Windows.
+        .env("HOME", temp.path().join("person"))
+        .env("LOCALAPPDATA", &data)
         .args(["doctor", "check", "--json"])
         .output()
         .unwrap();

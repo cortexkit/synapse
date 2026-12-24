@@ -1,10 +1,24 @@
-use std::{fs, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 
 use cortexkit_doctor::{EvidenceValue, Finding, FixClass, Mode, Severity};
-use rusqlite::{params, Connection};
+use cortexkit_lease::{FileLeaseStore, LeaseKey, LeaseStore};
+use rusqlite::{config::DbConfig, params, Connection};
+use synapse_core::Platform;
 
-use super::{backend, models, store};
-use crate::catalog::{compiled_catalog, Catalog};
+use super::{
+    backend,
+    engine::{self, EngineFolders, LockState},
+    models, store,
+};
+use crate::{
+    catalog::{compiled_catalog, Catalog},
+    startup::SYNAPSE_SINGLETON_LEASE_SCOPE,
+    DEFAULT_MODULE_ID,
+};
 
 fn assert_finding(finding: &Finding, id: &str, severity: Severity) {
     assert_eq!(finding.id().as_str(), id);
@@ -21,27 +35,124 @@ fn store_home() -> (tempfile::TempDir, PathBuf, PathBuf) {
     (temp, home, db)
 }
 
+fn engine_folders(home: &Path) -> EngineFolders {
+    EngineFolders {
+        leases: home.join("cortexkit/leases"),
+        models: home.join("cortexkit/models"),
+    }
+}
+
+fn check_store(home: &Path) -> Vec<Finding> {
+    store::check(home, &engine_folders(home), Mode::Quick).unwrap()
+}
+
+fn singleton_key() -> LeaseKey {
+    LeaseKey::new(DEFAULT_MODULE_ID, "file", SYNAPSE_SINGLETON_LEASE_SCOPE)
+}
+
+fn folder_contents(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .map(|path| (path.clone(), fs::read(path).unwrap()))
+        .collect()
+}
+
 #[test]
-fn store_sidecars_return_in_use_without_reading_the_store() {
+fn a_running_engine_is_recognized_by_its_lock_and_its_store_left_alone() {
     let (_temp, home, db) = store_home();
     // Not even a SQLite header: attempting to read it would fail the check.
     fs::write(&db, b"store contents").unwrap();
-    for (name, mode) in [("store.db-wal", Mode::Quick), ("store.db-shm", Mode::Full)] {
-        let sidecar = db.with_file_name(name);
-        fs::write(&sidecar, b"sidecar contents").unwrap();
-        let found = store::check(&home, mode).unwrap();
-        assert_eq!(found.len(), 1);
-        assert_finding(&found[0], "store.in_use", Severity::Info);
-        assert_eq!(fs::read(&sidecar).unwrap(), b"sidecar contents");
-        fs::remove_file(sidecar).unwrap();
-    }
-    assert_eq!(fs::read(db).unwrap(), b"store contents");
+    let folders = engine_folders(&home);
+    assert_eq!(folders.lock_state(), LockState::Missing);
+
+    // The engine's own way to take the lock, so this also pins the file name.
+    let running = FileLeaseStore::new(&folders.leases)
+        .acquire(&singleton_key())
+        .unwrap();
+    assert!(folders
+        .leases
+        .join(engine::singleton_lease_file())
+        .is_file());
+    assert_eq!(folders.lock_state(), LockState::Held);
+    let found = check_store(&home);
+    assert_eq!(found.len(), 1);
+    assert_finding(&found[0], "store.in_use", Severity::Info);
+    assert_eq!(fs::read(&db).unwrap(), b"store contents");
+
+    drop(running);
+    assert_eq!(folders.lock_state(), LockState::Free);
+}
+
+#[test]
+fn a_stopped_engines_store_is_read_with_its_leftover_log_and_not_changed() {
+    let (_temp, home, db) = store_home();
+    let folders = engine_folders(&home);
+    drop(
+        FileLeaseStore::new(&folders.leases)
+            .acquire(&singleton_key())
+            .unwrap(),
+    );
+    let conn = Connection::open(&db).unwrap();
+    conn.pragma_update(None, "journal_mode", "wal").unwrap();
+    conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    // Leaves the log behind on close, like a process that just ends.
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .unwrap();
+    conn.execute_batch("CREATE TABLE cortexkit_schema_version (namespace TEXT, version INTEGER);")
+        .unwrap();
+    conn.execute(
+        "INSERT INTO cortexkit_schema_version VALUES ('synapse_module', ?1)",
+        [synapse_store::newest_schema_version() + 1],
+    )
+    .unwrap();
+    drop(conn);
+    let folder = db.parent().unwrap();
+    let before = folder_contents(folder);
+    assert!(!before[&db.with_file_name("store.db-wal")].is_empty());
+    assert!(before.contains_key(&db.with_file_name("store.db-shm")));
+
+    // Only the log holds this row, so finding it proves that the log was read.
+    let found = check_store(&home);
+    assert_eq!(found.len(), 1);
+    assert_finding(&found[0], "store.newer_than_program", Severity::Error);
+    assert_eq!(folder_contents(folder), before);
+
+    // A log without any lock file belongs to an engine this check can't see.
+    fs::remove_dir_all(&folders.leases).unwrap();
+    assert_finding(&check_store(&home)[0], "store.in_use", Severity::Info);
+}
+
+#[test]
+fn engine_folders_follow_the_engines_rule_on_every_system() {
+    let folders = |platform, data_home: &str, person_home: &str| {
+        let folders = EngineFolders::resolve(platform, |name| {
+            engine::stand_in(name, Path::new(data_home), Some(Path::new(person_home)))
+        })
+        .unwrap();
+        (folders.leases, folders.models)
+    };
+    // On a Mac the engine reads XDG_DATA_HOME only for its store.
+    assert_eq!(
+        folders(Platform::MacOs, "/volume/data", "/Users/ada"),
+        (
+            "/Users/ada/.local/share/cortexkit/leases".into(),
+            "/Users/ada/.local/share/cortexkit/models".into()
+        )
+    );
+    assert_eq!(
+        folders(Platform::Linux, "/volume/data", "/home/ada"),
+        (
+            "/volume/data/cortexkit/leases".into(),
+            "/volume/data/cortexkit/models".into()
+        )
+    );
 }
 
 #[test]
 fn store_schema_ahead_uses_the_migration_ledger_without_migrating() {
     let (_temp, home, db) = store_home();
-    assert!(store::check(&home, Mode::Quick).unwrap().is_empty());
+    assert!(check_store(&home).is_empty());
     let current = synapse_store::newest_schema_version();
     let conn = Connection::open(&db).unwrap();
     conn.execute_batch("CREATE TABLE cortexkit_schema_version (namespace TEXT, version INTEGER);")
@@ -52,7 +163,7 @@ fn store_schema_ahead_uses_the_migration_ledger_without_migrating() {
     )
     .unwrap();
     drop(conn);
-    assert!(store::check(&home, Mode::Quick).unwrap().is_empty());
+    assert!(check_store(&home).is_empty());
     let conn = Connection::open(&db).unwrap();
     conn.execute(
         "INSERT INTO cortexkit_schema_version VALUES ('synapse_module', ?1)",
@@ -62,7 +173,7 @@ fn store_schema_ahead_uses_the_migration_ledger_without_migrating() {
     drop(conn);
     let before = fs::read(&db).unwrap();
     assert_eq!(&before[60..64], &[0; 4]);
-    let found = store::check(&home, Mode::Quick).unwrap();
+    let found = check_store(&home);
     assert_eq!(found.len(), 1);
     assert_finding(&found[0], "store.newer_than_program", Severity::Error);
     assert_eq!(
@@ -77,7 +188,7 @@ fn store_schema_ahead_uses_the_migration_ledger_without_migrating() {
     let ahead = current + 3;
     conn.pragma_update(None, "user_version", ahead).unwrap();
     drop(conn);
-    let found = store::check(&home, Mode::Quick).unwrap();
+    let found = check_store(&home);
     assert_eq!(
         found[0].evidence()[1].value(),
         &EvidenceValue::Version((current + 1).to_string())
@@ -167,7 +278,9 @@ impl ModelFixture {
     }
 
     fn check(&self, mode: Mode) -> Vec<Finding> {
-        models::check(&self.conn, &self.home, &self.catalog, mode).unwrap()
+        let installs = models::read_installs(&self.conn).unwrap();
+        let root = self.home.join("cortexkit/models");
+        models::check(&installs, &root, &self.catalog, mode)
     }
 
     fn expect_issue(&self, mode: Mode, reason: &str) {
@@ -206,4 +319,23 @@ fn full_check_hashes_same_size_blobs_against_their_pin() {
     fixture.expect_issue(Mode::Full, "digest_mismatch");
     fs::write(&fixture.blob, b"abc").unwrap();
     assert!(fixture.check(Mode::Full).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_models_folder_that_links_to_another_disk_is_followed_but_not_left() {
+    let fixture = ModelFixture::new();
+    fs::write(&fixture.blob, b"abc").unwrap();
+    let disk = tempfile::tempdir().unwrap();
+    let root = fixture.home.join("cortexkit/models");
+    let moved = disk.path().join("models");
+    // Two temporary folders are on one disk, so a rename is enough here.
+    fs::rename(&root, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &root).unwrap();
+    assert!(fixture.check(Mode::Full).is_empty());
+
+    let outside = disk.path().join("outside");
+    fs::rename(&fixture.blob, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &fixture.blob).unwrap();
+    fixture.expect_issue(Mode::Quick, "file_missing");
 }

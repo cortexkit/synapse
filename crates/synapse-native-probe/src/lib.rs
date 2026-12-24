@@ -5,6 +5,7 @@
 
 #[cfg(target_os = "macos")]
 pub mod apple;
+pub mod file_lock;
 #[cfg(all(feature = "vulkan-devices", any(target_os = "linux", windows)))]
 pub mod vulkan_devices;
 #[cfg(any(target_os = "linux", target_os = "windows"))]

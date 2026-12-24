@@ -2,15 +2,25 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use cortexkit_doctor::{module::CheckError, Evidence, EvidenceValue, Finding, Mode, Severity};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{config::DbConfig, Connection, OpenFlags};
 
-use super::{data_path, finding, models};
+use super::{
+    data_path,
+    engine::{EngineFolders, LockState},
+    finding,
+    models::{self, Install},
+};
 use crate::{catalog, DEFAULT_MODULE_ID};
 
-pub(super) fn check(home: &Path, mode: Mode) -> Result<Vec<Finding>, CheckError> {
+pub(super) fn check(
+    home: &Path,
+    engine: &EngineFolders,
+    mode: Mode,
+) -> Result<Vec<Finding>, CheckError> {
     let path = PathBuf::from(cortexkit_store_types::sqlite_store_path(
         &home.to_string_lossy(),
         DEFAULT_MODULE_ID,
@@ -34,10 +44,11 @@ pub(super) fn check(home: &Path, mode: Mode) -> Result<Vec<Finding>, CheckError>
             data_path("store_path", &path).into_iter().collect(),
         )])
     };
-    if has_wal_files(&path)? {
+    if engine.lock_state() == LockState::Held {
         return in_use();
     }
-    let resolved = match path.canonicalize() {
+    let entry = parent.join(path.file_name().ok_or(CheckError)?);
+    let resolved = match entry.canonicalize() {
         Ok(resolved) => resolved,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(_) => return Err(CheckError),
@@ -45,37 +56,43 @@ pub(super) fn check(home: &Path, mode: Mode) -> Result<Vec<Finding>, CheckError>
     if !resolved.starts_with(&resolved_home) || !resolved.is_file() {
         return Err(CheckError);
     }
-    let has_sidecar = || -> Result<bool, CheckError> {
-        Ok(has_wal_files(&path)? || (path != resolved && has_wal_files(&resolved)?))
-    };
-    if has_sidecar()? {
+    // On a network file system the engine of another computer could be running
+    // on this store without anything to see here.
+    if synapse_native_probe::file_lock::is_on_network(&resolved).unwrap_or(true) {
         return in_use();
     }
-    let header_version = header_user_version(&resolved).map_err(|_| CheckError)?;
-    if has_sidecar()? {
+    // The engine leaves both files behind whenever it stops, because its process
+    // ends without closing the store. They hold the newest rows.
+    //
+    // Asking for the lock and reading the log stand in for the sentence of the
+    // doctor contract that a -wal or -shm file means "in use", until
+    // cortexkit-doctor has this check itself.
+    let log = has_content(&resolved, "-wal")?;
+    if log && (engine.lock_state() == LockState::Missing || !has_content(&resolved, "-shm")?)
+        || entry != resolved && has_content(&entry, "-wal")?
+    {
+        // Either an engine with another lock folder wrote this log, or SQLite
+        // would have to create a file to read it.
         return in_use();
     }
-    let conn = open_immutable(&resolved)?;
-    let findings = check_contents(&conn, &resolved_home, &path, header_version, mode);
-    // Discard the immutable snapshot if the module started writing while we
-    // checked it. Immutable SQLite never joins the live WAL or creates sidecars.
-    if has_sidecar()? {
+    let findings = read_store(&resolved, log)
+        .and_then(|contents| report(contents, &engine.models, &path, mode));
+    // An engine that started meanwhile may have changed rows and files under
+    // this check, so neither its findings nor its errors mean anything.
+    if engine.lock_state() == LockState::Held {
         return in_use();
     }
     findings
 }
 
-fn has_wal_files(path: &Path) -> Result<bool, CheckError> {
-    for suffix in ["-wal", "-shm"] {
-        let mut sidecar = path.as_os_str().to_os_string();
-        sidecar.push(suffix);
-        match fs::symlink_metadata(sidecar) {
-            Ok(_) => return Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return Err(CheckError),
-        }
+fn has_content(store: &Path, suffix: &str) -> Result<bool, CheckError> {
+    let mut sidecar = store.as_os_str().to_os_string();
+    sidecar.push(suffix);
+    match fs::metadata(sidecar) {
+        Ok(meta) => Ok(meta.len() > 0),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(CheckError),
     }
-    Ok(false)
 }
 
 fn header_user_version(path: &Path) -> io::Result<u32> {
@@ -87,11 +104,19 @@ fn header_user_version(path: &Path) -> io::Result<u32> {
     Ok(u32::from_be_bytes(header[60..64].try_into().unwrap()))
 }
 
-fn open_immutable(path: &Path) -> Result<Connection, CheckError> {
+/// Opens the store without changing a byte on disk. Without a write-ahead log the
+/// main file is complete and `immutable` keeps SQLite from creating its helper
+/// files. With one, `readonly_shm` makes SQLite read the log and keep the index
+/// of it in memory.
+fn open_read_only(path: &Path, log: bool) -> Result<Connection, CheckError> {
     // Windows canonical paths carry the `\\?\` verbatim prefix, which no file
     // URL can express; dunce gives the plain drive-letter form when one exists.
     let mut url = url::Url::from_file_path(dunce::simplified(path)).map_err(|_| CheckError)?;
-    url.set_query(Some("mode=ro&immutable=1"));
+    url.set_query(Some(if log {
+        "mode=ro&readonly_shm=1"
+    } else {
+        "mode=ro&immutable=1"
+    }));
     // SQLite rejects file URI authorities by default. A Windows UNC name is
     // instead a path beginning with two slashes, e.g. file:////host/share/db.
     let uri = if url.host_str().is_some() {
@@ -104,23 +129,31 @@ fn open_immutable(path: &Path) -> Result<Connection, CheckError> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
     )
     .map_err(|_| CheckError)?;
+    // Never wait for a lock, and never take the exclusive one that SQLite tries
+    // when the last connection closes: an engine may be starting.
+    conn.busy_timeout(Duration::ZERO).map_err(|_| CheckError)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .map_err(|_| CheckError)?;
     // Any temporary SQLite tables or sort runs must also stay off disk.
     conn.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA trusted_schema=OFF;")
         .map_err(|_| CheckError)?;
     Ok(conn)
 }
 
-fn check_contents(
-    conn: &Connection,
-    home: &Path,
-    path: &Path,
+struct Contents {
+    schema_version: u32,
     header_version: u32,
-    mode: Mode,
-) -> Result<Vec<Finding>, CheckError> {
-    let max = synapse_store::newest_schema_version();
+    installs: Vec<Install>,
+}
+
+/// Reads everything the check needs and closes the store before any model file
+/// is looked at, which can take minutes.
+fn read_store(path: &Path, log: bool) -> Result<Contents, CheckError> {
+    let header_version = header_user_version(path).map_err(|_| CheckError)?;
+    let conn = open_read_only(path, log)?;
     // SynapseStore::open checks the CortexKit migration ledger for its
     // `synapse_module` namespace; it does not use SQLite's user_version.
-    let recorded = if table_exists(conn, "cortexkit_schema_version")? {
+    let schema_version = if table_exists(&conn, "cortexkit_schema_version")? {
         conn.query_row(
             "SELECT COALESCE(MAX(version), 0) FROM cortexkit_schema_version WHERE namespace = 'synapse_module'",
             [],
@@ -130,7 +163,28 @@ fn check_contents(
     } else {
         0
     };
-    if recorded > max {
+    let installs = if schema_version <= synapse_store::newest_schema_version()
+        && table_exists(&conn, "catalog_installs")?
+    {
+        models::read_installs(&conn).map_err(|_| CheckError)?
+    } else {
+        Vec::new()
+    };
+    Ok(Contents {
+        schema_version,
+        header_version,
+        installs,
+    })
+}
+
+fn report(
+    contents: Contents,
+    models: &Path,
+    path: &Path,
+    mode: Mode,
+) -> Result<Vec<Finding>, CheckError> {
+    let max = synapse_store::newest_schema_version();
+    if contents.schema_version > max {
         return Ok(vec![finding(
             "store.newer_than_program",
             Severity::Error,
@@ -138,19 +192,15 @@ fn check_contents(
             data_path("store_path", path)
                 .into_iter()
                 .chain([
-                    version("store_version", recorded),
+                    version("store_version", contents.schema_version),
                     version("supported_version", max),
-                    version("sqlite_user_version", header_version),
+                    version("sqlite_user_version", contents.header_version),
                 ])
                 .collect(),
         )]);
     }
-    if table_exists(conn, "catalog_installs")? {
-        let catalog = catalog::compiled_catalog().map_err(|_| CheckError)?;
-        models::check(conn, home, catalog, mode)
-    } else {
-        Ok(Vec::new())
-    }
+    let catalog = catalog::compiled_catalog().map_err(|_| CheckError)?;
+    Ok(models::check(&contents.installs, models, catalog, mode))
 }
 
 fn table_exists(conn: &Connection, table: &str) -> Result<bool, CheckError> {

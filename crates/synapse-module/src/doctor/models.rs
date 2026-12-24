@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cortexkit_doctor::{module::CheckError, Evidence, EvidenceValue, Finding, Mode, Severity};
+use cortexkit_doctor::{Evidence, EvidenceValue, Finding, Mode, Severity};
 use rusqlite::{params, Connection};
 use synapse_core::ModelCache;
 
@@ -15,50 +15,80 @@ use crate::{
     integrity::sha256_reader,
 };
 
+/// One backend's install record and its files, as the engine wrote them.
+pub(super) struct Install {
+    catalog_id: String,
+    manifest_digest: String,
+    backend: String,
+    /// File path in the catalog and its recorded digest.
+    members: Vec<(String, String)>,
+}
+
+pub(super) fn read_installs(conn: &Connection) -> rusqlite::Result<Vec<Install>> {
+    let mut installs = conn
+        .prepare("SELECT catalog_id, manifest_digest, backend FROM catalog_installs ORDER BY catalog_id, backend")?
+        .query_map([], |row| {
+            Ok(Install {
+                catalog_id: row.get(0)?,
+                manifest_digest: row.get(1)?,
+                backend: row.get(2)?,
+                members: Vec::new(),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut members = conn.prepare(
+        "SELECT path, digest FROM catalog_install_members
+         WHERE catalog_id = ?1 AND manifest_digest = ?2 AND backend = ?3 ORDER BY path",
+    )?;
+    for install in &mut installs {
+        install.members = members
+            .query_map(
+                params![install.catalog_id, install.manifest_digest, install.backend],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+    }
+    Ok(installs)
+}
+
 pub(super) fn check(
-    conn: &Connection,
-    home: &Path,
+    installs: &[Install],
+    root: &Path,
     catalog: &Catalog,
     mode: Mode,
-) -> Result<Vec<Finding>, CheckError> {
-    // The runner passes only the XDG roots, even on platforms where the normal
-    // cache resolver uses HOME or LOCALAPPDATA instead.
-    let cache = ModelCache::new(home.join("cortexkit").join("models"));
-    let mut installs = conn.prepare(
-        "SELECT backend FROM catalog_installs WHERE catalog_id = ?1 AND manifest_digest = ?2 ORDER BY backend",
-    ).map_err(|_| CheckError)?;
-    let mut members = conn
-        .prepare(
-            "SELECT path, digest FROM catalog_install_members
-         WHERE catalog_id = ?1 AND manifest_digest = ?2 AND backend = ?3 ORDER BY path",
-        )
-        .map_err(|_| CheckError)?;
+) -> Vec<Finding> {
+    let cache = ModelCache::new(root);
+    // The folder itself may be a link to another disk. Its files may not lead
+    // out of the place it links to.
+    let resolved_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let root = resolved_root.as_path();
     let mut findings = Vec::new();
     let mut hashes = BTreeMap::new();
     for model in &catalog.models {
         let manifest = model.manifest_digest();
-        let mut backends = installs
-            .query(params![model.id, manifest])
-            .map_err(|_| CheckError)?;
         let mut files = BTreeMap::new();
         let mut problem = None;
-        while let Some(row) = backends.next().map_err(|_| CheckError)? {
-            let installed: String = row.get(0).map_err(|_| CheckError)?;
-            let Some(backend) = model.backends.iter().find(|row| row.backend == installed) else {
+        for install in installs
+            .iter()
+            .filter(|row| row.catalog_id == model.id && row.manifest_digest == manifest)
+        {
+            let Some(backend) = model
+                .backends
+                .iter()
+                .find(|row| row.backend == install.backend)
+            else {
                 continue;
             };
             let backend = backend.backend.as_str();
             let pins = model
                 .backend_named_files(backend)
                 .collect::<BTreeMap<_, _>>();
-            let mut rows = members
-                .query(params![model.id, manifest, backend])
-                .map_err(|_| CheckError)?;
             let mut seen = BTreeSet::new();
-            while let Some(row) = rows.next().map_err(|_| CheckError)? {
-                let path: String = row.get(0).map_err(|_| CheckError)?;
-                let digest: String = row.get(1).map_err(|_| CheckError)?;
-                if let Some(file) = pins.get(path.as_str()).filter(|file| file.sha256 == digest) {
+            for (path, digest) in &install.members {
+                if let Some(file) = pins
+                    .get(path.as_str())
+                    .filter(|file| file.sha256 == *digest)
+                {
                     // Only trusted catalog pins become filesystem paths; a row's
                     // recorded digest must match the pin before it is used.
                     seen.insert(file.path.as_str());
@@ -81,7 +111,7 @@ pub(super) fn check(
 
         let mut to_hash = Vec::new();
         for (path, file) in files {
-            match check_file_size(home, &path, file) {
+            match check_file_size(root, &path, file) {
                 Ok(()) if mode == Mode::Full => to_hash.push((path, file)),
                 Ok(()) => {}
                 Err(evidence) => {
@@ -94,7 +124,7 @@ pub(super) fn check(
         for (path, file) in to_hash {
             let matches = hashes
                 .entry(path.clone())
-                .or_insert_with(|| digest_matches(home, &path, file));
+                .or_insert_with(|| digest_matches(root, &path, file));
             if !*matches {
                 problem.get_or_insert_with(|| file_evidence(&path, file, "digest_mismatch", None));
             }
@@ -111,11 +141,11 @@ pub(super) fn check(
             ));
         }
     }
-    Ok(findings)
+    findings
 }
 
-fn check_file_size(home: &Path, path: &Path, file: &CatalogFile) -> Result<(), Vec<Evidence>> {
-    let size = confined_file(home, path).map(|(_, meta)| meta.len());
+fn check_file_size(root: &Path, path: &Path, file: &CatalogFile) -> Result<(), Vec<Evidence>> {
+    let size = confined_file(root, path).map(|(_, meta)| meta.len());
     if size == Some(file.size_bytes) {
         return Ok(());
     }
@@ -127,17 +157,17 @@ fn check_file_size(home: &Path, path: &Path, file: &CatalogFile) -> Result<(), V
     Err(file_evidence(path, file, reason, size))
 }
 
-fn confined_file(home: &Path, path: &Path) -> Option<(PathBuf, fs::Metadata)> {
+fn confined_file(root: &Path, path: &Path) -> Option<(PathBuf, fs::Metadata)> {
     let resolved = path.canonicalize().ok()?;
-    if !resolved.starts_with(home) {
+    if !resolved.starts_with(root) {
         return None;
     }
     let meta = resolved.metadata().ok()?;
     meta.is_file().then_some((resolved, meta))
 }
 
-fn digest_matches(home: &Path, path: &Path, file: &CatalogFile) -> bool {
-    let Some((resolved, _)) = confined_file(home, path) else {
+fn digest_matches(root: &Path, path: &Path, file: &CatalogFile) -> bool {
+    let Some((resolved, _)) = confined_file(root, path) else {
         return false;
     };
     File::open(resolved)

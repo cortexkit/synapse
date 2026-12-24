@@ -2,7 +2,7 @@ use super::*;
 
 const SYNAPSE_OS_BUILD_OVERRIDE_ENV: &str = "SYNAPSE_OS_BUILD_OVERRIDE";
 
-const SYNAPSE_SINGLETON_LEASE_SCOPE: &str = "singleton";
+pub(crate) const SYNAPSE_SINGLETON_LEASE_SCOPE: &str = "singleton";
 
 pub(crate) struct SynapseSingletonLease {
     _handle: Box<dyn LeaseHandle>,
