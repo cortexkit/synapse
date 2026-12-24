@@ -24,6 +24,10 @@ mod tests;
 pub(super) use removal::{holders, QuietLane};
 
 const RETENTION_MS: u64 = 3_600_000;
+/// An unfinished upload that receives nothing for this long is given up. It
+/// reserves its full stated size, so a caller that crashed must not hold the
+/// space much longer.
+const UPLOAD_IDLE_MS: u64 = 10 * 60_000;
 /// How long an expired job keeps its replay tombstone (binding and id) and a
 /// gone object keeps its row, measured from the end of result retention.
 const TOMBSTONE_MS: u64 = 24 * 3_600_000;
@@ -41,6 +45,7 @@ pub(super) struct Runtime {
     /// apart from the lane, whose lock is held for a whole recording.
     resting: Mutex<BTreeMap<String, tokio::time::Instant>>,
     unwritten: results::Unwritten,
+    leftovers: persistence::Leftovers,
     /// Signalled when a queued job is cancelled or passes its deadline.
     changed: tokio::sync::Notify,
     /// Submits per lane that passed the install check but have not yet
@@ -287,6 +292,7 @@ pub(super) fn start_maintenance(state: &Arc<ModuleState>) {
 fn maintain(state: &ModuleState) {
     results::retry_unwritten(state);
     embed_job::retry_unwritten_failures(state);
+    persistence::retry_leftovers(state);
     {
         let _gate = state.runtime.media.gate.lock().expect("media gate");
         if let Err(error) = persistence::sweep(state, clock_ms(state)) {

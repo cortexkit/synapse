@@ -1,5 +1,6 @@
 use super::*;
 use crate::sqlite_integer::{row_optional_u64, row_u64, sql_i64};
+use std::ffi::{OsStr, OsString};
 
 pub(super) fn db<T>(
     state: &ModuleState,
@@ -56,12 +57,55 @@ fn file_name(kind: &str, id: &str) -> String {
         id.to_owned()
     }
 }
-/// Removes a file that no row refers to.
-pub(super) fn remove_file(state: &ModuleState, name: &str) {
-    if let Ok(folder) = directory(state) {
-        let _ = fs::remove_file(folder.join(name));
+/// Files no row refers to that could not be deleted yet.
+pub(super) type Leftovers = Mutex<BTreeSet<OsString>>;
+
+fn try_remove(state: &ModuleState, name: &OsStr) -> std::io::Result<()> {
+    let folder = directory(state).map_err(|e| std::io::Error::other(e.0.to_string()))?;
+    match fs::remove_file(folder.join(name)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
     }
 }
+/// Removes a file no row refers to. A file that can't be deleted now, for
+/// example because another program holds it open on Windows, is remembered and
+/// tried again once a minute.
+pub(super) fn remove_file(state: &ModuleState, name: impl AsRef<OsStr>) {
+    let name = name.as_ref();
+    if let Err(error) = try_remove(state, name) {
+        tracing::warn!(file = %name.display(), %error,
+            "a leftover speech file could not be deleted; maintenance tries again");
+        let mut leftovers = state.runtime.media.leftovers.lock().unwrap();
+        leftovers.insert(name.to_owned());
+    }
+}
+pub(super) fn retry_leftovers(state: &ModuleState) {
+    let mut leftovers = state.runtime.media.leftovers.lock().unwrap();
+    leftovers.retain(|name| try_remove(state, name).is_err());
+}
+/// Deletes an object's file and marks its row gone. If the file can't be
+/// deleted, the row stays charged against the quota for a later try.
+fn delete_object(state: &ModuleState, kind: &str, id: &str) -> Answer<bool> {
+    if let Err(error) = try_remove(state, OsStr::new(&file_name(kind, id))) {
+        tracing::warn!(object_id = %id, %error,
+            "a speech file could not be deleted; a later sweep tries again");
+        return Ok(false);
+    }
+    mutate(state, |t| {
+        t.execute("UPDATE media_objects SET state='gone' WHERE id=?1", [id])?;
+        Ok(())
+    })?;
+    Ok(true)
+}
+
+/// Whether a queued or running job still needs object `o`.
+const IN_USE: &str =
+    "EXISTS(SELECT 1 FROM media_jobs j WHERE j.object_id=o.id AND j.state IN ('queued','running'))";
+
+/// Checks that `bytes` more fit into the storage limit. If they don't, it
+/// first deletes recordings of finished jobs, the longest unused first: their
+/// result is stored, and a repeated submit compares hashes, so nothing needs
+/// the audio any more.
 pub(super) fn capacity(state: &ModuleState, bytes: u64) -> Answer<()> {
     let reserved: u64 = db(state, |c| {
         c.query_row(
@@ -70,11 +114,51 @@ pub(super) fn capacity(state: &ModuleState, bytes: u64) -> Answer<()> {
             |r| row_u64(r, 0),
         )
     })?;
-    if reserved.saturating_add(bytes) > STORAGE_MAX {
-        Err(fault("queue_full", None))
-    } else {
-        Ok(())
+    let mut missing = reserved.saturating_add(bytes).saturating_sub(STORAGE_MAX);
+    if missing == 0 {
+        return Ok(());
     }
+    let finished: Vec<(String, u64)> = db(state, |c| {
+        let mut q = c.prepare(&format!(
+            "SELECT id,bytes FROM media_objects o WHERE kind='audio' AND state='committed'
+             AND EXISTS(SELECT 1 FROM media_jobs j WHERE j.object_id=o.id) AND NOT {IN_USE}
+             ORDER BY retained_ms,rowid"
+        ))?;
+        let rows = q
+            .query_map([], |r| Ok((r.get(0)?, row_u64(r, 1)?)))?
+            .collect();
+        rows
+    })?;
+    for (id, size) in finished {
+        if missing == 0 {
+            break;
+        }
+        if delete_object(state, "audio", &id)? {
+            missing = missing.saturating_sub(size);
+        }
+    }
+    if missing == 0 {
+        return Ok(());
+    }
+    let now = clock_ms(state);
+    let next_expiry: Option<u64> = db(state, |c| {
+        c.query_row(
+            &format!(
+                "SELECT min(retained_ms) FROM media_objects o
+                 WHERE state IN ('open','committed') AND retained_ms>?1 AND NOT {IN_USE}"
+            ),
+            [sql_i64(now)?],
+            |r| row_optional_u64(r, 0),
+        )
+    })?;
+    let mut full = fault("queue_full", None);
+    full.0["message"] = json!(
+        "There is no room for another recording right now. Try again after the given wait, when an older one has expired."
+    );
+    // Without an expiry in sight, all space belongs to jobs that are still
+    // waiting or running; one of them may be done in a minute.
+    full.0["detail"]["retry_after_ms"] = json!(next_expiry.map_or(60_000, |at| at - now));
+    Err(full)
 }
 #[derive(Debug)]
 struct Object {
@@ -89,10 +173,18 @@ struct Object {
 fn object(state: &ModuleState, owner: &str, id: &str, code: &str) -> Answer<Object> {
     db(state, |c| c.query_row("SELECT id,mime,bytes,sha256,state,received,kind FROM media_objects WHERE owner=?1 AND id=?2", params![owner,id], |r| Ok(Object {id:r.get(0)?,mime:r.get(1)?,bytes:row_u64(r, 2)?,sha256:r.get(3)?,state:r.get(4)?,received:row_u64(r, 5)?,kind:r.get(6)?})).optional())?.ok_or_else(|| fault(code,None))
 }
+/// The recording was deleted: its time was over, or its job had finished and
+/// another recording needed the space.
+fn gone() -> Fault {
+    let mut error = fault("upload_gone", None);
+    error.0["message"] = json!("This recording is no longer stored. Upload it again.");
+    error
+}
 fn usable(o: &Object) -> Answer<()> {
     match o.state.as_str() {
         "committed" => Ok(()),
         "open" => Err(fault("upload_not_committed", None)),
+        "gone" if o.kind == "audio" => Err(gone()),
         _ => Err(fault("unknown_object", None)),
     }
 }
@@ -134,11 +226,11 @@ pub(super) fn upload_begin(state: &ModuleState, owner: &str, p: Value) -> Answer
     let id = new_id(state)?;
     create(state, &id, &[])?;
     let result = mutate(state, |t| {
-        t.execute("INSERT INTO media_objects(id,owner,mime,bytes,sha256,state,retained_ms) VALUES(?1,?2,?3,?4,?5,'open',?6)",params![id,owner,p.mime,sql_i64(p.bytes)?,p.sha256,sql_i64(clock_ms(state).saturating_add(RETENTION_MS))?])?;
+        t.execute("INSERT INTO media_objects(id,owner,mime,bytes,sha256,state,retained_ms) VALUES(?1,?2,?3,?4,?5,'open',?6)",params![id,owner,p.mime,sql_i64(p.bytes)?,p.sha256,sql_i64(clock_ms(state).saturating_add(UPLOAD_IDLE_MS))?])?;
         Ok(())
     });
     if result.is_err() {
-        let _ = fs::remove_file(path(state, &id)?);
+        remove_file(state, &id);
     }
     result?;
     Ok(json!({"upload_id":id}))
@@ -147,7 +239,7 @@ pub(super) fn upload_append(state: &ModuleState, owner: &str, p: Value) -> Answe
     let p: objects::UploadAppendRequest = parse(p, "params")?;
     let o = object(state, owner, &p.upload_id, "unknown_upload")?;
     match o.state.as_str() {
-        "gone" => return Err(fault("upload_gone", None)),
+        "gone" => return Err(gone()),
         "committed" => return Err(invalid("upload_id")),
         _ => {}
     }
@@ -178,7 +270,7 @@ pub(super) fn upload_append(state: &ModuleState, owner: &str, p: Value) -> Answe
             params![
                 o.id,
                 sql_i64(received)?,
-                sql_i64(clock_ms(state).saturating_add(RETENTION_MS))?
+                sql_i64(clock_ms(state).saturating_add(UPLOAD_IDLE_MS))?
             ],
         )?;
         Ok(())
@@ -194,7 +286,7 @@ pub(super) fn upload_commit(state: &ModuleState, owner: &str, p: Value) -> Answe
     let p: objects::UploadCommitRequest = parse(p, "params")?;
     let o = object(state, owner, &p.upload_id, "unknown_upload")?;
     if o.state == "gone" {
-        return Err(fault("upload_gone", None));
+        return Err(gone());
     }
     if o.state == "open" {
         let bytes = fs::read(path(state, &o.id)?).map_err(internal)?;
@@ -287,9 +379,7 @@ pub(super) fn stage(state: &ModuleState, bytes: &[u8]) -> Answer<String> {
 }
 
 pub(super) fn discard(state: &ModuleState, id: &str) {
-    if let Ok(path) = path(state, id) {
-        let _ = fs::remove_file(path);
-    }
+    remove_file(state, id);
 }
 
 /// The deadline of a job that is still queued, or `None` once it has left the
@@ -520,33 +610,16 @@ pub(super) fn observation(state: &ModuleState, owner: &str, p: Value) -> Answer<
 pub(super) fn sweep(state: &ModuleState, now: u64) -> Answer<()> {
     expire_deadlines(state, now)?;
     let expired: Vec<(String, String)> = db(state, |c| {
-        let mut q=c.prepare("SELECT kind,id FROM media_objects WHERE state NOT IN ('gone','rerun') AND retained_ms<=?1 AND NOT EXISTS(SELECT 1 FROM media_jobs WHERE object_id=media_objects.id AND state IN ('queued','running'))")?;
+        let mut q=c.prepare(&format!("SELECT kind,id FROM media_objects o WHERE state NOT IN ('gone','rerun') AND retained_ms<=?1 AND NOT {IN_USE}"))?;
         let rows = q
             .query_map([sql_i64(now)?], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect();
         rows
     })?;
     for (kind, id) in expired {
-        // A file that cannot be removed (for example one another process holds
-        // open without delete sharing on Windows) keeps its object committed, so
-        // it stays charged against the storage quota and the next sweep retries
-        // it. It must not stop housekeeping for other rows or fail other calls.
-        match fs::remove_file(directory(state)?.join(file_name(&kind, &id))) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                tracing::warn!(object_id = %id, error = %e,
-                    "media retention could not remove an expired file; a later sweep retries it");
-                continue;
-            }
-        };
-        mutate(state, |t| {
-            t.execute(
-                "UPDATE media_objects SET state='gone' WHERE id=?1",
-                [id],
-            )?;
-            Ok(())
-        })?;
+        // A file that can't be deleted must not stop housekeeping for other
+        // rows or fail other calls.
+        delete_object(state, &kind, &id)?;
     }
     let tombstone_cutoff = now.saturating_sub(TOMBSTONE_MS);
     mutate(state, |t| {
@@ -583,20 +656,24 @@ pub(super) fn recover(state: &ModuleState) -> Answer<()> {
         let mut q = c.prepare("SELECT kind,id FROM media_objects WHERE state='committed'")?;
         let names = q
             .query_map([], |r| {
-                Ok(file_name(
-                    &r.get::<_, String>(0)?,
-                    &r.get::<_, String>(1)?,
-                ))
+                Ok(file_name(&r.get::<_, String>(0)?, &r.get::<_, String>(1)?))
             })?
             .collect();
         names
     })?;
-    for entry in fs::read_dir(root).map_err(internal)? {
-        let entry = entry.map_err(internal)?;
-        if entry.file_type().map_err(internal)?.is_file()
-            && !keep.contains(&entry.file_name().to_string_lossy().to_string())
-        {
-            fs::remove_file(entry.path()).map_err(internal)?;
+    // No file here may stop the start: without this loop the engine runs just as
+    // well, and maintenance tries again to delete what stays.
+    match fs::read_dir(root) {
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if !keep.contains(name.to_string_lossy().as_ref()) {
+                    remove_file(state, name);
+                }
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "leftover speech files could not be listed");
         }
     }
     sweep(state, now)

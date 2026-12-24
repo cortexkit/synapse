@@ -46,14 +46,14 @@ impl ResultFile {
         let written = create_file(&folder.join(&temporary), bytes)
             .and_then(|()| fs::rename(folder.join(&temporary), folder.join(&name)));
         if let Err(error) = written {
-            let _ = fs::remove_file(folder.join(&temporary));
+            persistence::remove_file(state, &temporary);
             return Err(internal(error));
         }
         // The rename itself must survive a power cut before the job is recorded
         // as done. Windows can't sync a folder, and its rename is journaled.
         #[cfg(unix)]
         if let Err(error) = fs::File::open(&folder).and_then(|folder| folder.sync_all()) {
-            let _ = fs::remove_file(folder.join(&name));
+            persistence::remove_file(state, &name);
             return Err(internal(error));
         }
         Ok(Self {
@@ -64,7 +64,7 @@ impl ResultFile {
     }
 
     fn remove(&self, state: &ModuleState) {
-        persistence::remove_file(state, &file_name(&self.id));
+        persistence::remove_file(state, file_name(&self.id));
     }
 }
 

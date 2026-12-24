@@ -4,6 +4,7 @@ mod conformance;
 mod request_paths;
 mod result_files;
 mod results;
+mod storage;
 mod unwritten;
 
 pub(super) async fn cleanup(root: PathBuf, state: Arc<ModuleState>) {
