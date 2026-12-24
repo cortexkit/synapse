@@ -1,0 +1,77 @@
+{
+  "schema": 3,
+  "row_id": "cuda-linux-nvidia",
+  "source_commit": "8adfcf530312f10fbac75bd39b44244ea6bdd898",
+  "machine": {
+    "driver": "580.105.08",
+    "driver_api": 13000,
+    "gpu": {
+      "device_id": 9476,
+      "name": "NVIDIA GeForce RTX 3060",
+      "uuid_sha256": "aca0f8bed1a175cbce051577f3ec417bc7fa0f9bfd2cb64de52db6d3cf16f838",
+      "vendor_id": 4318
+    },
+    "os": "Linux 6.8.0-87-generic #88~22.04.1-Ubuntu SMP PREEMPT_DYNAMIC Tue Oct 14 14:03:14 UTC 2",
+    "system_product_name": "Standard PC (i440FX + PIIX, 1996)"
+  },
+  "executed_artifacts": [
+    {
+      "role": "ck-synapse",
+      "file": "linux-x64/ck-synapse",
+      "sha256": "49ee35b0a78cb4d4e06b9874bc3255e41f10f6efceb737600ce96f16b7ba6a9a"
+    },
+    {
+      "role": "ck-synapse-worker-cuda",
+      "file": "linux-x64/ck-synapse-worker-cuda",
+      "sha256": "5018fccd9d75f15ab5ebe7f7900e8f4f71d061249bdbc4db9404d38908419bda"
+    }
+  ],
+  "model": "qwen3-embedding-0.6b",
+  "operation": "embed",
+  "profile_id": "qwen3-embedding-0.6b.owned-cuda",
+  "fingerprint": "9628e6a8b0f30e9eb459f09cfb985306bbbaf2440579d38660e9795c4353554b",
+  "parity": {
+    "model": "qwen3-embedding-0.6b",
+    "operation": "embed",
+    "profile_id": "qwen3-embedding-0.6b.owned-cuda",
+    "fingerprint": "9628e6a8b0f30e9eb459f09cfb985306bbbaf2440579d38660e9795c4353554b",
+    "fixture_set_id": "qwen3-embedding-0.6b.ref-v1.transformers-5.16.1.seed-0",
+    "completed_fixtures": 17,
+    "expected_fixtures": 17,
+    "tolerance_class": "fp16",
+    "metrics": {
+      "max_absolute_error": null,
+      "max_norm_error": 4.612458082142723e-8,
+      "min_cosine": 0.999996307438364,
+      "pools": {}
+    },
+    "gates": {
+      "complete": true,
+      "cosine": true,
+      "coverage": true,
+      "coverage_8192": true,
+      "dimension": true,
+      "finite": true,
+      "ranking": true,
+      "score": true,
+      "semantics": true,
+      "unit_norm": true
+    },
+    "failures": []
+  },
+  "admission": {
+    "tokens_8192": {
+      "outcome": "processed",
+      "truncated": false,
+      "diverted": false,
+      "worker_requests": 1
+    },
+    "tokens_8193": {
+      "outcome": "sequence_too_long",
+      "truncated": false,
+      "diverted": false,
+      "worker_requests": 0
+    }
+  },
+  "status": "passed"
+}
