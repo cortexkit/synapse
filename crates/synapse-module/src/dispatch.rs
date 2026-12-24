@@ -4,6 +4,13 @@ pub(crate) async fn dispatch_request(
     state: Arc<ModuleState>,
     request: MethodEnvelope,
 ) -> HandlerOutcome {
+    // Diagnostics, pauses and maintenance must not start probes of their own.
+    if ["models.", "embed.", "rerank.", "microllm."]
+        .iter()
+        .any(|family| request.method.starts_with(family))
+    {
+        backend_availability::look_again(&state);
+    }
     match request.method.as_str() {
         "diagnostics.findings" => diagnostics_findings::handle(&state, request.params),
         "lanes.pause" => lane_pause::pause(state, request.params).await,

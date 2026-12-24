@@ -130,11 +130,8 @@ fn catalog_transcribe_lane_refuses_embed_and_rerank_before_token_length_checks()
 
 #[tokio::test]
 async fn catalog_transcribe_list_and_catalog_publish_duration_not_token_advice() {
-    let (root, mut state) = isolated_catalog_state("speech-audio-rows", true);
-    Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime)
-        .unwrap()
-        .runnable_backends
-        .insert("ane".into());
+    let (root, state) = isolated_catalog_state("speech-audio-rows", true);
+    state.runtime.backends.add_runnable("ane");
     let entry = state.runtime.release_catalog.entry(SPEECH).unwrap();
     install_record(&state, entry, "metal");
     install_record(&state, entry, "ane");
@@ -205,9 +202,9 @@ async fn catalog_transcribe_list_and_catalog_publish_duration_not_token_advice()
 async fn catalog_transcribe_fingerprint_mismatch_refuses_download_before_engine_invocation() {
     let (root, mut state) = isolated_catalog_state("speech-pin-refusal", false);
     let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
-    runtime.runnable_backends = BTreeSet::from(["cuda".into()]);
-    runtime.backend_floor_observed.insert(
-        "cuda".into(),
+    runtime.backends.set_runnable(["cuda"]);
+    runtime.backends.set_observed(
+        "cuda",
         json!({"driver_api":13020,"compute_capability":{"major":7,"minor":5}}),
     );
     let entry = runtime
@@ -252,9 +249,9 @@ async fn catalog_transcribe_fingerprint_mismatch_refuses_download_before_engine_
 async fn catalog_transcribe_vulkan_floor_refuses_download_and_hides_installed_lane() {
     let (root, mut state) = isolated_catalog_state("speech-vulkan-floor", false);
     let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
-    runtime.runnable_backends = BTreeSet::from(["vulkan".into()]);
-    runtime.backend_floor_observed.insert(
-        "vulkan".into(),
+    runtime.backends.set_runnable(["vulkan"]);
+    runtime.backends.set_observed(
+        "vulkan",
         json!({"device_local_heaps":[3276015103u64],"max_storage_buffer_range":134217728}),
     );
     let entry = state.runtime.release_catalog.entry(SPEECH).unwrap();
@@ -312,7 +309,7 @@ async fn catalog_transcribe_vulkan_floor_refuses_download_and_hides_installed_la
 fn catalog_transcribe_floors_use_manifest_values_and_require_observations() {
     for lane in ["owned-cuda", "owned-vulkan"] {
         let profile = CatalogProfile::load(&format!("{SPEECH}.{lane}")).unwrap();
-        let missing = transcribe_profile_floor_reason(profile.profile(), &Value::Null).unwrap();
+        let missing = profile_floor_reason(profile.profile(), &Value::Null).unwrap();
         assert_eq!(missing.code, "probe_failed");
         assert!(missing.details.contains("missing"));
     }
@@ -322,19 +319,19 @@ fn catalog_transcribe_floors_use_manifest_values_and_require_observations() {
         json!({"driver_api":13020,"compute_capability":{"major":7,"minor":4}}),
     ] {
         assert_eq!(
-            transcribe_profile_floor_reason(cuda.profile(), &observed)
+            profile_floor_reason(cuda.profile(), &observed)
                 .unwrap()
                 .code,
             "device_below_floor"
         );
     }
-    assert!(transcribe_profile_floor_reason(
+    assert!(profile_floor_reason(
         cuda.profile(),
         &json!({"driver_api":13020,"compute_capability":{"major":8,"minor":0}})
     )
     .is_none());
     let vulkan = CatalogProfile::load(&format!("{SPEECH}.owned-vulkan")).unwrap();
-    let refusal = transcribe_profile_floor_reason(
+    let refusal = profile_floor_reason(
         vulkan.profile(),
         &json!({"device_local_heaps":[3276015104u64],"max_storage_buffer_range":134217727}),
     )

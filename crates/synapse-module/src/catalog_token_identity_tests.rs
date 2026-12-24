@@ -36,7 +36,9 @@ fn fixture(lane: &str, assets: &Path) -> (PathBuf, Arc<ModuleState>, Capture) {
     inner.model_cache = Arc::new(ModelCache::new(root.join("cache")));
     let runtime = Arc::get_mut(&mut inner.runtime).unwrap();
     runtime.catalog.lock().unwrap().clear();
-    runtime.runnable_backends = BTreeSet::from([lane.rsplit_once('-').unwrap().1.into()]);
+    runtime
+        .backends
+        .set_runnable([lane.rsplit_once('-').unwrap().1]);
     let (entry, backend) = state
         .runtime
         .release_catalog

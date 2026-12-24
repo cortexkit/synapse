@@ -21,23 +21,12 @@ pub(super) fn key(state: &ModuleState, lane: &Lane) -> Result<(String, Value), W
             synapse_certify::self_check::speech::revision()
         }
     );
-    let id = catalog_self_check_id(
-        &lane.catalog_id,
-        &lane.manifest_digest,
-        &lane.backend,
-        &lane.fingerprint,
-        &lane.engine_identity,
-        &state.machine_profile.os_build,
-        &revision,
-    )
-    .map_err(catalog_store_error)?;
-    Ok((
-        id,
-        json!({"catalog_id": lane.catalog_id, "manifest_digest": lane.manifest_digest,
+    let mut key = json!({"catalog_id": lane.catalog_id, "manifest_digest": lane.manifest_digest,
         "backend": lane.backend, "fingerprint": lane.fingerprint,
         "engine_identity": lane.engine_identity, "os_build": state.machine_profile.os_build,
-        "fixture_revision": revision}),
-    ))
+        "fixture_revision": revision});
+    add_gpu_driver(state, &lane.backend, &mut key);
+    Ok((self_check_key_id(&key).map_err(catalog_store_error)?, key))
 }
 
 fn failed(lane: &Lane, id: &str, reason: &str) -> WireOperationError {

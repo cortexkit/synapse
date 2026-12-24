@@ -122,8 +122,10 @@ result envelope below. In particular, undeclared engines use `unsupported`
   retry the same request. Emitted when a catalog entry has no backend runnable
   on this machine, the selected backend is not runnable here, or a request
   without a model finds nothing for its task that this machine can run. `details`:
-  `{catalog_id, lane_id | null, backends[] {backend, reason}}`. **Consumer
-  disposition:** do not retry on this host; select another model or host.
+  `{catalog_id, lane_id | null, backends[] {backend, reason, reason_details?}}`.
+  **Consumer disposition:** do not retry the request; select another model or
+  host. A CUDA or Vulkan backend can become runnable later, for example after a
+  driver install: `models.list` and `models.catalog` then show it.
 - `model_in_use` — class `permanent`, no `retry_after_ms`, not safe to retry
   the same request. Emitted when a removal or unload would disturb a model that
   is still held. `details`: `{catalog_id, holders[]}`, each holder
@@ -454,8 +456,9 @@ streaming transcription.
 
 An unknown model also refuses `unsupported {field: "model"}`. Permanent
 self-check failures rerun only after a change to the self-check key (catalog id,
-manifest digest, backend, fingerprint, engine identity, OS build or fixture
-revision), or after the model is removed and downloaded again.
+manifest digest, backend, fingerprint, engine identity, OS build, fixture
+revision or, on CUDA and Vulkan, GPU driver), or after the model is removed and
+downloaded again.
 A load/runtime failure or the 2000 ms self-check ceiling
 is transient instead. Neural Engine pause (`lanes.pause` scope `neural_engine`)
 keeps the engine declared but refuses `lane_paused`, without selecting another
@@ -949,6 +952,13 @@ are listed in the engine table above. `models.catalog` retains non-runnable
 backend rows with a reason such as `not_supported_on_platform`;
 `runnable_here: true` filters to entries with a backend runnable on the current
 machine.
+CUDA and Vulkan are probed at startup. A backend that passed stays runnable until
+the module restarts. A refused one is probed again in the background when a
+`models.*`, `embed.*`, `rerank.*` or `microllm.*` request, `media.submit` or
+`role.describe` arrives: 60 seconds after a `probe_failed`, 10 minutes after any
+other reason. The request that starts a probe is answered from the last result.
+A backend's probe accepts a GPU that can serve its smallest search model; a lane
+that needs more is refused by itself as `device_below_floor`.
 There is no CPU fallback.
 
 A catalog id selects the first runnable backend in catalog order and prefers its
@@ -957,7 +967,8 @@ pins one lane. The selected lane never falls back to
 another backend when loading, failed or uninstalled. Serving uses cached local
 files only, lazily loads and runs self-check, never network I/O. The self-check key is
 catalog id, manifest digest, backend, fingerprint, engine identity, OS build and
-fixture revision. Key changes reset it to pending; persisted numerical failure
+fixture revision, and for CUDA and Vulkan lanes also `gpu_driver
+{device_name, driver_version}` if the backend's probe named both. Key changes reset it to pending; persisted numerical failure
 refuses without rerunning. Remove and redownload also permits a new check.
 
 Worker quarantine is a catalog serving error:

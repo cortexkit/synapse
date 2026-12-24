@@ -94,9 +94,7 @@ pub(crate) fn installed_catalog_boundary_state(
     use store::{CatalogInstallMember, CatalogInstallRecord, DownloadJobRequest};
     let (root, mut state) =
         catalog_runtime_tests::isolated_catalog_state("installed-catalog-boundary", true);
-    Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime)
-        .unwrap()
-        .runnable_backends = BTreeSet::from([name.into()]);
+    state.runtime.backends.set_runnable([name]);
     let seed = {
         let entry = state.runtime.release_catalog.entry(id).unwrap();
         let backend = entry.backend(name).unwrap();

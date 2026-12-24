@@ -482,8 +482,7 @@ impl RuntimeState {
     ) -> Result<Self, ModuleError> {
         validate_hf_endpoint(&config.hf_endpoint).map_err(ModuleError::Config)?;
         let release_catalog = runtime_release_catalog()?;
-        let (runnable_backends, backend_reasons) = detected_catalog_backends(&config);
-        let backend_floor_observed = catalog_floor_observations(&config, &runnable_backends);
+        let backends = backend_availability::BackendAvailability::detect(&config);
         let hf_endpoint = config.hf_endpoint;
         let inline = config.inline;
         let jobs = config.jobs;
@@ -523,9 +522,7 @@ impl RuntimeState {
             certified_lanes: lane_certification::CertifiedLanes::for_os_arch(
                 lane_certification::current_os_arch(),
             ),
-            runnable_backends,
-            backend_floor_observed,
-            backend_reasons,
+            backends,
             catalog_locks: Mutex::new(BTreeMap::new()),
             serving_gates: Mutex::new(BTreeMap::new()),
             lane_execution_locks: Mutex::new(BTreeMap::new()),

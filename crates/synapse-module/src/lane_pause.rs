@@ -207,7 +207,7 @@ pub(super) fn admit_request(
                 .or_else(|| {
                     entry
                         .backends_in_preference_order()
-                        .find(|b| runtime.runnable_backends.contains(&b.backend))
+                        .find(|b| runtime.backends.is_runnable(&b.backend))
                 }),
         };
         if let Some(backend) = backend {

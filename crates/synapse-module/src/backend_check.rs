@@ -14,9 +14,12 @@ use serde::Serialize;
 use serde_json::Value;
 use synapse_core::{worker_binary_file_name, Platform, CUDA_WORKER_ENGINE};
 
-use super::{catalog_probe, lane_certification, resolve_catalog_worker, ModuleConfig};
-#[cfg(any(not(target_os = "macos"), test))]
-use super::{cuda_floor_override, cuda_reading, evaluate_cuda_floor};
+use super::{
+    backend_availability::BackendLook,
+    catalog_probe::{self, BackendRefusal, ProbeKind, ProbeResult},
+    cuda_floor_override, cuda_reading, evaluate_cuda_floor, lane_certification,
+    resolve_catalog_worker, ModuleConfig,
+};
 
 const HELP: &str = "Usage: ck-synapse --check-backend [--json]
 
@@ -36,6 +39,8 @@ pub(super) struct BackendStatus {
     pub(super) backend: &'static str,
     pub(super) runnable: bool,
     pub(super) reason: Option<&'static str>,
+    #[serde(rename = "reason_details", skip_serializing_if = "String::is_empty")]
+    pub(super) details: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     experimental: bool,
 }
@@ -68,10 +73,11 @@ pub(super) fn sibling_backend_statuses(
     directory: &Path,
     deadline: Option<Instant>,
 ) -> [BackendStatus; 4] {
-    let (runnable, reasons) = detect_backends(|engine| sibling_worker(directory, engine), deadline);
+    let (runnable, refusals) =
+        detect_backends(|engine| sibling_worker(directory, engine), deadline);
     backend_statuses(
         &runnable,
-        &reasons,
+        &refusals,
         Platform::current(),
         lane_certification::current_os_arch(),
     )
@@ -79,7 +85,7 @@ pub(super) fn sibling_backend_statuses(
 
 fn backend_statuses(
     runnable: &BTreeSet<String>,
-    reasons: &BTreeMap<String, &'static str>,
+    refusals: &BTreeMap<String, BackendRefusal>,
     platform: Platform,
     os_arch: &str,
 ) -> [BackendStatus; 4] {
@@ -90,12 +96,13 @@ fn backend_statuses(
         ("vulkan", "owned-vulkan"),
     ]
     .map(|(backend, engine)| {
-        let reason = backend_reason(runnable, reasons, backend, platform);
-        let runnable = reason.is_none();
+        let refusal = backend_reason(runnable, refusals, backend, platform);
+        let runnable = refusal.is_none();
         BackendStatus {
             backend,
             runnable,
-            reason,
+            reason: refusal.as_ref().map(|refusal| refusal.reason),
+            details: refusal.map_or_else(String::new, |refusal| refusal.details),
             experimental: runnable && !lane_certification::is_certified(engine, os_arch),
         }
     })
@@ -143,7 +150,7 @@ fn write_backend_report(
     Ok(exit_code)
 }
 
-type BackendDetection = (BTreeSet<String>, BTreeMap<String, &'static str>);
+type BackendDetection = (BTreeSet<String>, BTreeMap<String, BackendRefusal>);
 
 pub(super) fn detected_catalog_backends(config: &ModuleConfig) -> BackendDetection {
     #[cfg(feature = "test-support")]
@@ -160,21 +167,38 @@ pub(super) fn detected_catalog_backends(config: &ModuleConfig) -> BackendDetecti
     }
     detect_backends(
         |engine| {
-            #[cfg(target_os = "macos")]
-            let configured = {
-                let _ = config;
-                None
-            };
-            #[cfg(not(target_os = "macos"))]
-            let configured = config
-                .preload_models
-                .iter()
-                .find(|model| model.engine == engine && model.worker_bin.is_some())
-                .and_then(|model| model.worker_bin.as_deref());
-            resolve_catalog_worker(engine, configured)
+            let configured = (!cfg!(target_os = "macos"))
+                .then(|| configured_worker(config, engine))
+                .flatten();
+            resolve_catalog_worker(engine, configured.as_deref())
         },
         None,
     )
+}
+
+/// The worker program that the module's settings name for `engine`.
+pub(super) fn configured_worker(config: &ModuleConfig, engine: &str) -> Option<PathBuf> {
+    config
+        .preload_models
+        .iter()
+        .filter(|model| model.engine == engine)
+        .find_map(|model| model.worker_bin.clone())
+}
+
+/// Check one worker's backend again, past the cached probe results.
+pub(super) fn look(backend: &str, engine: &str, configured: Option<&Path>) -> BackendLook {
+    let worker = resolve_catalog_worker(engine, configured).ok_or("worker_missing")?;
+    detect_worker_backend_with(backend, &worker, |kind| {
+        catalog_probe::probe_again(&worker, kind)
+    })?;
+    Ok(floor_observation(&worker))
+}
+
+/// The hardware reading in the worker's last floor probe, if that passed.
+fn floor_observation(worker: &Path) -> Option<Value> {
+    let output = catalog_probe::cached_probe(worker, ProbeKind::Floor).ok()?;
+    let envelope = catalog_probe::floor_result(output).ok()?;
+    Some(envelope["observed"].clone())
 }
 
 pub(super) fn catalog_floor_observations(
@@ -186,19 +210,11 @@ pub(super) fn catalog_floor_observations(
         if !runnable.contains(backend) {
             continue;
         }
-        let configured = config
-            .preload_models
-            .iter()
-            .find(|m| m.engine == engine && m.worker_bin.is_some())
-            .and_then(|m| m.worker_bin.as_deref());
-        if let Some(worker) = resolve_catalog_worker(engine, configured) {
-            if let Ok(output) =
-                catalog_probe::cached_probe(&worker, catalog_probe::ProbeKind::Floor)
-            {
-                if let Ok(envelope) = catalog_probe::floor_result(output) {
-                    observed.insert(backend.into(), envelope["observed"].clone());
-                }
-            }
+        let configured = configured_worker(config, engine);
+        let reading = resolve_catalog_worker(engine, configured.as_deref())
+            .and_then(|worker| floor_observation(&worker));
+        if let Some(reading) = reading {
+            observed.insert(backend.into(), reading);
         }
     }
     observed
@@ -280,18 +296,18 @@ fn detect_gpu_backends_until(
         ]
     });
     let mut runnable = BTreeSet::new();
-    let mut reasons = BTreeMap::new();
+    let mut refusals = BTreeMap::new();
     for (backend, outcome) in outcomes {
         match outcome {
             Ok(()) => {
                 runnable.insert(backend.to_string());
             }
-            Err(reason) => {
-                reasons.insert(backend.to_string(), reason);
+            Err(refusal) => {
+                refusals.insert(backend.to_string(), refusal);
             }
         }
     }
-    (runnable, reasons)
+    (runnable, refusals)
 }
 
 #[cfg(test)]
@@ -299,7 +315,7 @@ pub(super) fn detect_worker_backend(
     backend: &str,
     worker: Option<&Path>,
 ) -> Result<(), &'static str> {
-    detect_worker_backend_until(backend, worker, None)
+    detect_worker_backend_until(backend, worker, None).map_err(|refusal| refusal.reason)
 }
 
 #[cfg(any(not(target_os = "macos"), test))]
@@ -307,17 +323,30 @@ fn detect_worker_backend_until(
     backend: &str,
     worker: Option<&Path>,
     deadline: Option<Instant>,
-) -> Result<(), &'static str> {
-    use catalog_probe::{cached_probe, floor_result, version_result, ProbeKind};
+) -> Result<(), BackendRefusal> {
     let worker = worker.ok_or("worker_missing")?;
-    let probe = |kind| {
+    detect_worker_backend_with(backend, worker, |kind| {
         #[cfg(not(target_os = "macos"))]
         if let Some(deadline) = deadline {
-            return catalog_probe::probe_until(worker, kind, deadline)
-                .map_err(|error| error.reason);
+            return catalog_probe::probe_until(worker, kind, deadline);
         }
         let _ = deadline;
-        cached_probe(worker, kind).map_err(|error| error.reason)
+        catalog_probe::cached_probe(worker, kind)
+    })
+}
+
+fn detect_worker_backend_with(
+    backend: &str,
+    worker: &Path,
+    probe: impl Fn(ProbeKind) -> ProbeResult,
+) -> Result<(), BackendRefusal> {
+    use catalog_probe::{floor_result, version_result};
+    let probe = |kind| {
+        probe(kind).map_err(|error| {
+            tracing::debug!(target: "catalog", worker = %worker.display(),
+                detail = %error.detail, "worker probe failed");
+            BackendRefusal::from(error.reason)
+        })
     };
     version_result(probe(ProbeKind::Version)?, backend)?;
     if backend != "cuda" {
@@ -337,7 +366,7 @@ fn detect_worker_backend_until(
     };
     let packaging_driver = env::var("SYNAPSE_CUDA_PACKAGING_DRIVER").ok();
     if !evaluate_cuda_floor(driver, major, minor, packaging_driver).is_supported() {
-        return Err("device_below_floor");
+        return Err("device_below_floor".into());
     }
     Ok(())
 }
@@ -352,24 +381,25 @@ pub(super) fn direct_ane_catalog_available(macos: bool, worker: Option<&Path>) -
 
 pub(super) fn backend_reason(
     runnable: &BTreeSet<String>,
-    reasons: &BTreeMap<String, &'static str>,
+    refusals: &BTreeMap<String, BackendRefusal>,
     backend: &str,
     platform: Platform,
-) -> Option<&'static str> {
+) -> Option<BackendRefusal> {
     let macos = platform == Platform::MacOs;
-    if macos && matches!(backend, "cuda" | "vulkan") {
-        Some("not_supported_on_platform")
+    let reason = if macos && matches!(backend, "cuda" | "vulkan") {
+        "not_supported_on_platform"
     } else if runnable.contains(backend) {
-        None
+        return None;
     } else if !macos && matches!(backend, "metal" | "ane") {
-        Some("not_supported_on_platform")
-    } else if let Some(reason) = reasons.get(backend) {
-        Some(*reason)
+        "not_supported_on_platform"
+    } else if let Some(refusal) = refusals.get(backend) {
+        return Some(refusal.clone());
     } else if backend == "metal" {
-        Some("device_missing")
+        "device_missing"
     } else {
-        Some("worker_missing")
-    }
+        "worker_missing"
+    };
+    Some(reason.into())
 }
 
 #[cfg(test)]
@@ -379,7 +409,7 @@ mod tests {
     #[test]
     fn backend_check_reports_experimental_only_when_all_runnable_lanes_are_experimental() {
         let runnable = BTreeSet::from(["vulkan".into()]);
-        let reasons = BTreeMap::from([("cuda".into(), "probe_failed")]);
+        let reasons = BTreeMap::from([("cuda".into(), "probe_failed".into())]);
         for (os_arch, expected, experimental) in [
             (
                 "windows-arm64",

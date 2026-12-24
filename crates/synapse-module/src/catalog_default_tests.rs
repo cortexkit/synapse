@@ -11,7 +11,7 @@ fn fixture(label: &str) -> (PathBuf, Arc<ModuleState>) {
     let (root, mut state) = isolated_catalog_state(label, true);
     let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
     runtime.certified_lanes = lane_certification::CertifiedLanes::for_os_arch("darwin-arm64");
-    runtime.runnable_backends.insert("ane".into());
+    runtime.backends.add_runnable("ane");
     (root, state)
 }
 
@@ -91,10 +91,12 @@ fn omitted_embed_model_uses_installed_runnable_lanes() {
 #[test]
 fn an_omitted_model_never_advises_a_download_this_machine_refuses() {
     for task in [ModelTask::Embed, ModelTask::Rerank] {
-        let (root, mut state) = fixture("omitted-model-advice");
-        let mut refusal = |backends: &[&str]| {
-            let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
-            runtime.runnable_backends = backends.iter().map(|b| (*b).to_owned()).collect();
+        let (root, state) = fixture("omitted-model-advice");
+        let refusal = |backends: &[&str]| {
+            state
+                .runtime
+                .backends
+                .set_runnable(backends.iter().copied());
             select_catalog_lane(&state, None, task, None, None).unwrap_err()
         };
         let installable = refusal(&["metal"]);

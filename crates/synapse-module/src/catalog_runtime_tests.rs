@@ -580,11 +580,7 @@ pub(super) fn isolated_catalog_state(label: &str, runnable: bool) -> (PathBuf, A
     inner.model_cache = Arc::new(ModelCache::new(root.join("cache")));
     let runtime = Arc::get_mut(&mut inner.runtime).unwrap();
     runtime.catalog.lock().unwrap().clear();
-    runtime.runnable_backends = if runnable {
-        BTreeSet::from(["metal".into()])
-    } else {
-        BTreeSet::new()
-    };
+    runtime.backends.set_runnable(runnable.then_some("metal"));
     (root, state)
 }
 
@@ -860,7 +856,7 @@ async fn catalog_load_rejects_fingerprint_mismatch_before_engine_invocation() {
     ]));
     let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
     runtime.hf_endpoint = endpoint;
-    runtime.runnable_backends = BTreeSet::from([backend_name.into()]);
+    runtime.backends.set_runnable([backend_name]);
     let entry = runtime
         .release_catalog
         .models
@@ -1089,6 +1085,90 @@ fn catalog_self_check_id_matches_the_runtime_key_for_all_seven_fields() {
             }
         }
     }
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_new_gpu_driver_gives_a_failed_model_a_new_check() {
+    let (root, state) = isolated_catalog_state("self-check-driver", false);
+    let entry = state
+        .runtime
+        .release_catalog
+        .entry("gte-modernbert-base")
+        .unwrap();
+    let id = |backend: &str| {
+        let backend = entry.backend(backend).unwrap();
+        catalog_self_check_key(&state, entry, backend).unwrap().0
+    };
+    let state_of = |backend: &str| {
+        let backend = entry.backend(backend).unwrap();
+        catalog_self_check_projection(&state, entry, backend).unwrap()["state"].clone()
+    };
+    let install_driver = |release: &str| {
+        for backend in ["cuda", "vulkan", "metal", "ane"] {
+            state.runtime.backends.set_observed(
+                backend,
+                json!({"device_name": "Test GPU", "driver_version": release}),
+            );
+        }
+    };
+    let (metal, ane, unknown_driver) = (id("metal"), id("ane"), id("cuda"));
+    state
+        .runtime
+        .backends
+        .set_observed("cuda", json!({"driver_api": 13020}));
+    assert_eq!(id("cuda"), unknown_driver);
+
+    install_driver("580.1");
+    let (check, key) =
+        catalog_self_check_key(&state, entry, entry.backend("cuda").unwrap()).unwrap();
+    assert_ne!(check, unknown_driver);
+    let generation = catalog_check_generation(&state, &check, &key).unwrap();
+    assert!(catalog_complete_check(&state, &check, generation, "failed", Some("wrong")).unwrap());
+    assert_eq!(state_of("cuda"), "failed");
+    install_driver("580.2");
+    assert_eq!(state_of("cuda"), "pending");
+    // Apple's drivers come with the operating system, which is in the key.
+    assert_eq!((id("metal"), id("ane")), (metal, ane));
+
+    let speech = state
+        .runtime
+        .release_catalog
+        .entry("parakeet-tdt-0.6b-v3")
+        .unwrap();
+    let speech_id = || {
+        let backend = speech.backend("vulkan").unwrap();
+        catalog_self_check_key(&state, speech, backend).unwrap().0
+    };
+    let before = speech_id();
+    install_driver("580.3");
+    assert_ne!(speech_id(), before);
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_small_vulkan_gpu_keeps_the_models_it_has_room_for() {
+    let (root, state) = isolated_catalog_state("vulkan-small-gpu", false);
+    state.runtime.backends.set_runnable(["vulkan"]);
+    state.runtime.backends.set_observed(
+        "vulkan",
+        json!({"device_local_heaps":[1u64 << 30],"max_storage_buffer_range":u32::MAX}),
+    );
+    let refusal = |model: &str| {
+        let entry = state.runtime.release_catalog.entry(model).unwrap();
+        let backend = entry.backend("vulkan").unwrap();
+        catalog_lane_backend_reason(
+            &state.runtime,
+            entry,
+            backend,
+            synapse_core::Platform::Linux,
+        )
+        .map(|refusal| refusal.code)
+    };
+    assert_eq!(refusal("gte-modernbert-base"), None);
+    assert_eq!(refusal("qwen3-embedding-0.6b"), Some("device_below_floor"));
     drop(state);
     fs::remove_dir_all(root).unwrap();
 }

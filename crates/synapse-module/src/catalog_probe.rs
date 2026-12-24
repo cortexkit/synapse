@@ -1,4 +1,6 @@
 //! Bounded, nonce-free worker probes shared by catalog detection and CUDA loading.
+//! The cache holds the last result of each probe. It never expires by itself:
+//! `backend_availability` decides when to probe again.
 
 use std::{
     collections::HashMap,
@@ -16,7 +18,6 @@ const STDOUT_LIMIT: u64 = 4096;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum ProbeKind {
-    #[cfg(any(not(target_os = "macos"), test))]
     Version,
     Floor,
 }
@@ -24,7 +25,6 @@ pub(crate) enum ProbeKind {
 impl ProbeKind {
     fn argument(self) -> &'static str {
         match self {
-            #[cfg(any(not(target_os = "macos"), test))]
             Self::Version => "--version",
             Self::Floor => "--probe-floor",
         }
@@ -44,6 +44,34 @@ pub(crate) struct ProbeError {
     pub(crate) detail: String,
 }
 
+/// Why a backend can't be used here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BackendRefusal {
+    /// The wire's reason code.
+    pub(crate) reason: &'static str,
+    /// One sentence for a person that says more than the code, or empty.
+    pub(crate) details: String,
+}
+
+impl From<&'static str> for BackendRefusal {
+    fn from(reason: &'static str) -> Self {
+        Self {
+            reason,
+            details: String::new(),
+        }
+    }
+}
+
+impl std::fmt::Display for BackendRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.reason)?;
+        if !self.details.is_empty() {
+            write!(f, ": {}", self.details)?;
+        }
+        Ok(())
+    }
+}
+
 pub(crate) type ProbeResult = Result<ProbeOutput, ProbeError>;
 type ProbeEntry = Arc<OnceLock<ProbeResult>>;
 static PROBES: LazyLock<Mutex<HashMap<(PathBuf, ProbeKind), ProbeEntry>>> =
@@ -59,14 +87,26 @@ pub(crate) fn cached_probe(worker: &Path, kind: ProbeKind) -> ProbeResult {
         .clone();
     // A per-key cell serializes identical probes without blocking other workers.
     // Cache refusals too, so a missing driver cannot repeatedly delay requests
-    // with another potentially ten-second probe until the module restarts.
-    entry
-        .get_or_init(|| {
-            let mut command = synapse_core::without_launch_nonce(Command::new(worker));
-            command.arg(kind.argument());
-            run_probe(&mut command, PROBE_TIMEOUT)
-        })
-        .clone()
+    // with another potentially ten-second probe.
+    entry.get_or_init(|| probe_now(&worker, kind)).clone()
+}
+
+/// Probe again and keep the new result. Until it is there, `cached_probe` goes
+/// on answering with the old one.
+pub(crate) fn probe_again(worker: &Path, kind: ProbeKind) -> ProbeResult {
+    let worker = std::fs::canonicalize(worker).unwrap_or_else(|_| worker.to_path_buf());
+    let result = probe_now(&worker, kind);
+    PROBES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert((worker, kind), Arc::new(OnceLock::from(result.clone())));
+    result
+}
+
+fn probe_now(worker: &Path, kind: ProbeKind) -> ProbeResult {
+    let mut command = synapse_core::without_launch_nonce(Command::new(worker));
+    command.arg(kind.argument());
+    run_probe(&mut command, PROBE_TIMEOUT)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -187,7 +227,6 @@ pub(crate) fn run_probe(command: &mut Command, timeout: Duration) -> ProbeResult
         })
 }
 
-#[cfg(any(not(target_os = "macos"), test))]
 pub(crate) fn version_result(output: ProbeOutput, backend: &str) -> Result<(), &'static str> {
     if !output.status.success() {
         return Err("probe_failed");
@@ -213,14 +252,14 @@ pub(crate) fn version_result(output: ProbeOutput, backend: &str) -> Result<(), &
     }
 }
 
-pub(crate) fn floor_result(output: ProbeOutput) -> Result<Value, &'static str> {
+pub(crate) fn floor_result(output: ProbeOutput) -> Result<Value, BackendRefusal> {
     let value: Value = serde_json::from_slice(&output.stdout).map_err(|_| "probe_failed")?;
     if !value["required"].is_object()
         || !value
             .get("observed")
             .is_some_and(|observed| observed.is_null() || observed.is_object())
     {
-        return Err("probe_failed");
+        return Err("probe_failed".into());
     }
     match (
         output.status.success(),
@@ -234,18 +273,43 @@ pub(crate) fn floor_result(output: ProbeOutput) -> Result<Value, &'static str> {
             if value["observed"].is_object() {
                 Ok(value)
             } else {
-                Err("probe_failed")
+                Err("probe_failed".into())
             }
         }
-        (false, Some(2), Some("refused")) => Err(refusal_reason(
-            value["code"].as_str().ok_or("probe_failed")?,
-        )),
-        _ => Err("probe_failed"),
+        (false, Some(2), Some("refused")) => {
+            Err(refusal(value["code"].as_str().ok_or("probe_failed")?))
+        }
+        _ => Err("probe_failed".into()),
     }
 }
 
-fn refusal_reason(code: &str) -> &'static str {
-    match code.split(':').next().unwrap_or(code) {
+/// The reason and the sentence for a worker's refusal code.
+fn refusal(code: &str) -> BackendRefusal {
+    let (kind, detail) = code.split_once(':').unwrap_or((code, ""));
+    let details = match kind {
+        "cuda_driver_mismatch" => {
+            "The NVIDIA driver was updated but this computer was not restarted since then; \
+             restart the computer."
+                .into()
+        }
+        "cuda_probe_failed" if !detail.is_empty() => format!(
+            "The NVIDIA driver answered {detail} when the GPU was checked; restart the \
+             computer, and update the driver if this happens again."
+        ),
+        "vulkan_probe_failed" if !detail.is_empty() => format!(
+            "The graphics driver answered {detail} when the GPU was checked through Vulkan; \
+             restart the computer, and update the driver if this happens again."
+        ),
+        _ => String::new(),
+    };
+    BackendRefusal {
+        reason: refusal_reason(kind),
+        details,
+    }
+}
+
+fn refusal_reason(kind: &str) -> &'static str {
+    match kind {
         "vulkan_no_device" | "cuda_no_driver" => "driver_missing",
         "cuda_runtime_missing" => "runtime_missing",
         "vulkan_software_device" => "software_device",

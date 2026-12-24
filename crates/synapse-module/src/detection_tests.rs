@@ -326,6 +326,17 @@ fn detection_contract_fixture() {
         ("vulkan", "model_unsupported", "probe_failed"),
         ("vulkan", "manifest_mismatch", "probe_failed"),
         ("cuda", "unknown_code", "probe_failed"),
+        ("cuda", "cuda_driver_mismatch", "probe_failed"),
+        (
+            "cuda",
+            "cuda_probe_failed:CUDA_ERROR_UNKNOWN",
+            "probe_failed",
+        ),
+        (
+            "vulkan",
+            "vulkan_probe_failed:ERROR_UNKNOWN",
+            "probe_failed",
+        ),
     ] {
         let stub = Stub::new(refusing(backend, code));
         assert_eq!(
@@ -580,8 +591,10 @@ async fn management_fixture() {
     let runtime = Arc::get_mut(&mut state_mut.runtime).unwrap();
     let (runnable, reasons) =
         detect_gpu_backends(Some(cuda.worker.clone()), Some(vulkan.worker.clone()));
-    runtime.runnable_backends = runnable;
-    runtime.backend_reasons = reasons;
+    runtime
+        .backends
+        .set_runnable(runnable.iter().map(String::as_str));
+    runtime.backends.set_refusals(reasons);
     // This fixture has no runnable GPU. Add any missing CUDA/Vulkan metadata so
     // catalog-list and download-refusal responses can expose the recorded reasons.
     // Cloned fingerprints and profiles are irrelevant here: download admission
@@ -621,7 +634,7 @@ async fn management_fixture() {
             catalog_backend_reason(runtime, backend, synapse_core::Platform::MacOs),
             Some("not_supported_on_platform")
         );
-        runtime.runnable_backends.insert(backend.into());
+        runtime.backends.add_runnable(backend);
         assert_eq!(
             catalog_backend_reason(runtime, backend, synapse_core::Platform::Linux),
             None
@@ -631,7 +644,7 @@ async fn management_fixture() {
             Some("not_supported_on_platform")
         );
     }
-    runtime.runnable_backends.clear();
+    runtime.backends.set_runnable([]);
     let before = (cuda.counts(), vulkan.counts());
     let rows = response_result(
         models_catalog(state.clone(), json!({})).await,
@@ -676,6 +689,71 @@ async fn management_fixture() {
     }
     assert_eq!((cuda.counts(), vulkan.counts()), before);
     assert_eq!(before, ((1, 1), (1, 1)));
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_driver_that_appears_while_the_engine_runs_makes_its_backend_usable() {
+    isolated_test("detection_tests::late_driver_fixture", &[]);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+#[ignore = "executed in an isolated process with real probe stubs"]
+async fn late_driver_fixture() {
+    use crate::tests::{test_machine_profile, test_module_state, test_storage_descriptor};
+    let cuda = Stub::new(refusing("cuda", "cuda_driver_mismatch"));
+    let vulkan = Stub::new(refusing("vulkan", "vulkan_no_device"));
+    env::set_var(worker_binary_env_var(CUDA_WORKER_ENGINE), &cuda.worker);
+    env::set_var(worker_binary_env_var("owned-vulkan"), &vulkan.worker);
+    let (root, descriptor) = test_storage_descriptor("detection-late-driver");
+    let store = Arc::new(SynapseStore::open(&descriptor).unwrap());
+    let profile = test_machine_profile("detection-os");
+    store.observe_profile(&profile, 10, 1).unwrap();
+    let mut state = test_module_state(store, profile);
+    let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
+    runtime.backends = backend_availability::BackendAvailability::detect(&ModuleConfig::default());
+    let checked = Instant::now();
+    let refusal = |backend| {
+        state
+            .runtime
+            .backends
+            .refusal(backend, synapse_core::Platform::current())
+    };
+    let first = refusal("cuda").unwrap();
+    assert_eq!(first.reason, "probe_failed");
+    assert!(first.details.contains("restart the computer"), "{first}");
+
+    let mut fixed = cuda_ok();
+    fixed["observed"]["device_name"] = json!("Test GPU");
+    fixed["observed"]["driver_version"] = json!("580.88");
+    cuda.configure(json!({"version":version("cuda"),"floor":{"envelope":fixed}}));
+    // Too early: the last result still answers and no worker is started.
+    backend_availability::look_again_at(&state, checked);
+    assert_eq!(refusal("cuda"), Some(first));
+    assert_eq!(cuda.counts(), (1, 1));
+    backend_availability::look_again_at(&state, checked + Duration::from_secs(61));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while refusal("cuda").is_some() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(refusal("cuda"), None);
+    assert_eq!(cuda.counts(), (2, 2));
+    assert_eq!(
+        state.runtime.backends.gpu_driver("cuda"),
+        Some(json!({"device_name": "Test GPU", "driver_version": "580.88"}))
+    );
+    // Loading a CUDA model reads the new result too.
+    ensure_owned_cuda_floor(Some(&cuda.worker)).unwrap();
+    // Vulkan gave a clear refusal, so it wasn't asked again after a minute.
+    assert_eq!(vulkan.counts(), (1, 1));
+    // The new result also starts background checks of installed models. Windows
+    // can't delete the store while they hold it open.
+    while Arc::strong_count(&state) > 1 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     drop(state);
     fs::remove_dir_all(root).unwrap();
 }

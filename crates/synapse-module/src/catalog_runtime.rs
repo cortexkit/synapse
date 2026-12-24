@@ -301,7 +301,8 @@ pub(crate) struct CatalogLaneRefusal {
     pub(crate) details: String,
 }
 
-pub(crate) fn transcribe_profile_floor_reason(
+/// Why the GPU that a backend's probe described can't serve this profile.
+pub(crate) fn profile_floor_reason(
     profile: &Value,
     observed: &Value,
 ) -> Option<CatalogLaneRefusal> {
@@ -409,10 +410,10 @@ pub(crate) fn catalog_lane_backend_reason(
     backend: &catalog::CatalogBackend,
     platform: synapse_core::Platform,
 ) -> Option<CatalogLaneRefusal> {
-    if let Some(code) = catalog_backend_reason(runtime, &backend.backend, platform) {
+    if let Some(refusal) = runtime.backends.refusal(&backend.backend, platform) {
         return Some(CatalogLaneRefusal {
-            code,
-            details: String::new(),
+            code: refusal.reason,
+            details: refusal.details,
         });
     }
     if let Some(asr) = &backend.asr {
@@ -430,7 +431,16 @@ pub(crate) fn catalog_lane_backend_reason(
         };
         return catalog_lane_backend_reason(runtime, companion, companion_backend, platform);
     }
-    if entry.task != "transcribe" || !matches!(backend.backend.as_str(), "cuda" | "vulkan") {
+    let observed = runtime.backends.observed(&backend.backend);
+    // The backend's probe accepts any GPU that can serve the smallest search
+    // model, so each larger model is held to its own need here. The probe
+    // applies the CUDA floor itself, because all search models share it.
+    let has_own_floor = match backend.backend.as_str() {
+        "vulkan" => entry.task == "transcribe" || observed.is_some(),
+        "cuda" => entry.task == "transcribe",
+        _ => false,
+    };
+    if !has_own_floor {
         return None;
     }
     let profile = match CatalogProfile::load(backend.profile.as_deref().unwrap_or("")) {
@@ -442,26 +452,19 @@ pub(crate) fn catalog_lane_backend_reason(
             })
         }
     };
-    transcribe_profile_floor_reason(
-        profile.profile(),
-        runtime
-            .backend_floor_observed
-            .get(&backend.backend)
-            .unwrap_or(&Value::Null),
-    )
+    profile_floor_reason(profile.profile(), &observed.unwrap_or(Value::Null))
 }
 
+#[cfg(test)]
 pub(crate) fn catalog_backend_reason(
     runtime: &RuntimeState,
     backend: &str,
     platform: synapse_core::Platform,
 ) -> Option<&'static str> {
-    backend_reason(
-        &runtime.runnable_backends,
-        &runtime.backend_reasons,
-        backend,
-        platform,
-    )
+    runtime
+        .backends
+        .refusal(backend, platform)
+        .map(|refusal| refusal.reason)
 }
 pub(crate) fn catalog_wire_error(
     code: &str,

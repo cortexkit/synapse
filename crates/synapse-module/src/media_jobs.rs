@@ -328,6 +328,9 @@ pub(super) async fn handle(
     let Some(owner) = principal else {
         return outcome(Err(fault("principal_unavailable", None)));
     };
+    if matches!(method, "role.describe" | "media.submit") {
+        backend_availability::look_again(&state);
+    }
     if method == "role.describe" {
         return outcome(Ok(declaration(&state.runtime)));
     }

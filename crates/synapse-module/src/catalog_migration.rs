@@ -283,6 +283,9 @@ fn rekey_group(
     drop(statement);
     for (old_id, fingerprint, identity, os_build, fixture_revision) in checks {
         let identity: Value = serde_json::from_str(&identity).map_err(sql_error)?;
+        // The row doesn't record the GPU driver it was checked under. On a lane
+        // that has one, the result no longer counts under this id, and the
+        // model is checked again.
         let new_id = catalog_self_check_id(
             catalog_id,
             new_digest,

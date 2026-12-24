@@ -13,6 +13,7 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+mod backend_availability;
 mod backend_check;
 mod catalog;
 mod catalog_default;
@@ -252,9 +253,7 @@ struct RuntimeState {
     hf_endpoint: String,
     release_catalog: catalog::Catalog,
     certified_lanes: lane_certification::CertifiedLanes,
-    runnable_backends: BTreeSet<String>,
-    backend_reasons: BTreeMap<String, &'static str>,
-    backend_floor_observed: BTreeMap<String, Value>,
+    backends: backend_availability::BackendAvailability,
     catalog_locks: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     serving_gates: Mutex<BTreeMap<String, Arc<tokio::sync::RwLock<()>>>>,
     lane_execution_locks: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,

@@ -913,7 +913,7 @@ pub(crate) fn resolve_catalog_worker(engine: &str, configured: Option<&Path>) ->
 
 /// Catalog detection and CUDA loading reuse the worker's cached hardware-floor
 /// probe. Refusals are cached as well, so loading cannot repeatedly stall on a
-/// missing driver or an unsupported device until the module restarts.
+/// missing driver or an unsupported device.
 pub(crate) fn owned_cuda_probe_floor(
     worker: Option<&Path>,
 ) -> Result<OwnedCudaFloorReading, String> {

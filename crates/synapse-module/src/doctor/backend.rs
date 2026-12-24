@@ -66,7 +66,7 @@ pub(super) fn check_backend(directory: &Path, deadline: Instant) -> Vec<Finding>
                     evidence("runtime_missing"),
                 ));
             }
-            Some("probe_failed") => findings.push(probe_failed(Some(row.backend))),
+            Some("probe_failed") => findings.push(probe_failed(Some(row.backend), &row.details)),
             _ => {}
         }
     }
@@ -99,19 +99,24 @@ pub(super) fn check_backend(directory: &Path, deadline: Instant) -> Vec<Finding>
     findings
 }
 
-fn probe_failed(backend: Option<&str>) -> Finding {
+fn probe_failed(backend: Option<&str>, details: &str) -> Finding {
     let (id, summary, evidence) = match backend {
         Some(backend) => (
             format!("backend.probe_failed.{backend}"),
-            format!(
-                "The Local AI Engine couldn't finish checking the {} GPU backend. Run `ck doctor` again.",
-                backend_label(backend)
-            ),
+            if details.is_empty() {
+                format!(
+                    "The Local AI Engine couldn't finish checking the {} GPU backend. Run `ck doctor` again.",
+                    backend_label(backend)
+                )
+            } else {
+                details.into()
+            },
             vec![code("backend", backend), code("reason", "probe_failed")],
         ),
         None => (
             "backend.probe_failed".into(),
-            "The Local AI Engine couldn't finish checking the GPU in time. Run `ck doctor` again.".into(),
+            "The Local AI Engine couldn't finish checking the GPU in time. Run `ck doctor` again."
+                .into(),
             vec![code("reason", "probe_failed")],
         ),
     };
@@ -128,5 +133,5 @@ fn backend_label(backend: &str) -> &str {
 }
 
 pub(super) fn probe_timed_out() -> Finding {
-    probe_failed(None)
+    probe_failed(None, "")
 }

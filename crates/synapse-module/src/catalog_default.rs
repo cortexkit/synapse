@@ -18,10 +18,17 @@ fn task_entries(
         .filter(move |entry| entry.task == task.as_str())
 }
 
-fn runnable(state: &ModuleState, backend: &catalog::CatalogBackend) -> bool {
-    catalog_backend_reason(
+/// Whether this computer can serve the lane. A usable backend isn't enough: a
+/// GPU can have room for one model and not for another.
+fn runnable(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: &catalog::CatalogBackend,
+) -> bool {
+    catalog_lane_backend_reason(
         &state.runtime,
-        &backend.backend,
+        entry,
+        backend,
         synapse_core::Platform::current(),
     )
     .is_none()
@@ -44,7 +51,7 @@ pub(super) fn select<'a>(
         for entry in preferred.chain(entries.filter(|entry| !entry.default_for_task)) {
             for backend in entry.backends_in_preference_order() {
                 if fingerprint.is_none_or(|f| f == backend.fingerprint)
-                    && runnable(state, backend)
+                    && runnable(state, entry, backend)
                     && current_catalog_install(state, entry, &backend.backend)?.is_some()
                 {
                     return Ok(Some((entry, backend)));
@@ -73,7 +80,7 @@ pub(super) fn missing_default(state: &ModuleState, task: ModelTask) -> WireOpera
     for entry in std::iter::once(default).chain(entries.filter(|e| !e.default_for_task)) {
         if let Some(backend) = entry
             .backends_in_preference_order()
-            .find(|b| runnable(state, b))
+            .find(|b| runnable(state, entry, b))
         {
             return missing_install(state, entry, Some(backend));
         }
@@ -122,10 +129,10 @@ pub(super) fn select_named<'a>(
     let selected = pinned_backend.or(matched.flatten()).or_else(|| {
         entry
             .backends_in_preference_order()
-            .find(|b| state.runtime.runnable_backends.contains(&b.backend))
+            .find(|b| runnable(state, entry, b))
     });
     let backend = selected.ok_or_else(|| catalog_backend_unavailable(state, entry, None))?;
-    if !runnable(state, backend) {
+    if !runnable(state, entry, backend) {
         return Err(catalog_backend_unavailable(state, entry, Some(backend)));
     }
     Ok((entry, backend))

@@ -125,7 +125,7 @@ On macOS, `gte-reranker-modernbert-base` has two lanes on the GPU: `gte-reranker
 
 Arm64 GPU backends ship as experimental: we haven't tested them on reference hardware yet. Each model still compares its results with known ones on your computer before it serves (see [Self-checks](#self-checks)).
 
-CUDA needs an NVIDIA GPU with compute capability 7.5 or newer and a driver that supports CUDA 13.2 (driver API 13020) or newer. Vulkan needs a hardware GPU from a supported vendor; software renderers are refused. The speech model's CUDA and Vulkan lanes have their own, separate minimum device requirements.
+CUDA needs an NVIDIA GPU with compute capability 7.5 or newer and a driver that supports CUDA 13.2 (driver API 13020) or newer. Vulkan needs a hardware GPU from a supported vendor; software renderers are refused. Each model's Vulkan backend needs its own amount of GPU memory, so a small GPU can run `gte-modernbert-base` and still be refused for a larger model. The speech model's CUDA and Vulkan lanes have their own, separate minimum device requirements.
 
 On Linux, CUDA also needs NVIDIA's CUDA 13 math libraries (`libcublas.so.13` and
 `libcublasLt.so.13`) on the computer. Without them, the engine uses Vulkan. The
@@ -170,7 +170,7 @@ The Neural Engine limit is shorter because it is the longest length tested on th
 
 ### Self-checks
 
-Before a model serves its first result on a computer, it runs a numerical self-check against reference results that ship with the catalog. A model that fails is not used and leaves memory again. After an operating-system update, each installed model checks itself again: models that had passed before re-check when the engine starts, and the others on their next load.
+Before a model serves its first result on a computer, it runs a numerical self-check against reference results that ship with the catalog. A model that fails is not used and leaves memory again. After an operating-system update, each installed model checks itself again: models that had passed before re-check when the engine starts, and the others on their next load. On Linux and Windows, a new graphics driver or another GPU does the same for the models that run on CUDA and Vulkan, also for a model that failed under the old driver.
 
 ### Neural Engine compiling
 
@@ -545,7 +545,7 @@ Checks whether this computer can run any backend, without starting the engine. I
 
 - With a usable backend, it prints one backend name per line: `metal`, `ane`, `cuda` or `vulkan`. If every usable backend is experimental, it adds `experimental: not tested on this hardware` and still exits successfully.
 - With none, it prints one `backend_unavailable: <backend>: <reason>` line per backend.
-- Add `--json` for a machine-readable answer: a `usable` true/false value and a `backends` list with `backend`, `runnable` and `reason` for every backend. Runnable experimental backends also include `experimental: true`; other rows omit the field.
+- Add `--json` for a machine-readable answer: a `usable` true/false value and a `backends` list with `backend`, `runnable` and `reason` for every backend. Runnable experimental backends also include `experimental: true`, and a backend whose driver reported an error can include `reason_details`, a sentence that says what helps; other rows omit these fields.
 - `ck synapse --check-backend --help` shows the command's help.
 
 Exit codes:
@@ -569,8 +569,8 @@ The reasons it can give:
 | `runtime_missing` | NVIDIA's cuBLAS 13 libraries (on Windows, the CUDA DLLs next to the worker program) are missing. |
 | `software_device` | The only Vulkan device is a software renderer. |
 | `device_unsupported` | The Vulkan device is from an unsupported vendor. |
-| `device_below_floor` | The GPU or its driver is older than the backend needs. |
-| `probe_failed` | The check could not get a clear answer from the worker. |
+| `device_below_floor` | The GPU or its driver is older than the backend needs, or the GPU has too little memory. |
+| `probe_failed` | The check could not get a clear answer: it took too long, or the graphics driver reported an error. After a driver update, restart the computer. |
 
 ### `ck synapse --version`
 
@@ -643,7 +643,7 @@ If the engine can't start, it reports itself as failing and says why in one sent
 
 **Findings.** The engine reports these problems. Checking them never loads a model or changes anything.
 
-- `catalog_self_check_failed` (warning). One or more installed models failed their self-check on this computer, so they will not serve. The finding names the affected lanes. A failed check does not run again by itself until something it depends on changes, such as an operating-system update. To retry it, remove the model and download it again: `ck synapse models remove <catalog-id>`, then `ck synapse models download <catalog-id>`. If it fails again, use another backend of the same model.
+- `catalog_self_check_failed` (warning). One or more installed models failed their self-check on this computer, so they will not serve. The finding names the affected lanes. A failed check does not run again by itself until something it depends on changes, such as an operating-system update or a new graphics driver. To retry it, remove the model and download it again: `ck synapse models remove <catalog-id>`, then `ck synapse models download <catalog-id>`. If it fails again, use another backend of the same model.
 - `worker_quarantined` (warning). A lane's worker process, for text or for speech, crashed or stopped responding twice in a row, so the lane is resting for a 10-minute cool-down. The finding names the affected lanes. The cool-down lifts by itself; restarting the engine also clears it. If it keeps coming back, check the GPU driver and the engine's logs.
 
 ### Common problems
@@ -660,7 +660,7 @@ The model is not downloaded for the backend that was asked for. Download it with
 
 #### `backend_unavailable`
 
-This computer has no supported GPU for the model, or the backend that was asked for cannot run here. Run `ck-synapse --check-backend` to see the reason for each backend (see [Commands](#commands)). There is no CPU fallback. On Linux and Windows, installing or updating the NVIDIA or Vulkan driver may help. Some models do not exist on every backend; see [Features](#features).
+This computer has no supported GPU for the model, or the backend that was asked for cannot run here. Run `ck-synapse --check-backend` to see the reason for each backend (see [Commands](#commands)). There is no CPU fallback. On Linux and Windows, installing or updating the NVIDIA or Vulkan driver may help. You don't have to restart the engine for that: while a backend can't be used, the engine checks it again when something asks for a model, at most once a minute after a check that failed and every 10 minutes after a clear refusal. Some models do not exist on every backend; see [Features](#features).
 
 #### `model_loading` or `shape_compiling`
 
@@ -689,6 +689,6 @@ The recording is longer than the chosen backend allows, or the file is larger th
 
 `download_failed` with "the disk is full" can also appear when you use a model for the first time, because the engine then prepares a converted copy of it. Free some disk space and try again.
 
-#### After an operating-system update
+#### After an operating-system or driver update
 
-Each installed model re-runs its self-check after an operating-system update. Models that passed before are checked again when the engine starts; the others are checked on their next load. Requests may take longer, or answer `model_loading`, until that check finishes. Nothing needs to be downloaded again.
+Each installed model re-runs its self-check after an operating-system update. On Linux and Windows, the models that run on CUDA and Vulkan also do so after a graphics driver update. Models that passed before are checked again when the engine starts; the others are checked on their next load. Requests may take longer, or answer `model_loading`, until that check finishes. Nothing needs to be downloaded again.

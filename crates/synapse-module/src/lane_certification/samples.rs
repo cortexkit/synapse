@@ -9,7 +9,7 @@ async fn responses(os_arch: &str) -> [(Value, Value); 2] {
     let (root, mut state) = isolated_catalog_state(os_arch, false);
     let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
     runtime.certified_lanes = CertifiedLanes::for_os_arch(os_arch);
-    runtime.runnable_backends = BTreeSet::from(["vulkan".into()]);
+    runtime.backends.set_runnable(["vulkan"]);
     install_record(
         &state,
         state.runtime.release_catalog.entry(MODEL).unwrap(),

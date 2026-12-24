@@ -101,17 +101,17 @@ pub(super) fn fixture(label: &str, installed: bool) -> (PathBuf, Arc<ModuleState
     let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
     #[cfg(target_os = "macos")]
     {
-        runtime.runnable_backends = BTreeSet::from(["metal".into(), "ane".into()]);
+        runtime.backends.set_runnable(["metal", "ane"]);
     }
     #[cfg(not(target_os = "macos"))]
     {
-        runtime.runnable_backends = BTreeSet::from(["cuda".into(), "vulkan".into()]);
-        runtime.backend_floor_observed.insert(
-            "cuda".into(),
+        runtime.backends.set_runnable(["cuda", "vulkan"]);
+        runtime.backends.set_observed(
+            "cuda",
             json!({"driver_api":13020,"compute_capability":{"major":9,"minor":0}}),
         );
-        runtime.backend_floor_observed.insert(
-            "vulkan".into(),
+        runtime.backends.set_observed(
+            "vulkan",
             json!({"device_local_heaps":[u64::MAX],"max_storage_buffer_range":u64::MAX}),
         );
     }
@@ -229,10 +229,8 @@ async fn certify_snapshot_includes_a_loaded_transcribe_only_lane() {
 }
 
 fn ane_fixture(label: &str) -> (PathBuf, Arc<ModuleState>) {
-    let (root, mut state) = fixture(label, true);
-    Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime)
-        .unwrap()
-        .runnable_backends = BTreeSet::from(["ane".into()]);
+    let (root, state) = fixture(label, true);
+    state.runtime.backends.set_runnable(["ane"]);
     (root, state)
 }
 
@@ -486,7 +484,7 @@ async fn media_declaration_selection_and_five_states() {
     fs::remove_dir_all(root).unwrap();
     let (root, mut state) = fixture("media-no-backend", false);
     let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
-    runtime.runnable_backends.clear();
+    runtime.backends.set_runnable([]);
     assert!(engines(runtime).is_empty());
     assert_eq!(
         call(&state, "alice", "media.submit", request("unavailable"))

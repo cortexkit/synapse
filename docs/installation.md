@@ -24,7 +24,9 @@ reason codes as `models.catalog`.
 For automation, append `--json`. Stdout then has a `usable` boolean and a
 `backends` array with one row per backend, including those that are not supported
 on this platform. Each row has `backend`, `runnable`, and `reason`; the reason
-is `null` for a runnable backend.
+is `null` for a runnable backend. A row can also have `reason_details`, one
+sentence for a person, for example that the computer must be restarted after a
+driver update.
 
 | Exit code | Meaning |
 | --- | --- |
