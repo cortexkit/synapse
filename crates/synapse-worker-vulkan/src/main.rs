@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use synapse_worker_vulkan::{
     admission::{probe, probe_backend, requirements, search_requirements, Required},
-    protocol, KERNEL_REVISION, MANIFEST_DIGEST,
+    protocol, KERNEL_REVISION, MANIFEST_DIGEST, SHADER_SET,
 };
 
 #[derive(Parser)]
@@ -36,7 +36,7 @@ fn main() -> Result<()> {
     synapse_core::thread_guard::protect_current_thread_or_abort();
     if std::env::args().skip(1).any(|a| a == "--version") {
         println!(
-            "ck-synapse-worker-vulkan {} features={} manifest_digest={} kernel_revision={}",
+            "ck-synapse-worker-vulkan {} features={} manifest_digest={} kernel_revision={} shader_set={}",
             env!("CARGO_PKG_VERSION"),
             if cfg!(feature = "vulkan") {
                 "vulkan"
@@ -44,7 +44,8 @@ fn main() -> Result<()> {
                 "none (vulkan disabled)"
             },
             MANIFEST_DIGEST,
-            KERNEL_REVISION
+            KERNEL_REVISION,
+            SHADER_SET
         );
         return Ok(());
     }

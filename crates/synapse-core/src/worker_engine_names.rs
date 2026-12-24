@@ -32,7 +32,9 @@ pub fn worker_binary_file_name(engine: &str) -> Option<&'static str> {
 /// CUDA kernel revision used for lane fingerprints and worker HELLO validation.
 /// Keeping the string here lets the host identify kernels without linking GPU code.
 pub const CUDA_KERNEL_REVISION: &str = "4d0ded67c30286fe2be37cc7413359ad745dd751";
-/// SHA-256 of the Vulkan worker's embedded SPIR-V set.
+/// Revision of the Vulkan embedding and reranking results. It was the hash of the
+/// shaders that first gave them. Shaders that give the same results bit for bit
+/// keep it, so that a faster one invalidates neither an index nor a test result.
 pub const VULKAN_KERNEL_REVISION: &str =
     "7a5621d965123c2661ad6a795774d07b81f44a86db4d68167893ad4023e87730";
 /// Revision identifying the computations compiled for the direct Neural Engine worker.

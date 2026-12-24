@@ -1,3 +1,4 @@
+#extension GL_EXT_control_flow_attributes : require
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 layout(local_size_x=64) in;
@@ -22,40 +23,63 @@ float gelu(float a) {
     return 0.5*a*(1.0+sign(a)*e);
 }
 #ifdef COOPERATIVE
-shared float16_t tile_a[4096];
-shared float tile_c[4096];
-void cooperative_linear() {
-    uint tile=(gl_WorkGroupID.y*gl_NumWorkGroups.x+gl_WorkGroupID.x)*gl_NumSubgroups+gl_SubgroupID;
-    uint column_tiles=(p.cols+15)/16;
-    uint row=tile/column_tiles*16, column=tile%column_tiles*16;
+// A subgroup multiplies a block of ROW_TILES by COLUMN_TILES tiles of 16x16, and
+// takes DEPTH_TILES tiles along k at a time. So every tile it loads serves several
+// products, and a load uses whole cache lines: the weights of one output lie side
+// by side, but those of the next output a whole row away. Each output tile still
+// adds up its products over k in the same order as one tile alone would.
+// p.inner is a multiple of 64 and p.cols of 16.
+const uint ROW_TILES=2, COLUMN_TILES=2, DEPTH_TILES=4;
+// Subgroups in a workgroup. The host sets it, because shared memory that nobody
+// uses costs the card room for other workgroups.
+layout(constant_id=0) const uint SUBGROUPS=4;
+shared float16_t tile_a[SUBGROUPS*ROW_TILES*DEPTH_TILES*256];
+shared float tile_c[SUBGROUPS*256];
+void main() {
+    uint block=(gl_WorkGroupID.y*gl_NumWorkGroups.x+gl_WorkGroupID.x)*gl_NumSubgroups+gl_SubgroupID;
+    uint column_blocks=(p.cols+COLUMN_TILES*16-1)/(COLUMN_TILES*16);
+    uint row=block/column_blocks*ROW_TILES*16, column=block%column_blocks*COLUMN_TILES*16;
     if(row>=p.rows) return;
-    uint base=gl_SubgroupID*256;
-    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> c=coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
-    for(uint k=0;k<p.inner;k+=16) {
-        for(uint j=gl_SubgroupInvocationID;j<256;j+=gl_SubgroupSize) {
-            uint r=j/16, d=j%16;
-            tile_a[base+j]=float16_t((row+r<p.rows && k+d<p.inner)?x[(row+r)*p.inner+k+d]:0.0);
+    uint row_tiles=min(ROW_TILES,(p.rows-row+15)/16);
+    uint column_tiles=min(COLUMN_TILES,(p.cols-column)/16);
+    uint depth=DEPTH_TILES*16;
+    uint base_a=gl_SubgroupID*ROW_TILES*DEPTH_TILES*256, base_c=gl_SubgroupID*256;
+    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> c[ROW_TILES*COLUMN_TILES];
+    [[unroll]] for(uint t=0;t<ROW_TILES*COLUMN_TILES;t++)
+        c[t]=coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+    for(uint k=0;k<p.inner;k+=depth) {
+        for(uint j=gl_SubgroupInvocationID;j<row_tiles*16*depth;j+=gl_SubgroupSize) {
+            uint r=j/depth, d=j%depth;
+            tile_a[base_a+j]=float16_t((row+r<p.rows)?x[(row+r)*p.inner+k+d]:0.0);
         }
         subgroupMemoryBarrierShared(); subgroupBarrier();
-        coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> a;
-        coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> b;
-        coopMatLoad(a,tile_a,base,16,gl_CooperativeMatrixLayoutRowMajor);
-        coopMatLoad(b,w,(column+p.offset)*p.inner+k,p.inner,gl_CooperativeMatrixLayoutColumnMajor);
-        c=coopMatMulAdd(a,b,c);
+        coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> a[ROW_TILES*DEPTH_TILES];
+        [[unroll]] for(uint r=0;r<ROW_TILES;r++) if(r<row_tiles)
+            [[unroll]] for(uint e=0;e<DEPTH_TILES;e++)
+                coopMatLoad(a[r*DEPTH_TILES+e],tile_a,base_a+r*16*depth+e*16,depth,gl_CooperativeMatrixLayoutRowMajor);
+        [[unroll]] for(uint q=0;q<COLUMN_TILES;q++) if(q<column_tiles)
+            [[unroll]] for(uint e=0;e<DEPTH_TILES;e++) {
+                coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> b;
+                coopMatLoad(b,w,(column+q*16+p.offset)*p.inner+k+e*16,p.inner,gl_CooperativeMatrixLayoutColumnMajor);
+                [[unroll]] for(uint r=0;r<ROW_TILES;r++) if(r<row_tiles)
+                    c[r*COLUMN_TILES+q]=coopMatMulAdd(a[r*DEPTH_TILES+e],b,c[r*COLUMN_TILES+q]);
+            }
         subgroupBarrier();
     }
-    coopMatStore(c,tile_c,base,16,gl_CooperativeMatrixLayoutRowMajor);
-    subgroupMemoryBarrierShared(); subgroupBarrier();
-    for(uint j=gl_SubgroupInvocationID;j<256;j+=gl_SubgroupSize) {
-        uint r=j/16, d=j%16;
-        if(row+r<p.rows && column+d<p.cols) {
-            uint index=(row+r)*p.cols+column+d;
-            y[index]=tile_c[base+j]+(((p.flags&1)!=0)?z[index]:0.0);
+    [[unroll]] for(uint r=0;r<ROW_TILES;r++) [[unroll]] for(uint q=0;q<COLUMN_TILES;q++) if(r<row_tiles && q<column_tiles) {
+        coopMatStore(c[r*COLUMN_TILES+q],tile_c,base_c,16,gl_CooperativeMatrixLayoutRowMajor);
+        subgroupMemoryBarrierShared(); subgroupBarrier();
+        for(uint j=gl_SubgroupInvocationID;j<256;j+=gl_SubgroupSize) {
+            uint i=row+r*16+j/16, o=column+q*16+j%16;
+            if(i<p.rows) {
+                uint index=i*p.cols+o;
+                y[index]=tile_c[base_c+j]+(((p.flags&1)!=0)?z[index]:0.0);
+            }
         }
+        subgroupBarrier();
     }
 }
-#endif
-#ifdef ATTENTION
+#elif defined(ATTENTION)
 // Tiled attention with an online softmax; no sequence-squared buffer exists.
 // One workgroup owns a tile of consecutive query positions for one query head
 // and walks the keys a tile at a time. Each key/value tile is read from global
@@ -156,11 +180,33 @@ void main() {
         [[unroll]] for(uint c=0;c<4;c++) if(d+c<p.dim) y[qbase+d+c]=acc[j][c]/max(denominator,1e-30);
     }
 }
+#elif defined(NORM)
+// LayerNorm or RMSNorm, one workgroup to a row of at most 1024 columns. The sums
+// go through the columns in order, so that they round the same on every card. One
+// thread adds them up, from shared memory that all threads have filled.
+shared float row_values[1024];
+shared float row_mean, row_scale;
+void main() {
+    uint i=gl_WorkGroupID.y*gl_NumWorkGroups.x+gl_WorkGroupID.x;
+    if(i>=p.rows) return;
+    uint base=i*p.cols;
+    for(uint k=gl_LocalInvocationID.x;k<p.cols;k+=64) row_values[k]=x[base+k];
+    memoryBarrierShared(); barrier();
+    if(gl_LocalInvocationID.x==0) {
+        float mean=0.0, variance=0.0;
+        if(p.flags==0) {
+            for(uint k=0;k<p.cols;k++) mean+=row_values[k];
+            mean=mean/float(p.cols);
+        }
+        for(uint k=0;k<p.cols;k++) {float a=row_values[k]-mean; variance+=a*a;}
+        row_mean=mean;
+        row_scale=inversesqrt(variance/float(p.cols)+p.eps);
+    }
+    memoryBarrierShared(); barrier();
+    for(uint k=gl_LocalInvocationID.x;k<p.cols;k+=64) y[base+k]=(row_values[k]-row_mean)*row_scale*float(w[k]);
+}
 #else
 void main() {
-#ifdef COOPERATIVE
-    if(p.op==1 && p.inner%16==0 && p.cols%16==0) { cooperative_linear(); return; }
-#endif
     uint i=(gl_WorkGroupID.y*gl_NumWorkGroups.x+gl_WorkGroupID.x)*64+gl_LocalInvocationID.x;
     if(p.op==0) { // embedding gather
         if(i>=p.rows*p.cols) return;
@@ -172,14 +218,6 @@ void main() {
         for(uint k=0;k<p.inner;k++) a+=float(float16_t(x[row*p.inner+k]))*float(w[(col+p.offset)*p.inner+k]);
         if((p.flags&1)!=0) a+=z[i];
         y[i]=a;
-    } else if(p.op==2) { // LayerNorm or RMSNorm
-        if(i>=p.rows) return;
-        float mean=0.0, variance=0.0;
-        for(uint k=0;k<p.cols;k++) mean+=x[i*p.cols+k];
-        mean=(p.flags==0)?mean/float(p.cols):0.0;
-        for(uint k=0;k<p.cols;k++) {float a=x[i*p.cols+k]-mean; variance+=a*a;}
-        float inv=inversesqrt(variance/float(p.cols)+p.eps);
-        for(uint k=0;k<p.cols;k++) y[i*p.cols+k]=(x[i*p.cols+k]-mean)*inv*float(w[k]);
     } else if(p.op==3) { // residual addition
         if(i<p.rows*p.cols) y[i]=x[i]+z[i];
     } else if(p.op==4) { // GELU-GLU (ModernBERT) or SwiGLU (Qwen3)

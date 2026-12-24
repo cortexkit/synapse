@@ -43,7 +43,12 @@ fn legacy_pipeline(device: &Device) -> Result<vk::Pipeline> {
         "compile legacy score shader: {}",
         String::from_utf8_lossy(&compilation.stderr)
     );
-    compute_pipeline_from_spirv(&device.raw, device.pipeline_layout, &std::fs::read(output)?)
+    compute_pipeline_from_spirv(
+        &device.raw,
+        device.pipeline_layout,
+        &std::fs::read(output)?,
+        &[],
+    )
 }
 
 #[test]

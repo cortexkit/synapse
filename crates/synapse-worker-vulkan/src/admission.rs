@@ -103,6 +103,8 @@ pub struct Adapter {
     pub api_minor: u32,
     pub shader_float16: bool,
     pub storage_buffer16_bit_access: bool,
+    /// The smallest subgroup that a compute shader may run with, 0 if unknown.
+    pub min_subgroup_size: u32,
     pub subgroup_arithmetic: bool,
     pub subgroup_compute_stage: bool,
     pub max_storage_buffer_range: u64,
@@ -244,6 +246,7 @@ mod tests {
             api_minor: 2,
             shader_float16: true,
             storage_buffer16_bit_access: true,
+            min_subgroup_size: 32,
             subgroup_arithmetic: true,
             subgroup_compute_stage: true,
             max_storage_buffer_range: u64::MAX,

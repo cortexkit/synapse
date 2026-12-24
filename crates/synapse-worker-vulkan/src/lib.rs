@@ -16,7 +16,9 @@ mod transcribe_layers;
 use synapse_parity::manifest::Manifest;
 
 pub const MANIFEST_DIGEST: &str = env!("VULKAN_MANIFEST_DIGEST");
-pub const KERNEL_REVISION: &str = env!("VULKAN_KERNEL_REVISION");
+pub const KERNEL_REVISION: &str = synapse_core::worker_engine_names::VULKAN_KERNEL_REVISION;
+/// SHA-256 of the compiled embedding and reranking shaders.
+pub const SHADER_SET: &str = env!("VULKAN_SHADER_SET");
 /// Separate LOAD identity for Qwen3-ASR; not part of legacy HELLO.
 pub const ASR_REVISION: &str = env!("VULKAN_ASR_REVISION");
 include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
@@ -142,18 +144,14 @@ mod tests {
                 hash.update(bytes);
             }
         }
-        assert_eq!(KERNEL_REVISION, format!("{:x}", hash.finalize()));
+        assert_eq!(SHADER_SET, format!("{:x}", hash.finalize()));
         let original = Sha256::digest(b"shader-set-a");
         assert_ne!(original, Sha256::digest(b"shader-set-b"));
     }
 
     #[cfg(feature = "vulkan")]
     #[test]
-    fn asr_kernels_do_not_change_embedding_and_reranking_revision() {
-        assert_eq!(
-            KERNEL_REVISION,
-            synapse_core::worker_engine_names::VULKAN_KERNEL_REVISION
-        );
+    fn asr_revision_is_the_hash_of_the_asr_shaders() {
         let mut hash = Sha256::new();
         hash.update(b"synapse-qwen3-asr-vulkan-v1\0");
         for (_, bytes) in SHADERS.iter().filter(|(name, _)| name.starts_with("asr_")) {

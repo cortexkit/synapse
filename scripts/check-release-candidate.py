@@ -192,11 +192,10 @@ def require_package_inventory(inventory, platform, downloads):
     print(f"checked root {NOTICES} in {len(expected)} {platform} ZIPs")
 
 
-def require_spirv(output, core):
-    actual = re.search(r"kernel_revision=([0-9a-f]{64})(?:\s|$)", output)
-    expected = re.search(r'VULKAN_KERNEL_REVISION: &str =\s*"([0-9a-f]{64})"', core)
-    if not actual or not expected or actual.group(1) != expected.group(1):
-        raise Refused("SPIR-V set digest differs from synapse-core")
+def require_spirv(output, pinned):
+    actual = re.search(r"shader_set=([0-9a-f]{64})(?:\s|$)", output)
+    if not actual or actual.group(1) != pinned.strip():
+        raise Refused("SPIR-V set digest differs from the pinned one")
 
 
 def require_probe_refusal(result, code):
@@ -341,12 +340,11 @@ class GuardSelfTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r"worker-vulkan.*: expected one root THIRD-PARTY-NOTICES\.md"):
                 require_package_inventory(inventory, platform, root)
 
-    def test_spirv_digest_matches_core(self):
+    def test_spirv_digest_matches_the_pin(self):
         digest = "a" * 64
-        core = f'pub const VULKAN_KERNEL_REVISION: &str =\n "{digest}";'
-        require_spirv(f"worker kernel_revision={digest}\n", core)
-        self.assert_refused("SPIR-V", require_spirv, "kernel_revision=" + "b" * 64, core)
-        self.assert_refused("SPIR-V", require_spirv, "missing revision", core)
+        require_spirv(f"worker shader_set={digest}\n", digest + "\n")
+        self.assert_refused("SPIR-V", require_spirv, "shader_set=" + "b" * 64, digest)
+        self.assert_refused("SPIR-V", require_spirv, "missing digest", digest)
 
     def test_probe_refusal_needs_exit_two_and_exact_code(self):
         def result(code, stdout, stderr=""):
@@ -383,7 +381,7 @@ def main():
     packages.add_argument("--downloads", type=Path, required=True)
     spirv = commands.add_parser("spirv")
     spirv.add_argument("--worker", type=Path, required=True)
-    spirv.add_argument("--core", type=Path, default=Path("crates/synapse-core/src/worker_engine_names.rs"))
+    spirv.add_argument("--pin", type=Path, default=Path("crates/synapse-worker-vulkan/tests/fixtures/shader-set.txt"))
     startup = commands.add_parser("cuda-startup")
     startup.add_argument("--worker", type=Path, required=True)
     startup.add_argument("--cublas", type=Path, required=True, help="directory of the real cuBLAS libraries")
@@ -409,7 +407,7 @@ def main():
             with ckdev_binary(args.worker) as alias:
                 output = subprocess.check_output([str(alias), "--version"], text=True)
             print(output)
-            require_spirv(output, args.core.read_text(encoding="utf-8"))
+            require_spirv(output, args.pin.read_text(encoding="utf-8"))
         elif args.command == "cuda-startup":
             with ckdev_binary(args.worker) as alias:
                 require_cuda_startup(alias, args.cublas)

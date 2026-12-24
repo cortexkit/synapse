@@ -4,7 +4,7 @@ use synapse_core::{
     read_json, write_json, write_raw, WorkerCandidate, WorkerRequest, WorkerResponse,
     DEFAULT_MAX_FRAME_BYTES,
 };
-use synapse_worker_vulkan::{KERNEL_REVISION, MANIFEST_DIGEST};
+use synapse_worker_vulkan::{KERNEL_REVISION, MANIFEST_DIGEST, SHADER_SET};
 
 #[tokio::test]
 async fn hosted_hello_ping_unsupported_rerank_then_ping() {
@@ -193,13 +193,14 @@ fn version_reports_embedded_bindings_and_feature() {
     assert!(text.contains("vulkan"));
     assert!(text.contains(MANIFEST_DIGEST));
     assert!(text.contains(KERNEL_REVISION));
+    assert!(text.contains(SHADER_SET));
 }
 
 #[cfg(feature = "vulkan")]
 #[test]
-fn shader_set_revision_matches_pinned_spirv_fixture() {
-    assert_eq!(
-        KERNEL_REVISION,
-        include_str!("fixtures/kernel-revision.txt").trim()
-    );
+fn changed_shaders_are_noticed() {
+    // When the shaders change on purpose, compare their results with the old ones'
+    // on real cards. If a single bit differs, `VULKAN_KERNEL_REVISION` needs a new
+    // value too, and with it come new hardware results.
+    assert_eq!(SHADER_SET, include_str!("fixtures/shader-set.txt").trim());
 }

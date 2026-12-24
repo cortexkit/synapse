@@ -86,7 +86,10 @@ fn instance_from_loader(
 fn inspect(instance: &Instance, physical: vk::PhysicalDevice, index: usize) -> Adapter {
     unsafe {
         let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
-        let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut subgroup);
+        let mut subgroup_sizes = vk::PhysicalDeviceSubgroupSizeControlProperties::default();
+        let mut props = vk::PhysicalDeviceProperties2::default()
+            .push_next(&mut subgroup)
+            .push_next(&mut subgroup_sizes);
         instance
             .raw
             .get_physical_device_properties2(physical, &mut props);
@@ -117,6 +120,7 @@ fn inspect(instance: &Instance, physical: vk::PhysicalDevice, index: usize) -> A
             api_minor: vk::api_version_minor(p.api_version),
             shader_float16: float16.shader_float16 == vk::TRUE,
             storage_buffer16_bit_access: storage16.storage_buffer16_bit_access == vk::TRUE,
+            min_subgroup_size: subgroup_sizes.min_subgroup_size,
             subgroup_arithmetic: subgroup
                 .supported_operations
                 .contains(vk::SubgroupFeatureFlags::ARITHMETIC),
@@ -239,28 +243,52 @@ fn compute_pipeline(
     pipeline_layout: vk::PipelineLayout,
     name: &str,
 ) -> Result<vk::Pipeline> {
+    specialized_pipeline(raw, pipeline_layout, name, &[])
+}
+
+/// `constants` are the values of the shader's specialization constants 0, 1, ...
+fn specialized_pipeline(
+    raw: &ash::Device,
+    pipeline_layout: vk::PipelineLayout,
+    name: &str,
+    constants: &[u32],
+) -> Result<vk::Pipeline> {
     let bytes = SHADERS
         .iter()
         .find(|(n, _)| *n == name)
         .context("missing embedded shader")?
         .1;
-    compute_pipeline_from_spirv(raw, pipeline_layout, bytes)
+    compute_pipeline_from_spirv(raw, pipeline_layout, bytes, constants)
 }
 
 fn compute_pipeline_from_spirv(
     raw: &ash::Device,
     pipeline_layout: vk::PipelineLayout,
     bytes: &[u8],
+    constants: &[u32],
 ) -> Result<vk::Pipeline> {
     let code = ash::util::read_spv(&mut Cursor::new(bytes))?;
     let module = unsafe {
         raw.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None)
     }?;
     let entry = c"main";
+    let values: Vec<_> = constants.iter().flat_map(|v| v.to_ne_bytes()).collect();
+    let entries: Vec<_> = (0..constants.len() as u32)
+        .map(|id| {
+            vk::SpecializationMapEntry::default()
+                .constant_id(id)
+                .offset(id * 4)
+                .size(4)
+        })
+        .collect();
+    let specialization = vk::SpecializationInfo::default()
+        .map_entries(&entries)
+        .data(&values);
     let stage = vk::PipelineShaderStageCreateInfo::default()
         .stage(vk::ShaderStageFlags::COMPUTE)
         .module(module)
-        .name(entry);
+        .name(entry)
+        .specialization_info(&specialization);
     let info = vk::ComputePipelineCreateInfo::default()
         .stage(stage)
         .layout(pipeline_layout);
@@ -291,6 +319,7 @@ struct Device {
     plain: vk::Pipeline,
     cooperative: Option<vk::Pipeline>,
     attention: vk::Pipeline,
+    norm: vk::Pipeline,
     speech: vk::Pipeline,
     speech_gemm: vk::Pipeline,
     heap_index: u32,
@@ -308,6 +337,7 @@ impl Drop for Device {
             }
             self.raw.destroy_pipeline(self.plain, None);
             self.raw.destroy_pipeline(self.attention, None);
+            self.raw.destroy_pipeline(self.norm, None);
             self.raw.destroy_pipeline(self.speech, None);
             self.raw.destroy_pipeline(self.speech_gemm, None);
             self.raw.destroy_pipeline_layout(self.pipeline_layout, None);
@@ -442,7 +472,9 @@ impl Device {
         let coop_enabled = can_cooperate
             && cooperative.cooperative_matrix == vk::TRUE
             && memory_model.vulkan_memory_model == vk::TRUE
-            && coop_shape;
+            && coop_shape
+            // The kernel's shared memory is meant for at most four subgroups.
+            && adapter.min_subgroup_size >= 16;
         cooperative = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default()
             .cooperative_matrix(coop_enabled);
         memory_model = vk::PhysicalDeviceVulkanMemoryModelFeatures::default()
@@ -492,6 +524,7 @@ impl Device {
             plain: vk::Pipeline::null(),
             cooperative: None,
             attention: vk::Pipeline::null(),
+            norm: vk::Pipeline::null(),
             speech: vk::Pipeline::null(),
             speech_gemm: vk::Pipeline::null(),
             retirement_unknown: AtomicBool::new(false),
@@ -548,10 +581,19 @@ impl Device {
         let make_pipeline = |name: &str| compute_pipeline(raw, pipeline_layout, name);
         device.plain = make_pipeline("plain")?;
         device.attention = make_pipeline("attention")?;
+        device.norm = make_pipeline("norm")?;
         device.speech = make_pipeline("transcribe")?;
         device.speech_gemm = make_pipeline("transcribe_gemm")?;
         device.cooperative = if coop_enabled {
-            Some(make_pipeline("cooperative")?)
+            // Shared memory for each subgroup of a workgroup of 64 threads, as many
+            // as there can be: the driver may choose any size it supports.
+            let subgroups = 64 / device.adapter.min_subgroup_size.min(64);
+            Some(specialized_pipeline(
+                raw,
+                pipeline_layout,
+                "cooperative",
+                &[subgroups],
+            )?)
         } else {
             None
         };
@@ -880,14 +922,15 @@ impl Arena {
     fn step(&self, params: Params, buffers: [&str; 7], count: u32) -> Result<Step> {
         let device = &self.device;
         let cooperative = device.cooperative.filter(|_| {
-            params.op == 1 && params.inner.is_multiple_of(16) && params.cols.is_multiple_of(16)
+            params.op == 1 && params.inner.is_multiple_of(64) && params.cols.is_multiple_of(16)
         });
         let (pipeline, groups) = match cooperative {
             Some(pipeline) => (
                 pipeline,
-                params.rows.div_ceil(16) * params.cols.div_ceil(16),
+                params.rows.div_ceil(COOPERATIVE_BLOCK) * params.cols.div_ceil(COOPERATIVE_BLOCK),
             ),
             None if params.op == ATTENTION_OP => (device.attention, count.div_ceil(64)),
+            None if params.op == NORM_OP => (device.norm, params.rows),
             None => (device.plain, count.div_ceil(64)),
         };
         let descriptors = buffers
@@ -1021,6 +1064,12 @@ impl Arena {
     }
 }
 
+/// Rows and columns that one subgroup of the cooperative matrix kernel calculates.
+const COOPERATIVE_BLOCK: u32 = 32;
+
+/// Push-constant operation code for normalization, which has a pipeline of its own.
+const NORM_OP: u32 = 2;
+
 /// The most steps that one submission of the embedding and reranking path holds.
 const STEP_CAPACITY: usize = 128;
 
@@ -1064,7 +1113,7 @@ fn step_work(params: &Params, count: u32) -> u64 {
     let product = |factors: &[u32]| factors.iter().map(|&f| u64::from(f)).product::<u64>();
     match params.op {
         1 => product(&[params.rows, params.cols, params.inner]),
-        2 => product(&[params.rows, params.cols]),
+        NORM_OP => product(&[params.rows, params.cols]),
         // Scores and weighted values.
         ATTENTION_OP => 2 * product(&[params.rows, params.seq, params.heads, params.dim]),
         _ => u64::from(count),
@@ -1595,9 +1644,11 @@ impl Engine {
         rms: bool,
         eps: f32,
     ) -> Result<()> {
+        // The kernel keeps a row in shared memory.
+        ensure!(width <= 1024, "cannot normalize {width} columns");
         self.run(
             Params {
-                op: 2,
+                op: NORM_OP,
                 rows,
                 cols: width,
                 flags: u32::from(rms),

@@ -16,6 +16,9 @@ results changes. A record counts while its fingerprint equals the catalog's.
 
 - **New or changed engine code:** raise the engine's revision, and test each
   hardware row of that engine once more before the next release.
+- **Faster engine code with the same results:** compare the old and the new code's
+  output on a real card, for each model and for short and long texts. If every bit
+  is the same, the revision stays and the existing records count.
 - **Everything else** (packaging, settings, memory handling, a dependency): the
   existing records count. Instead, install the final packages on the computers at
   hand and send each model one request. Its first load runs the self-check
