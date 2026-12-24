@@ -62,11 +62,20 @@ impl SynapseStore {
         Ok(())
     }
 
+    /// Deletes events a week after they were sent, and unsent ones a week after
+    /// they happened. Without the second limit a computer whose message bus is
+    /// missing would collect events for ever and send all of them, long
+    /// outdated, once a bus appears.
     pub fn prune_events(&self, now: u64) -> Result<(), SynapseStoreError> {
         if let Some(cutoff) = now.checked_sub(RETENTION_MS) {
             self.store.with_conn_fenced(|tx| {
+                // Two statements, so that each can use its own partial index.
                 tx.execute(
                     "DELETE FROM event_outbox WHERE published_at < ?1",
+                    [sql_i64(cutoff)?],
+                )?;
+                tx.execute(
+                    "DELETE FROM event_outbox WHERE published_at IS NULL AND created_at < ?1",
                     [sql_i64(cutoff)?],
                 )?;
                 Ok(())

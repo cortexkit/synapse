@@ -1211,7 +1211,8 @@ bodies; readers re-read `diagnostics.findings`.
 Events are hints to **look now**, not replacements for polling. Existing replies
 and polling remain unchanged and authoritative. Fact and outbox writes
 commit together; publication is asynchronous, may be delayed during bus outages,
-and can be retried. All published outbox rows are retained for seven days. Synapse
+and can be retried. Published outbox rows are retained for seven days. An event
+that could not be published within seven days of its commit is dropped. Synapse
 declares no durable consumer. Flow-scoped routes allow only `diagnostics.findings`
 and `events_get`.
 

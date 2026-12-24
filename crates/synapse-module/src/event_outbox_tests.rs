@@ -457,7 +457,7 @@ impl EventBus for FakeBus {
 }
 
 #[tokio::test(start_paused = true)]
-async fn publisher_orders_retries_claim_checks_and_prunes_after_seven_days() {
+async fn publisher_orders_retries_claim_checks_and_prunes_sent_and_unsent_after_seven_days() {
     let (root, store) = fixture("outbox-publisher");
     sql(&store,"INSERT INTO event_outbox(event_id,subject,body,created_at) VALUES ('third','event.synapse.findings_changed.v1','{\"event_id\":\"third\",\"generation\":2,\"worst_severity\":\"warn\"}',30),('first','event.synapse.job_page.v1','{\"page\":0}',10),('second','event.synapse.download_state.v1','{\"state\":\"queued\"}',20);");
     let attempts = Arc::new(Mutex::new(Vec::new()));
@@ -514,14 +514,17 @@ async fn publisher_orders_retries_claim_checks_and_prunes_after_seven_days() {
         4,
         "all published history is kept at day six"
     );
+    // Happened on day six, so it is only two days old when the week ends for
+    // the event before it.
+    sql(&store,"INSERT INTO event_outbox(event_id,subject,body,created_at) VALUES ('recent','event.synapse.job_page.v1','{}',518500000);");
     tokio::time::advance(Duration::from_secs(2 * 24 * 60 * 60)).await;
     tokio::task::yield_now().await;
     assert_eq!(
         count(&store, "event_outbox"),
         1,
-        "expired published history is pruned, unpublished rows remain"
+        "a week ends both published history and events no bus ever took"
     );
-    assert_eq!(store.next_event().unwrap().unwrap().event_id, "pending");
+    assert_eq!(store.next_event().unwrap().unwrap().event_id, "recent");
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     drop(store);
