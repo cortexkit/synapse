@@ -82,7 +82,7 @@ async fn run_catalog_download(
             "",
             format!(
                 "downloads are not possible on this computer: {}",
-                innermost(&error)
+                innermost(error.as_ref())
             ),
         )
     })?;

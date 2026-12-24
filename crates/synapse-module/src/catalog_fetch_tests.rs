@@ -240,3 +240,18 @@ fn content_ranges_are_read_strictly() {
         assert_eq!(content_range_start(other), None, "{other}");
     }
 }
+
+#[test]
+fn an_untrusted_certificate_is_explained_in_plain_words() {
+    let tls = |error| std::io::Error::new(std::io::ErrorKind::InvalidData, error);
+    let unknown = rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer);
+    let message = innermost(&tls(unknown));
+    assert!(
+        message.contains("doesn't trust the certificate"),
+        "{message}"
+    );
+    // Any other fault of a certificate has nothing to do with this computer's list.
+    let expired = rustls::Error::InvalidCertificate(rustls::CertificateError::Expired);
+    let message = innermost(&tls(expired));
+    assert!(!message.contains("doesn't trust"), "{message}");
+}

@@ -136,12 +136,29 @@ fn content_range_start(value: &str) -> Option<u64> {
 /// The last error in a chain. The outer ones only say that a request failed;
 /// the innermost says why: a name that can't be resolved, a refused
 /// connection, a certificate that isn't trusted.
-pub(crate) fn innermost(error: &dyn Error) -> String {
+pub(crate) fn innermost(error: &(dyn Error + 'static)) -> String {
     let mut error = error;
     while let Some(source) = error.source() {
         error = source;
     }
+    if is_unknown_issuer(error) {
+        return "this computer doesn't trust the certificate that the connection came with. \
+                If a company network or an antivirus program inspects connections here, its \
+                certificate must be on this computer's list of trusted certificates"
+            .into();
+    }
     error.to_string()
+}
+
+/// A TLS error reaches us inside an I/O error, which isn't a step in the chain.
+fn is_unknown_issuer(error: &(dyn Error + 'static)) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .and_then(std::io::Error::get_ref)
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+        == Some(&rustls::Error::InvalidCertificate(
+            rustls::CertificateError::UnknownIssuer,
+        ))
 }
 
 /// The partial file, open for writing at its end, with the hash of its content.

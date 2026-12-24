@@ -73,6 +73,7 @@ rustls = { workspace = true }
 url = { workspace = true }
 cortexkit-lease = { workspace = true }
 cortexkit-log = { workspace = true }
+cortexkit-tls = { workspace = true }
 # Without default features the helper links no presence (Touch ID) code;
 # every Synapse finding is fix `none`, so it never needs a confirmation.
 cortexkit-doctor = { version = "=0.5.0", default-features = false }

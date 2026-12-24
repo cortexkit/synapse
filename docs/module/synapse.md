@@ -77,6 +77,8 @@ The download command shows progress and finishes with a line such as `gte-modern
 
 Model downloads automatically use a manually configured proxy from the Windows or macOS network settings. To override it for HTTPS downloads, set `HTTPS_PROXY`, for example to `http://proxy.example.com:8080`. Automatic proxy configuration scripts and proxy auto-discovery aren't used. On Linux, set the environment variable; Linux desktop proxy settings aren't read.
 
+Some company networks and antivirus programs inspect encrypted connections with a certificate of their own. Downloads work there too: a certificate on the computer's own list of trusted certificates is accepted as well as the well-known ones.
+
 Set `HTTPS_PROXY` for your session so the CortexKit service can see it: use `~/.config/environment.d/` on Linux, `launchctl setenv` on macOS, or your user environment variables on Windows, then restart the service with the new environment. An `export` in `.bashrc` doesn't reach the service.
 
 A model loads the first time it is used and tests itself on your hardware before it serves its first result.
@@ -698,7 +700,7 @@ The transcript could not be saved, most likely because the disk is full, or its 
 
 #### Download failures
 
-- `download_failed`: the network failed, the server returned an error, or the disk is full. The message names the file and the cause. The engine has already tried again several times by then. Fix the cause and run the download again; it continues where it stopped, and everything that already arrived is reused. What nobody asks for again is deleted after seven days. If a browser on the same computer reaches the internet through a proxy, see [Install a model](#install-a-model).
+- `download_failed`: the network failed, the server returned an error, or the disk is full. The message names the file and the cause. The engine has already tried again several times by then. Fix the cause and run the download again; it continues where it stopped, and everything that already arrived is reused. What nobody asks for again is deleted after seven days. If the message says that this computer doesn't trust the certificate, ask whoever runs the network, or the maker of the antivirus program, to put their certificate on this computer's list. If a browser on the same computer reaches the internet through a proxy, see [Install a model](#install-a-model).
 - `artifact_invalid`: a file did not match its pinned checksum. The bad file is deleted. Run the download again to replace it.
 
 `download_failed` with "the disk is full" can also appear when you use a model for the first time, because the engine then prepares a converted copy of it. Free some disk space and try again.
