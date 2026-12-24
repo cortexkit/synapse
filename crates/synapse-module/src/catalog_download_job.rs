@@ -262,7 +262,8 @@ impl FileJob<'_> {
             Held::Partial(partial) => partial,
         };
         if !planned.counted {
-            // The plan took a damaged file for a good one.
+            // The file looked complete when the plan was made, so its size wasn't
+            // counted, but the cache check has now found it damaged.
             if let Some(counts) = self.counters().get_mut(self.job_id) {
                 counts.1 = counts.1.saturating_add(file.size_bytes);
             }

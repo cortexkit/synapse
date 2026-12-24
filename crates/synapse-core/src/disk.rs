@@ -16,7 +16,8 @@ pub fn is_storage_full(error: &io::Error) -> bool {
     // ERROR_HANDLE_DISK_FULL and ERROR_DISK_FULL.
     #[cfg(windows)]
     const FULL: &[i32] = &[39, 112];
-    // ENOSPC and EDQUOT. EDQUOT is 122 on Linux and 69 on macOS.
+    // ENOSPC, no space left, and EDQUOT, over the disk quota, which is 122 on
+    // Linux and 69 on macOS.
     #[cfg(target_os = "macos")]
     const FULL: &[i32] = &[28, 69];
     #[cfg(not(any(windows, target_os = "macos")))]

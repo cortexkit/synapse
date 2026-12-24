@@ -27,9 +27,9 @@ pub(super) async fn submit(
         params["request_key"] = json!(format!("ck-synapse-embed:{digest}:{attempt}"));
         let output = request(params.clone()).await?;
         attempt += 1;
-        // The engine keeps a finished job for a day. If the model means another
-        // lane or other numbers since then, it refuses the old key, and the
-        // person has no way to choose a new one.
+        // The engine keeps a finished job for a day. If the model name has since
+        // come to mean another lane, or the lane's fingerprint has changed, the
+        // engine refuses the old key, and the person has no way to choose a new one.
         let conflict = response_error(output.primary())
             .is_some_and(|error| error["code"] == "idempotency_conflict");
         if !conflict || attempt == KEYS {

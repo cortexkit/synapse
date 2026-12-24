@@ -478,8 +478,8 @@ pub(crate) fn select_catalog_lane(
     if ready_passed {
         // A numerical check can pass for a config preload even when the catalog's
         // pinned files were never installed. Skip the install-row lookup only after
-        // this selector has verified it for this model instance. Removal takes the
-        // model out of its Ready slot before it deletes the installation.
+        // this selector has found that row once for this model instance. Removal
+        // takes the model out of its Ready slot before it deletes the installation.
         if state
             .runtime
             .validated_readiness
