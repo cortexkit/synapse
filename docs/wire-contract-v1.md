@@ -276,7 +276,7 @@ The management registry in this snapshot is `embed.query`, `embed.batch`,
 `embed.result`, `rerank.score`, `microllm.oneshot`,
 `model.status`, `model.unload`, `models.list`, `models.catalog`,
 `models.download`, `models.download.cancel`, `models.remove`,
-`cache.pin`, `cache.gc`, `admission.status`, `certify.observations`, `lanes.pause`,
+`cache.gc`, `admission.status`, `certify.observations`, `lanes.pause`,
 `lanes.resume`, `lanes.status`, `diagnostics.findings`, `events_get`, `role.describe`,
 `media.submit`, `media.status`, `media.result`, `media.cancel`,
 `media.upload_begin`, `media.upload_append`, `media.upload_status`,
@@ -1018,9 +1018,8 @@ restore the pre-upgrade store backup before restarting the older binary.
   `meeting_deadlines`, rolling start-delay, waiter, and in-flight values describe
   live execution state. The contract lives in per-request budgets, not this
   snapshot.
-- **cache.pin / cache.gc** — model cache management (content-addressed,
-  shared-lease readers, two-phase GC; GC never deletes under a live reader
-  or a foreign pin).
+- **cache.gc** — model cache management (content-addressed, shared-lease
+  readers, two-phase GC; GC never deletes under a live reader or a pin).
 
 ### Model unload
 

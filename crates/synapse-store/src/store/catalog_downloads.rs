@@ -94,9 +94,9 @@ pub fn is_download_non_terminal(state: &str) -> bool {
 pub trait CatalogBlobCache {
     /// Size in bytes of the published blob, or `None` when it is absent.
     fn blob_size(&self, digest: &str) -> std::io::Result<Option<u64>>;
-    /// Whether any `cache.pin` holds the blob.
+    /// Whether any pin holds the blob.
     fn is_pinned(&self, digest: &str) -> std::io::Result<bool>;
-    /// Drop every `cache.pin` on the blob.
+    /// Drop every pin on the blob.
     fn remove_pins(&self, digest: &str) -> std::io::Result<()>;
     /// Unlink the blob and its cache metadata; returns the bytes unlinked.
     fn delete_blob(&self, digest: &str) -> std::io::Result<u64>;
@@ -218,7 +218,7 @@ pub struct DownloadCleanup {
     /// acquisition row now carries `newly_published`, so its own end decides
     /// about the blob if it too ends without committing.
     pub handed_off: Vec<String>,
-    /// Newly published blobs kept because a member row, a `cache.pin` or a
+    /// Newly published blobs kept because a member row, a pin or a
     /// free-form registration references them.
     pub kept: Vec<String>,
     /// Newly published blobs of a failed job that nothing else references.
@@ -269,7 +269,7 @@ pub struct RegistrationReconciliation {
     pub deleted: Vec<(String, String)>,
     /// Rows deleted because the settings no longer provide their model.
     pub unlisted: Vec<String>,
-    /// Blob digests whose `cache.pin` was dropped with a deleted row.
+    /// Blob digests whose pin was dropped with a deleted row.
     pub unpinned_digests: Vec<String>,
     /// Rows kept in the table but not registered because their `model_id` is
     /// catalog-reserved.
@@ -638,7 +638,7 @@ impl SynapseStore {
     /// One transaction fails every non-terminal download job holding an
     /// acquisition row for the blob, drops every such row, deletes
     /// every install record with a member naming the blob and the member rows
-    /// naming it, drops the blob's `cache.pin`s and unlinks the blob. Other
+    /// naming it, drops the blob's pins and unlinks the blob. Other
     /// blobs are untouched: an affected install's other member rows stay, so
     /// those blobs remain rooted and the next download reuses them and fetches
     /// only the quarantined file. The commit that reinstalls the backend
@@ -976,7 +976,7 @@ fn end_download_job_tx(
 ///
 /// Each newly published blob is handed off when another running job also
 /// acquired it (that job's row takes over `newly_published`), and kept when a
-/// member row, a `cache.pin` or a free-form registration references it. Of the
+/// member row, a pin or a free-form registration references it. Of the
 /// rest, `retain` keeps the blob together with this job's row, so that the next
 /// download of the same file can take both over; otherwise the blob is
 /// unlinked. Blobs the job only reused are pre-existing and never deleted. All

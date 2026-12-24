@@ -113,12 +113,12 @@ use synapse_core::{
     CertifiedShapeEnvelope, Clock, CudaFloorDecision, EmbedEngine, EngineError, EngineErrorStage,
     EngineIdentity, ErrorClass, Fingerprint, FlashAttentionSetting, GenerateOutput,
     GenerateRequest, LaneBudgetSnapshot, LaneScheduler, LoadedModel, MachineProfile, ModelCache,
-    ModelCacheError, ModelCacheIngest, ModelCacheMeta, NormalizationMode, NumericDType,
-    NumericProfile, PoolingStrategy, QueueClass, RerankRequest, ResponseEnvelope,
-    ResponseProvenance, RuntimeConfig, SanitizedTokenizer, SchedulerConfig, StableError,
-    SystemMachineProfileCollector, ThreadPolicyClass, TokenBatch, TokenizationError,
-    TokenizedBatch, TokenizerConfig, TruncationDisclosure, ValidatedArtifact, Vectors, WorkRequest,
-    WorkerPooling, CUDA_WORKER_ENGINE, OWNED_CUDA_MINIMUM_DEVICE_CC, OWNED_CUDA_MINIMUM_DRIVER_API,
+    ModelCacheError, ModelCacheIngest, NormalizationMode, NumericDType, NumericProfile,
+    PoolingStrategy, QueueClass, RerankRequest, ResponseEnvelope, ResponseProvenance,
+    RuntimeConfig, SanitizedTokenizer, SchedulerConfig, StableError, SystemMachineProfileCollector,
+    ThreadPolicyClass, TokenBatch, TokenizationError, TokenizedBatch, TokenizerConfig,
+    TruncationDisclosure, ValidatedArtifact, Vectors, WorkRequest, WorkerPooling,
+    CUDA_WORKER_ENGINE, OWNED_CUDA_MINIMUM_DEVICE_CC, OWNED_CUDA_MINIMUM_DRIVER_API,
     OWNED_CUDA_PTX_VIRTUAL_ARCH,
 };
 use synapse_engine_owned::{

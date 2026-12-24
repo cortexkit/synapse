@@ -1,9 +1,8 @@
 //! Regression tests for request-path faults in catalog downloads, catalog
-//! removal, remote `cache.pin` and in-process Metal deadlines.
+//! removal and in-process Metal deadlines.
 
 use super::*;
 use catalog_runtime_tests::isolated_catalog_state;
-use std::io::Read;
 use tests::{catalog_fixture_config, catalog_test_model, response_result, test_storage_descriptor};
 
 /// Waits for a download job to leave its non-terminal states. The bound only
@@ -141,48 +140,6 @@ async fn owned_metal_calls_stop_waiting_at_the_deadline_and_drain_with_their_per
     }
     drop(model);
     let _ = fs::remove_dir_all(dir);
-}
-
-/// `cache.pin` with an `http://` source fetches through a blocking client,
-/// which panics when called on a Tokio runtime thread.
-#[tokio::test]
-async fn cache_pin_fetches_an_http_source_from_the_async_handler() {
-    let (root, state) = isolated_catalog_state("cache-pin-http", false);
-    let body = b"remote cache.pin fixture bytes".to_vec();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/artifact.bin", listener.local_addr().unwrap());
-    let served = body.clone();
-    // A plain thread, so the server keeps answering however the handler
-    // treats the runtime thread.
-    std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut buffer = [0u8; 4096];
-        let _ = stream.read(&mut buffer).unwrap();
-        stream
-            .write_all(
-                format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    served.len()
-                )
-                .as_bytes(),
-            )
-            .unwrap();
-        stream.write_all(&served).unwrap();
-    });
-    let result = response_result(
-        cache_pin(state.clone(), json!({"source_url": url})).await,
-        "cache.pin",
-    );
-    assert!(result.get("error").is_none(), "{result}");
-    assert!(
-        result["artifact"]["digest"]
-            .as_str()
-            .unwrap()
-            .ends_with(&sha256_hex(&body)),
-        "{result}"
-    );
-    drop(state);
-    fs::remove_dir_all(root).unwrap();
 }
 
 /// A response that keeps going past the pinned size is refused at the first

@@ -1,84 +1,11 @@
 use super::*;
 
 #[derive(Debug, Deserialize)]
-struct CachePinParams {
-    #[serde(default)]
-    digest: Option<String>,
-    #[serde(default)]
-    source_url: Option<String>,
-    #[serde(default)]
-    expected_digest: Option<String>,
-    #[serde(default)]
-    format: Option<String>,
-    #[serde(default)]
-    tokenizer_path: Option<PathBuf>,
-    #[serde(default)]
-    module_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
 struct CacheGcParams {
     #[serde(default)]
     digest: Option<String>,
     #[serde(default)]
     grace_ms: Option<u64>,
-}
-
-pub(crate) async fn cache_pin(state: Arc<ModuleState>, params: Value) -> HandlerOutcome {
-    let params: CachePinParams = match serde_json::from_value(params) {
-        Ok(params) => params,
-        Err(error) => {
-            return channel_error(
-                "invalid_request",
-                format!("invalid cache.pin params: {error}"),
-            )
-        }
-    };
-    let module_id = params
-        .module_id
-        .as_deref()
-        .unwrap_or(&state.module_id)
-        .to_string();
-    if params.source_url.is_none() && params.digest.is_none() {
-        return channel_error(
-            "invalid_request",
-            "cache.pin requires either source_url or digest",
-        );
-    }
-    // Ingest copies, hashes and may fetch over HTTP with a blocking client,
-    // which panics on a Tokio runtime thread; run it on the blocking pool.
-    let cache = Arc::clone(&state.model_cache);
-    let result = tokio::task::spawn_blocking(move || -> Result<ModelCacheMeta, ModelCacheError> {
-        if let Some(source_url) = params.source_url {
-            cache.ingest(ModelCacheIngest {
-                source_url,
-                expected_digest: params.expected_digest.or(params.digest),
-                format: params.format.unwrap_or_else(|| "unknown".to_string()),
-                tokenizer_path: params.tokenizer_path,
-                pin_module_id: Some(module_id),
-            })
-        } else {
-            let digest = params.digest.expect("checked above");
-            cache.pin(&digest, &module_id)
-        }
-    })
-    .await;
-
-    match result {
-        Ok(Ok(meta)) => result_outcome(json!({
-            "module_generation": state.module_generation,
-            "cache_root": state.model_cache.root().to_string_lossy(),
-            "artifact": meta,
-        })),
-        Ok(Err(error)) => result_outcome(error_payload(&state, cache_error_to_wire(error))),
-        Err(error) => result_outcome(error_payload(
-            &state,
-            WireOperationError::from_stable(
-                StableError::engine_crashed(Some(250)),
-                format!("cache.pin blocking task failed: {error}"),
-            ),
-        )),
-    }
 }
 
 pub(crate) async fn cache_gc(state: Arc<ModuleState>, params: Value) -> HandlerOutcome {
@@ -157,10 +84,9 @@ pub(crate) async fn cache_gc(state: Arc<ModuleState>, params: Value) -> HandlerO
 }
 
 pub(crate) fn cache_error_to_wire(error: ModelCacheError) -> WireOperationError {
-    // A held digest lease is the one transient member of this error set: pin and
-    // gc now serialize on the same lease, so a pin that arrives while a reader
-    // or a sweep holds it is refused for timing reasons alone and succeeds on a
-    // retry. Mapping it to artifact_invalid like the rest would tell a caller
+    // A held digest lease is the one transient member of this error set: a
+    // caller that arrives while a reader or a sweep holds it is refused for
+    // timing reasons alone and succeeds on a retry. Mapping it to artifact_invalid like the rest would tell a caller
     // its artifact is permanently broken and must not be retried, which is the
     // opposite of the truth and would strand a healthy blob.
     if matches!(error, ModelCacheError::Lease(_)) {

@@ -22,7 +22,6 @@ pub(crate) async fn dispatch_request(
         "rerank.score" => rerank_score(state, request.params).await,
         "microllm.oneshot" => microllm_oneshot(state, request.params).await,
         "model.unload" => model_unload(state, request.params).await,
-        "cache.pin" => cache_pin(state, request.params).await,
         "cache.gc" => cache_gc(state, request.params).await,
         "admission.status" => admission_status(state).await,
         "model.status" => model_status(state, request.params).await,
@@ -98,7 +97,6 @@ pub(crate) fn management_operations() -> Vec<ManagementOperation> {
         op("models.download", Mutate),
         op("models.download.cancel", Mutate),
         op("models.remove", Mutate),
-        op("cache.pin", Mutate),
         op("cache.gc", Mutate),
         op("admission.status", Query),
     ]

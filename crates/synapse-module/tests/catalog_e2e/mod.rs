@@ -1749,6 +1749,7 @@ async fn retired_management_operations_are_unknown_methods() {
         "aliases.check_index",
         "alias.declare",
         "alias.retract",
+        "cache.pin",
     ] {
         h.next_id += 1;
         let frame = raw_route_frame(
