@@ -16,9 +16,11 @@ use std::io::{Read, Seek, SeekFrom, Write};
 
 mod asr;
 mod persistence;
+mod removal;
 mod residency;
 #[cfg(test)]
 mod tests;
+pub(super) use removal::{holders, QuietLane};
 
 const RETENTION_MS: u64 = 3_600_000;
 /// How long an expired job keeps its replay tombstone (binding and id) and a
@@ -1265,56 +1267,4 @@ pub(super) async fn unload<G: Send + Sync + 'static>(
         .map_err(|e| transient_model_load_error(e.to_string()))??;
     }
     Ok(())
-}
-
-pub(super) fn holders(
-    state: &ModuleState,
-    entry: &catalog::CatalogEntry,
-) -> Result<Vec<Value>, WireOperationError> {
-    let prefix = format!("{}-", entry.id);
-    let mut holders = Vec::new();
-    for (id, cache) in state
-        .runtime
-        .media
-        .lanes
-        .lock()
-        .expect("media lanes")
-        .iter()
-        .filter(|(id, _)| id.starts_with(&prefix))
-    {
-        match cache.try_lock() {
-            Ok(lane) if lane.host.is_none() && lane.asr.is_none() => {}
-            _ => holders.push(json!({"kind":"media_lane","lane_id":id})),
-        }
-    }
-    for (id, _) in state
-        .runtime
-        .media
-        .admitting
-        .lock()
-        .expect("media admissions")
-        .iter()
-        .filter(|(id, _)| id.starts_with(&prefix))
-    {
-        holders.push(json!({"kind":"request","lease_id":format!("media-submit:{id}")}));
-    }
-    let pending = state
-        .store
-        .sqlite()
-        .with_conn(|c| {
-            let mut q = c.prepare(
-                "SELECT id FROM media_jobs WHERE lane LIKE ?1 AND state IN ('queued','running')",
-            )?;
-            let jobs = q
-                .query_map([format!("{prefix}%")], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(jobs)
-        })
-        .map_err(catalog_store_error)?;
-    holders.extend(
-        pending
-            .into_iter()
-            .map(|id| json!({"kind":"media_job","job_id":id})),
-    );
-    Ok(holders)
 }

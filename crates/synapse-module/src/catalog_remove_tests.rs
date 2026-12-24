@@ -1,10 +1,12 @@
-//! The files that loads leave in the model folder, and who may hold its lock.
+//! Removing models that were used, what a removal deletes, and who may hold the
+//! model folder's lock.
 
 use super::*;
 use catalog_runtime_tests::isolated_catalog_state;
-use tests::response_result;
+use tests::{catalog_fixture_config, catalog_test_model, response_result};
 
 const GTE: &str = "gte-modernbert-base";
+const PARAKEET: &str = "parakeet-tdt-0.6b-v3";
 const QWEN_ASR: &str = catalog::qwen_asr::MODEL;
 
 /// Records `id` as installed for `backend`, with one member per digest.
@@ -35,6 +37,25 @@ fn install(state: &ModuleState, id: &str, backend: &str, members: &[&str]) {
         .unwrap();
 }
 
+/// Puts a loaded model into the lane's slot, as a request would have.
+fn load(state: &ModuleState, root: &Path, lane: &str) -> std::sync::Weak<EmbeddingModel> {
+    let mut spec = catalog_fixture_config("gte-modernbert-base.owned-vulkan");
+    spec.model_id = lane.into();
+    let model = catalog_test_model(root, &spec);
+    let loaded = Arc::downgrade(&model);
+    state.runtime.catalog.lock().unwrap().insert(
+        lane.into(),
+        ModelSlot {
+            spec,
+            loaded: Some(model),
+            state: ModelRuntimeState::Ready,
+            notify: Arc::new(Notify::new()),
+            last_cold_load_ms: None,
+        },
+    );
+    loaded
+}
+
 async fn remove(state: &Arc<ModuleState>, id: &str) -> Value {
     response_result(
         models_remove(state.clone(), json!({"catalog_id":id})).await,
@@ -57,6 +78,165 @@ fn converted_digest(state: &ModuleState, id: &str, backend: &str) -> String {
         .artifact_digest()
         .trim_start_matches("sha256:")
         .into()
+}
+
+#[tokio::test]
+async fn removing_a_used_model_unloads_it_first() {
+    let (root, state) = isolated_catalog_state("remove-loaded", true);
+    install(&state, GTE, "metal", &[]);
+    let loaded = load(&state, &root, "gte-modernbert-base-metal");
+    let removed = remove(&state, GTE).await;
+    assert!(removed.get("error").is_none(), "{removed}");
+    assert!(state.store.catalog_installs(GTE).unwrap().is_empty());
+    assert!(loaded.upgrade().is_none(), "the engine is still held");
+    assert!(model_slot_snapshot(&state.runtime, "gte-modernbert-base-metal").is_none());
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// The clock is paused, so the ten seconds pass at once.
+#[tokio::test(start_paused = true)]
+async fn removal_gives_running_work_ten_seconds_and_then_leaves_the_model_loaded() {
+    let (root, state) = isolated_catalog_state("remove-busy", true);
+    let lane = "gte-modernbert-base-metal";
+    install(&state, GTE, "metal", &[]);
+    load(&state, &root, lane);
+    let request = lane_serving_gate(&state.runtime, lane)
+        .try_read_owned()
+        .unwrap();
+    let started = tokio::time::Instant::now();
+    let refused = remove(&state, GTE).await;
+    assert_eq!(refused["error"]["code"], "model_in_use", "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["holders"],
+        json!([{"kind":"request","lease_id":lane}])
+    );
+    let waited = started.elapsed();
+    assert!(
+        (Duration::from_secs(10)..Duration::from_secs(11)).contains(&waited),
+        "{waited:?}"
+    );
+    let slot = model_slot_snapshot(&state.runtime, lane).unwrap();
+    assert!(matches!(slot.state, ModelRuntimeState::Ready) && slot.loaded.is_some());
+    drop(slot);
+
+    // The same removal goes through when the work ends while it waits.
+    let removing = tokio::spawn({
+        let state = state.clone();
+        async move { remove(&state, GTE).await }
+    });
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    drop(request);
+    let removed = removing.await.unwrap();
+    assert!(removed.get("error").is_none(), "{removed}");
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Requests that already have the model finish; none can take it meanwhile.
+#[tokio::test(start_paused = true)]
+async fn a_busy_caller_cannot_take_the_lane_while_it_is_being_removed() {
+    let (root, state) = isolated_catalog_state("remove-takes-lane", true);
+    let lane = "gte-modernbert-base-metal";
+    install(&state, GTE, "metal", &[]);
+    let resolved = load(&state, &root, lane).upgrade().unwrap();
+    let removing = tokio::spawn({
+        let state = state.clone();
+        async move { remove(&state, GTE).await }
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let slot = model_slot_snapshot(&state.runtime, lane).unwrap();
+    assert!(
+        slot.loaded.is_none(),
+        "a new request could still find the model"
+    );
+    assert!(catalog_lane_lock(&state.runtime, lane)
+        .try_lock_owned()
+        .is_err());
+    // The request that has the model can still reach its lane.
+    drop(
+        lane_serving_gate(&state.runtime, lane)
+            .try_read_owned()
+            .unwrap(),
+    );
+    drop(resolved);
+    let removed = removing.await.unwrap();
+    assert!(removed.get("error").is_none(), "{removed}");
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn parakeet_stays_while_qwen_asr_is_installed() {
+    let (root, state) = isolated_catalog_state("remove-companion", true);
+    install(&state, PARAKEET, "metal", &[]);
+    install(&state, QWEN_ASR, "metal", &[]);
+    let refused = remove(&state, PARAKEET).await;
+    assert_eq!(refused["error"]["code"], "model_in_use", "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["holders"],
+        json!([{"kind":"installed_model","model_id":QWEN_ASR}])
+    );
+    assert_eq!(state.store.catalog_installs(PARAKEET).unwrap().len(), 1);
+    for id in [QWEN_ASR, PARAKEET] {
+        let removed = remove(&state, id).await;
+        assert!(removed.get("error").is_none(), "{removed}");
+    }
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn removing_a_model_deletes_and_counts_its_converted_package() {
+    let (root, state) = isolated_catalog_state("remove-converted", true);
+    let digest = converted_digest(&state, GTE, "vulkan");
+    let other = converted_digest(&state, PARAKEET, "vulkan");
+    install(&state, GTE, "vulkan", &[]);
+    install(&state, PARAKEET, "vulkan", &[]);
+    let package = write_blob(&state, &digest, b"converted search model");
+    let kept = write_blob(&state, &other, b"converted speech model");
+    let removed = remove(&state, GTE).await;
+    assert_eq!(
+        removed["freed_bytes"],
+        b"converted search model".len(),
+        "{removed}"
+    );
+    assert!(!package.exists());
+    assert!(kept.exists(), "another installed model was converted to it");
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// The assembled package names the downloaded files again. Their bytes are free
+/// only when both names are gone, and count once.
+#[tokio::test]
+async fn removing_qwen_asr_deletes_its_package_and_converted_weights() {
+    let (root, state) = isolated_catalog_state("remove-qwen-asr", true);
+    let body = b"downloaded weights";
+    let digest = sha256_hex(body);
+    install(&state, QWEN_ASR, "metal", &[&digest]);
+    let blob = write_blob(&state, &digest, body);
+    let cache = state.model_cache.root().to_path_buf();
+    let package = cache.join("owned-metal-models").join("a".repeat(64));
+    fs::create_dir_all(&package).unwrap();
+    fs::hard_link(&blob, package.join("model.safetensors")).unwrap();
+    let roots = serde_json::to_vec(&[&digest]).unwrap();
+    fs::write(package.join("role-digests.json"), &roots).unwrap();
+    let converted = cache.join("qwen3-asr-derived/owned-decode-q8/key");
+    fs::create_dir_all(&converted).unwrap();
+    fs::write(converted.join("weights.q8_0"), b"8-bit").unwrap();
+    fs::write(converted.join("remaining.f16.safetensors"), b"16-bit").unwrap();
+
+    let removed = remove(&state, QWEN_ASR).await;
+    assert_eq!(
+        removed["freed_bytes"],
+        body.len() + roots.len() + b"8-bit".len() + b"16-bit".len(),
+        "{removed}"
+    );
+    assert!(!blob.exists() && !package.exists());
+    assert!(!cache.join("qwen3-asr-derived").exists());
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -151,6 +331,7 @@ fn handlers_wait_for_the_folder_lock_off_the_runtime_threads() {
     for method in [
         "models.download",
         "models.download.cancel",
+        "models.remove",
         "cache.gc",
         "embed.batch",
     ] {
@@ -173,6 +354,9 @@ fn handlers_wait_for_the_folder_lock_off_the_runtime_threads() {
                             }
                             "models.download.cancel" => {
                                 models_download_cancel(state, json!({"job_id":"none"})).await
+                            }
+                            "models.remove" => {
+                                models_remove(state, json!({"catalog_id":PARAKEET})).await
                             }
                             "cache.gc" => cache_gc(state, json!({})).await,
                             _ => {
@@ -295,4 +479,31 @@ fn a_failed_package_copy_leaves_no_partial_model() {
     assert_eq!(fs::read_dir(packages).unwrap().count(), 0);
     drop(state);
     fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_model_that_fails_its_self_check_is_unloaded() {
+    use tests::ane_readiness_tests::{
+        finish_ane_lane_fixture, packing_lane_fixture, PACKING_TEST_LANE,
+    };
+    let (fixture, _peer) = packing_lane_fixture(ModuleConfig::default(), false).await;
+    let loaded = Arc::downgrade(
+        &model_slot_snapshot(&fixture.state.runtime, PACKING_TEST_LANE)
+            .unwrap()
+            .loaded
+            .unwrap(),
+    );
+    let Err(error) = run_lane_check(&fixture.state, PACKING_TEST_LANE).await else {
+        panic!("the mock worker cannot match the reference outputs");
+    };
+    assert_eq!(error.code, "self_check_failed", "{error:?}");
+    let slot = model_slot_snapshot(&fixture.state.runtime, PACKING_TEST_LANE).unwrap();
+    assert!(
+        matches!(slot.state, ModelRuntimeState::Unloaded),
+        "{:?}",
+        slot.state
+    );
+    assert!(loaded.upgrade().is_none(), "the failed model is still held");
+    finish_ane_lane_fixture(fixture).await;
 }

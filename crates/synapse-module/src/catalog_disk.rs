@@ -106,6 +106,17 @@ fn converted_digest(
         .transpose()
 }
 
+/// The converted packages of every lane of a model, installed or not.
+pub(crate) fn converted_digests(
+    entry: &catalog::CatalogEntry,
+) -> Result<BTreeSet<String>, WireOperationError> {
+    entry
+        .backends
+        .iter()
+        .filter_map(|backend| converted_digest(backend).transpose())
+        .collect()
+}
+
 /// Everything the installed and the loading lanes read from the blob folder:
 /// their downloaded files and the packages converted from them.
 pub(crate) fn digests_in_use(state: &ModuleState) -> Result<BTreeSet<String>, WireOperationError> {
@@ -143,4 +154,35 @@ pub(crate) fn digests_in_use(state: &ModuleState) -> Result<BTreeSet<String>, Wi
         }
     }
     Ok(digests)
+}
+
+/// How many directory entries name the same file, or `None` where the file
+/// system doesn't say.
+#[cfg_attr(not(any(unix, windows)), allow(unused_variables))]
+fn link_count(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(path).ok().map(|metadata| metadata.nlink())
+    }
+    #[cfg(windows)]
+    {
+        let file = fs::File::open(path).ok()?;
+        synapse_native_probe::windows::link_count(&file)
+            .ok()
+            .map(u64::from)
+    }
+    #[cfg(not(any(unix, windows)))]
+    None
+}
+
+/// The bytes that deleting this name frees: none while a hard link, such as the
+/// one in an assembled Qwen3-ASR package, still names the same file.
+pub(crate) fn bytes_freed_by_unlinking(path: &Path) -> std::io::Result<u64> {
+    let bytes = fs::metadata(path)?.len();
+    Ok(if link_count(path).unwrap_or(1) > 1 {
+        0
+    } else {
+        bytes
+    })
 }

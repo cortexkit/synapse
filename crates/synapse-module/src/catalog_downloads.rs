@@ -8,11 +8,6 @@ struct ModelsDownloadParams {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ModelsRemoveParams {
-    catalog_id: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ModelsCancelParams {
     job_id: String,
 }
@@ -50,7 +45,7 @@ pub(crate) fn huggingface_resolve_url(
     Ok(url.to_string())
 }
 
-fn catalog_entry_for_management<'a>(
+pub(crate) fn catalog_entry_for_management<'a>(
     runtime: &'a RuntimeState,
     id: &str,
 ) -> Result<&'a catalog::CatalogEntry, WireOperationError> {
@@ -472,140 +467,6 @@ pub(crate) fn catalog_blob_referenced(
         }
     }
     Ok(false)
-}
-
-fn catalog_holders(
-    state: &ModuleState,
-    entry: &catalog::CatalogEntry,
-) -> Result<Vec<Value>, WireOperationError> {
-    let mut holders = Vec::new();
-    for backend in &entry.backends {
-        let id = backend.lane_id(&entry.id);
-        if let Some(slot) = model_slot_snapshot(&state.runtime, &id) {
-            if slot.loaded.is_some() {
-                holders.push(json!({"kind":"loaded","model_id":id}));
-            }
-            if matches!(
-                slot.state,
-                ModelRuntimeState::Loading | ModelRuntimeState::Validating
-            ) {
-                holders.push(json!({"kind":"request","lease_id":format!("catalog-load:{id}")}));
-            }
-        }
-        if state
-            .runtime
-            .catalog_loads
-            .lock()
-            .expect("catalog loads")
-            .contains_key(&id)
-        {
-            holders.push(json!({"kind":"request","lease_id":format!("catalog-load:{id}")}));
-        }
-        if let Some(check_id) = state
-            .runtime
-            .self_check_holders
-            .lock()
-            .expect("self-check holders")
-            .get(&id)
-        {
-            holders.push(json!({"kind":"self_check","check_id":check_id}));
-        }
-    }
-    if let Some(job) = state
-        .store
-        .active_download_job(&catalog_request_digest(entry))
-        .map_err(catalog_store_error)?
-    {
-        holders.push(json!({"kind":"job","job_id":job.job_id}));
-    }
-    for (job, id) in state
-        .runtime
-        .catalog_jobs
-        .lock()
-        .expect("catalog jobs")
-        .iter()
-    {
-        if id == &entry.id {
-            holders.push(json!({"kind":"job","job_id":job}));
-        }
-    }
-    Ok(holders)
-}
-pub(crate) async fn models_remove(state: Arc<ModuleState>, params: Value) -> HandlerOutcome {
-    let params: ModelsRemoveParams = match serde_json::from_value(params) {
-        Ok(p) => p,
-        Err(e) => return channel_error("invalid_request", e.to_string()),
-    };
-    let result = (|| {
-        let _disk = state
-            .runtime
-            .catalog_disk
-            .lock()
-            .expect("catalog disk lock");
-        let entry = catalog_entry_for_management(&state.runtime, &params.catalog_id)?;
-        let mut holders = catalog_holders(&state, entry)?;
-        holders.extend(media_jobs::holders(&state, entry)?);
-        if !holders.is_empty() {
-            return Err(catalog_wire_error(
-                "model_in_use",
-                json!({"catalog_id":entry.id,"holders":holders}),
-                "catalog model is in use",
-            ));
-        }
-        let installs = state
-            .store
-            .catalog_installs(&entry.id)
-            .map_err(catalog_store_error)?;
-        let manifests = installs
-            .iter()
-            .map(|i| i.manifest_digest.clone())
-            .collect::<BTreeSet<_>>();
-        invalidate_validated_readiness(&state.runtime);
-        // Commit the metadata removal before unlinking any blob. Unlinking
-        // cannot be rolled back, so a crash or unlink error afterwards must
-        // leave extra bytes for cache.gc, never install rows naming missing files.
-        let digests = state
-            .store
-            .sqlite()
-            .with_conn_fenced(|tx| {
-                let mut q = tx.prepare(
-                    "SELECT DISTINCT digest FROM catalog_install_members WHERE catalog_id=?1",
-                )?;
-                let digests = q
-                    .query_map([&entry.id], |r| r.get::<_, String>(0))?
-                    .collect::<Result<Vec<_>, _>>()?;
-                drop(q);
-                tx.execute(
-                    "DELETE FROM catalog_install_members WHERE catalog_id=?1",
-                    [&entry.id],
-                )?;
-                tx.execute(
-                    "DELETE FROM catalog_installs WHERE catalog_id=?1",
-                    [&entry.id],
-                )?;
-                tx.execute(
-                    "DELETE FROM catalog_self_checks WHERE catalog_id=?1",
-                    [&entry.id],
-                )?;
-                Ok(digests)
-            })
-            .map_err(catalog_store_error)?;
-        invalidate_validated_readiness(&state.runtime);
-        {
-            let mut slots = state.runtime.catalog.lock().expect("runtime catalog");
-            for b in &entry.backends {
-                slots.remove(&b.lane_id(&entry.id));
-            }
-        }
-        // A removed lane may have carried a failed self-check finding.
-        state.runtime.findings_changed.notify_one();
-        let freed = catalog_remove::reclaim_unrooted_blobs(&state, &digests);
-        Ok(json!({"catalog_id":entry.id,"removed_manifests":manifests,"freed_bytes":freed}))
-    })();
-    match result {
-        Ok(v) => result_outcome(v),
-        Err(e) => result_outcome(error_payload(&state, e)),
-    }
 }
 
 pub(crate) fn catalog_engine_fault(id: &str, call: &str) -> Result<(), EngineError> {

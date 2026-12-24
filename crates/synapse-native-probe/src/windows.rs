@@ -5,7 +5,8 @@ use std::os::windows::io::AsRawHandle;
 
 use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
 use windows_sys::Win32::Storage::FileSystem::{
-    FileBasicInfo, FileIdInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO, FILE_ID_INFO,
+    FileBasicInfo, FileIdInfo, FileStandardInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO,
+    FILE_ID_INFO, FILE_STANDARD_INFO,
 };
 use windows_sys::Win32::System::SystemInformation::{
     GetNativeSystemInfo, GlobalMemoryStatusEx, MEMORYSTATUSEX, OSVERSIONINFOW, SYSTEM_INFO,
@@ -154,6 +155,27 @@ pub fn file_identity(file: &File) -> io::Result<FileIdentity> {
         file_id: id.FileId.Identifier,
         change_time: basic.ChangeTime,
     })
+}
+
+/// How many directory entries (hard links) name an open file. Deleting one
+/// frees its bytes only when it is the last.
+pub fn link_count(file: &File) -> io::Result<u32> {
+    let mut standard = FILE_STANDARD_INFO::default();
+    // SAFETY: the handle is borrowed from `file` for this call; standard is an
+    // initialized FILE_STANDARD_INFO of the advertised size, written
+    // synchronously, and the call keeps no pointer to it.
+    let read = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStandardInfo,
+            (&raw mut standard).cast(),
+            size_of::<FILE_STANDARD_INFO>() as u32,
+        )
+    };
+    if read == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(standard.NumberOfLinks)
 }
 
 #[cfg(test)]

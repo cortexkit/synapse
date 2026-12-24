@@ -1344,21 +1344,7 @@ async fn catalog_real_metal_redirect_download_self_checks_and_serves_without_pro
         h.call("models.list", serde_json::json!({})).await["models"][0]["self_check"]["state"],
         "passed"
     );
-    let loaded_remove = h
-        .call(
-            "models.remove",
-            serde_json::json!({"catalog_id":"gte-modernbert-base"}),
-        )
-        .await;
-    assert_eq!(loaded_remove["error"]["code"], "model_in_use");
-    assert_eq!(
-        h.call(
-            "model.unload",
-            serde_json::json!({"model_id":"gte-modernbert-base-metal"})
-        )
-        .await["state"],
-        "unloaded"
-    );
+    // The model is still loaded: removal stops it by itself.
     let cache = h.fixture_root.join("cache");
     let before_remove = directory_bytes(&cache.join("blobs"))
         + directory_bytes(&cache.join("owned-metal-packages"))

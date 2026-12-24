@@ -122,7 +122,8 @@ fn catalog_directory_bytes(root: &Path) -> std::io::Result<u64> {
             if kind.is_dir() {
                 pending.push(entry.path());
             } else if kind.is_file() {
-                bytes = bytes.saturating_add(entry.metadata()?.len());
+                bytes =
+                    bytes.saturating_add(catalog_disk::bytes_freed_by_unlinking(&entry.path())?);
             }
         }
     }
@@ -144,6 +145,14 @@ fn remove_owned_package_directory(path: &Path) -> std::io::Result<u64> {
 
 /// The folder with the weights that Qwen3-ASR's loads convert from its download.
 pub(crate) const QWEN_ASR_DERIVED: &str = "qwen3-asr-derived";
+
+/// Deletes the converted Qwen3-ASR weights and returns their size.
+pub(crate) fn remove_qwen_asr_derived(cache: &Path) -> std::io::Result<u64> {
+    match remove_owned_package_directory(&cache.join(QWEN_ASR_DERIVED)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        removed => removed,
+    }
+}
 
 /// Deletes what an earlier run left unfinished when it was stopped: half-built
 /// packages, half-converted weights and half-deleted folders. Nothing else ever
@@ -288,8 +297,18 @@ impl store::CatalogBlobCache for CatalogCache<'_> {
     }
     fn delete_blob(&self, digest: &str) -> std::io::Result<u64> {
         let path = self.0.blob_path(digest);
-        let bytes = self.blob_size(digest)?.unwrap_or(0);
-        let packages = synapse_engine_owned::remove_compiled_packages(self.0.root(), &path);
+        let bytes = match catalog_disk::bytes_freed_by_unlinking(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => return Err(error),
+        };
+        // An engine that loads the blob itself keeps its compiled package in the
+        // second folder, under a name made from the blob's path.
+        let packages = synapse_engine_owned::remove_compiled_packages(self.0.root(), &path)
+            .saturating_add(synapse_engine_owned::remove_compiled_packages(
+                &self.0.root().join("owned-metal-packages"),
+                &path,
+            ));
         remove_catalog_file(&path)?;
         remove_catalog_file(&self.0.meta_path(digest))?;
         Ok(bytes.saturating_add(packages))

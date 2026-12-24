@@ -474,8 +474,8 @@ pub(crate) fn select_catalog_lane(
     if ready_passed {
         // A numerical check can pass for a config preload even when the catalog's
         // pinned files were never installed. Skip the install-row lookup only after
-        // this selector has verified it for this model instance. Removal cannot
-        // delete the installation while the model is resident.
+        // this selector has verified it for this model instance. Removal takes the
+        // model out of its Ready slot before it deletes the installation.
         if state
             .runtime
             .validated_readiness
@@ -952,10 +952,57 @@ pub(crate) async fn run_lane_check(
                 format!("model '{model_id}' is not loaded"),
             )
         })?;
-    check_profile_model(state, model.clone()).await?;
-    drop(guard);
-    start_ready_lane_work(&state.runtime, &model);
-    Ok(model)
+    match check_profile_model(state, model.clone()).await {
+        Ok(()) => {
+            drop(guard);
+            start_ready_lane_work(&state.runtime, &model);
+            Ok(model)
+        }
+        Err(error) => {
+            let (id, _) = profile_check_identity(state, &model)?;
+            if profile_preload_check_status(state, &id)? == "failed" {
+                let gate = lane_serving_gate(&state.runtime, model_id).write_owned();
+                retire_failed_model(&state.runtime, model, &error, guard, gate).await;
+            }
+            Err(error)
+        }
+    }
+}
+
+/// Unloads a model whose self-check failed: it won't serve again under this
+/// check, so it must not keep its memory or stand in the way of removing the
+/// model. The caller holds the lane lock and hands it over with the serving
+/// gate, so nothing uses the engine while it stops.
+async fn retire_failed_model(
+    runtime: &RuntimeState,
+    model: Arc<EmbeddingModel>,
+    error: &WireOperationError,
+    guard: tokio::sync::OwnedMutexGuard<()>,
+    gate: impl std::future::Future<Output = tokio::sync::OwnedRwLockWriteGuard<()>>,
+) {
+    let lane = model.model_id.clone();
+    // Requests for a catalog lane read the failed check before they load. A
+    // startup model has no such lookup, so its slot keeps the failure itself;
+    // otherwise each request would load the model again only to refuse it.
+    let state = if resolved_catalog_lane(runtime, &lane).is_some() {
+        ModelRuntimeState::Unloaded
+    } else {
+        ModelRuntimeState::Failed(error.clone())
+    };
+    set_model_slot_state(runtime, &lane, state);
+    let gate = gate.await;
+    let unloaded = tokio::task::spawn_blocking(move || {
+        let _guards = (guard, gate);
+        unload_embedding_model_blocking(model)
+    })
+    .await;
+    match unloaded {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(target: "lifecycle", model_id = %lane,
+            code = %error.code, "could not unload a model that failed its self-check"),
+        Err(error) => tracing::warn!(target: "lifecycle", model_id = %lane, %error,
+            "unloading a model that failed its self-check panicked"),
+    }
 }
 
 /// Background work for a lane whose numerical self-check has passed: packed
@@ -1377,13 +1424,12 @@ pub(crate) fn catalog_failed_load(
     }
     Some(error)
 }
-struct CatalogInvocation {
+/// Lists a running self-check as a holder of its lane.
+struct SelfCheckHolder {
     runtime: Arc<RuntimeState>,
     lane: String,
-    _guard: tokio::sync::OwnedMutexGuard<()>,
-    _gate: tokio::sync::OwnedRwLockWriteGuard<()>,
 }
-impl Drop for CatalogInvocation {
+impl Drop for SelfCheckHolder {
     fn drop(&mut self) {
         self.runtime
             .self_check_holders
@@ -1391,6 +1437,11 @@ impl Drop for CatalogInvocation {
             .expect("self-check holders")
             .remove(&self.lane);
     }
+}
+struct CatalogInvocation {
+    _holder: SelfCheckHolder,
+    guard: tokio::sync::OwnedMutexGuard<()>,
+    gate: tokio::sync::OwnedRwLockWriteGuard<()>,
 }
 pub(crate) async fn ensure_catalog_lane_ready(
     state: Arc<ModuleState>,
@@ -1734,10 +1785,12 @@ async fn ensure_catalog_lane_ready_owned(
         .expect("self-check holders")
         .insert(lane.clone(), check_id.clone());
     let invocation = CatalogInvocation {
-        runtime: state.runtime.clone(),
-        lane: lane.clone(),
-        _guard: guard,
-        _gate: gate,
+        _holder: SelfCheckHolder {
+            runtime: state.runtime.clone(),
+            lane: lane.clone(),
+        },
+        guard,
+        gate,
     };
     let call_model = model.clone();
     let call_entry = entry.clone();
@@ -1748,7 +1801,7 @@ async fn ensure_catalog_lane_ready_owned(
         (result, _invocation)
     });
     match tokio::time::timeout(Duration::from_millis(2000), handle).await {
-        Ok(Ok((Ok((passed, observed, threshold)), _invocation))) => {
+        Ok(Ok((Ok((passed, observed, threshold)), invocation))) => {
             let reason = if passed {
                 None
             } else {
@@ -1770,12 +1823,22 @@ async fn ensure_catalog_lane_ready_owned(
                 Ok(model)
             } else {
                 tracing::warn!(model_id=%lane,backend=%backend.backend,%check_id,observed,threshold,key=%key,"catalog numerical self-check failed");
-                Err(catalog_self_check_failed(
+                let error = catalog_self_check_failed(
                     &entry,
                     &backend,
                     &check_id,
                     &json!("numerical_mismatch"),
-                ))
+                );
+                let CatalogInvocation { guard, gate, .. } = invocation;
+                retire_failed_model(
+                    &state.runtime,
+                    model,
+                    &error,
+                    guard,
+                    std::future::ready(gate),
+                )
+                .await;
+                Err(error)
             }
         }
         other => {

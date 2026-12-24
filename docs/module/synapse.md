@@ -79,13 +79,17 @@ A proxy that is set in the Windows or macOS network settings isn't used for down
 
 A model loads the first time it is used and tests itself on your hardware before it serves its first result.
 
+Some models are converted for your hardware at first use, and the converted copy stays on disk next to the download. It takes up to as much space as the download itself; for `qwen3-asr-1.7b` it takes about 3 GB.
+
 ### See what is installed
 
 Run `ck synapse models list`. It prints one row per catalog model with its id, task, download size, install state and the lanes that can run here, marking the default lane with `(default)`.
 
 ### Remove a model
 
-Run `ck synapse models remove <catalog-id>`. A model that is still in use (loaded, or held by a running job) is not removed; the reply names what holds it. Wait for that work to finish and try again.
+Run `ck synapse models remove <catalog-id>`. This deletes the download and everything the engine made from it, and frees the model's memory. If the model is working at that moment, the command waits up to 10 seconds. If the work takes longer, or the model is still being downloaded, nothing is removed and the reply names what holds it; try again when that has finished.
+
+Qwen3-ASR takes its word times from Parakeet, so `parakeet-tdt-0.6b-v3` can't be removed while `qwen3-asr-1.7b` is installed. Remove `qwen3-asr-1.7b` first.
 
 ### Pause the Neural Engine
 
@@ -168,7 +172,7 @@ The Neural Engine limit is shorter because it is the longest length tested on th
 
 ### Self-checks
 
-Before a model serves its first result on a computer, it runs a numerical self-check against reference results that ship with the catalog. A model that fails is not used. After an operating-system update, each installed model checks itself again: models that had passed before re-check when the engine starts, and the others on their next load.
+Before a model serves its first result on a computer, it runs a numerical self-check against reference results that ship with the catalog. A model that fails is not used and leaves memory again. After an operating-system update, each installed model checks itself again: models that had passed before re-check when the engine starts, and the others on their next load.
 
 ### Neural Engine compiling
 
@@ -231,7 +235,7 @@ Change it only to use a Hugging Face mirror. Downloaded files are still checked 
 
 ### `/cache_max_bytes`
 
-Model cache size. A size budget, in bytes, for the downloaded-model cache. A cache clean-up removes eligible files until the cache fits under it.
+Model cache size. A size budget, in bytes, for the downloaded-model cache. A cache clean-up removes files that no installed model needs until the cache fits under it.
 
 - Type: whole number, 0 or more
 - Default: `34359738368` (32 GiB)
@@ -599,7 +603,7 @@ Stops the running download of a model, also one that another program started. If
 
 #### `ck synapse models remove <catalog-id>`
 
-Removes an installed model and prints one line such as `gte-modernbert-base removed; freed 301.6 MB`. With `--json` it prints the raw `models.remove` reply instead. A model still in use is not removed; the reply lists what holds it.
+Removes an installed model and prints one line such as `gte-modernbert-base removed; freed 301.6 MB`. With `--json` it prints the raw `models.remove` reply instead. The freed size includes the files converted from the download. If the model is working, the command waits up to 10 seconds; a model that is still in use after that is not removed, and the reply lists what holds it.
 
 #### `ck synapse lanes pause --minutes <1-120> --reason <text>`
 

@@ -127,8 +127,10 @@ result envelope below. In particular, undeclared engines use `unsupported`
 - `model_in_use` — class `permanent`, no `retry_after_ms`, not safe to retry
   the same request. Emitted when a removal or unload would disturb a model that
   is still held. `details`: `{catalog_id, holders[]}`, each holder
-  `{kind: "loaded", model_id}` | `{kind: "job", job_id}` |
-  `{kind: "self_check", check_id}` | `{kind: "request", lease_id}`.
+  `{kind: "job", job_id}` | `{kind: "media_job", job_id}` |
+  `{kind: "self_check", check_id}` | `{kind: "request", lease_id}` |
+  `{kind: "installed_model", model_id}`. An `installed_model` can't work without
+  the refused model; it has to be removed first.
   **Consumer disposition:** release or wait out the named holders, then issue
   a new request.
 - `download_failed` — class `transient`, `retry_after_ms: 1000`, safe to retry
@@ -826,19 +828,28 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   those another running job needs, and the blobs that this download published
   and that no install, pin, registration or other job uses.
 - **`models.remove`** (mutate) `{catalog_id}` → `{catalog_id, removed_manifests[],
-  freed_bytes}`. Removes every current and stale install and its self-check
-  rows, then unlinks only unreferenced member blobs and owned compiled packages.
-  Freed bytes are the on-disk bytes actually unlinked. The row removal commits
-  before any unlink; a blob whose unlink then fails stays on disk unreferenced,
-  for `cache.gc` to reclaim, and the removal still succeeds. Checks, in order: a
-  derived lane id is `invalid_request {model_id, catalog_id}`; an absent catalog
-  id is `unknown_model {model_id}`; any active holder is `model_in_use
-  {catalog_id, holders[]}`. Holders are `{kind: loaded, model_id}`, `{kind: job,
-  job_id}`, `{kind: self_check, check_id}` or `{kind: request, lease_id}`.
-  An active first download is a holder even before any install commits. Only
-  after the in-use check may an uninstalled entry return empty manifests and
-  zero freed bytes. Malformed or unknown-field params remain channel errors;
-  the listed semantic refusals are result-envelope wire errors with details.
+  freed_bytes}`. Takes every lane of the model out of use, waits up to 10000 ms
+  for running work to end, unloads loaded lanes, and removes every current and
+  stale install with its self-check rows. No request can load the model again in
+  between. Then it unlinks everything made from the model that nothing else
+  references: downloaded blobs, converted packages, owned compiled packages and
+  the converted Qwen3-ASR weights. Freed bytes are the on-disk bytes actually
+  freed; a file with several hard links counts once. The row removal commits
+  before any unlink; a file whose unlink then fails stays on disk unreferenced,
+  and the removal still succeeds. Repeating the removal unlinks converted files
+  again; `cache.gc` reclaims blobs. Checks, in order: a derived lane id is
+  `invalid_request {model_id, catalog_id}`; an absent catalog id is
+  `unknown_model {model_id}`; an active holder is `model_in_use {catalog_id,
+  holders[]}`. A download of the model (`{kind: job, job_id}`) and an installed
+  model that depends on it (`{kind: installed_model, model_id}`: Qwen3-ASR for
+  Parakeet) refuse at once. Work that is still running after the wait refuses as
+  `{kind: job, job_id}`, `{kind: media_job, job_id}`, `{kind: self_check,
+  check_id}` or `{kind: request, lease_id}`, and leaves the model loaded. An idle
+  loaded lane is not a holder. An active first download is a holder even before
+  any install commits. Only after the in-use check may an uninstalled entry
+  return empty manifests. Malformed or unknown-field params remain channel
+  errors; the listed semantic refusals are result-envelope wire errors with
+  details.
 - **models.list** — catalog and per-model state and fingerprints. It never waits
   for a running request. The top-level
   compatibility fields are `table_epoch: 2` and `alias_rows: []`; per-model
@@ -987,7 +998,7 @@ direct-ANE compile-blocked deadline waits retain `shape_compiling`.
    `unknown_model` for serving/status/unload, but `invalid_request` for
    download/remove; use a declared lane or catalog id.
 - `model.unload` with a catalog id is rejected: unload a declared lane id from
-   `details.lane_ids`, then use `models.remove` to delete installation files.
+   `details.lane_ids`. `models.remove` needs no unload first.
 
 Schema 19 deletes retired Core ML, free-form embed/rerank, and owned-decode
 registrations, and drops the tables that held their aliases, manual probe

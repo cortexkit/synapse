@@ -547,6 +547,7 @@ mod catalog_disk;
 mod catalog_remove;
 #[cfg(test)]
 mod catalog_remove_tests;
+use catalog_remove::models_remove;
 
 #[cfg(test)]
 mod request_path_tests;
