@@ -189,10 +189,7 @@ mod tests {
             .unwrap();
         let job_id = admission.record().job_id.clone();
         assert!(store.mark_job_running(&job_id, generation, now).unwrap());
-        let item = synapse_store::CheckpointItem {
-            item_id: "a".into(),
-            result: vec![1],
-        };
+        let item = String::from("a");
         store
             .commit_job_page(&job_id, 0, br#"{"fingerprint":"old"}"#, &[item], now)
             .unwrap();

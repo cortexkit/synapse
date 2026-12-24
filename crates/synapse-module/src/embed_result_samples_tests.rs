@@ -256,7 +256,7 @@ async fn capture_paged_job(samples: &mut Samples) {
     for page in pages {
         state
             .store
-            .commit_job_page(&id, page.page_no, &page.bytes, &page.checkpoints, now_ms())
+            .commit_job_page(&id, page.page_no, &page.bytes, &page.item_ids, now_ms())
             .unwrap();
         if page.page_no == 0 {
             let reply = poll(&state, &id, 0).await;
@@ -391,6 +391,46 @@ async fn embed_result_samples_v1_are_current() {
     capture_paged_job(&mut samples).await;
     capture_expiry(&mut samples).await;
     samples.verify();
+}
+
+async fn finished(state: &Arc<ModuleState>, id: &str) -> Value {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let record = state.store.get_job(id).unwrap().unwrap();
+            if !matches!(record.state.as_str(), JOB_STATE_QUEUED | JOB_STATE_RUNNING) {
+                break serde_json::to_value(record).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the job must end")
+}
+
+/// A second job for the same content skips every item the first one finished,
+/// but its own caller still gets all vectors.
+#[tokio::test]
+async fn a_job_that_skips_finished_items_still_returns_their_vectors() {
+    let (dir, state, _) = fixture(60_000);
+    let mut answers = Vec::new();
+    for key in ["first-key", "second-key"] {
+        let reply =
+            response_json(embed_batch(state.clone(), batch_params(&ITEMS, Some(key))).await);
+        let id = job_id(&reply).to_owned();
+        assert_eq!(finished(&state, &id).await["state"], JOB_STATE_DONE);
+        let mut vectors = Vec::new();
+        for page in 0..3 {
+            let reply = poll(&state, &id, page).await;
+            assert_eq!(reply["result"]["page_count"], 3);
+            vectors.extend(reply["result"]["vectors"].as_array().unwrap().clone());
+        }
+        answers.push((id, vectors));
+    }
+    assert_ne!(answers[0].0, answers[1].0);
+    let ids = answers[1].1.iter().map(|v| v["id"].as_str().unwrap());
+    assert_eq!(ids.collect::<Vec<_>>(), ["a", "b", "c"]);
+    assert_eq!(answers[0].1, answers[1].1);
+    close_fixture(dir, state).await;
 }
 
 #[derive(Default)]

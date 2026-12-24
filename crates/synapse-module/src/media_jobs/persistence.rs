@@ -1,13 +1,13 @@
 use super::*;
 use crate::sqlite_integer::{row_optional_u64, row_u64, sql_i64};
 
-fn db<T>(
+pub(super) fn db<T>(
     state: &ModuleState,
     f: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T>,
 ) -> Answer<T> {
     state.store.sqlite().with_conn(f).map_err(internal)
 }
-fn mutate<T>(
+pub(super) fn mutate<T>(
     state: &ModuleState,
     f: impl FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<T>,
 ) -> Answer<T> {
@@ -29,28 +29,38 @@ pub(super) fn directory(state: &ModuleState) -> Answer<PathBuf> {
     }
     Ok(root)
 }
-fn new_id(state: &ModuleState) -> Answer<String> {
+pub(super) fn new_id(state: &ModuleState) -> Answer<String> {
     db(state, |c| {
         c.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))
     })
 }
+/// Ids become file names, so nothing else may reach a path.
+pub(super) fn is_object_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+/// The file of a recording.
 fn path(state: &ModuleState, id: &str) -> Answer<PathBuf> {
-    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !is_object_id(id) {
         return Err(fault("unknown_object", None));
     }
     Ok(directory(state)?.join(id))
 }
 fn create(state: &ModuleState, id: &str, bytes: &[u8]) -> Answer<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+    results::create_file(&path(state, id)?, bytes).map_err(internal)
+}
+/// The name of an object's file in the media-audio folder.
+fn file_name(kind: &str, id: &str) -> String {
+    if kind == "result" {
+        results::file_name(id)
+    } else {
+        id.to_owned()
     }
-    let mut f = options.open(path(state, id)?).map_err(internal)?;
-    f.write_all(bytes).map_err(internal)?;
-    f.sync_all().map_err(internal)
+}
+/// Removes a file that no row refers to.
+pub(super) fn remove_file(state: &ModuleState, name: &str) {
+    if let Ok(folder) = directory(state) {
+        let _ = fs::remove_file(folder.join(name));
+    }
 }
 pub(super) fn capacity(state: &ModuleState, bytes: u64) -> Answer<()> {
     let reserved: u64 = db(state, |c| {
@@ -74,9 +84,10 @@ struct Object {
     sha256: String,
     state: String,
     received: u64,
+    kind: String,
 }
 fn object(state: &ModuleState, owner: &str, id: &str, code: &str) -> Answer<Object> {
-    db(state, |c| c.query_row("SELECT id,mime,bytes,sha256,state,received FROM media_objects WHERE owner=?1 AND id=?2", params![owner,id], |r| Ok(Object {id:r.get(0)?,mime:r.get(1)?,bytes:row_u64(r, 2)?,sha256:r.get(3)?,state:r.get(4)?,received:row_u64(r, 5)?})).optional())?.ok_or_else(|| fault(code,None))
+    db(state, |c| c.query_row("SELECT id,mime,bytes,sha256,state,received,kind FROM media_objects WHERE owner=?1 AND id=?2", params![owner,id], |r| Ok(Object {id:r.get(0)?,mime:r.get(1)?,bytes:row_u64(r, 2)?,sha256:r.get(3)?,state:r.get(4)?,received:row_u64(r, 5)?,kind:r.get(6)?})).optional())?.ok_or_else(|| fault(code,None))
 }
 fn usable(o: &Object) -> Answer<()> {
     match o.state.as_str() {
@@ -85,11 +96,24 @@ fn usable(o: &Object) -> Answer<()> {
         _ => Err(fault("unknown_object", None)),
     }
 }
+/// Starts the retention hour again for the job or object `id`, and for
+/// everything that belongs to the same job: the job, its recording and its
+/// result expire together.
 fn extend(state: &ModuleState, id: &str, now: u64) -> Answer<()> {
+    const JOBS: &str = "expired=0 AND (id=?1 OR object_id=?1 OR result_object=?1)";
     mutate(state, |t| {
+        let retained = sql_i64(now.saturating_add(RETENTION_MS))?;
         t.execute(
-            "UPDATE media_objects SET retained_ms=max(retained_ms,?2) WHERE id=?1",
-            params![id, sql_i64(now.saturating_add(RETENTION_MS))?],
+            &format!(
+                "UPDATE media_objects SET retained_ms=max(retained_ms,?2) WHERE id=?1
+                 OR id IN (SELECT object_id FROM media_jobs WHERE {JOBS})
+                 OR id IN (SELECT result_object FROM media_jobs WHERE {JOBS})"
+            ),
+            params![id, retained],
+        )?;
+        t.execute(
+            &format!("UPDATE media_jobs SET retained_ms=max(retained_ms,?2) WHERE {JOBS}"),
+            params![id, retained],
         )?;
         Ok(())
     })
@@ -190,14 +214,8 @@ pub(super) fn read(state: &ModuleState, owner: &str, p: Value) -> Answer<Value> 
     let o = object(state, owner, &p.object_id, "unknown_object")?;
     usable(&o)?;
     objects::check_read(&p, o.bytes).map_err(|e| fault(&e.code, e.field.as_deref()))?;
-    let output: Option<Vec<u8>> = db(state, |c| {
-        c.query_row(
-            "SELECT output FROM media_objects WHERE id=?1",
-            [&o.id],
-            |r| r.get(0),
-        )
-    })?;
-    let bytes = if let Some(output) = output {
+    let bytes = if o.kind == "result" {
+        let output = results::read(state, &o.id)?;
         let end = (p.offset + p.length).min(output.len() as u64) as usize;
         output[p.offset as usize..end].to_vec()
     } else {
@@ -209,10 +227,6 @@ pub(super) fn read(state: &ModuleState, owner: &str, p: Value) -> Answer<Value> 
         bytes
     };
     extend(state, &o.id, clock_ms(state))?;
-    mutate(state, |t| {
-        t.execute("UPDATE media_jobs SET retained_ms=max(retained_ms,?2) WHERE expired=0 AND (object_id=?1 OR json_extract(result,'$.output_object.object_id')=?1)",params![o.id,sql_i64(clock_ms(state).saturating_add(RETENTION_MS))?])?;
-        Ok(())
-    })?;
     Ok(json!({"data":base64_encode(&bytes)}))
 }
 pub(super) fn audio_bytes(
@@ -383,7 +397,7 @@ pub(super) fn admit(
     Ok(id)
 }
 
-fn failure(e: Fault) -> Value {
+pub(super) fn failure(e: Fault) -> Value {
     let mut value = json!({"code":e.0["code"],"class":e.0["detail"]["class"],"message":e.0["message"].as_str().unwrap_or("media failure").chars().take(1024).collect::<String>()});
     let mut detail = e.0["detail"].clone();
     if let Some(retry) = detail
@@ -410,92 +424,7 @@ pub(super) fn start(state: &ModuleState, id: &str) -> Answer<bool> {
         )? == 1)
     })
 }
-pub(super) fn finish(state: &ModuleState, id: &str, result: Answer<Value>) -> Answer<()> {
-    expire_deadlines(state, clock_ms(state))?;
-    let (mut status, mut output, mut error) = match result {
-        Ok(v) => ("done", Some(v), None),
-        Err(e) => ("failed", None, Some(failure(e))),
-    };
-    mutate(state, |t| {
-        let pending: bool = t.query_row(
-            "SELECT state IN ('queued','running') FROM media_jobs WHERE id=?1",
-            [id],
-            |r| r.get(0),
-        )?;
-        if !pending {
-            return Ok(());
-        }
-        let measurements = output
-            .as_mut()
-            .and_then(|v| v.as_object_mut())
-            .and_then(|m| m.remove("_measurements"));
-        let fingerprint = output
-            .as_mut()
-            .and_then(|v| v.as_object_mut())
-            .and_then(|m| m.remove("_fingerprint"));
-        if let Some(observation) = output
-            .as_mut()
-            .and_then(|v| v.as_object_mut())
-            .and_then(|m| m.remove("_observation"))
-        {
-            let mut metadata = observation.clone();
-            for part in ["encoder_output", "decode_trace"] {
-                let bytes = STANDARD
-                    .decode(observation[part].as_str().unwrap_or(""))
-                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-                for (page, data) in bytes.chunks(PAGE).enumerate() {
-                    t.execute("INSERT INTO media_observation_pages(job_id,part,page,data) VALUES(?1,?2,?3,?4)",params![id,part,sql_i64(page)?,data])?;
-                }
-                metadata[part] = json!({"bytes":bytes.len(),"sha256":format!("{:x}",Sha256::digest(&bytes)),"pages":bytes.len().div_ceil(PAGE)});
-            }
-            attach_certify_observation(output.as_mut().expect("output"), Some(metadata));
-        }
-        let now = clock_ms(state);
-        if let Some(value) = &output {
-            let bytes = serde_json::to_vec(value).expect("JSON output");
-            if bytes.len() > cortexkit_role_media::MESSAGE_MAX {
-                let reserved: u64 = t.query_row(
-                    "SELECT coalesce(sum(bytes),0) FROM media_objects WHERE state!='gone'",
-                    [],
-                    |r| row_u64(r, 0),
-                )?;
-                if reserved.saturating_add(bytes.len() as u64) > STORAGE_MAX {
-                    status = "failed";
-                    output = None;
-                    error = Some(failure(fault("queue_full", None)));
-                    t.execute("DELETE FROM media_observation_pages WHERE job_id=?1", [id])?;
-                } else {
-                    let object: String =
-                        t.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
-                    let owner: String =
-                        t.query_row("SELECT owner FROM media_jobs WHERE id=?1", [id], |r| {
-                            r.get(0)
-                        })?;
-                    let sha = format!("{:x}", Sha256::digest(&bytes));
-                    t.execute("INSERT INTO media_objects(id,owner,mime,bytes,sha256,state,received,retained_ms,output) VALUES(?1,?2,'application/json',?3,?4,'committed',?3,?5,?6)",params![object,owner,sql_i64(bytes.len())?,sha,sql_i64(now.saturating_add(RETENTION_MS))?,bytes])?;
-                    output = Some(
-                        json!({"output_object":{"mime":"application/json","bytes":bytes.len(),"sha256":sha,"object_id":object}}),
-                    );
-                }
-            }
-        }
-        t.execute(
-            "UPDATE media_jobs SET state=?2,result=?3,failure=?4,retained_ms=?5,transcribe_measurements=?6,transcribe_fingerprint=?7 WHERE id=?1",
-            params![
-                id,
-                status,
-                output.map(|v| v.to_string()),
-                error.map(|v| v.to_string()),
-                sql_i64(now.saturating_add(RETENTION_MS))?,
-                measurements.map(|v|v.to_string()),
-                fingerprint.and_then(|v|v.as_str().map(str::to_owned))
-            ],
-        )?;
-        t.execute("UPDATE media_objects SET retained_ms=max(retained_ms,?2) WHERE id=(SELECT object_id FROM media_jobs WHERE id=?1)",params![id,sql_i64(now.saturating_add(RETENTION_MS))?])?;
-        Ok(())
-    })
-}
-fn expire_deadlines(state: &ModuleState, now: u64) -> Answer<()> {
+pub(super) fn expire_deadlines(state: &ModuleState, now: u64) -> Answer<()> {
     let error = failure(fault("deadline_exceeded", None)).to_string();
     let expired = mutate(state, |t| {
         t.execute("UPDATE media_objects SET retained_ms=max(retained_ms,?1) WHERE id IN (SELECT object_id FROM media_jobs WHERE state IN ('queued','running') AND deadline_ms <= ?2)",params![sql_i64(now.saturating_add(RETENTION_MS))?,sql_i64(now)?])?;
@@ -516,7 +445,7 @@ pub(super) fn job_answer(
     let id = string(&p, "job_id")?;
     expire_deadlines(state, clock_ms(state))?;
     let row: Option<(String, Option<String>, Option<String>, String)> = db(state, |c| {
-        c.query_row("SELECT state,result,failure,object_id FROM media_jobs WHERE owner=?1 AND id=?2 AND expired=0",params![owner,id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()
+        c.query_row("SELECT state,result_object,failure,object_id FROM media_jobs WHERE owner=?1 AND id=?2 AND expired=0",params![owner,id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()
     })?;
     let Some((status, result, error, object)) = row else {
         return Err(fault("unknown_job", None));
@@ -551,19 +480,9 @@ pub(super) fn job_answer(
         e.0["detail"]["status"] = json!(status);
         return Err(e);
     }
-    mutate(state, |t| {
-        t.execute(
-            "UPDATE media_jobs SET retained_ms=?2 WHERE id=?1",
-            params![id, sql_i64(clock_ms(state).saturating_add(RETENTION_MS))?],
-        )?;
-        Ok(())
-    })?;
-    extend(state, &object, clock_ms(state))?;
-    let result: Value = serde_json::from_str(&result.unwrap_or_default()).map_err(internal)?;
-    if let Some(id) = result["output_object"]["object_id"].as_str() {
-        extend(state, id, clock_ms(state))?;
-    }
-    Ok(result)
+    let answer = results::answer(state, result.as_deref())?;
+    extend(state, id, clock_ms(state))?;
+    Ok(answer)
 }
 
 pub(super) fn observation(state: &ModuleState, owner: &str, p: Value) -> Answer<Value> {
@@ -600,28 +519,31 @@ pub(super) fn observation(state: &ModuleState, owner: &str, p: Value) -> Answer<
 
 pub(super) fn sweep(state: &ModuleState, now: u64) -> Answer<()> {
     expire_deadlines(state, now)?;
-    let ids: Vec<String> = db(state, |c| {
-        let mut q=c.prepare("SELECT id FROM media_objects WHERE state NOT IN ('gone','rerun') AND retained_ms<=?1 AND NOT EXISTS(SELECT 1 FROM media_jobs WHERE object_id=media_objects.id AND state IN ('queued','running'))")?;
-        let ids = q.query_map([sql_i64(now)?], |r| r.get(0))?.collect();
-        ids
+    let expired: Vec<(String, String)> = db(state, |c| {
+        let mut q=c.prepare("SELECT kind,id FROM media_objects WHERE state NOT IN ('gone','rerun') AND retained_ms<=?1 AND NOT EXISTS(SELECT 1 FROM media_jobs WHERE object_id=media_objects.id AND state IN ('queued','running'))")?;
+        let rows = q
+            .query_map([sql_i64(now)?], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect();
+        rows
     })?;
-    for id in ids {
+    let folder = directory(state)?;
+    for (kind, id) in expired {
         // A file that cannot be removed (for example one another process holds
         // open without delete sharing on Windows) keeps its object committed, so
         // it stays charged against the storage quota and the next sweep retries
         // it. It must not stop housekeeping for other rows or fail other calls.
-        match fs::remove_file(path(state, &id)?) {
+        match fs::remove_file(folder.join(file_name(&kind, &id))) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
                 tracing::warn!(object_id = %id, error = %e,
-                    "media retention could not remove expired audio; a later sweep retries it");
+                    "media retention could not remove an expired file; a later sweep retries it");
                 continue;
             }
         };
         mutate(state, |t| {
             t.execute(
-                "UPDATE media_objects SET state='gone',output=NULL WHERE id=?1",
+                "UPDATE media_objects SET state='gone' WHERE id=?1",
                 [id],
             )?;
             Ok(())
@@ -632,7 +554,7 @@ pub(super) fn sweep(state: &ModuleState, now: u64) -> Answer<()> {
         t.execute("DELETE FROM media_observation_pages WHERE job_id IN (SELECT id FROM media_jobs WHERE expired=0 AND state NOT IN ('queued','running') AND retained_ms<=?1)",[sql_i64(now)?])?;
         // An expired job keeps only its replay binding and id, so a replay
         // inside the tombstone window still returns the original id.
-        t.execute("UPDATE media_jobs SET result=NULL,failure=NULL,transcribe_measurements=NULL,transcribe_fingerprint=NULL,expired=1 WHERE expired=0 AND state NOT IN ('queued','running') AND retained_ms<=?1",[sql_i64(now)?])?;
+        t.execute("UPDATE media_jobs SET result_object=NULL,failure=NULL,transcribe_measurements=NULL,transcribe_fingerprint=NULL,expired=1 WHERE expired=0 AND state NOT IN ('queued','running') AND retained_ms<=?1",[sql_i64(now)?])?;
         // Metadata is bounded by live work plus one tombstone window: after it
         // the client_job_id is free again and a replay starts new work.
         t.execute(
@@ -658,12 +580,18 @@ pub(super) fn recover(state: &ModuleState) -> Answer<()> {
         )?;
         Ok(())
     })?;
-    let ids: Vec<String> = db(state, |c| {
-        let mut q = c.prepare("SELECT id FROM media_objects WHERE state='committed'")?;
-        let ids = q.query_map([], |r| r.get(0))?.collect();
-        ids
+    let keep: BTreeSet<String> = db(state, |c| {
+        let mut q = c.prepare("SELECT kind,id FROM media_objects WHERE state='committed'")?;
+        let names = q
+            .query_map([], |r| {
+                Ok(file_name(
+                    &r.get::<_, String>(0)?,
+                    &r.get::<_, String>(1)?,
+                ))
+            })?
+            .collect();
+        names
     })?;
-    let keep: BTreeSet<_> = ids.into_iter().collect();
     for entry in fs::read_dir(root).map_err(internal)? {
         let entry = entry.map_err(internal)?;
         if entry.file_type().map_err(internal)?.is_file()
@@ -811,7 +739,7 @@ pub(super) fn delete_rerun(state: &ModuleState, object: &str) -> Answer<()> {
     fs::remove_file(path(state, object)?).map_err(internal)?;
     mutate(state, |t| {
         t.execute(
-            "UPDATE media_objects SET state='gone',output=NULL WHERE id=?1",
+            "UPDATE media_objects SET state='gone' WHERE id=?1",
             [object],
         )?;
         Ok(())

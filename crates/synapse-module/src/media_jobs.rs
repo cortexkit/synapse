@@ -18,6 +18,7 @@ mod asr;
 mod persistence;
 mod removal;
 mod residency;
+mod results;
 #[cfg(test)]
 mod tests;
 pub(super) use removal::{holders, QuietLane};
@@ -454,11 +455,12 @@ async fn submit(state: Arc<ModuleState>, owner: &str, params: Value) -> Answer<V
                 })
             };
             note_rest(&state.runtime, &lane, cached);
-            let _gate = state.runtime.media.gate.lock().expect("media gate");
-            if let Err(error) = persistence::finish(&state, &job_id, result) {
+            // Before the job shows as done, so whoever sees it done also sees
+            // its lane as just used.
+            residency::finished(&state.runtime, lane, &backend);
+            if let Err(error) = results::finish(&state, &job_id, result) {
                 tracing::error!(error = %error.0, "media job completion failed");
             }
-            residency::finished(&state.runtime, lane, &backend);
         })
         .await;
     });

@@ -81,16 +81,7 @@ fn page_commit_rolls_back_as_a_unit_and_resume_skips_committed_ids() {
     assert!(store
         .commit_job_page(&job_id, 0, br#"{"page":0}"#, &[], 1_002)
         .is_err());
-    let duplicate_items = [
-        CheckpointItem {
-            item_id: "item-1".to_string(),
-            result: vec![1],
-        },
-        CheckpointItem {
-            item_id: "item-1".to_string(),
-            result: vec![2],
-        },
-    ];
+    let duplicate_items = ["item-1".to_string(), "item-1".to_string()];
     assert!(store
         .commit_job_page(&job_id, 0, br#"{"page":0}"#, &duplicate_items, 1_002)
         .is_err());
@@ -106,16 +97,7 @@ fn page_commit_rolls_back_as_a_unit_and_resume_skips_committed_ids() {
     assert!(store.get_job_page(&job_id, 0).unwrap().is_none());
 
     store
-        .commit_job_page(
-            &job_id,
-            0,
-            br#"{"page":0}"#,
-            &[CheckpointItem {
-                item_id: "item-1".to_string(),
-                result: vec![1],
-            }],
-            1_004,
-        )
+        .commit_job_page(&job_id, 0, br#"{"page":0}"#, &["item-1".to_string()], 1_004)
         .unwrap();
     store
         .fail_job(
@@ -167,10 +149,7 @@ fn a_job_past_its_ttl_refuses_late_pages_and_keeps_its_deadline_outcome() {
     .job_id
     .clone();
     assert!(store.mark_job_running(&job_id, generation, 1_001).unwrap());
-    let item = CheckpointItem {
-        item_id: "item-1".to_string(),
-        result: vec![1],
-    };
+    let item = "item-1".to_string();
     // Expiry falls at 1_100; every write below comes later, with no sweep first.
     assert!(store
         .commit_job_page(
@@ -223,10 +202,7 @@ fn a_claim_counts_pages_another_key_committed_after_admission() {
         second.record().job_id.clone(),
     );
     assert!(store.mark_job_running(&first, generation, 1_002).unwrap());
-    let item = CheckpointItem {
-        item_id: "item-1".to_string(),
-        result: vec![1],
-    };
+    let item = "item-1".to_string();
     store
         .commit_job_page(
             &first,

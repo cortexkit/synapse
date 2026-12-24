@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const CATALOG: &[u8] = br#"{"schema_version":1,"module_id":"synapse","entries":[{"entry_id":"synapse/store","class":"portable","mechanism":"whole-db","path":"store.db","writer_interaction":"backup-api-live"},{"entry_id":"synapse/logs","class":"excluded","mechanism":"filetree","path":"logs","reason":"Operational logs are disposable diagnostics, not module data."},{"entry_id":"synapse/media-audio","class":"excluded","mechanism":"filetree","path":"media-audio","reason":"Private uploaded recordings have short retention and must never enter backups."}]}"#;
+const CATALOG: &[u8] = br#"{"schema_version":1,"module_id":"synapse","entries":[{"entry_id":"synapse/store","class":"portable","mechanism":"whole-db","path":"store.db","writer_interaction":"backup-api-live"},{"entry_id":"synapse/logs","class":"excluded","mechanism":"filetree","path":"logs","reason":"Operational logs are disposable diagnostics, not module data."},{"entry_id":"synapse/media-audio","class":"excluded","mechanism":"filetree","path":"media-audio","reason":"Private uploaded recordings and their transcripts have short retention and must never enter backups."}]}"#;
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 

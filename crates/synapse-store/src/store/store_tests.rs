@@ -125,16 +125,7 @@ fn restart_marks_queued_and_running_attempts_failed_without_losing_pages() {
     .clone();
     assert!(store.mark_job_running(&running, generation, 12).unwrap());
     store
-        .commit_job_page(
-            &running,
-            0,
-            br#"{"page":0}"#,
-            &[CheckpointItem {
-                item_id: "item-1".to_string(),
-                result: br#"{"id":"item-1"}"#.to_vec(),
-            }],
-            13,
-        )
+        .commit_job_page(&running, 0, br#"{"page":0}"#, &["item-1".to_string()], 13)
         .unwrap();
     let probe = admit_kind(
         &store,
@@ -254,7 +245,7 @@ fn remote_removal_migrates_v14_and_preserves_finished_jobs_and_pages() {
             .unwrap();
     }
     let store = SynapseStore::open(&descriptor).unwrap();
-    assert_eq!(newest_schema_version(), 20);
+    assert_eq!(newest_schema_version(), 21);
     let finished = store.get_job("finished").unwrap().unwrap();
     assert_eq!(finished.state, JOB_STATE_DONE);
     assert_eq!(finished.request_digest, "digest");
@@ -538,17 +529,17 @@ fn populate_every_restore_table(store: &SynapseStore, seed: &str) {
                               'sha-{seed}', 'committed', 100, 3600000);
                     INSERT INTO media_jobs (
                         id, owner, client_id, binding, lane, object_id, state,
-                        accepted_ms, retained_ms, result
+                        accepted_ms, retained_ms, result_object
                     ) VALUES ('media-{seed}', 'owner-{seed}', 'client-{seed}', '{{}}',
-                              'speech-cuda', 'object-{seed}', 'done', 1, 3600000, '{{}}');
+                              'speech-cuda', 'object-{seed}', 'done', 1, 3600000, 'result-{seed}');
                     INSERT INTO media_observation_pages (job_id, part, page, data)
                         VALUES ('media-{seed}', 'encoder_output', 0, X'00000000');
                     INSERT INTO result_pages (
                         request_digest, page_no, page_json, committed_at
                     ) VALUES ('digest-{seed}', 0, X'7B7D', 2);
                     INSERT INTO checkpoints (
-                        request_digest, item_id, result, page_no, committed_at
-                    ) VALUES ('digest-{seed}', 'item-{seed}', X'7B7D', 0, 2);
+                        request_digest, item_id, page_no, committed_at
+                    ) VALUES ('digest-{seed}', 'item-{seed}', 0, 2);
                     INSERT INTO models (
                         model_id, engine, task, fingerprint, config_json, created_ms, updated_ms
                     ) VALUES ('model-{seed}', 'llama', 'generate', 'fingerprint-{seed}', X'7B7D', 1, 2);

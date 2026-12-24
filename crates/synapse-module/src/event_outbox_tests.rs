@@ -1,5 +1,5 @@
 use super::*;
-use crate::store::{CheckpointItem, DownloadJobRequest};
+use crate::store::DownloadJobRequest;
 use serde::Deserialize;
 use serde_json::json;
 use sha2::Digest;
@@ -90,10 +90,7 @@ fn embed_page_event_is_atomic_and_has_contract_body() {
         .record()
         .job_id
         .clone();
-    let item = CheckpointItem {
-        item_id: "item".into(),
-        result: vec![1],
-    };
+    let item = String::from("item");
     fail_after_insert(&store);
     assert!(store
         .commit_job_page(&id, 0, b"{}", std::slice::from_ref(&item), 1001)

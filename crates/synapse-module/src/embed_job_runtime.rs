@@ -15,7 +15,8 @@ pub(crate) struct EmbedBatchJobWork {
 pub(crate) struct PreparedJobPage {
     pub(crate) page_no: u32,
     pub(crate) bytes: Vec<u8>,
-    pub(crate) checkpoints: Vec<CheckpointItem>,
+    /// The items this page holds; a retry skips them.
+    pub(crate) item_ids: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -314,7 +315,7 @@ async fn execute_embed_batch_job(
             &job_id,
             page.page_no,
             &page.bytes,
-            &page.checkpoints,
+            &page.item_ids,
             now_ms(),
         ) {
             fail_job_with_wire_error(
@@ -556,21 +557,7 @@ pub(crate) fn embed_result_pages(
             real_token_counts: tokenized.real_token_counts[start..end].to_vec(),
             truncation_disclosures: tokenized.disclosures[start..end].to_vec(),
         };
-        let checkpoints = payload
-            .vectors
-            .iter()
-            .map(|vector| {
-                Ok(CheckpointItem {
-                    item_id: vector.id.clone(),
-                    result: serde_json::to_vec(vector).map_err(|error| {
-                        WireOperationError::from_stable(
-                            StableError::artifact_invalid(),
-                            format!("serialize checkpoint item: {error}"),
-                        )
-                    })?,
-                })
-            })
-            .collect::<Result<Vec<_>, WireOperationError>>()?;
+        let item_ids = payload.vectors.iter().map(|v| v.id.clone()).collect();
         let envelope = ResponseEnvelope {
             fingerprint: model.fingerprint.clone(),
             table_epoch: FROZEN_TABLE_EPOCH,
@@ -609,7 +596,7 @@ pub(crate) fn embed_result_pages(
                     format!("serialize embed job page: {error}"),
                 )
             })?,
-            checkpoints,
+            item_ids,
         });
     }
     Ok((
@@ -925,7 +912,19 @@ fn start_catalog_embed_job(
     key: &str,
 ) -> Result<HandlerOutcome, HandlerOutcome> {
     let digest = compute_request_digest("embed.batch", &backend.lane_id(&entry.id), &params, &[]);
-    let admission = admit_catalog_embed_job(&state, &entry, &backend, key, &digest, &params)?;
+    let texts = params["items"].as_array().map_or(&[][..], Vec::as_slice);
+    // The store is part of every backup, so it gets counts and sizes only. The
+    // job reads its texts from memory; a restart fails it, so nothing needs
+    // them later.
+    let stored_params = json!({
+        "model": backend.lane_id(&entry.id),
+        "items": texts.len(),
+        "request_bytes": request_bytes_for_texts(
+            texts.iter().filter_map(|item| item["text"].as_str()),
+        ),
+    });
+    let admission =
+        admit_catalog_embed_job(&state, &entry, &backend, key, &digest, &stored_params)?;
     let record = admission.record().clone();
     if let Err(error) =
         embed_job::refuse_foreign_retained_pages(&state, &admission, &backend.fingerprint)
@@ -957,7 +956,7 @@ fn admit_catalog_embed_job(
     backend: &catalog::CatalogBackend,
     key: &str,
     digest: &str,
-    params: &Value,
+    stored_params: &Value,
 ) -> Result<JobAdmission, HandlerOutcome> {
     let _disk = state
         .runtime
@@ -980,7 +979,7 @@ fn admit_catalog_embed_job(
             digest,
             "embed.batch",
             state.module_generation,
-            params,
+            stored_params,
             now_ms(),
             state.runtime.jobs.execution_ttl_ms,
             state.runtime.jobs.result_retention_ttl_ms,

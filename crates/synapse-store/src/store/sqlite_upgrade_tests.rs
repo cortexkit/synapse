@@ -2,7 +2,7 @@ use rusqlite::{params, Connection};
 use serde_json::json;
 
 use super::{
-    sqlite_path,
+    open_sqlite, sqlite_path,
     tests::{table_count, temp_descriptor},
     JobAdmission, StoreError, SynapseStore, SynapseStoreError, MIGRATIONS, NAMESPACE,
 };
@@ -59,10 +59,11 @@ fn assert_owner_and_legacy_ledger(store: &SynapseStore) {
             let expected = (1..=LEGACY_SCHEMA)
                 .map(|version| (NAMESPACE.to_owned(), version, LEGACY_APPLIED_AT))
                 .collect::<Vec<_>>();
-            let ((namespace, version, _), legacy) = ledger.split_last().unwrap();
+            let (legacy, upgraded) = ledger.split_at(expected.len());
             assert_eq!(legacy, expected);
-            assert_eq!(namespace, NAMESPACE);
-            assert_eq!(*version, 20);
+            assert!(upgraded.iter().all(|(namespace, _, _)| namespace == NAMESPACE));
+            let versions = upgraded.iter().map(|(_, version, _)| *version);
+            assert_eq!(versions.collect::<Vec<_>>(), [20, 21]);
             Ok(())
         })
         .unwrap();
@@ -205,4 +206,88 @@ fn restore_import_refuses_a_foreign_capture_owner_before_touching_live_store() {
         "restore opened the live store on refusal"
     );
     std::fs::remove_dir_all(capture_root).unwrap();
+}
+
+#[test]
+fn upgrade_erases_stored_texts_transcripts_and_vector_copies_from_the_file() {
+    let (root, descriptor) = temp_descriptor("sqlite-private-payloads");
+    let path = sqlite_path(&descriptor).unwrap();
+    // Larger than a page, so each value also fills pages of its own.
+    let secret = |name: &str| format!("private {name} ").repeat(1_000);
+    let holds = |name: &str| {
+        let file = std::fs::read(&path).unwrap();
+        let needle = format!("private {name} ");
+        file.windows(needle.len()).any(|w| w == needle.as_bytes())
+    };
+    {
+        let old = open_sqlite(&descriptor).unwrap();
+        old.migrate(NAMESPACE, &MIGRATIONS[..20]).unwrap();
+        old.with_conn_fenced(|tx| {
+            tx.execute("UPDATE module_meta SET module_generation = 3", [])?;
+            for (id, params) in [
+                (
+                    "texts",
+                    json!({"model":"m","items":[{"id":"a","text":secret("text")}]}),
+                ),
+                ("counts", json!({"model":"m","items":70})),
+                ("purged", json!({"items":[{"text":secret("purged")}]})),
+            ] {
+                tx.execute(
+                    "INSERT INTO jobs (job_id, request_key, request_digest, kind,
+                         module_generation, state, created_ms, updated_ms,
+                         result_retention_ttl_ms, terminal_at_ms, params_json)
+                     VALUES (?1, ?1, ?1, 'embed.batch', 3, 'done', 1, 2, 60000, 2, ?2)",
+                    params![id, serde_json::to_vec(&params).unwrap()],
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO result_pages (request_digest, page_no, page_json, committed_at)
+                 VALUES ('texts', 0, X'7B7D', 2)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO checkpoints (request_digest, item_id, result, page_no, committed_at)
+                 VALUES ('texts', 'a', ?1, 0, 2)",
+                [secret("vector").into_bytes()],
+            )?;
+            tx.execute(
+                "INSERT INTO media_objects (id, owner, mime, bytes, sha256, state, retained_ms, output)
+                 VALUES ('object', 'owner', 'audio/wav', 1, 'sha', 'committed', 9, ?1)",
+                [secret("output").into_bytes()],
+            )?;
+            tx.execute(
+                "INSERT INTO media_jobs (id, owner, client_id, binding, lane, object_id, state,
+                     accepted_ms, retained_ms, result)
+                 VALUES ('speech', 'owner', 'client', '{}', 'lane', 'object', 'done', 1, 9, ?1)",
+                [secret("transcript")],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        // Deleted before the upgrade: only a free page still holds it.
+        old.with_conn_fenced(|tx| tx.execute("DELETE FROM jobs WHERE job_id = 'purged'", []))
+            .unwrap();
+    }
+    let names = ["text", "purged", "vector", "output", "transcript"];
+    for name in names {
+        assert!(holds(name), "the old file must hold the {name}");
+    }
+
+    let store = SynapseStore::open(&descriptor).unwrap();
+    let params = |id: &str| store.get_job(id).unwrap().unwrap().params_json.unwrap();
+    assert_eq!(params("texts"), json!({"model":"m"}));
+    assert_eq!(params("counts"), json!({"model":"m","items":70}));
+    assert!(store.committed_item_ids("texts").unwrap().contains("a"));
+    assert_eq!(table_count(&store, "media_jobs"), 0);
+    assert_eq!(table_count(&store, "media_objects"), 0);
+    let pending: i64 = store
+        .store
+        .with_conn(|c| c.query_row("SELECT vacuum_pending FROM module_meta", [], |r| r.get(0)))
+        .unwrap();
+    assert_eq!(pending, 0);
+    for name in names {
+        assert!(!holds(name), "the upgraded file still holds the {name}");
+    }
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
 }

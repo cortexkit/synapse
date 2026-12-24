@@ -1005,3 +1005,29 @@ async fn a_busy_engine_delays_neither_models_list_nor_findings() {
     drop(state);
     fs::remove_dir_all(root).unwrap();
 }
+
+/// The store is part of every backup, so a job made from many texts must not
+/// leave them there.
+#[cfg(unix)]
+#[test]
+fn catalog_batch_job_stores_counts_and_sizes_but_no_texts() {
+    let (root, state) = installed_catalog_boundary_state("gte-modernbert-base", "cuda");
+    let lane = catalog::lane_id("gte-modernbert-base", "cuda");
+    let count = state.runtime.inline.max_items + 1;
+    let items = (0..count)
+        .map(|row| json!({"id":format!("row-{row}"),"text":"a a"}))
+        .collect::<Vec<_>>();
+    let response = boundary_call(
+        &state,
+        "embed.batch",
+        json!({"model":lane,"items":items,"request_key":"many-texts"}),
+    );
+    let id = response["job_id"].as_str().expect("a job");
+    let record = state.store.get_job(id).unwrap().unwrap();
+    assert_eq!(
+        record.params_json,
+        Some(json!({"model":lane,"items":count,"request_bytes":count * (3 + 128)}))
+    );
+    drop(state);
+    let _ = fs::remove_dir_all(root);
+}

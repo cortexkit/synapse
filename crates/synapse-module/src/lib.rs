@@ -86,7 +86,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use store::{
-    CheckpointItem, JobAdmission, JobAttemptClaim, JobRecord, ModelAssetLocator, ModelCatalogEntry,
+    JobAdmission, JobAttemptClaim, JobRecord, ModelAssetLocator, ModelCatalogEntry,
     RecommendedBatch, StorageHealthInputs, StoredModelConfig, JOB_STATE_DONE,
     JOB_STATE_FAILED_PERMANENT, JOB_STATE_FAILED_TRANSIENT, JOB_STATE_QUEUED, JOB_STATE_RUNNING,
 };

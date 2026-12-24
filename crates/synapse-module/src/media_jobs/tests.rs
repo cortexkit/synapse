@@ -2,6 +2,7 @@ use super::*;
 
 mod conformance;
 mod request_paths;
+mod result_files;
 mod results;
 
 pub(super) async fn cleanup(root: PathBuf, state: Arc<ModuleState>) {
@@ -995,7 +996,7 @@ async fn media_restart_fails_only_nonterminal_work_and_retains_objects_for_one_h
             persistence::job_answer(&state, "alice", "media.cancel", json!({"job_id":id})).unwrap();
         }
         if name == "done" {
-            persistence::finish(
+            super::results::finish(
                 &state,
                 &id,
                 Ok(json!({"text":"saved","words":[],"no_speech":false})),
@@ -1030,7 +1031,7 @@ async fn media_restart_fails_only_nonterminal_work_and_retains_objects_for_one_h
             .unwrap()["text"],
         "saved"
     );
-    persistence::finish(&state, &ids[0], Ok(json!({"text":"late result"}))).unwrap();
+    super::results::finish(&state, &ids[0], Ok(json!({"text":"late result"}))).unwrap();
     assert_eq!(
         call(&state, "alice", "media.status", json!({"job_id":ids[0]}))
             .await
@@ -1049,11 +1050,12 @@ async fn media_restart_fails_only_nonterminal_work_and_retains_objects_for_one_h
         })
         .unwrap();
     persistence::sweep(&state, earliest - 1).unwrap();
+    // Four recordings and the result of the finished job.
     assert_eq!(
         fs::read_dir(persistence::directory(&state).unwrap())
             .unwrap()
             .count(),
-        4
+        5
     );
     persistence::sweep(&state, now_ms() + RETENTION_MS + 1).unwrap();
     assert_eq!(

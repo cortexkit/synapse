@@ -40,8 +40,8 @@ pub use catalog_downloads::{
     DOWNLOAD_STATE_QUEUED, DOWNLOAD_STATE_VERIFYING, OWNED_EMBED_RERANK_ENGINES,
 };
 pub use jobs::{
-    CheckpointItem, JobAdmission, JobAttemptClaim, JobRecord, JOB_STATE_DONE,
-    JOB_STATE_FAILED_PERMANENT, JOB_STATE_FAILED_TRANSIENT, JOB_STATE_QUEUED, JOB_STATE_RUNNING,
+    JobAdmission, JobAttemptClaim, JobRecord, JOB_STATE_DONE, JOB_STATE_FAILED_PERMANENT,
+    JOB_STATE_FAILED_TRANSIENT, JOB_STATE_QUEUED, JOB_STATE_RUNNING,
 };
 pub use model_catalog::{
     CatalogSnapshot, ModelAssetLocator, ModelCatalogEntry, RecommendedBatch, StoredModelConfig,
@@ -906,6 +906,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 20,
         statements: "DROP TABLE knob_assignments;",
     },
+    Migration {
+        version: 21,
+        statements: include_str!("store/remove_private_payloads.sql"),
+    },
 ];
 
 static JOB_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1265,7 +1269,8 @@ impl SynapseStore {
         Ok(result)
     }
 
-    /// Reclaim unused database pages by executing VACUUM when free page volume exceeds thresholds.
+    /// Reclaim unused database pages by executing VACUUM when free page volume exceeds thresholds
+    /// or when a migration asked for it.
     ///
     /// The SQLite online backup API copies every allocated page in the database file,
     /// including free pages on the freelist. When schema migrations or large deletions
@@ -1273,9 +1278,13 @@ impl SynapseStore {
     /// wastes time and storage copying unallocated space.
     ///
     /// To avoid repeated exclusive I/O penalties on an active or data-only store, VACUUM
-    /// is executed only when both of the following criteria are satisfied:
+    /// is otherwise executed only when both of the following criteria are satisfied:
     /// 1. `freelist_count * page_size >= RECLAIM_FREELIST_MIN_BYTES` (at least 64 MiB of free pages).
     /// 2. `freelist_count >= page_count / RECLAIM_FREELIST_PAGE_RATIO_DIVISOR` (at least half of all pages are free).
+    ///
+    /// The first call after a migration that removed private data runs VACUUM
+    /// whatever the size, because deleted values stay readable in free pages. It is
+    /// tried again on every call until one succeeds.
     ///
     /// Concurrency and safety:
     /// - Serialized writes: This method executes through `self.store.with_conn`, acquiring
@@ -1301,8 +1310,17 @@ impl SynapseStore {
             let byte_threshold_met = free_bytes >= RECLAIM_FREELIST_MIN_BYTES;
             let ratio_threshold_met = free_pages >= pages / RECLAIM_FREELIST_PAGE_RATIO_DIVISOR;
 
-            if byte_threshold_met && ratio_threshold_met {
-                conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+            let erase_pending: bool =
+                conn.query_row("SELECT vacuum_pending FROM module_meta", [], |row| {
+                    row.get(0)
+                })?;
+
+            if erase_pending || (byte_threshold_met && ratio_threshold_met) {
+                conn.execute_batch(
+                    "VACUUM;
+                     UPDATE module_meta SET vacuum_pending = 0 WHERE vacuum_pending <> 0;
+                     PRAGMA wal_checkpoint(TRUNCATE);",
+                )?;
                 let after_page_count: i64 =
                     conn.query_row("PRAGMA page_count", [], |row| row.get(0))?;
                 let after_freelist_count: i64 =

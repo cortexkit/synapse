@@ -55,12 +55,6 @@ pub enum JobAttemptClaim {
     NotClaimable(JobRecord),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CheckpointItem {
-    pub item_id: String,
-    pub result: Vec<u8>,
-}
-
 impl JobAdmission {
     #[must_use]
     pub fn record(&self) -> &JobRecord {
@@ -227,15 +221,17 @@ impl SynapseStore {
         self.finish_job(job_id, result_json, now_ms).map(drop)
     }
 
+    /// Publishes one result page and names the items it holds, so that a later
+    /// attempt for the same content can skip them.
     pub fn commit_job_page(
         &self,
         job_id: &str,
         page_no: u32,
         page_json: &[u8],
-        items: &[CheckpointItem],
+        item_ids: &[String],
         now_ms: u64,
     ) -> Result<(), SynapseStoreError> {
-        if items.is_empty() {
+        if item_ids.is_empty() {
             return Err(SynapseStoreError::Decode(
                 "page commit must contain at least one checkpoint item".to_string(),
             ));
@@ -271,19 +267,12 @@ impl SynapseStore {
                 // Page rows carry no unique job id, so enqueue here rather than in a page trigger.
                 crate::event_outbox::enqueue_job_page(tx, job_id, page_no, &state, now_ms)?;
             }
-            for item in items {
+            for item_id in item_ids {
                 tx.execute(
                     "INSERT INTO checkpoints (
-                         request_digest, item_id, result, page_no,
-                         committed_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![
-                        request_digest,
-                        item.item_id,
-                        item.result,
-                        i64::from(page_no),
-                        now_ms,
-                    ],
+                         request_digest, item_id, page_no, committed_at
+                     ) VALUES (?1, ?2, ?3, ?4)",
+                    params![request_digest, item_id, i64::from(page_no), now_ms],
                 )?;
             }
             let changed = tx.execute(
