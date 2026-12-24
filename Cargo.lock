@@ -3608,6 +3608,7 @@ dependencies = [
  "ash",
  "clap",
  "half",
+ "memmap2",
  "serde",
  "serde_json",
  "sha2",

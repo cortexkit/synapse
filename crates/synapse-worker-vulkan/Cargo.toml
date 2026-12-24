@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [features]
 default = []
-vulkan = ["dep:ash"]
+vulkan = ["dep:ash", "dep:memmap2"]
 moltenvk-diagnostic = ["vulkan"]
 
 [dependencies]
@@ -24,6 +24,7 @@ sha2.workspace = true
 synapse-core = { path = "../synapse-core" }
 synapse-speech = { path = "../synapse-speech" }
 half = "2"
+memmap2 = { version = "0.9", optional = true }
 synapse-parity = { path = "../../bench/parity", default-features = false }
 ash = { version = "0.38", optional = true, default-features = false, features = ["loaded", "std"] }
 

@@ -589,7 +589,17 @@ fn load(
     {
         use sha2::{Digest, Sha256};
         let (model, profile, _adapter, _header) = preflight;
-        let bytes = std::fs::read(&package_path).map_err(|_| "artifact_invalid".to_owned())?;
+        // Mapped, not read: a buffer would hold a second copy of the whole
+        // package next to the one on the GPU, on computers with little memory.
+        // Uploading copies one tensor at a time out of the mapping, and the
+        // mapping ends with this function, because Windows can neither delete
+        // nor replace a file while it is mapped.
+        let file = std::fs::File::open(&package_path).map_err(|_| "artifact_invalid".to_owned())?;
+        // SAFETY: the mapping is read-only, and nothing writes into a package:
+        // the model cache only creates files under another name and renames them
+        // into place, and it deletes one only when no lane is loading it.
+        let bytes =
+            unsafe { memmap2::Mmap::map(&file) }.map_err(|_| "artifact_invalid".to_owned())?;
         if format!("{:x}", Sha256::digest(&bytes)) != digest(artifact_digest) {
             return Err("package_digest_mismatch".into());
         }

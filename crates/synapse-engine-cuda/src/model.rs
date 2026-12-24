@@ -2,7 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{bail, ensure, Context, Result};
 use safetensors::tensor::{Dtype as SafeDtype, SafeTensors};
@@ -151,7 +153,35 @@ pub(crate) fn resolve_model_root(path: &Path) -> Result<PathBuf> {
     )
 }
 
-fn load_safetensor_map(root: &Path, original: &Path) -> Result<HashMap<String, Tensor>> {
+/// The contents of one weight file. The CUDA build maps the file, so that a
+/// model of several gigabytes needs no buffer of its own. The build without
+/// CUDA runs no models and forbids the `unsafe` that a mapping takes.
+#[cfg(all(feature = "cuda", not(target_os = "macos")))]
+type FileBytes = memmap2::Mmap;
+#[cfg(not(all(feature = "cuda", not(target_os = "macos"))))]
+type FileBytes = Vec<u8>;
+
+/// Where a tensor lies in its file. It is converted to f32 only when the model
+/// takes it, so a load never holds a second converted copy of the weights.
+///
+/// Only the `load` functions hold these, and that ends the mapping with the
+/// load: Windows can neither delete nor replace a file while it is mapped.
+struct StoredTensor {
+    file: Arc<FileBytes>,
+    range: Range<usize>,
+    dtype: SafeDtype,
+    shape: Vec<usize>,
+}
+
+impl StoredTensor {
+    fn load(&self) -> Result<Tensor> {
+        tensor_from_bytes(self.dtype, &self.shape, &self.file[self.range.clone()])
+    }
+}
+
+type StoredTensors = HashMap<String, StoredTensor>;
+
+fn load_safetensor_map(root: &Path, original: &Path) -> Result<StoredTensors> {
     if original.is_file() {
         return load_safetensors_file(original);
     }
@@ -183,38 +213,38 @@ fn load_safetensor_map(root: &Path, original: &Path) -> Result<HashMap<String, T
     Ok(merged)
 }
 
-fn load_safetensors_file(path: &Path) -> Result<HashMap<String, Tensor>> {
-    // The CUDA build maps instead of reading: the file is large and every
-    // tensor is copied out into its own buffer below, so the whole-file
-    // `Vec<u8>` would only ever be a transient second copy of the model in
-    // host RAM. The non-CUDA build cannot use `unsafe` here because the crate
-    // forbids it outside the `cuda` feature, so it keeps the plain read.
+fn load_safetensors_file(path: &Path) -> Result<StoredTensors> {
     #[cfg(all(feature = "cuda", not(target_os = "macos")))]
-    let bytes = {
+    let file = {
         let file =
             fs::File::open(path).with_context(|| format!("open safetensors {}", path.display()))?;
-        // SAFETY: the file is opened read-only and is not mutated or truncated
-        // while the mapping is alive (it is dropped at the end of this function).
+        // SAFETY: the mapping is read-only, and nothing writes into a weight
+        // file: the model cache only creates files under another name and
+        // renames them into place, and a model is unloaded before its files
+        // are deleted.
         unsafe { memmap2::Mmap::map(&file) }
             .with_context(|| format!("mmap safetensors {}", path.display()))?
     };
     #[cfg(not(all(feature = "cuda", not(target_os = "macos"))))]
-    let bytes = fs::read(path).with_context(|| format!("read safetensors {}", path.display()))?;
-    let tensors = SafeTensors::deserialize(&bytes)
+    let file = fs::read(path).with_context(|| format!("read safetensors {}", path.display()))?;
+    let file = Arc::new(file);
+    let bytes: &[u8] = &file;
+    let tensors = SafeTensors::deserialize(bytes)
         .map_err(|error| anyhow::anyhow!("load safetensors {}: {error}", path.display()))?;
     let mut result = HashMap::new();
-    for name in tensors.names() {
-        let view = tensors
-            .tensor(name)
-            .map_err(|error| anyhow::anyhow!("read tensor {name}: {error}"))?;
+    for (name, view) in tensors.iter() {
         if matches!(
             view.dtype(),
             SafeDtype::F32 | SafeDtype::F16 | SafeDtype::BF16
         ) {
-            result.insert(
-                name.to_string(),
-                tensor_from_bytes(view.dtype(), view.shape(), view.data())?,
-            );
+            let start = view.data().as_ptr().addr() - bytes.as_ptr().addr();
+            let stored = StoredTensor {
+                file: Arc::clone(&file),
+                range: start..start + view.data().len(),
+                dtype: view.dtype(),
+                shape: view.shape().to_vec(),
+            };
+            result.insert(name.to_string(), stored);
         }
     }
     Ok(result)
@@ -269,7 +299,7 @@ fn tensor_candidates(name: &str) -> [String; 4] {
     ]
 }
 
-fn get_tensor<'a>(tensors: &'a HashMap<String, Tensor>, name: &str) -> Result<&'a Tensor> {
+fn get_tensor<'a>(tensors: &'a StoredTensors, name: &str) -> Result<&'a StoredTensor> {
     let candidates = tensor_candidates(name);
     candidates
         .iter()
@@ -277,12 +307,12 @@ fn get_tensor<'a>(tensors: &'a HashMap<String, Tensor>, name: &str) -> Result<&'
         .ok_or_else(|| anyhow::anyhow!("missing tensor; tried {}", candidates.join(", ")))
 }
 
-fn take_matrix(tensors: &HashMap<String, Tensor>, name: &str) -> Result<Vec<f32>> {
-    get_tensor(tensors, name)?.clone().matrix(name)
+fn take_matrix(tensors: &StoredTensors, name: &str) -> Result<Vec<f32>> {
+    get_tensor(tensors, name)?.load()?.matrix(name)
 }
 
-fn take_vector(tensors: &HashMap<String, Tensor>, name: &str) -> Result<Vec<f32>> {
-    get_tensor(tensors, name)?.clone().vector(name)
+fn take_vector(tensors: &StoredTensors, name: &str) -> Result<Vec<f32>> {
+    get_tensor(tensors, name)?.load()?.vector(name)
 }
 
 const MODERNBERT_EMBEDDINGS: &str = "embeddings.tok_embeddings.weight";
@@ -325,11 +355,11 @@ impl MiniLmModel {
         ensure!(config.hidden_act == "gelu" || config.hidden_act == "gelu_new");
         ensure!(config.hidden_size % config.num_attention_heads == 0);
         let tensors = load_safetensor_map(&root, path)?;
-        let word_embeddings = get_tensor(&tensors, "embeddings.word_embeddings.weight")?.clone();
+        let word_embeddings = get_tensor(&tensors, "embeddings.word_embeddings.weight")?.load()?;
         let position_embeddings =
-            get_tensor(&tensors, "embeddings.position_embeddings.weight")?.clone();
+            get_tensor(&tensors, "embeddings.position_embeddings.weight")?.load()?;
         let token_type_embeddings =
-            get_tensor(&tensors, "embeddings.token_type_embeddings.weight")?.clone();
+            get_tensor(&tensors, "embeddings.token_type_embeddings.weight")?.load()?;
         let embedding_norm = Linear {
             weight: take_vector(&tensors, "embeddings.LayerNorm.weight")?,
             bias: take_vector(&tensors, "embeddings.LayerNorm.bias")?,
@@ -496,7 +526,7 @@ impl ModernBertModel {
                     .collect();
             }
         }
-        let embeddings = get_tensor(&tensors, MODERNBERT_EMBEDDINGS)?.clone();
+        let embeddings = get_tensor(&tensors, MODERNBERT_EMBEDDINGS)?.load()?;
         let embedding_norm = take_vector(&tensors, MODERNBERT_EMBEDDING_NORM)?;
         let final_norm = take_vector(&tensors, MODERNBERT_FINAL_NORM)?;
         let layer_types = config.layer_types.clone().unwrap_or_else(|| {
@@ -671,7 +701,7 @@ impl Qwen3Model {
                     .collect();
             }
         }
-        let embeddings = get_tensor(&tensors, QWEN3_EMBEDDINGS)?.clone();
+        let embeddings = get_tensor(&tensors, QWEN3_EMBEDDINGS)?.load()?;
         ensure!(embeddings.shape == vec![config.vocab_size, config.hidden_size]);
         let readout = profile
             .filter(|p| p.operation() == "rerank")
@@ -937,7 +967,7 @@ mod tests {
         let tensors = super::load_safetensors_file(&path).unwrap();
         std::fs::remove_file(path).unwrap();
         assert_eq!(tensors.len(), 1);
-        assert_eq!(tensors["float"].data, vec![1.5]);
+        assert_eq!(tensors["float"].load().unwrap().data, vec![1.5]);
     }
 
     #[test]
@@ -996,7 +1026,7 @@ struct ModernHead {
     bias: f32,
 }
 impl ModernHead {
-    fn load(tensors: &HashMap<String, Tensor>) -> Result<Self> {
+    fn load(tensors: &StoredTensors) -> Result<Self> {
         Ok(Self {
             dense: take_matrix(tensors, "head.dense.weight")?,
             norm: take_vector(tensors, "head.norm.weight")?,
