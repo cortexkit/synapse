@@ -12,14 +12,13 @@
 //! - `convert --profile <id> --hf-cache <dir> --out <file>`: write one
 //!   converted package and print its digest.
 //! - `reconvert --hf-cache <dir> [--profile <id>]`: reconvert worker profiles
-//!   in memory and fail unless each digest equals the pinned one.
+//!   without storing them and fail unless each digest equals the pinned one.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use synapse_parity::canonical::sha256_hex;
 use synapse_parity::checkpoint::{check_checkpoint, snapshot_dir};
-use synapse_parity::convert::convert_profile_file;
+use synapse_parity::convert::{convert_profile_file, converted_package};
 use synapse_parity::manifest::{Manifest, MANIFEST_FILE};
 use synapse_parity::validate::{validate_dir, validate_manifest};
 use synapse_parity::vulkan::{vulkan_floors, FLOOR_SEQUENCES};
@@ -71,9 +70,15 @@ fn run(args: &[String]) -> Result<()> {
             let profile = required(args, "--profile")?;
             let cache = PathBuf::from(required(args, "--hf-cache")?);
             let out = PathBuf::from(required(args, "--out")?);
-            let bytes = convert_one(&manifest, &profile, &cache)?;
-            std::fs::write(&out, &bytes).map_err(|error| perr!("write {}: {error}", out.display()))?;
-            println!("{profile} sha256:{}", sha256_hex(&bytes));
+            let checkpoint = checkpoint_path(&manifest, &profile, &cache)?;
+            let package = match convert_profile_file(&manifest, &profile, &checkpoint, &out) {
+                Ok(package) => package,
+                Err(error) => {
+                    let _ = std::fs::remove_file(&out);
+                    return Err(error.into());
+                }
+            };
+            println!("{profile} sha256:{}", package.sha256);
             Ok(())
         }
         Some("reconvert") => {
@@ -85,7 +90,9 @@ fn run(args: &[String]) -> Result<()> {
                 if !profile.lane.is_worker() || only.as_ref().is_some_and(|only| only != id) {
                     continue;
                 }
-                let digest = format!("sha256:{}", sha256_hex(&convert_one(&manifest, id, &cache)?));
+                let checkpoint = checkpoint_path(&manifest, id, &cache)?;
+                let package = converted_package(&manifest, id, &checkpoint)?;
+                let digest = format!("sha256:{}", package.sha256);
                 let pinned = profile.converted_package_digest.clone().unwrap_or_default();
                 let verdict = if digest == pinned { "ok" } else { "MISMATCH" };
                 println!("{verdict} {id} {digest}");
@@ -105,14 +112,13 @@ fn run(args: &[String]) -> Result<()> {
     }
 }
 
-fn convert_one(manifest: &Manifest, profile_id: &str, cache: &Path) -> Result<Vec<u8>> {
+fn checkpoint_path(manifest: &Manifest, profile_id: &str, cache: &Path) -> Result<PathBuf> {
     let profile = manifest
         .profiles
         .get(profile_id)
         .ok_or_else(|| perr!("unknown profile `{profile_id}`"))?;
     let model = manifest.model(&profile.model)?;
-    let checkpoint = snapshot_dir(cache, model).join("model.safetensors");
-    convert_profile_file(manifest, profile_id, &checkpoint)
+    Ok(snapshot_dir(cache, model).join("model.safetensors"))
 }
 
 fn seal(dir: &Path, cache: Option<&Path>, convert: bool, check: bool) -> Result<()> {
@@ -146,9 +152,10 @@ fn seal(dir: &Path, cache: Option<&Path>, convert: bool, check: bool) -> Result<
         }
         if convert && profile.lane.is_worker() {
             let cache = cache.ok_or_else(|| perr!("--convert needs --hf-cache"))?;
-            let bytes = convert_one(&manifest, id, cache)?;
-            let digest = format!("sha256:{}", sha256_hex(&bytes));
-            eprintln!("converted {id}: {digest} ({} bytes)", bytes.len());
+            let package =
+                converted_package(&manifest, id, &checkpoint_path(&manifest, id, cache)?)?;
+            let digest = format!("sha256:{}", package.sha256);
+            eprintln!("converted {id}: {digest} ({} bytes)", package.bytes);
             updated.converted_package_digest = Some(digest);
         }
         manifest.profiles.insert(id.clone(), updated);

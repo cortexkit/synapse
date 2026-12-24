@@ -200,26 +200,48 @@ pub fn read_header_bytes(path: &std::path::Path) -> Result<Vec<u8>> {
     Ok(header)
 }
 
-/// A loaded checkpoint: header plus data, with element access widened to f32
+/// An opened checkpoint: header plus data, with element access widened to f32
 /// (exact for f16, bf16 and f32 sources).
 pub struct Checkpoint {
     pub header: Header,
-    pub data: Vec<u8>,
+    /// The whole file, either read into memory or mapped.
+    file: Box<dyn AsRef<[u8]> + Send + Sync>,
+    data_start: usize,
 }
 
 impl Checkpoint {
+    /// Map a checkpoint file read-only. The operating system brings in the
+    /// pages as they are read and can drop them again, so a checkpoint of
+    /// several gigabytes needs no memory of its own.
+    pub fn open(path: &std::path::Path) -> Result<Self> {
+        let file =
+            std::fs::File::open(path).map_err(|error| perr!("open {}: {error}", path.display()))?;
+        // SAFETY: the mapping is read-only, and a checkpoint is not written to
+        // or truncated while it is open: the model cache and the Hugging Face
+        // cache name files by content and only add, replace or delete them.
+        let map = unsafe { memmap2::Mmap::map(&file) }
+            .map_err(|error| perr!("map {}: {error}", path.display()))?;
+        Self::from_file(Box::new(map))
+    }
+
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self> {
-        let (header_bytes, _) = split_file(&bytes)?;
+        Self::from_file(Box::new(bytes))
+    }
+
+    fn from_file(file: Box<dyn AsRef<[u8]> + Send + Sync>) -> Result<Self> {
+        let (header_bytes, data) = split_file((*file).as_ref())?;
         let header = parse_header_json(header_bytes)?;
         let data_start = 8 + header_bytes.len();
-        let mut data = bytes;
-        data.drain(..data_start);
         for (name, info) in &header.tensors {
             if info.data_offsets.1 > data.len() {
                 return Err(perr!("tensor `{name}` runs past the end of the file"));
             }
         }
-        Ok(Self { header, data })
+        Ok(Self {
+            header,
+            file,
+            data_start,
+        })
     }
 
     pub fn info(&self, name: &str) -> Result<&TensorInfo> {
@@ -231,32 +253,43 @@ impl Checkpoint {
 
     pub fn raw(&self, name: &str) -> Result<(&TensorInfo, &[u8])> {
         let info = self.info(name)?;
-        Ok((info, &self.data[info.data_offsets.0..info.data_offsets.1]))
+        let data = &(*self.file).as_ref()[self.data_start..];
+        Ok((info, &data[info.data_offsets.0..info.data_offsets.1]))
     }
 
     /// Values widened to f32. Every source dtype here widens exactly.
     pub fn values_f32(&self, name: &str) -> Result<Vec<f32>> {
         let (info, raw) = self.raw(name)?;
-        Ok(match info.dtype {
-            StDType::I64 => {
-                return Err(perr!(
-                    "integer tensor `{name}` is not a floating-point weight"
-                ))
-            }
-            StDType::F32 => raw
-                .chunks_exact(4)
-                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-                .collect(),
-            StDType::F16 => raw
-                .chunks_exact(2)
-                .map(|c| half::f16::from_le_bytes([c[0], c[1]]).to_f32())
-                .collect(),
-            StDType::Bf16 => raw
-                .chunks_exact(2)
-                .map(|c| half::bf16::from_le_bytes([c[0], c[1]]).to_f32())
-                .collect(),
-        })
+        let mut values = Vec::with_capacity(info.elements());
+        widen(name, info.dtype, raw, &mut values)?;
+        Ok(values)
     }
+}
+
+/// Replace `values` with the elements of `raw`, a whole number of `dtype`
+/// elements of tensor `name`, widened to f32.
+pub(crate) fn widen(name: &str, dtype: StDType, raw: &[u8], values: &mut Vec<f32>) -> Result<()> {
+    values.clear();
+    match dtype {
+        StDType::I64 => {
+            return Err(perr!(
+                "integer tensor `{name}` is not a floating-point weight"
+            ))
+        }
+        StDType::F32 => values.extend(
+            raw.chunks_exact(4)
+                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])),
+        ),
+        StDType::F16 => values.extend(
+            raw.chunks_exact(2)
+                .map(|c| half::f16::from_le_bytes([c[0], c[1]]).to_f32()),
+        ),
+        StDType::Bf16 => values.extend(
+            raw.chunks_exact(2)
+                .map(|c| half::bf16::from_le_bytes([c[0], c[1]]).to_f32()),
+        ),
+    }
+    Ok(())
 }
 
 /// One tensor of a package, already encoded.
@@ -267,17 +300,18 @@ pub struct PackageTensor {
     pub bytes: Vec<u8>,
 }
 
-/// Write the canonical package bytes.
-///
-/// Layout: the 8-byte little-endian header length; a compact JSON header whose
-/// first key is `__metadata__` (exactly `conversion_rule` then `profile`) and
-/// whose remaining keys are tensor names in lexicographic byte order, each
-/// `{"dtype","shape","data_offsets"}`; the header padded with ASCII spaces to a
-/// multiple of 8 bytes; then each tensor's bytes, contiguous, in that same
-/// order.
+/// Name, dtype, shape and byte length of one package tensor, which is all the
+/// header needs.
+pub(crate) type HeaderEntry<'a> = (&'a str, StDType, &'a [u64], usize);
+
+/// The canonical package bytes, for packages small enough to hold in memory.
+/// See `package_header` for the layout; `convert` streams the same layout.
 pub fn write_package(profile: &str, tensors: &BTreeMap<String, PackageTensor>) -> Vec<u8> {
-    let metadata = [("conversion_rule", "v1"), ("profile", profile)];
-    write_package_with(&metadata, tensors.iter().collect())
+    write_package_with(&package_metadata(profile), tensors.iter().collect())
+}
+
+pub(crate) fn package_metadata(profile: &str) -> [(&str, &str); 2] {
+    [("conversion_rule", "v1"), ("profile", profile)]
 }
 
 /// Shared by `write_package` and the mutation tests, which pass a different
@@ -286,6 +320,26 @@ pub(crate) fn write_package_with(
     metadata: &[(&str, &str)],
     tensors: Vec<(&String, &PackageTensor)>,
 ) -> Vec<u8> {
+    let entries: Vec<HeaderEntry> = tensors
+        .iter()
+        .map(|(name, t)| (name.as_str(), t.dtype, t.shape.as_slice(), t.bytes.len()))
+        .collect();
+    let mut out = package_header(metadata, &entries);
+    for (_, tensor) in tensors {
+        out.extend(&tensor.bytes);
+    }
+    out
+}
+
+/// Everything in a canonical package that precedes the tensor data.
+///
+/// Layout: the 8-byte little-endian header length; a compact JSON header whose
+/// first key is `__metadata__` (exactly `conversion_rule` then `profile`) and
+/// whose remaining keys are tensor names in lexicographic byte order, each
+/// `{"dtype","shape","data_offsets"}`; the header padded with ASCII spaces to a
+/// multiple of 8 bytes. Each tensor's bytes follow, contiguous, in that same
+/// order.
+pub(crate) fn package_header(metadata: &[(&str, &str)], tensors: &[HeaderEntry]) -> Vec<u8> {
     let mut header = String::from("{\"__metadata__\":{");
     for (index, (key, value)) in metadata.iter().enumerate() {
         if index > 0 {
@@ -297,13 +351,13 @@ pub(crate) fn write_package_with(
     }
     header.push('}');
     let mut offset = 0usize;
-    for (name, tensor) in &tensors {
-        let end = offset + tensor.bytes.len();
-        let shape: Vec<String> = tensor.shape.iter().map(u64::to_string).collect();
+    for (name, dtype, shape, length) in tensors {
+        let end = offset + length;
+        let shape: Vec<String> = shape.iter().map(u64::to_string).collect();
         header.push_str(&format!(
             ",{}:{{\"dtype\":\"{}\",\"shape\":[{}],\"data_offsets\":[{offset},{end}]}}",
             serde_json::to_string(name).expect("string"),
-            tensor.dtype.as_str(),
+            dtype.as_str(),
             shape.join(","),
         ));
         offset = end;
@@ -312,12 +366,8 @@ pub(crate) fn write_package_with(
     while header.len() % 8 != 0 {
         header.push(' ');
     }
-    let mut out = Vec::with_capacity(8 + header.len() + offset);
-    out.extend((header.len() as u64).to_le_bytes());
+    let mut out = (header.len() as u64).to_le_bytes().to_vec();
     out.extend(header.as_bytes());
-    for (_, tensor) in tensors {
-        out.extend(&tensor.bytes);
-    }
     out
 }
 

@@ -1524,25 +1524,32 @@ pub(crate) fn catalog_profile_lane_spec(
         // the same function used by hardware certification and verify the
         // converted package's checksum before caching it. The normal model cache
         // lets reloads and garbage collection manage those same bytes.
-        let package =
-            synapse_parity::convert::convert_profile_file(profile.typed, profile_id, &source)
-                .map_err(|error| artifact_invalid_error(error.to_string()))?;
         let temporary = state.model_cache.root().join(format!(
             "catalog-convert-{}-{}.safetensors",
             std::process::id(),
             now_ms()
         ));
-        fs::write(&temporary, package)
-            .map_err(|error| artifact_invalid_error(error.to_string()))?;
-        let ingested = state.model_cache.ingest(synapse_core::ModelCacheIngest {
-            source_url: local_file_url(&temporary),
-            expected_digest: Some(digest.clone()),
-            format: "safetensors".into(),
-            tokenizer_path: None,
-            pin_module_id: None,
+        let ingested = synapse_parity::convert::convert_profile_file(
+            profile.typed,
+            profile_id,
+            &source,
+            &temporary,
+        )
+        .map_err(|error| artifact_invalid_error(error.to_string()))
+        .and_then(|_| {
+            state
+                .model_cache
+                .ingest(synapse_core::ModelCacheIngest {
+                    source_url: local_file_url(&temporary),
+                    expected_digest: Some(digest.clone()),
+                    format: "safetensors".into(),
+                    tokenizer_path: None,
+                    pin_module_id: None,
+                })
+                .map_err(|error| artifact_invalid_error(error.to_string()))
         });
         let _ = fs::remove_file(&temporary);
-        ingested.map_err(|error| artifact_invalid_error(error.to_string()))?;
+        ingested?;
     }
     if entry.task == "transcribe" {
         let config = profile

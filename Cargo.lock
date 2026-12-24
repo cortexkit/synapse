@@ -3631,6 +3631,7 @@ name = "synapse-parity"
 version = "0.0.0"
 dependencies = [
  "half",
+ "memmap2",
  "serde",
  "serde_json",
  "sha2",

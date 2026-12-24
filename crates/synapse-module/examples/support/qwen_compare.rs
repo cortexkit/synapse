@@ -102,13 +102,11 @@ impl Candidate {
             .join(format!("{label}-{}", std::process::id()));
         std::fs::create_dir_all(root.join("data"))?;
         let package = root.join("qwen-ane.safetensors");
-        std::fs::write(
+        synapse_parity::convert::convert_profile_file(
+            &manifest,
+            &format!("{model}.ane-direct-worker"),
+            &weights.join("model.safetensors"),
             &package,
-            synapse_parity::convert::convert_profile_file(
-                &manifest,
-                &format!("{model}.ane-direct-worker"),
-                &weights.join("model.safetensors"),
-            )?,
         )?;
         let module = ckdev_binary_hard_link(assets.join("ck-synapse"), &root)?;
         let worker = ckdev_binary_hard_link(assets.join("ck-synapse-worker-ane-direct"), &root)?;

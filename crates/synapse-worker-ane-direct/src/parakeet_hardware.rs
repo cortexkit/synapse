@@ -1051,17 +1051,26 @@ fn load_model(
         .context("package digest")?
         .to_owned();
     if !package.exists() {
-        let bytes = synapse_parity::convert::convert_profile_file(
+        std::fs::create_dir_all(package.parent().context("package parent")?)?;
+        let converted = synapse_parity::convert::convert_profile_file(
             manifest,
             PROFILE,
             &snapshot.join("model.safetensors"),
-        )?;
-        ensure!(
-            format!("sha256:{:x}", Sha256::digest(&bytes)) == digest,
-            "converted package differs from pin"
-        );
-        std::fs::create_dir_all(package.parent().context("package parent")?)?;
-        std::fs::write(package, bytes)?;
+            package,
+        )
+        .map_err(anyhow::Error::from)
+        .and_then(|converted| {
+            ensure!(
+                format!("sha256:{}", converted.sha256) == digest,
+                "converted package differs from pin"
+            );
+            Ok(())
+        });
+        if converted.is_err() {
+            // The next run would otherwise take this file for the package.
+            let _ = std::fs::remove_file(package);
+        }
+        converted?;
     }
     Model::load(profile, package, &digest)
 }

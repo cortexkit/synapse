@@ -18,6 +18,11 @@
 //! `conversion_rule: v1`. Its SHA-256 is the profile's
 //! `converted_package_digest`.
 //!
+//! Conversion also runs on customers' computers, at the first use of a model
+//! of up to 2.5 GB. It therefore maps the checkpoint and writes the package a
+//! small piece at a time, so its own memory stays at a few megabytes whatever
+//! the size of the model.
+//!
 //! ModernBERT residual-stream rotation (scope `modernbert-residual-stream-v1`,
 //! which centers the residual stream and folds normalization scales into
 //! the surrounding projections). Weights use
@@ -38,16 +43,66 @@
 //! - the four norm scale families are folded away and not stored, so every
 //!   norm becomes parameter-free.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufWriter, Write};
 use std::path::Path;
+
+use sha2::{Digest, Sha256};
 
 use crate::arch::expected_tensors;
 use crate::canonical::sha256_file;
 use crate::hadamard;
 use crate::manifest::{Family, Fp32Tensors, Manifest, Model, Profile};
 use crate::rules::{MODERNBERT_ROTATION, ROTATION_IN_KEY, ROTATION_OUT_KEY};
-use crate::safetensors::{write_package, Checkpoint, PackageTensor, StDType};
-use crate::{perr, Result};
+use crate::safetensors::{
+    package_header, package_metadata, widen, Checkpoint, HeaderEntry, StDType,
+};
+use crate::{perr, ParityError, Result};
+
+/// Elements encoded at a time.
+const CHUNK_ELEMENTS: usize = 64 * 1024;
+/// Bytes collected before a write to the output, and hashed at a time.
+const WRITE_BYTES: usize = 1 << 20;
+
+/// Why a conversion failed. A failed write is kept apart from a checkpoint
+/// that can't be converted, because only the first one (a full disk, say) can
+/// be cured by the user, and the caller needs the `io::Error` to tell.
+#[derive(Debug)]
+pub enum ConvertError {
+    Checkpoint(ParityError),
+    Write(std::io::Error),
+}
+
+impl std::fmt::Display for ConvertError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Checkpoint(error) => error.fmt(f),
+            Self::Write(error) => write!(f, "write the converted package: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for ConvertError {}
+
+impl From<ParityError> for ConvertError {
+    fn from(error: ParityError) -> Self {
+        Self::Checkpoint(error)
+    }
+}
+
+impl From<ConvertError> for ParityError {
+    fn from(error: ConvertError) -> Self {
+        Self(error.to_string())
+    }
+}
+
+/// What a finished conversion wrote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConvertedPackage {
+    /// Lowercase hex SHA-256 of the package.
+    pub sha256: String,
+    pub bytes: u64,
+}
 
 /// f16 rounding mode. Only `NearestEven` is conversion rule `v1`; the other
 /// mode exists so tests can show a package rounded toward zero is caught.
@@ -69,10 +124,73 @@ pub(crate) enum FoldFault {
     SkipTensor(String),
 }
 
-/// A rotated tensor in f64, before rounding.
-struct Folded {
+/// How one rotated tensor is computed.
+enum Fold {
+    /// `W Q`, with each row of `W` centered first. The token embeddings.
+    CenterThenRight,
+    /// `W diag(γ) Q`.
+    ScaleThenRight(Vec<f64>),
+    /// `Qᵀ W`, with each column of `W` centered first.
+    CenterThenLeft,
+    /// One of the two `d × d` projections the checkpoint does not have.
+    Projection(Vec<f64>),
+}
+
+/// The rotation of one ModernBERT checkpoint: which tensors it computes and
+/// which it folds away. The large tensors are computed only when they are
+/// written, because all of them together in f64 would need over a gigabyte.
+struct Rotation<'a> {
+    q: &'a [f64],
+    qt: Vec<f64>,
+    d: usize,
+    swap_side: bool,
+    folds: BTreeMap<String, Fold>,
+    dropped: Vec<String>,
+}
+
+/// Where the bytes of a package tensor come from.
+enum Source<'a> {
+    /// The checkpoint's bytes, unchanged.
+    Copy,
+    /// The checkpoint's values, stored in the package's dtype.
+    Encode,
+    Rotated(&'a Rotation<'a>, &'a Fold),
+}
+
+struct PlannedTensor<'a> {
+    name: String,
+    dtype: StDType,
     shape: Vec<u64>,
-    values: Vec<f64>,
+    source: Source<'a>,
+}
+
+impl PlannedTensor<'_> {
+    fn byte_len(&self) -> usize {
+        self.shape.iter().product::<u64>() as usize * self.dtype.size()
+    }
+}
+
+/// Hashes and counts the bytes that reach the writer it wraps.
+struct HashingWriter<W> {
+    inner: W,
+    hasher: Sha256,
+    bytes: u64,
+}
+
+impl<W: Write> Write for HashingWriter<W> {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        // A tensor copied from the mapped checkpoint arrives as one large
+        // slice. Taking it in pieces hashes each piece while its pages are
+        // still in memory from being written.
+        let written = self.inner.write(&buffer[..buffer.len().min(WRITE_BYTES)])?;
+        self.hasher.update(&buffer[..written]);
+        self.bytes += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 /// Regenerate a manifest rotation matrix and check it against its pinned
@@ -85,12 +203,63 @@ pub fn load_rotation(manifest: &Manifest, name: &str) -> Result<Vec<f64>> {
     hadamard::regenerate_checked(name, rotation)
 }
 
-/// Convert one profile from a loaded checkpoint.
-pub fn convert_profile(
+/// Convert a checkpoint file into the package file `output`, replacing any
+/// file of that name. On an error `output` may be left incomplete, and the
+/// caller deletes it.
+pub fn convert_profile_file(
+    manifest: &Manifest,
+    profile_id: &str,
+    checkpoint_path: &Path,
+    output: &Path,
+) -> std::result::Result<ConvertedPackage, ConvertError> {
+    let checkpoint = open_pinned(manifest, profile_id, checkpoint_path)?;
+    let file = std::fs::File::create(output).map_err(ConvertError::Write)?;
+    convert_profile(manifest, profile_id, &checkpoint, file)
+}
+
+/// Digest and size of the package a checkpoint file converts to, without
+/// storing the package.
+pub fn converted_package(
+    manifest: &Manifest,
+    profile_id: &str,
+    checkpoint_path: &Path,
+) -> std::result::Result<ConvertedPackage, ConvertError> {
+    let checkpoint = open_pinned(manifest, profile_id, checkpoint_path)?;
+    convert_profile(manifest, profile_id, &checkpoint, std::io::sink())
+}
+
+/// Open the checkpoint of a profile's model after checking its pinned digest.
+fn open_pinned(manifest: &Manifest, profile_id: &str, path: &Path) -> Result<Checkpoint> {
+    let profile = manifest
+        .profiles
+        .get(profile_id)
+        .ok_or_else(|| perr!("unknown profile `{profile_id}`"))?;
+    let model = manifest.model(&profile.model)?;
+    let pinned = model
+        .files
+        .get("model.safetensors")
+        .ok_or_else(|| perr!("{}: no pinned model.safetensors digest", profile.model))?;
+    // Hashed through ordinary reads rather than through the mapping, because a
+    // disk that can't read the file then returns an error; reading a mapped
+    // page of such a file would end the process.
+    let actual = sha256_file(path).map_err(|error| perr!("hash {}: {error}", path.display()))?;
+    if &actual != pinned {
+        return Err(perr!(
+            "{} has SHA-256 {actual}, manifest pins {pinned}",
+            path.display()
+        ));
+    }
+    Checkpoint::open(path)
+}
+
+/// Convert one profile from an opened checkpoint and write the package to
+/// `out`.
+fn convert_profile(
     manifest: &Manifest,
     profile_id: &str,
     checkpoint: &Checkpoint,
-) -> Result<Vec<u8>> {
+    out: impl Write,
+) -> std::result::Result<ConvertedPackage, ConvertError> {
     let profile = manifest
         .profiles
         .get(profile_id)
@@ -107,38 +276,12 @@ pub fn convert_profile(
         rotation.as_deref(),
         Rounding::NearestEven,
         &FoldFault::None,
+        out,
     )
 }
 
-/// Convert from a checkpoint file on disk and return the package bytes.
-pub fn convert_profile_file(
-    manifest: &Manifest,
-    profile_id: &str,
-    checkpoint_path: &Path,
-) -> Result<Vec<u8>> {
-    let profile = manifest
-        .profiles
-        .get(profile_id)
-        .ok_or_else(|| perr!("unknown profile `{profile_id}`"))?;
-    let model = manifest.model(&profile.model)?;
-    let pinned = model
-        .files
-        .get("model.safetensors")
-        .ok_or_else(|| perr!("{}: no pinned model.safetensors digest", profile.model))?;
-    let actual = sha256_file(checkpoint_path)
-        .map_err(|error| perr!("hash {}: {error}", checkpoint_path.display()))?;
-    if &actual != pinned {
-        return Err(perr!(
-            "{} has SHA-256 {actual}, manifest pins {pinned}",
-            checkpoint_path.display()
-        ));
-    }
-    let bytes = std::fs::read(checkpoint_path)
-        .map_err(|error| perr!("read {}: {error}", checkpoint_path.display()))?;
-    convert_profile(manifest, profile_id, &Checkpoint::from_bytes(bytes)?)
-}
-
-pub(crate) fn convert_with(
+#[allow(clippy::too_many_arguments)]
+fn convert_with(
     model: &Model,
     profile_id: &str,
     profile: &Profile,
@@ -146,11 +289,13 @@ pub(crate) fn convert_with(
     rotation: Option<&[f64]>,
     rounding: Rounding,
     fault: &FoldFault,
-) -> Result<Vec<u8>> {
+    out: impl Write,
+) -> std::result::Result<ConvertedPackage, ConvertError> {
     if !profile.lane.is_worker() {
         return Err(perr!(
             "profile `{profile_id}` is in-process Metal and has no converted package"
-        ));
+        )
+        .into());
     }
     let expected = expected_tensors(model)?;
     for (name, shape) in &expected {
@@ -159,7 +304,8 @@ pub(crate) fn convert_with(
             return Err(perr!(
                 "checkpoint tensor `{name}` has shape {:?}, expected {shape:?}",
                 info.shape
-            ));
+            )
+            .into());
         }
     }
     if let Some(extra) = checkpoint
@@ -168,118 +314,180 @@ pub(crate) fn convert_with(
         .keys()
         .find(|name| !expected.contains_key(*name))
     {
-        return Err(perr!("checkpoint has unexpected tensor `{extra}`"));
+        return Err(perr!("checkpoint has unexpected tensor `{extra}`").into());
     }
 
-    let mut folded: BTreeMap<String, Folded> = BTreeMap::new();
-    let mut dropped: Vec<String> = Vec::new();
-    match (profile.rotation.as_deref(), rotation) {
-        (None | Some("none"), None) => {}
+    let rotation = match (profile.rotation.as_deref(), rotation) {
+        (None | Some("none"), None) => None,
         (Some(MODERNBERT_ROTATION), Some(q)) => {
             if model.architecture.family != Family::Modernbert {
-                return Err(perr!(
-                    "rotation `{MODERNBERT_ROTATION}` applies only to ModernBERT"
-                ));
+                return Err(
+                    perr!("rotation `{MODERNBERT_ROTATION}` applies only to ModernBERT").into(),
+                );
             }
-            fold_modernbert(model, checkpoint, q, fault, &mut folded, &mut dropped)?;
+            Some(fold_modernbert(model, checkpoint, q, fault)?)
         }
         (name, matrix) => {
             return Err(perr!(
                 "profile `{profile_id}` rotation {name:?} with matrix present = {}",
                 matrix.is_some()
-            ))
+            )
+            .into())
         }
-    }
+    };
 
-    let mut names: Vec<String> = expected
-        .keys()
-        .filter(|name| !dropped.contains(name))
-        .cloned()
+    let plan = plan_tensors(
+        model,
+        profile,
+        checkpoint,
+        &expected,
+        rotation.as_ref(),
+        rounding,
+    )?;
+    let entries: Vec<HeaderEntry> = plan
+        .iter()
+        .map(|t| (t.name.as_str(), t.dtype, t.shape.as_slice(), t.byte_len()))
         .collect();
-    for name in folded.keys() {
-        if !names.contains(name) {
-            names.push(name.clone());
-        }
+    let mut out = BufWriter::with_capacity(
+        WRITE_BYTES,
+        HashingWriter {
+            inner: out,
+            hasher: Sha256::new(),
+            bytes: 0,
+        },
+    );
+    out.write_all(&package_header(&package_metadata(profile_id), &entries))
+        .map_err(ConvertError::Write)?;
+    for tensor in &plan {
+        write_tensor(tensor, checkpoint, rounding, &mut out)?;
+    }
+    let written = out
+        .into_inner()
+        .map_err(|error| ConvertError::Write(error.into_error()))?;
+    Ok(ConvertedPackage {
+        sha256: written
+            .hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+        bytes: written.bytes,
+    })
+}
+
+/// Decide every package tensor's dtype, shape and source, in package order.
+fn plan_tensors<'a>(
+    model: &Model,
+    profile: &Profile,
+    checkpoint: &Checkpoint,
+    expected: &BTreeMap<String, Vec<u64>>,
+    rotation: Option<&'a Rotation<'a>>,
+    rounding: Rounding,
+) -> Result<Vec<PlannedTensor<'a>>> {
+    let mut names: BTreeSet<&String> = expected.keys().collect();
+    if let Some(rotation) = rotation {
+        names.retain(|name| !rotation.dropped.contains(name));
+        names.extend(rotation.folds.keys());
     }
     if let Fp32Tensors::List(kept) = &profile.fp32_tensors {
         if let Some(missing) = kept.iter().find(|name| !names.contains(name)) {
             return Err(perr!("fp32 tensor `{missing}` is not in the package"));
         }
     }
-
-    let mut tensors = BTreeMap::new();
+    let mut plan = Vec::with_capacity(names.len());
     for name in names {
         let fp32 = match &profile.fp32_tensors {
             Fp32Tensors::All(_) => true,
-            Fp32Tensors::List(kept) => kept.contains(&name),
+            Fp32Tensors::List(kept) => kept.contains(name),
         };
-        let tensor = match folded.get(&name) {
-            Some(rotated) => {
-                let values: Vec<f32> = rotated.values.iter().map(|v| *v as f32).collect();
-                encode(&name, rotated.shape.clone(), &values, fp32, rounding)?
-            }
-            None => {
-                let (info, raw) = checkpoint.raw(&name)?;
-                if info.dtype == StDType::I64 {
-                    if model.architecture.family != Family::ParakeetTdt
-                        || !name.ends_with(".conv.norm.num_batches_tracked")
-                        || !info.shape.is_empty()
-                    {
-                        return Err(perr!("unexpected integer tensor `{name}`"));
-                    }
-                    // BatchNorm's inference-unused scalar counter is retained
-                    // losslessly, rather than rounded as a floating-point weight.
-                    PackageTensor {
-                        dtype: StDType::I64,
-                        shape: vec![],
-                        bytes: raw.to_vec(),
-                    }
-                } else if fp32 && info.dtype == StDType::F32 {
-                    PackageTensor {
-                        dtype: StDType::F32,
-                        shape: info.shape.clone(),
-                        bytes: raw.to_vec(),
-                    }
-                } else if !fp32 && info.dtype == StDType::F16 && rounding == Rounding::NearestEven {
-                    // f16 to f16 is the identity under any rounding mode that
-                    // returns representable values unchanged.
-                    PackageTensor {
-                        dtype: StDType::F16,
-                        shape: info.shape.clone(),
-                        bytes: raw.to_vec(),
-                    }
-                } else {
-                    encode(
-                        &name,
-                        info.shape.clone(),
-                        &checkpoint.values_f32(&name)?,
-                        fp32,
-                        rounding,
-                    )?
+        let mut dtype = if fp32 { StDType::F32 } else { StDType::F16 };
+        let fold = rotation.and_then(|r| Some((r, r.folds.get(name)?)));
+        let (shape, source) = if let Some((rotation, fold)) = fold {
+            // A rotated tensor keeps its checkpoint shape; the two added
+            // projections are `d × d`.
+            let square = vec![rotation.d as u64; 2];
+            (
+                expected.get(name).cloned().unwrap_or(square),
+                Source::Rotated(rotation, fold),
+            )
+        } else {
+            let info = checkpoint.info(name)?;
+            let source = if info.dtype == StDType::I64 {
+                if model.architecture.family != Family::ParakeetTdt
+                    || !name.ends_with(".conv.norm.num_batches_tracked")
+                    || !info.shape.is_empty()
+                {
+                    return Err(perr!("unexpected integer tensor `{name}`"));
                 }
-            }
+                // BatchNorm's inference-unused scalar counter is retained
+                // losslessly, rather than rounded as a floating-point weight.
+                dtype = StDType::I64;
+                Source::Copy
+            } else if info.dtype == dtype && (fp32 || rounding == Rounding::NearestEven) {
+                // f32 to f32 needs no rounding, and f16 to f16 is the identity
+                // under any rounding mode that returns representable values
+                // unchanged.
+                Source::Copy
+            } else {
+                Source::Encode
+            };
+            (info.shape.clone(), source)
         };
-        tensors.insert(name, tensor);
-    }
-    Ok(write_package(profile_id, &tensors))
-}
-
-fn encode(
-    name: &str,
-    shape: Vec<u64>,
-    values: &[f32],
-    fp32: bool,
-    rounding: Rounding,
-) -> Result<PackageTensor> {
-    if fp32 {
-        let bytes = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-        return Ok(PackageTensor {
-            dtype: StDType::F32,
+        plan.push(PlannedTensor {
+            name: name.clone(),
+            dtype,
             shape,
-            bytes,
+            source,
         });
     }
-    let mut bytes = Vec::with_capacity(values.len() * 2);
+    Ok(plan)
+}
+
+fn write_tensor(
+    tensor: &PlannedTensor,
+    checkpoint: &Checkpoint,
+    rounding: Rounding,
+    out: &mut impl Write,
+) -> std::result::Result<(), ConvertError> {
+    let name = tensor.name.as_str();
+    let mut bytes = Vec::new();
+    let mut store = |values: &[f32]| {
+        encode(name, values, tensor.dtype, rounding, &mut bytes)?;
+        out.write_all(&bytes).map_err(ConvertError::Write)
+    };
+    match tensor.source {
+        Source::Copy => out
+            .write_all(checkpoint.raw(name)?.1)
+            .map_err(ConvertError::Write),
+        Source::Encode => {
+            let (info, raw) = checkpoint.raw(name)?;
+            let mut values = Vec::new();
+            for chunk in raw.chunks(CHUNK_ELEMENTS * info.dtype.size()) {
+                widen(name, info.dtype, chunk, &mut values)?;
+                store(&values)?;
+            }
+            Ok(())
+        }
+        Source::Rotated(rotation, fold) => rotation.write(name, fold, checkpoint, |rotated| {
+            let values: Vec<f32> = rotated.iter().map(|v| *v as f32).collect();
+            store(&values)
+        }),
+    }
+}
+
+/// Replace `bytes` with `values` stored as `dtype`, which is F32 or F16.
+fn encode(
+    name: &str,
+    values: &[f32],
+    dtype: StDType,
+    rounding: Rounding,
+    bytes: &mut Vec<u8>,
+) -> Result<()> {
+    bytes.clear();
+    if dtype == StDType::F32 {
+        bytes.extend(values.iter().flat_map(|v| v.to_le_bytes()));
+        return Ok(());
+    }
     for &value in values {
         let half = round_f16(value, rounding);
         if value.is_finite() && !half.is_finite() {
@@ -287,11 +495,7 @@ fn encode(
         }
         bytes.extend(half.to_le_bytes());
     }
-    Ok(PackageTensor {
-        dtype: StDType::F16,
-        shape,
-        bytes,
-    })
+    Ok(())
 }
 
 fn round_f16(value: f32, rounding: Rounding) -> half::f16 {
@@ -374,14 +578,12 @@ fn scale_columns(values: &mut [f64], cols: usize, gamma: &[f64]) {
     }
 }
 
-fn fold_modernbert(
+fn fold_modernbert<'a>(
     model: &Model,
     checkpoint: &Checkpoint,
-    q: &[f64],
+    q: &'a [f64],
     fault: &FoldFault,
-    folded: &mut BTreeMap<String, Folded>,
-    dropped: &mut Vec<String>,
-) -> Result<()> {
+) -> Result<Rotation<'a>> {
     let p = model.tensor_prefix.as_str();
     let d = model.architecture.int("hidden_size")? as usize;
     let layers = model.architecture.int("num_hidden_layers")?;
@@ -390,30 +592,15 @@ fn fold_modernbert(
     }
     let qt = transpose(q, d, d);
     let gamma = |name: &str| -> Result<Vec<f64>> { Ok(values_f64(checkpoint, name)?.1) };
-    let skip = |name: &str| matches!(fault, FoldFault::SkipTensor(skipped) if skipped == name);
-    // `W Q`. The side-swap fault computes `(Q Wᵀ)ᵀ = W Qᵀ` instead: the same
-    // product with Q applied from the other side of the transposed weight.
-    let right_q = |values: &[f64], rows: usize| -> Vec<f64> {
-        if *fault == FoldFault::SwapSide {
-            matmul(values, rows, d, &qt, d)
-        } else {
-            matmul(values, rows, d, q, d)
-        }
-    };
-    let mut put = |name: String, shape: Vec<u64>, values: Vec<f64>| {
-        if !skip(&name) {
-            folded.insert(name, Folded { shape, values });
-        }
-    };
+    let mut folds = BTreeMap::new();
+    let mut dropped = Vec::new();
 
     let embedding_norm = format!("{p}embeddings.norm.weight");
     let gamma_embedding = gamma(&embedding_norm)?;
-
-    let embedding = format!("{p}embeddings.tok_embeddings.weight");
-    let (shape, mut values) = values_f64(checkpoint, &embedding)?;
-    center_rows(&mut values, d);
-    let rows = shape[0] as usize;
-    put(embedding, shape, right_q(&values, rows));
+    folds.insert(
+        format!("{p}embeddings.tok_embeddings.weight"),
+        Fold::CenterThenRight,
+    );
 
     for layer in 0..layers {
         let l = format!("{p}layers.{layer}");
@@ -422,34 +609,16 @@ fn fold_modernbert(
         } else {
             gamma(&format!("{l}.attn_norm.weight"))?
         };
-        for (weight, norm_gamma) in [
-            (format!("{l}.attn.Wqkv.weight"), attention_gamma),
-            (
-                format!("{l}.mlp.Wi.weight"),
-                gamma(&format!("{l}.mlp_norm.weight"))?,
-            ),
-        ] {
-            let (shape, mut values) = values_f64(checkpoint, &weight)?;
-            scale_columns(&mut values, d, &norm_gamma);
-            let rows = shape[0] as usize;
-            put(weight, shape, right_q(&values, rows));
-        }
-        for weight in [format!("{l}.attn.Wo.weight"), format!("{l}.mlp.Wo.weight")] {
-            let (shape, mut values) = values_f64(checkpoint, &weight)?;
-            let cols = shape[1] as usize;
-            center_columns(&mut values, d, cols);
-            // `Qᵀ W`; the side-swap fault computes `(Wᵀ Qᵀ)ᵀ = Q W` instead.
-            let rotated = if *fault == FoldFault::SwapSide {
-                transpose(
-                    &matmul(&transpose(&values, d, cols), cols, d, &qt, d),
-                    cols,
-                    d,
-                )
-            } else {
-                matmul(&qt, d, d, &values, cols)
-            };
-            put(weight, shape, rotated);
-        }
+        folds.insert(
+            format!("{l}.attn.Wqkv.weight"),
+            Fold::ScaleThenRight(attention_gamma),
+        );
+        folds.insert(
+            format!("{l}.mlp.Wi.weight"),
+            Fold::ScaleThenRight(gamma(&format!("{l}.mlp_norm.weight"))?),
+        );
+        folds.insert(format!("{l}.attn.Wo.weight"), Fold::CenterThenLeft);
+        folds.insert(format!("{l}.mlp.Wo.weight"), Fold::CenterThenLeft);
         if layer > 0 {
             dropped.push(format!("{l}.attn_norm.weight"));
         }
@@ -465,11 +634,7 @@ fn fold_modernbert(
         }
     }
     let rotation_in = matmul(&matmul(&qt, d, d, &c_gamma, d), d, d, q, d);
-    put(
-        ROTATION_IN_KEY.to_string(),
-        vec![d as u64, d as u64],
-        rotation_in,
-    );
+    folds.insert(ROTATION_IN_KEY.to_string(), Fold::Projection(rotation_in));
 
     // rotation_out = diag(γ_final) · Q
     let final_norm = format!("{p}final_norm.weight");
@@ -478,20 +643,76 @@ fn fold_modernbert(
     for (i, row) in rotation_out.chunks_exact_mut(d).enumerate() {
         row.iter_mut().for_each(|v| *v *= gamma_final[i]);
     }
-    put(
-        ROTATION_OUT_KEY.to_string(),
-        vec![d as u64, d as u64],
-        rotation_out,
-    );
+    folds.insert(ROTATION_OUT_KEY.to_string(), Fold::Projection(rotation_out));
 
     dropped.push(embedding_norm);
     dropped.push(final_norm);
     // A skipped in-scope tensor is neither rotated nor dropped: it passes
     // through from the checkpoint unrotated.
     if let FoldFault::SkipTensor(name) = fault {
+        folds.remove(name);
         dropped.retain(|d| d != name);
     }
-    Ok(())
+    Ok(Rotation {
+        q,
+        qt,
+        d,
+        swap_side: *fault == FoldFault::SwapSide,
+        folds,
+        dropped,
+    })
+}
+
+impl Rotation<'_> {
+    /// Compute one rotated tensor and pass its values, in row-major order, to
+    /// `store`.
+    fn write(
+        &self,
+        name: &str,
+        fold: &Fold,
+        checkpoint: &Checkpoint,
+        mut store: impl FnMut(&[f64]) -> std::result::Result<(), ConvertError>,
+    ) -> std::result::Result<(), ConvertError> {
+        let d = self.d;
+        match fold {
+            Fold::Projection(values) => store(values),
+            // Row `i` of `W Q` depends on row `i` of `W` alone, so the token
+            // embeddings, by far the largest tensor, are never held as f64.
+            Fold::CenterThenRight | Fold::ScaleThenRight(_) => {
+                // The side-swap fault computes `(Q Wᵀ)ᵀ = W Qᵀ` instead: the
+                // same product with Q applied from the other side of the
+                // transposed weight.
+                let matrix = if self.swap_side { &self.qt } else { self.q };
+                let (info, raw) = checkpoint.raw(name)?;
+                let mut row = Vec::with_capacity(d);
+                for raw_row in raw.chunks(d * info.dtype.size()) {
+                    widen(name, info.dtype, raw_row, &mut row)?;
+                    let mut values: Vec<f64> = row.iter().copied().map(f64::from).collect();
+                    match fold {
+                        Fold::ScaleThenRight(gamma) => scale_columns(&mut values, d, gamma),
+                        _ => center_rows(&mut values, d),
+                    }
+                    store(&matmul(&values, 1, d, matrix, d))?;
+                }
+                Ok(())
+            }
+            Fold::CenterThenLeft => {
+                let (shape, mut values) = values_f64(checkpoint, name)?;
+                let cols = shape[1] as usize;
+                center_columns(&mut values, d, cols);
+                // `Qᵀ W`; the side-swap fault computes `(Wᵀ Qᵀ)ᵀ = Q W` instead.
+                store(&if self.swap_side {
+                    transpose(
+                        &matmul(&transpose(&values, d, cols), cols, d, &self.qt, d),
+                        cols,
+                        d,
+                    )
+                } else {
+                    matmul(&self.qt, d, d, &values, cols)
+                })
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -499,7 +720,9 @@ mod tests {
     use super::*;
     use crate::canonical::sha256_hex;
     use crate::manifest::{Manifest, MANIFEST_FILE};
-    use crate::safetensors::{verify_package_structure, write_package_with, Header};
+    use crate::safetensors::{
+        verify_package_structure, write_package, write_package_with, Header, PackageTensor,
+    };
     use serde_json::json;
 
     fn manifest() -> Manifest {
@@ -670,7 +893,21 @@ mod tests {
         rounding: Rounding,
         fault: &FoldFault,
     ) -> Vec<u8> {
-        convert_with(&f.model, &f.id, &f.profile, checkpoint, q, rounding, fault).unwrap()
+        let mut package = Vec::new();
+        let written = convert_with(
+            &f.model,
+            &f.id,
+            &f.profile,
+            checkpoint,
+            q,
+            rounding,
+            fault,
+            &mut package,
+        )
+        .unwrap();
+        assert_eq!(written.sha256, sha256_hex(&package));
+        assert_eq!(written.bytes, package.len() as u64);
+        package
     }
 
     /// Digests of packages converted from shrunk checkpoints. Installed models
@@ -901,7 +1138,14 @@ mod tests {
 
     #[test]
     fn f16_overflow_is_an_error() {
-        let error = encode("t", vec![1], &[70000.0], false, Rounding::NearestEven).unwrap_err();
+        let error = encode(
+            "t",
+            &[70000.0],
+            StDType::F16,
+            Rounding::NearestEven,
+            &mut Vec::new(),
+        )
+        .unwrap_err();
         assert!(error.0.contains("overflows f16"), "{error}");
     }
 
@@ -989,7 +1233,8 @@ mod tests {
                 &checkpoint,
                 Some(&q),
                 Rounding::NearestEven,
-                &fault
+                &fault,
+                std::io::sink(),
             )
             .is_err());
         }
@@ -1007,7 +1252,8 @@ mod tests {
             &checkpoint,
             Some(&q),
             Rounding::NearestEven,
-            &FoldFault::None
+            &FoldFault::None,
+            std::io::sink(),
         )
         .is_err());
     }
