@@ -42,13 +42,10 @@ hardware execution. Checkpoint-dependent or ignored tests are separate gates.
 To reverse a source change, restore the compatible source and rerun the same
 narrow tests; a passing unrelated package is not a substitute.
 
-Before submitting a change for merge, run `bash scripts/land-gates.sh` for fast
-static checks and targeted test feedback.
-Use `--plan` to inspect its changed-target selection or `--base REF` to choose
-the comparison base. `--full` retains the serial portable module landing set;
-it is not hardware certification. Train CI no longer runs the whole-process
-`skeleton_e2e` suite: it runs on the daily schedule, on manual dispatch and in
-`--full`, so an end-to-end-only regression can surface after landing.
+CI runs the full suites on Linux, Windows and macOS before a change reaches
+master. It doesn't run the whole-process `skeleton_e2e` suite: that one runs on the
+daily schedule and on manual dispatch, so an end-to-end-only regression can
+surface after landing.
 
 ## Execute development binaries without confusing installed ones
 

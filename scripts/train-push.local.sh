@@ -1,15 +1,10 @@
-# This repository-owned hook is sourced by the shared train driver. The fast
-# preflight is the default until the build server's Windows images carry what
-# Synapse's Windows CI job needs (Python and LLVM's libclang); until then the
-# full gate's Windows job stops on a missing prerequisite, not on our code.
-# TRAIN_GATE_FULL=1 runs full push-CI parity.
-if [ "${TRAIN_GATE_FULL:-0}" != 1 ]; then
-  bash scripts/gate.sh --fast || refuse "fast repository preflight failed"
-  say "Fast repository preflight passed (not full push-CI parity)"
-else
-  bash scripts/gate.sh || refuse "repository gate failed (see named job/step and phase timings above)"
-  say "Full push-CI parity gate passed"
-fi
+# This repository-owned hook is sourced by the shared train driver. It runs the
+# guards that build nothing and finish in seconds. CI compiles and tests the
+# rest on all three systems and stops at its first failure, so checking that
+# here as well would only make every landing wait twice.
+bash scripts/check-train-preconditions.sh || refuse "the CI workflows lost a required check (see above)"
+bash scripts/check-no-external-path-deps.sh || refuse "a dependency points outside this repository (see above)"
+python3 scripts/check-module-runtime-deps.py || refuse "a shipped program gained a forbidden dependency (see above)"
 
 # The daily cron on tests.yml is this repository's only scheduled sample of
 # master against the current toolchain and runner images, which a push-only
