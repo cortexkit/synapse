@@ -126,11 +126,22 @@ pub(super) fn select_named<'a>(
             "catalog fingerprints cannot be substituted",
         ));
     }
-    let selected = pinned_backend.or(matched.flatten()).or_else(|| {
-        entry
-            .backends_in_preference_order()
-            .find(|b| runnable(state, entry, b))
-    });
+    let mut selected = pinned_backend.or(matched.flatten());
+    if selected.is_none() {
+        // An installed lane comes first. A new driver can make a better one
+        // runnable whose install only the next download adds.
+        for backend in entry.backends_in_preference_order() {
+            if runnable(state, entry, backend) {
+                let installed = current_catalog_install(state, entry, &backend.backend)?.is_some();
+                if installed || selected.is_none() {
+                    selected = Some(backend);
+                }
+                if installed {
+                    break;
+                }
+            }
+        }
+    }
     let backend = selected.ok_or_else(|| catalog_backend_unavailable(state, entry, None))?;
     if !runnable(state, entry, backend) {
         return Err(catalog_backend_unavailable(state, entry, Some(backend)));

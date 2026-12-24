@@ -995,10 +995,11 @@ A backend's probe accepts a GPU that can serve its smallest search model; a lane
 that needs more is refused by itself as `device_below_floor`.
 There is no CPU fallback.
 
-A catalog id selects the first runnable backend in catalog order and prefers its
+A catalog id selects the first runnable backend in catalog order that is installed,
+or the first runnable one if none is, and prefers its
 designated variant if it has several lanes. A declared lane id or fingerprint
 pins one lane. The selected lane never falls back to
-another backend when loading, failed or uninstalled. Serving uses cached local
+another backend when loading or failed, nor a pinned one when uninstalled. Serving uses cached local
 files only, lazily loads and runs self-check, never network I/O. The self-check key is
 catalog id, manifest digest, backend, fingerprint, engine identity, OS build and
 fixture revision, and for CUDA and Vulkan lanes also `gpu_driver

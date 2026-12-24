@@ -89,6 +89,27 @@ fn omitted_embed_model_uses_installed_runnable_lanes() {
 }
 
 #[test]
+fn a_named_model_uses_the_lane_that_is_installed() {
+    let (root, state) = fixture("named-model-installed-lane");
+    let backend = || {
+        select_catalog_lane(&state, Some(QWEN_EMBED), ModelTask::Embed, None, None)
+            .map(|(_, backend)| backend.backend)
+    };
+    let missing = backend().unwrap_err();
+    assert_eq!(
+        missing.details.unwrap()["lane_id"],
+        "qwen3-embedding-0.6b-metal"
+    );
+    install(&state, QWEN_EMBED, "ane");
+    assert_eq!(backend().unwrap(), "ane");
+    install(&state, QWEN_EMBED, "metal");
+    assert_eq!(backend().unwrap(), "metal");
+
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn an_omitted_model_never_advises_a_download_this_machine_refuses() {
     for task in [ModelTask::Embed, ModelTask::Rerank] {
         let (root, state) = fixture("omitted-model-advice");

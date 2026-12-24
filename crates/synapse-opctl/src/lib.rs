@@ -463,6 +463,8 @@ fn human_bytes(bytes: u64) -> String {
     }
 }
 
+const INSTALLED_IN_PART: &str = "installed in part";
+
 /// One row per catalog model. Lanes are the backends runnable here; the lane
 /// that `models.list` marks with `default_for_task` gets a `(default)` tag.
 /// Lanes without reference hardware coverage get an `(experimental)` tag.
@@ -511,6 +513,7 @@ fn render_models_list(catalog: &Value, list: &Value) -> String {
             let state = match model.get("install_state").and_then(Value::as_str) {
                 _ if download.is_some() => download.unwrap_or_default(),
                 Some("installed") => "installed".to_string(),
+                Some("not_installed") if installed_partly(model) => INSTALLED_IN_PART.to_string(),
                 Some("not_installed") => "not installed".to_string(),
                 Some("stale") => "stale".to_string(),
                 Some(other) => other.to_string(),
@@ -570,7 +573,22 @@ fn render_models_list(catalog: &Value, list: &Value) -> String {
             row.id, row.task, row.size, row.state, row.lanes,
         ));
     }
+    for row in rows.iter().filter(|row| row.state == INSTALLED_IN_PART) {
+        lines.push(format!(
+            "{0} is installed, but not for every lane that runs here. Run `ck synapse models \
+             download {0}` to add the others; files that are already here aren't loaded again.",
+            row.id
+        ));
+    }
     lines.join("\n")
+}
+
+/// A new driver, for example, can make a lane runnable after the download.
+fn installed_partly(model: &Value) -> bool {
+    let backends = model.get("backends").and_then(Value::as_array);
+    backends.into_iter().flatten().any(|backend| {
+        backend["runnable"].as_bool() == Some(true) && backend["installed"].as_bool() == Some(true)
+    })
 }
 
 /// Short confirmation for a removed model, e.g. `gte-modernbert-base removed;
@@ -1122,8 +1140,26 @@ mod tests {
             json!({"result":{"models":[{"model_id":"model-vulkan", "default_for_task":"embed"}]}});
         let table = render_models_list(&catalog, &list);
         assert!(table.contains("model-vulkan (default) (experimental), model-cuda"));
+        assert!(!table.contains("models download"));
         assert_eq!(table.matches("experimental").count(), 1);
         assert!(!table.contains("model-metal"));
+    }
+
+    #[test]
+    fn models_list_says_how_to_add_a_lane_that_runs_since_the_download() {
+        let catalog = json!({"result":{"models":[{
+            "id":"model", "task":"embed", "download_bytes":100, "install_state":"not_installed",
+            "backends":[
+                {"lane_id":"model-cuda", "runnable":true, "installed":false},
+                {"lane_id":"model-vulkan", "runnable":true, "installed":true}
+            ]
+        }]}});
+        let table = render_models_list(&catalog, &json!({"result":{"models":[]}}));
+        assert!(table.contains("installed in part"), "{table}");
+        assert!(
+            table.contains("`ck synapse models download model`"),
+            "{table}"
+        );
     }
 
     #[test]
