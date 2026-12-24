@@ -7,15 +7,11 @@ pub(crate) fn sync_and_load_catalog_models(
     cache: &ModelCache,
 ) -> Result<Vec<StoredModelConfig>, ModuleError> {
     let now = now_ms();
+    let mut current = BTreeSet::new();
     for (index, preload) in config.preload_models.clone().into_iter().enumerate() {
-        let id = preload
-            .model_id
-            .clone()
-            .unwrap_or_else(|| format!("{}-{index}", preload.engine));
+        let id = preload_model_id(index, &preload);
         if catalog.is_reserved_id(&id) {
-            return Err(ModuleError::Config(format!(
-                "preload_models entry '{id}' uses a catalog-reserved id; use models.download"
-            )));
+            return Err(reserved_preload_id(&id));
         }
         let engine = canonical_engine_name(&preload.engine);
         let task = parse_model_task(preload.task.as_deref(), &engine, &id)?;
@@ -25,15 +21,31 @@ pub(crate) fn sync_and_load_catalog_models(
             tracing::warn!(model_id=%id,%engine,"skipping preload_models entry with disallowed embed/rerank engine");
             continue;
         }
-        let spec = build_preload_catalog_model(index, preload, &config.inline, &config.jobs)?;
+        // The settings were accepted, so what fails here is a file: on a drive
+        // that isn't connected, deleted or damaged. The other models still work.
+        let spec = match build_preload_catalog_model(index, preload, &config.inline, &config.jobs) {
+            Ok(spec) => spec,
+            Err(error) => {
+                tracing::warn!(target: "config", model_id=%id, %error,
+                    "startup model left out: its files can't be used; make them readable and restart the engine");
+                continue;
+            }
+        };
         store.upsert_model(&spec, now)?;
+        current.insert(id);
     }
 
     let mut normalized = Vec::new();
     let reconciled = store.reconcile_persisted_registrations(
         &|id| catalog.is_reserved_id(id),
+        // An entry left out above must not come back from its old row either:
+        // that row can name an executable the settings no longer do.
+        &|id| current.contains(id),
         &CatalogCache(cache),
     )?;
+    for id in &reconciled.unlisted {
+        tracing::info!(target: "config", model_id=%id, "removed a startup model that the settings no longer provide");
+    }
     for (id, engine) in &reconciled.deleted {
         tracing::warn!(model_id=%id,%engine,"deleted persisted registration with disallowed embed/rerank engine");
     }
@@ -50,37 +62,175 @@ pub(crate) fn sync_and_load_catalog_models(
     Ok(normalized)
 }
 
+/// Refuses startup models whose entries are wrong in themselves, whatever the
+/// disk holds. Trouble with the files an entry names is not the settings'
+/// fault, so it is found when the engine starts.
+pub(crate) fn check_preload_entries(config: &ModuleConfig) -> Result<(), ModuleError> {
+    let catalog = runtime_release_catalog();
+    for (index, preload) in config.preload_models.iter().enumerate() {
+        let model_id = preload_model_id(index, preload);
+        if catalog
+            .as_ref()
+            .is_ok_and(|catalog| catalog.is_reserved_id(&model_id))
+        {
+            return Err(reserved_preload_id(&model_id));
+        }
+        check_preload_entry(index, preload, &config.inline, &config.jobs).map_err(|error| {
+            let reason = match error {
+                ModuleError::Config(reason) => reason,
+                other => other.to_string(),
+            };
+            ModuleError::Config(format!("preload model_id '{model_id}': {reason}"))
+        })?;
+    }
+    Ok(())
+}
+
+fn preload_model_id(index: usize, preload: &PreloadModelConfig) -> String {
+    preload
+        .model_id
+        .clone()
+        .unwrap_or_else(|| format!("{}-{index}", preload.engine))
+}
+
+fn reserved_preload_id(id: &str) -> ModuleError {
+    ModuleError::Config(format!(
+        "preload_models entry '{id}' uses a catalog-reserved id; use models.download"
+    ))
+}
+
+fn check_preload_entry(
+    index: usize,
+    preload: &PreloadModelConfig,
+    inline: &InlineConfig,
+    jobs: &JobConfig,
+) -> Result<(), ModuleError> {
+    let entry = PreloadEntry::parse(index, preload)?;
+    if matches!(entry.task, ModelTask::Embed | ModelTask::Rerank)
+        && !store::OWNED_EMBED_RERANK_ENGINES.contains(&entry.engine_name.as_str())
+    {
+        // The start skips these with a warning, so they don't refuse settings.
+        return Ok(());
+    }
+    let owned = match entry.catalog {
+        Some(catalog) => {
+            Some(catalog.owned_config(preload.execution.as_deref(), preload.attention_units)?)
+        }
+        None if entry.engine_name == CUDA_WORKER_ENGINE => Some(preload_cuda_config(preload)?),
+        None => None,
+    };
+    let artifact_digest = match (&preload.artifact_digest, entry.catalog) {
+        (Some(declared), _) => normalize_digest(declared),
+        (None, Some(catalog)) => catalog.artifact_digest(),
+        (None, None) => String::new(),
+    };
+    // The result is thrown away: only the checks matter, and none of them
+    // depends on the digests that would come from the files.
+    build_stored_model_config(
+        entry.model_id,
+        &entry.engine_name,
+        entry.task,
+        artifact_digest,
+        String::new(),
+        String::new(),
+        ModelAssetLocator::LocalPath {
+            path: preload.model_path.clone(),
+        },
+        ModelAssetLocator::LocalPath {
+            path: preload.tokenizer_path.clone(),
+        },
+        String::new(),
+        String::new(),
+        entry.pooling,
+        entry.normalize,
+        entry.max_tokens,
+        String::new(),
+        false,
+        None,
+        None,
+        Vec::new(),
+        owned,
+        inline,
+        jobs,
+    )
+    .map(|_| ())
+}
+
+fn preload_cuda_config(preload: &PreloadModelConfig) -> Result<OwnedCatalogConfig, ModuleError> {
+    owned_cuda_catalog_config(
+        preload.family.as_deref(),
+        preload.dtype.as_deref(),
+        preload.execution.as_deref(),
+        preload.attention_units,
+        OwnedCudaDeclaredIdentity {
+            kernel_revision: preload.kernel_revision.as_deref(),
+            ptx_virtual_arch: preload.ptx_virtual_arch.as_deref(),
+            minimum_device_cc: preload.minimum_device_cc,
+            minimum_cuda_driver_api: preload.minimum_cuda_driver_api,
+        },
+    )
+}
+
+/// The parts of a startup model that its settings entry alone decides.
+struct PreloadEntry {
+    model_id: String,
+    engine_name: String,
+    task: ModelTask,
+    pooling: WorkerPooling,
+    normalize: bool,
+    catalog: Option<&'static CatalogProfile>,
+    max_tokens: usize,
+}
+
+impl PreloadEntry {
+    fn parse(index: usize, preload: &PreloadModelConfig) -> Result<Self, ModuleError> {
+        let model_id = preload_model_id(index, preload);
+        let engine_name = canonical_engine_name(&preload.engine);
+        let task = parse_model_task(preload.task.as_deref(), &engine_name, &model_id)?;
+        let pooling = parse_pooling(preload.pooling.as_deref().unwrap_or("mean"))?;
+        let normalize = preload.normalize.unwrap_or(true);
+        let catalog = preload
+            .profile
+            .as_deref()
+            .filter(|profile| !is_test_preload_profile(&engine_name, profile))
+            .map(CatalogProfile::load)
+            .transpose()?;
+        if let Some(catalog) = catalog {
+            catalog.validate(&engine_name, task, pooling, normalize, preload.max_tokens)?;
+            if catalog.slug == "qwen3-reranker-0.6b" && preload.prompt_template.is_some() {
+                return Err(ModuleError::Config(
+                    "catalog Qwen3 rerank refuses prompt_template".into(),
+                ));
+            }
+        }
+        let max_tokens = catalog.map_or_else(|| preload.max_tokens.unwrap_or(512), |_| 8192);
+        Ok(Self {
+            model_id,
+            engine_name,
+            task,
+            pooling,
+            normalize,
+            catalog,
+            max_tokens,
+        })
+    }
+}
+
 pub(crate) fn build_preload_catalog_model(
     index: usize,
     preload: PreloadModelConfig,
     inline: &InlineConfig,
     jobs: &JobConfig,
 ) -> Result<StoredModelConfig, ModuleError> {
-    let model_id = preload
-        .model_id
-        .clone()
-        .unwrap_or_else(|| format!("{}-{index}", preload.engine));
-    let engine_name = canonical_engine_name(&preload.engine);
-    let task = parse_model_task(preload.task.as_deref(), &engine_name, &model_id)?;
-    let pooling = parse_pooling(preload.pooling.as_deref().unwrap_or("mean"))?;
-    let normalize = preload.normalize.unwrap_or(true);
-    let catalog = preload
-        .profile
-        .as_deref()
-        .filter(|profile| !is_test_preload_profile(&engine_name, profile))
-        .map(CatalogProfile::load)
-        .transpose()?;
-    if let Some(catalog) = &catalog {
-        catalog.validate(&engine_name, task, pooling, normalize, preload.max_tokens)?;
-        if catalog.slug == "qwen3-reranker-0.6b" && preload.prompt_template.is_some() {
-            return Err(ModuleError::Config(
-                "catalog Qwen3 rerank refuses prompt_template".into(),
-            ));
-        }
-    }
-    let max_tokens = catalog
-        .as_ref()
-        .map_or_else(|| preload.max_tokens.unwrap_or(512), |_| 8192);
+    let PreloadEntry {
+        model_id,
+        engine_name,
+        task,
+        pooling,
+        normalize,
+        catalog,
+        max_tokens,
+    } = PreloadEntry::parse(index, &preload)?;
     let artifact_format = preload
         .format
         .clone()
@@ -95,18 +245,7 @@ pub(crate) fn build_preload_catalog_model(
         (engine_name == "owned-metal" || engine_name == CUDA_WORKER_ENGINE)
             .then(|| {
                 if engine_name == CUDA_WORKER_ENGINE {
-                    owned_cuda_catalog_config(
-                        preload.family.as_deref(),
-                        preload.dtype.as_deref(),
-                        preload.execution.as_deref(),
-                        preload.attention_units,
-                        OwnedCudaDeclaredIdentity {
-                            kernel_revision: preload.kernel_revision.as_deref(),
-                            ptx_virtual_arch: preload.ptx_virtual_arch.as_deref(),
-                            minimum_device_cc: preload.minimum_device_cc,
-                            minimum_cuda_driver_api: preload.minimum_cuda_driver_api,
-                        },
-                    )
+                    preload_cuda_config(&preload)
                 } else {
                     owned_catalog_config(
                         &preload.model_path,

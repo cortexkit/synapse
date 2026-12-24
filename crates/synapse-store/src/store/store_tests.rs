@@ -1936,7 +1936,7 @@ fn startup_fails_interrupted_download_jobs_with_cleanup() {
 }
 
 #[test]
-fn startup_reconciliation_deletes_disallowed_embed_rerank_rows_and_skips_reserved_ids() {
+fn startup_reconciliation_deletes_disallowed_and_unlisted_rows_and_skips_reserved_ids() {
     let (root, descriptor) = temp_descriptor("registration-reconcile");
     let store = SynapseStore::open(&descriptor).unwrap();
     let cache = FakeBlobCache::default();
@@ -1972,16 +1972,21 @@ fn startup_reconciliation_deletes_disallowed_embed_rerank_rows_and_skips_reserve
             &[blob('c')],
         ),
         registration("decoder", "llama", "generate", &[blob('e')]),
+        registration("removed-generator", "llama", "generate", &[blob('f')]),
     ];
     for (index, row) in rows.iter().enumerate() {
         store.upsert_model(row, 10 + index as u64).unwrap();
     }
-    for seed in ['a', 'b', 'c', 'd', 'e'] {
+    for seed in ['a', 'b', 'c', 'd', 'e', 'f'] {
         cache.pin(&blob(seed));
     }
 
     let reconciliation = store
-        .reconcile_persisted_registrations(&|id| id == "gte-modernbert-base", &cache)
+        .reconcile_persisted_registrations(
+            &|id| id == "gte-modernbert-base",
+            &|id| id != "removed-generator",
+            &cache,
+        )
         .unwrap();
     assert_eq!(
         reconciliation.deleted,
@@ -2002,9 +2007,15 @@ fn startup_reconciliation_deletes_disallowed_embed_rerank_rows_and_skips_reserve
         reconciliation.skipped_reserved,
         vec!["gte-modernbert-base".to_string()]
     );
+    assert_eq!(reconciliation.unlisted, ["removed-generator"]);
     // c stays pinned: the kept owned-metal row still names it.
-    assert_eq!(reconciliation.unpinned_digests, vec![blob('a'), blob('b')]);
-    assert!(!cache.pinned(&blob('a')) && !cache.pinned(&blob('b')));
+    assert_eq!(
+        reconciliation.unpinned_digests,
+        vec![blob('a'), blob('b'), blob('f')]
+    );
+    for seed in ['a', 'b', 'f'] {
+        assert!(!cache.pinned(&blob(seed)), "pin on {seed} was kept");
+    }
     for seed in ['c', 'd', 'e'] {
         assert!(cache.pinned(&blob(seed)), "pin on {seed} was dropped");
     }

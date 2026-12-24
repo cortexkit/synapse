@@ -258,6 +258,8 @@ pub struct RegistrationReconciliation {
     /// `(model_id, engine)` of embed/rerank rows deleted because their engine
     /// is outside [`OWNED_EMBED_RERANK_ENGINES`].
     pub deleted: Vec<(String, String)>,
+    /// Rows deleted because the settings no longer provide their model.
+    pub unlisted: Vec<String>,
     /// Blob digests whose `cache.pin` was dropped with a deleted row.
     pub unpinned_digests: Vec<String>,
     /// Rows kept in the table but not registered because their `model_id` is

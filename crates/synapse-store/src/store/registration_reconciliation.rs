@@ -7,12 +7,15 @@ use super::*;
 impl SynapseStore {
     /// Restore supported registrations and release orphaned pins.
     ///
+    /// `is_current` names the models the settings provide now; rows of other
+    /// models are deleted, so nothing they name can be loaded or run again.
     /// Disallowed embed/rerank engines are deleted and their blob pins are
     /// released unless a remaining registration still uses the blob. Reserved
     /// catalog IDs stay in the table but are not registered by this path.
     pub fn reconcile_persisted_registrations(
         &self,
         is_reserved: &dyn Fn(&str) -> bool,
+        is_current: &dyn Fn(&str) -> bool,
         cache: &dyn CatalogBlobCache,
     ) -> Result<RegistrationReconciliation, SynapseStoreError> {
         let reconciliation = self.store.with_conn_fenced(|tx| {
@@ -52,6 +55,10 @@ impl SynapseStore {
                     reconciliation.deleted.push((model_id, engine));
                 } else if is_reserved(&model_id) {
                     reconciliation.skipped_reserved.push(model_id);
+                } else if !is_current(&model_id) {
+                    tx.execute("DELETE FROM models WHERE model_id = ?1", params![model_id])?;
+                    released.extend(registration_blob_digests(&config_json));
+                    reconciliation.unlisted.push(model_id);
                 } else {
                     reconciliation
                         .registrable

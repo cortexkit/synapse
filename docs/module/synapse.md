@@ -365,7 +365,11 @@ Startup models. A list of models to register when the engine starts. Each entry 
 - Type: list of entries
 - Default: empty
 
-This is an advanced setting. An embedding or reranking entry must name a `profile`. The list is replaced as a whole when it changes. Each entry's fields follow.
+This is an advanced setting. An embedding or reranking entry must name a `profile`. The list is replaced as a whole when it changes. When the engine starts, it forgets every model that is no longer on the list and never runs that entry's program again.
+
+If an entry itself is wrong, for example because it names an unknown profile, the settings are refused with the reason. If only its files are missing or can't be read, for example because a drive isn't connected, the engine starts without that model, writes the reason to its log, and serves the others. Make the files readable and restart the engine to get the model back.
+
+Each entry's fields follow.
 
 ### `/preload_models/engine`
 

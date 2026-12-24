@@ -822,8 +822,7 @@ pub(crate) async fn revalidate_catalog_lane(
 }
 
 pub(crate) fn startup_catalog_runtime(state: &ModuleState) -> Result<(), ModuleError> {
-    sweep_owned_package_orphans(state.model_cache.root())
-        .map_err(|error| ModuleError::Config(format!("sweep removed owned packages: {error}")))?;
+    sweep_owned_package_orphans(state.model_cache.root());
     state.store.sqlite().with_conn_fenced(|tx| {
         tx.execute("UPDATE catalog_self_checks SET state='pending',checked_at_ms=NULL,reason=NULL WHERE state='running'",[])?;
         Ok(())

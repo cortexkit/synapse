@@ -36,7 +36,7 @@ async fn omitted_generation_model_with_registered_lane_refuses_with_probe_requir
 }
 
 #[test]
-fn populated_v18_store_migrates_and_registers_only_kept_models() {
+fn populated_v18_store_migrates_and_starts_without_unlisted_models() {
     let (root, descriptor) = test_storage_descriptor("retired-lanes-v18");
     let config = ModuleConfig::default();
     let catalog = runtime_release_catalog().unwrap();
@@ -75,9 +75,11 @@ fn populated_v18_store_migrates_and_registers_only_kept_models() {
         store.catalog_models().unwrap(),
         [llama.clone(), metal.clone()]
     );
+    // The migration keeps both rows, but these settings list no startup model.
     let startup = sync_and_load_catalog_models(&store, &config, &catalog, &cache).unwrap();
-    assert_eq!(startup, [llama, metal]);
-    let runtime = RuntimeState::from_catalog(config, startup).unwrap();
+    assert_eq!(startup, []);
+    assert_eq!(store.catalog_models().unwrap(), []);
+    let runtime = RuntimeState::from_catalog(config, vec![llama, metal]).unwrap();
     assert_eq!(runtime.catalog.lock().unwrap().len(), 2);
     assert_eq!(store.profile_state().unwrap().snapshot, Some(profile));
     store.pub_connection_for_test(|conn| {

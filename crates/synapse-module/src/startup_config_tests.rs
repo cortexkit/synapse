@@ -10,6 +10,8 @@ mod lane_pause_tests;
 #[cfg(feature = "test-support")]
 #[path = "tests/retired_engine_tests.rs"]
 mod retired_engine_tests;
+#[path = "tests/startup_model_tests.rs"]
+mod startup_model_tests;
 
 #[test]
 fn readme_lists_every_workspace_production_crate() {
@@ -436,7 +438,7 @@ fn free_form_preloads_removed_from_legacy_config() {
         ));
     }
     parse_module_config_json(r#"{"preload_models":[{"model_id":"llama-generation","engine":"llama","task":"generate","model_path":"model","tokenizer_path":"tokenizer"}]}"#, "test").expect("llama generation preload parses");
-    let profiled = r#"{"preload_models":[{"engine":"owned-metal","profile":"kept-profile","model_path":"model","tokenizer_path":"tokenizer"}]}"#;
+    let profiled = r#"{"preload_models":[{"engine":"owned-metal","profile":"gte-modernbert-base.owned-metal","pooling":"cls","model_path":"model","tokenizer_path":"tokenizer"}]}"#;
     parse_module_config_json(profiled, "test").expect("kept preload parses");
 }
 

@@ -250,3 +250,25 @@ async fn cache_gc_removes_ingest_temps_older_than_a_day_only() {
     let _ = std::fs::remove_dir_all(root);
     let _ = std::fs::remove_dir_all(cache_root);
 }
+
+#[test]
+fn leftovers_that_cannot_be_deleted_do_not_stop_the_start() {
+    let (root, descriptor) = test_storage_descriptor("leftover-packages");
+    let store = Arc::new(SynapseStore::open(&descriptor).unwrap());
+    let profile = test_machine_profile("leftover-os");
+    store.observe_profile(&profile, 10, 1).unwrap();
+    let state = test_module_state(store, profile);
+    let cache = state.model_cache.root();
+    // A file where a folder belongs can be neither listed nor swept.
+    fs::create_dir_all(cache).unwrap();
+    let _ = fs::remove_dir_all(cache.join("owned-metal-models"));
+    fs::write(cache.join("owned-metal-models"), "not a folder").unwrap();
+    let leftover = cache.join("owned-metal-packages/.package.removing-1-2");
+    fs::create_dir_all(&leftover).unwrap();
+    fs::write(leftover.join("weights"), "old").unwrap();
+
+    startup_catalog_runtime(&state).unwrap();
+    assert!(!leftover.exists(), "the other leftovers are still swept");
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}

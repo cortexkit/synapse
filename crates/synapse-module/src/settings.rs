@@ -284,6 +284,7 @@ fn decode_config(value: Value, source: &str) -> Result<ModuleConfig, ModuleError
             )));
         }
     }
+    check_preload_entries(&config)?;
     Ok(config)
 }
 

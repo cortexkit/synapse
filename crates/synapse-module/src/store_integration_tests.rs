@@ -173,7 +173,7 @@ fn catalog_verification_startup_discards_orphaned_rows() {
         }).unwrap();
     assert_eq!(table_count(&store, "catalog_file_verifications"), 2);
     store
-        .reconcile_persisted_registrations(&|_| false, &FakeBlobCache::default())
+        .reconcile_persisted_registrations(&|_| false, &|_| true, &FakeBlobCache::default())
         .unwrap();
     assert_eq!(table_count(&store, "catalog_file_verifications"), 1);
     assert!(store

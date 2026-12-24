@@ -1070,8 +1070,15 @@ the existing catalog-install references are unchanged. An absent reference,
 invalid seal, or numerical mismatch refuses with `self_check_failed`, naming
 the profile. Failed checks stay failed for the same model fingerprint, engine,
 OS build, manifest and reference subset digest. Free-form embed and rerank
-preloads are rejected at startup; llama generation preloads are unaffected.
-`owned-metal-decode` preloads are rejected at startup with their `model_id`.
+preloads are refused with the settings; llama generation preloads are unaffected.
+`owned-metal-decode` preloads and any entry that is wrong in itself (an unknown
+profile, engine, task or pooling, a catalog-reserved id, or a value the profile
+contradicts) are refused with the settings too, naming the `model_id`.
+
+A preload whose files are missing or can't be read doesn't stop the start. The
+module logs the reason and starts without that model, so `models.list` doesn't
+show it. Only the entries in the current settings are registered: at each start,
+the module removes the others, with their `worker_bin`.
 
 The fixed subset is `short-0`, `boundary-127`, `boundary-128`, `boundary-129`,
 plus `pool10-000`, `pool10-001`, `pool10-002` for rerankers. It covers short input,

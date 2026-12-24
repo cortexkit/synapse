@@ -202,25 +202,35 @@ fn remove_owned_package_directory(path: &Path) -> std::io::Result<u64> {
     Ok(bytes)
 }
 
-pub(crate) fn sweep_owned_package_orphans(cache: &Path) -> std::io::Result<u64> {
-    let mut freed = 0u64;
+/// Deletes folders of removed models that an earlier removal left behind.
+///
+/// They only take disk space, so one that can't be deleted (on Windows a virus
+/// scanner can hold a file open) waits for a later start and never stops this one.
+pub(crate) fn sweep_owned_package_orphans(cache: &Path) {
+    let skipped = |path: &Path, error: std::io::Error| {
+        tracing::warn!(target: "maintenance", path = %path.display(), %error,
+            "leftovers of removed models could not be deleted; a later start tries again");
+    };
     for directory in ["owned-metal-models", "owned-metal-packages"] {
-        let entries = match fs::read_dir(cache.join(directory)) {
+        let directory = cache.join(directory);
+        let entries = match fs::read_dir(&directory) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
+            Err(error) => {
+                skipped(&directory, error);
+                continue;
+            }
         };
-        for entry in entries {
-            let entry = entry?;
+        for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if entry.file_type()?.is_dir() && name.starts_with('.') && name.contains(".removing-") {
-                let bytes = catalog_directory_bytes(&entry.path())?;
-                fs::remove_dir_all(entry.path())?;
-                freed = freed.saturating_add(bytes);
+            let orphan = name.starts_with('.') && name.contains(".removing-");
+            if orphan && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                if let Err(error) = fs::remove_dir_all(entry.path()) {
+                    skipped(&entry.path(), error);
+                }
             }
         }
     }
-    Ok(freed)
 }
 
 pub(crate) fn reclaim_unrooted_owned_packages(
