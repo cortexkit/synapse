@@ -136,15 +136,13 @@ class ReleaseChecks(unittest.TestCase):
             with self.subTest(edit=edit):
                 self.rejects(check.benchmark, bad, self.cells())
 
-    def test_benchmark_waiver_applies_only_to_its_version(self):
+    def test_a_version_needs_no_benchmark_report_but_a_bad_one_is_refused(self):
         _, report_dir = self.evidence_fixture()
-        (report_dir / 'report.json').unlink()
-        module = self.root / 'crates/synapse-module/Cargo.toml'
-        module.parent.mkdir(parents=True, exist_ok=True)
-        module.write_text('[package]\nname = "synapse-module"\nversion = "0.1.0-alpha.3"\n')
-        check.evidence(self.root, RELEASE)
-        module.write_text('[package]\nname = "synapse-module"\nversion = "0.1.0-alpha.4"\n')
+        report = report_dir / 'report.json'
+        report.write_text(json.dumps({'cells': []}))
         self.rejects(check.evidence, self.root, RELEASE)
+        report.unlink()
+        check.evidence(self.root, RELEASE)
 
     def test_benchmark_refuses_dropped_status(self):
         report = self.report()

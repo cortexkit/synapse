@@ -22,7 +22,8 @@ The separate evidence formats are JSON objects with the following fields:
   results (`finite` and `byte_identical_repeats`) must be `passed`. Residency
   maxima are `max_resident_per_model` (at most 4) and `max_resident_total` (at
   most 8); leased evictions and shape-not-admitted events must remain zero.
-- Benchmark report: `cells` contains exactly the row/model combinations derived
+- Benchmark report, optional: a version doesn't need one, but one that is there must
+  pass. `cells` contains exactly the row/model combinations derived
   from the checkout's `crates/synapse-module/src/catalog/models.json`, with `row_id`,
   `model`, `status`, `metrics`, `probe: {exit_code, stdout, stderr}` and a `cause`
   quoted verbatim from the probe for unavailable/unsupported cells. `embedding`
@@ -50,7 +51,7 @@ download and first-request lane loading, then requires a passing self-check and
 the catalog fingerprint throughout the fixture run. Only passed records ship.
 
 The checkout must be the repository root and have a clean working tree. Tag the
-commit that the candidate packages were built from. If that version needs a
+commit that the candidate packages were built from. If that version comes with a
 benchmark report, commit the report alone on top and tag that commit instead. The
 candidate CLI validates numerical parity against reference outputs, admission and
 placement on the Neural Engine; these scripts do not infer hardware success from

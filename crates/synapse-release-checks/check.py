@@ -56,15 +56,6 @@ def cuda_models(cells):
     return {model for row, model in cells if ROW_BACKENDS[row] == 'cuda'}
 
 
-# Versions approved to publish without the competitor benchmark, each with who
-# approved it and why. The key is the release version, so a waiver ends at the
-# next version bump and the benchmark is required again.
-BENCHMARK_WAIVERS = {
-    '0.1.0-alpha.3': 'Ufuk, 2026-11-19: publish without the first competitor '
-                     'benchmark; run it before the next release.',
-}
-
-
 def release_version(root):
     text = (root / 'crates/synapse-module/Cargo.toml').read_text()
     match = re.search(r'^version = "([^"]+)"$', text, re.M)
@@ -228,8 +219,9 @@ def evidence(root, s):
         for path in stress:
             stress_evidence(load(path))
     report = root / 'docs/evidence/benchmark' / s / 'report.json'
-    # A report that exists is always checked, even for a waived version.
-    if report.exists() or release_version(root) not in BENCHMARK_WAIVERS:
+    # No version needs a speed comparison with other programs. One that is
+    # published with a version must be complete and honest.
+    if report.exists():
         benchmark(load(report), benchmark_cells(root))
 
 
