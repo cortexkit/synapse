@@ -60,7 +60,7 @@ ck synapse models download <catalog-id>
 
 To get the embedding model that other modules, such as the Context and Memory Manager, use for search, run `ck synapse models download qwen3-embedding-0.6b`.
 
-The download command shows progress and finishes with a line such as `gte-modernbert-base is installed; lanes: gte-modernbert-base-metal`. Every file is checked against the size and SHA-256 checksum pinned in the catalog. A file that does not match is refused and is not used. If you press Ctrl-C, the command stops watching, but the download carries on in the background.
+The download command shows progress and finishes with a line such as `gte-modernbert-base is installed; lanes: gte-modernbert-base-metal`. Every file is checked against the size and SHA-256 checksum pinned in the catalog. A file that does not match is refused and is not used. If the connection drops or the computer sleeps, the download continues by itself where it stopped. If you press Ctrl-C, the command stops watching, but the download carries on in the background.
 
 A model loads the first time it is used and tests itself on your hardware before it serves its first result.
 
@@ -571,7 +571,9 @@ Prints one row per catalog model with columns `id`, `task`, `size` (for example 
 
 #### `ck synapse models download <catalog-id>`
 
-Downloads a catalog model and waits until it is installed. Progress goes to standard error. When it finishes, it prints the model's lanes that can run on this computer. With `--json`, it prints no progress, only the final result. Ctrl-C stops watching; the download keeps going in the background, and running the command again picks it up.
+Downloads a catalog model and waits until it is installed. Progress goes to standard error. When it finishes, it prints the model's lanes that can run on this computer. With `--json`, it prints no progress, only the final result. Ctrl-C stops watching; the download keeps going in the background, and running the command again picks it up. If the engine restarts meanwhile, the command waits for it and continues the download.
+
+For a model that is already installed, the command checks its files and downloads again only what is damaged or missing. This check can take a while for a large model.
 
 #### `ck synapse models remove <catalog-id>`
 
@@ -658,8 +660,10 @@ The recording is longer than the chosen backend allows, or the file is larger th
 
 #### Download failures
 
-- `download_failed`: the network failed, the server returned an error, or the disk is full. Fix the cause and run the download again; files that already arrived are reused.
-- `artifact_invalid`: a file did not match its pinned checksum. The bad file is set aside. Run the download again to replace it.
+- `download_failed`: the network failed, the server returned an error, or the disk is full. The message names the file and the cause. The engine has already tried again several times by then. Fix the cause and run the download again; it continues where it stopped, and everything that already arrived is reused. What nobody asks for again is deleted after seven days.
+- `artifact_invalid`: a file did not match its pinned checksum. The bad file is deleted. Run the download again to replace it.
+
+`download_failed` with "the disk is full" can also appear when you use a model for the first time, because the engine then prepares a converted copy of it. Free some disk space and try again.
 
 #### After an operating-system update
 

@@ -533,10 +533,15 @@ pub(super) fn purge_retained_jobs_tx(
     tx: &rusqlite::Transaction<'_>,
     now_ms: i64,
 ) -> rusqlite::Result<usize> {
+    // A failed download with files left for the next request stays until those
+    // files are taken over or deleted: its end time says when that is due.
     let mut stmt = tx.prepare(
         "SELECT job_id, request_digest FROM jobs
          WHERE terminal_at_ms IS NOT NULL
-           AND terminal_at_ms + result_retention_ttl_ms <= ?1",
+           AND terminal_at_ms + result_retention_ttl_ms <= ?1
+           AND NOT EXISTS (
+               SELECT 1 FROM download_acquisitions a WHERE a.job_id = jobs.job_id
+           )",
     )?;
     let expired = stmt
         .query_map(params![now_ms], |row| {

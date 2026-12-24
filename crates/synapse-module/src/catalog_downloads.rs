@@ -158,12 +158,18 @@ pub(crate) async fn models_download(state: Arc<ModuleState>, params: Value) -> H
                 )?;
             }
         }
-        let request_key = params
+        let own_key = params
             .request_key
             .as_deref()
             .map(str::trim)
             .filter(|k| !k.is_empty())
-            .map(str::to_string)
+            .map(str::to_string);
+        // Asking again for an installed model checks its files, which is how a
+        // damaged one is repaired. A caller that repeats the request until it
+        // reads `committed` must still see that: the finished job answers for a
+        // minute, and with the caller's own key for as long as it is kept.
+        let committed_reuse_ms = own_key.is_none().then_some(60_000);
+        let request_key = own_key
             .unwrap_or_else(|| format!("models.download:{}:{}", entry.id, entry.manifest_digest()));
         let mut job_params =
             json!({"catalog_id":entry.id,"manifest_digest":entry.manifest_digest()});
@@ -194,6 +200,7 @@ pub(crate) async fn models_download(state: Arc<ModuleState>, params: Value) -> H
                 now_ms: now_ms(),
                 result_retention_ttl_ms: state.runtime.jobs.result_retention_ttl_ms,
                 entry_complete: catalog_entry_complete(&state, entry)?,
+                committed_reuse_ms,
             })
             .map_err(|e| match e {
                 SynapseStoreError::IdempotencyConflict { .. } => WireOperationError::from_stable(
@@ -241,6 +248,7 @@ pub(crate) async fn models_download_cancel(
     ) {
         Ok(store::DownloadTransition::Applied { record, .. }) => {
             state.runtime.admission_telemetry.record_job_failed();
+            delete_cancelled_partials(&state, &record);
             result_outcome(download_status_payload(&state, &record, false))
         }
         Ok(store::DownloadTransition::Unchanged(Some(record))) => {
@@ -288,25 +296,16 @@ pub(crate) fn catalog_artifact_error(
     catalog_wire_error(
         "artifact_invalid",
         json!({"file":file.path,"expected_sha256":file.sha256,"actual_sha256":actual_digest,"expected_size":file.size_bytes,"actual_size":actual_size,"recovery_op":"models.download"}),
-        "catalog artifact does not match the pinned manifest",
-    )
-}
-fn download_error(
-    file: &str,
-    reason: &str,
-    status: Option<u16>,
-    message: impl Into<String>,
-) -> WireOperationError {
-    catalog_wire_error(
-        "download_failed",
-        json!({"file":file,"reason":reason,"http_status":status}),
-        message,
+        format!(
+            "the model file {} is damaged or incomplete; download the model again to replace it",
+            file.path
+        ),
     )
 }
 /// Pause a test download without holding its publish or catalog_disk mutex.
 /// Cancellation takes both mutexes, so holding either here prevents a test from
 /// cancelling the paused job before releasing the barrier.
-fn catalog_test_barrier(kind: &str, job: &str) {
+pub(crate) fn catalog_test_barrier(kind: &str, job: &str) {
     #[cfg(feature = "test-support")]
     if let Ok(root) = env::var(format!(
         "SYNAPSE_TEST_DOWNLOAD_{}_BARRIER",
@@ -372,52 +371,9 @@ pub(crate) fn catalog_call_fault(id: &str, call: &str) -> Result<(), WireOperati
     let _ = (id, call);
     Ok(())
 }
-async fn execute_catalog_download(state: Arc<ModuleState>, record: JobRecord) {
-    let result = fetch_catalog_download(&state, &record).await;
-    if let Err(error) = result {
-        let fail_state = state.clone();
-        let fail_record = record.clone();
-        if let Err(error) = catalog_download_blocking(move || {
-            let lock = download_publish_lock(&fail_state.runtime, &fail_record.job_id);
-            let _publish = lock.lock().expect("publish lock");
-            let _disk = fail_state
-                .runtime
-                .catalog_disk
-                .lock()
-                .expect("catalog disk lock");
-            let value = serde_json::to_value(error).expect("wire error");
-            match fail_state.store.end_download_job(
-                &fail_record.job_id,
-                store::DownloadEnd::Failed { error_json: &value },
-                &CatalogCache(&fail_state.model_cache),
-                now_ms(),
-            ) {
-                Ok(store::DownloadTransition::Applied { .. }) => {
-                    fail_state.runtime.admission_telemetry.record_job_failed()
-                }
-                Ok(_) => {}
-                Err(error) => tracing::warn!(%error, "download failure transaction failed"),
-            }
-            Ok(())
-        })
-        .await
-        {
-            tracing::warn!(error = %error.message, "download failure cleanup task failed");
-        }
-    }
-    // Progress is only reported while this task runs; drop the counters once
-    // the job has ended so a finished or purged job leaves nothing in memory.
-    state
-        .runtime
-        .download_bytes
-        .lock()
-        .expect("download counters")
-        .remove(&record.job_id);
-}
-
 // Download disk transactions and hashing must not occupy a Tokio runtime worker:
 // management frames need to remain responsive while a large artifact is written or published.
-async fn catalog_download_blocking<T: Send + 'static>(
+pub(crate) async fn catalog_download_blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, WireOperationError> + Send + 'static,
 ) -> Result<T, WireOperationError> {
     tokio::task::spawn_blocking(work).await.map_err(|error| {
@@ -429,7 +385,7 @@ async fn catalog_download_blocking<T: Send + 'static>(
 }
 // Select companions by the primary lane's backend, not by the companion's
 // default backend order (which can include ANE on Apple platforms).
-fn download_targets<'a>(
+pub(crate) fn download_targets<'a>(
     state: &'a ModuleState,
     entry: &'a catalog::CatalogEntry,
     runnable: &[&str],
@@ -467,357 +423,6 @@ pub(crate) fn catalog_download_bytes(
         .filter(|(_, file)| seen.insert(&file.sha256))
         .map(|(_, file)| file.size_bytes)
         .sum())
-}
-
-async fn fetch_catalog_download(
-    state: &Arc<ModuleState>,
-    record: &JobRecord,
-) -> Result<(), WireOperationError> {
-    use store::CatalogBlobCache;
-    let plan_state = state.clone();
-    let plan_record = record.clone();
-    let planned = catalog_download_blocking(move || {
-        let entry = plan_state
-            .runtime
-            .release_catalog
-            .entry(
-                plan_record
-                    .params_json
-                    .as_ref()
-                    .and_then(|p| p["catalog_id"].as_str())
-                    .unwrap_or(""),
-            )
-            .ok_or_else(|| catalog_unknown("download entry"))?;
-        // Cancellation deletes staging under the publish fence. Check that the
-        // job is still live and create staging under the same fence, so a
-        // cancel that lands before this task starts cannot be followed by a
-        // staging directory nothing would ever remove.
-        let lock = download_publish_lock(&plan_state.runtime, &plan_record.job_id);
-        let _publish = lock.lock().expect("publish lock");
-        let _disk = plan_state
-            .runtime
-            .catalog_disk
-            .lock()
-            .expect("catalog disk lock");
-        if !plan_state
-            .store
-            .get_job(&plan_record.job_id)
-            .map_err(catalog_store_error)?
-            .is_some_and(|j| store::is_download_non_terminal(&j.state))
-        {
-            return Ok(None);
-        }
-        let runnable = entry
-            .backends
-            .iter()
-            .filter(|b| {
-                catalog_lane_backend_reason(
-                    &plan_state.runtime,
-                    entry,
-                    b,
-                    synapse_core::Platform::current(),
-                )
-                .is_none()
-            })
-            .map(|b| b.backend.as_str())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        let targets = download_targets(&plan_state, entry, &runnable)?;
-        let mut installs = Vec::new();
-        let mut files = Vec::new();
-        let mut planned = BTreeSet::new();
-        for (target, backend) in targets {
-            let members = target
-                .backend_named_files(&backend)
-                .map(|(_, file)| {
-                    if planned.insert(file.sha256.clone()) {
-                        files.push((target.upstream.clone(), file.clone()));
-                    }
-                    store::CatalogInstallMember {
-                        path: file.path.clone(),
-                        digest: file.sha256.clone(),
-                    }
-                })
-                .collect();
-            installs.push(store::CatalogInstallRecord {
-                catalog_id: target.id.clone(),
-                manifest_digest: target.manifest_digest(),
-                backend,
-                members,
-            });
-        }
-        if !entry.backends.iter().any(|b| b.asr.is_some()) {
-            // Legacy downloads have always fetched files in manifest order.
-            files.sort_by_key(|(_, file)| entry.files.iter().position(|f| f.path == file.path));
-        }
-        let total = files
-            .iter()
-            .filter(|(_, file)| {
-                CatalogCache(&plan_state.model_cache)
-                    .blob_size(&file.sha256)
-                    .ok()
-                    .flatten()
-                    != Some(file.size_bytes)
-            })
-            .map(|(_, file)| file.size_bytes)
-            .sum::<u64>();
-        plan_state
-            .runtime
-            .download_bytes
-            .lock()
-            .expect("download counters")
-            .insert(plan_record.job_id.clone(), (0, total));
-        let staging = catalog_staging(&plan_state.model_cache, &plan_record.job_id);
-        fs::create_dir_all(&staging)
-            .map_err(|e| download_error("", "storage_full", None, e.to_string()))?;
-        Ok(Some((installs, files, staging)))
-    })
-    .await?;
-    let Some((installs, files, staging)) = planned else {
-        return Ok(());
-    };
-    let client = catalog::download_client::build()
-        .map_err(|e| download_error("", "network", None, e.to_string()))?;
-    for (upstream, file) in &files {
-        let reuse_state = state.clone();
-        let reuse_record = record.clone();
-        let reuse_file = file.clone();
-        let (reuse, active) = catalog_download_blocking(move || {
-            let lock = download_publish_lock(&reuse_state.runtime, &reuse_record.job_id);
-            let reuse = {
-                let _publish = lock.lock().expect("publish lock");
-                let _disk = reuse_state
-                    .runtime
-                    .catalog_disk
-                    .lock()
-                    .expect("catalog disk lock");
-                let reuse = reuse_state
-                    .store
-                    .root_reused_download_blob(
-                        &reuse_record.job_id,
-                        &reuse_file.sha256,
-                        reuse_file.size_bytes,
-                        &CatalogCache(&reuse_state.model_cache),
-                    )
-                    .map_err(catalog_store_error)?;
-                if matches!(reuse, store::DownloadReuse::Absent) {
-                    if let Some(size) = CatalogCache(&reuse_state.model_cache)
-                        .blob_size(&reuse_file.sha256)
-                        .map_err(catalog_store_error)?
-                    {
-                        let error = catalog_artifact_error(&reuse_file, None, Some(size));
-                        reuse_state
-                            .store
-                            .quarantine_catalog_blob(
-                                &reuse_file.sha256,
-                                &serde_json::to_value(error).expect("wire error"),
-                                &CatalogCache(&reuse_state.model_cache),
-                                now_ms(),
-                            )
-                            .map_err(catalog_store_error)?;
-                    }
-                }
-                reuse
-            };
-            if matches!(reuse, store::DownloadReuse::Rooted) {
-                catalog_test_barrier("pre-publish", &reuse_record.job_id);
-            }
-            if matches!(reuse, store::DownloadReuse::Absent)
-                && !reuse_state
-                    .store
-                    .advance_download_job(&reuse_record.job_id, "downloading", now_ms())
-                    .map_err(catalog_store_error)?
-            {
-                return Ok((reuse, false));
-            }
-            Ok((reuse, true))
-        })
-        .await?;
-        if !active {
-            return Ok(());
-        }
-        match reuse {
-            store::DownloadReuse::Stopped(_) => return Ok(()),
-            store::DownloadReuse::Rooted => continue,
-            store::DownloadReuse::Absent => {}
-        }
-        let source = huggingface_resolve_url(
-            &state.runtime.hf_endpoint,
-            &upstream.hf_repo,
-            &upstream.revision,
-            &file.path,
-        )
-        .map_err(artifact_invalid_error)?;
-        validate_resolved_asset(&source, Some(&file.sha256), &state.runtime.hf_endpoint)
-            .map_err(artifact_invalid_error)?;
-        let mut response =
-            tokio::time::timeout(Duration::from_secs(60), client.get(&source).send())
-                .await
-                .map_err(|_| download_error(&file.path, "network", None, "download idle timeout"))?
-                .map_err(|e| download_error(&file.path, "network", None, e.to_string()))?;
-        if !response.status().is_success() {
-            return Err(download_error(
-                &file.path,
-                "http_status",
-                Some(response.status().as_u16()),
-                "download HTTP refusal",
-            ));
-        }
-        let path = staging.join(&file.sha256);
-        let output_path = path.clone();
-        let output_file = file.clone();
-        let mut output = catalog_download_blocking(move || {
-            fs::File::create(output_path)
-                .map_err(|e| download_error(&output_file.path, "storage_full", None, e.to_string()))
-        })
-        .await?;
-        let mut hasher = Sha256::new();
-        let mut size = 0u64;
-        loop {
-            let body = tokio::time::timeout(Duration::from_secs(60), response.chunk())
-                .await
-                .map_err(|_| download_error(&file.path, "network", None, "download idle timeout"))?
-                .map_err(|e| download_error(&file.path, "network", None, e.to_string()))?;
-            let Some(body) = body else {
-                break;
-            };
-            // Refuse an oversized body at the first chunk that would pass the
-            // pinned size, before writing it, so a wrong or endless response
-            // cannot fill the cache filesystem. The final size and digest
-            // checks below still decide whether a complete body matches.
-            let received = size.saturating_add(body.len() as u64);
-            if received > file.size_bytes {
-                return Err(catalog_artifact_error(file, None, Some(received)));
-            }
-            let write_state = state.clone();
-            let write_record = record.clone();
-            let write_file = file.clone();
-            let written = catalog_download_blocking(move || {
-                if !write_state
-                    .store
-                    .get_job(&write_record.job_id)
-                    .map_err(catalog_store_error)?
-                    .is_some_and(|j| store::is_download_non_terminal(&j.state))
-                {
-                    return Ok(None);
-                }
-                output.write_all(&body).map_err(|e| {
-                    download_error(&write_file.path, "storage_full", None, e.to_string())
-                })?;
-                hasher.update(&body);
-                size = size.saturating_add(body.len() as u64);
-                if let Some(counts) = write_state
-                    .runtime
-                    .download_bytes
-                    .lock()
-                    .expect("download counters")
-                    .get_mut(&write_record.job_id)
-                {
-                    counts.0 = counts.0.saturating_add(body.len() as u64);
-                }
-                Ok(Some((output, hasher, size)))
-            })
-            .await?;
-            let Some(written) = written else {
-                return Ok(());
-            };
-            (output, hasher, size) = written;
-        }
-        let publish_state = state.clone();
-        let publish_record = record.clone();
-        let publish_file = file.clone();
-        let published = catalog_download_blocking(move || {
-            output.sync_all().map_err(|e| {
-                download_error(&publish_file.path, "storage_full", None, e.to_string())
-            })?;
-            drop(output);
-            if !publish_state
-                .store
-                .advance_download_job(&publish_record.job_id, "verifying", now_ms())
-                .map_err(catalog_store_error)?
-            {
-                return Ok(false);
-            }
-            let digest = hex::encode(hasher.finalize());
-            if digest != publish_file.sha256 || size != publish_file.size_bytes {
-                return Err(catalog_artifact_error(
-                    &publish_file,
-                    Some(digest),
-                    Some(size),
-                ));
-            }
-            catalog_test_barrier("pre-publish", &publish_record.job_id);
-            let lock = download_publish_lock(&publish_state.runtime, &publish_record.job_id);
-            let _publish = lock.lock().expect("publish lock");
-            let _disk = publish_state
-                .runtime
-                .catalog_disk
-                .lock()
-                .expect("catalog disk lock");
-            match publish_state
-                .store
-                .record_download_publication(
-                    &publish_record.job_id,
-                    &publish_file.sha256,
-                    &CatalogCache(&publish_state.model_cache),
-                )
-                .map_err(catalog_store_error)?
-            {
-                store::DownloadPublication::Stopped(_) => return Ok(false),
-                store::DownloadPublication::Proceed { .. } => {
-                    publish_state
-                        .model_cache
-                        .ingest(ModelCacheIngest {
-                            source_url: local_file_url(&path),
-                            expected_digest: Some(publish_file.sha256.clone()),
-                            format: if publish_file.role == "model" {
-                                "safetensors"
-                            } else {
-                                "json"
-                            }
-                            .into(),
-                            tokenizer_path: None,
-                            pin_module_id: None,
-                        })
-                        .map_err(model_cache_load_error)?;
-                }
-            }
-            Ok(true)
-        })
-        .await?;
-        if !published {
-            return Ok(());
-        }
-    }
-    let commit_state = state.clone();
-    let commit_record = record.clone();
-    catalog_download_blocking(move || {
-        catalog_test_barrier("pre-commit", &commit_record.job_id);
-        let lock = download_publish_lock(&commit_state.runtime, &commit_record.job_id);
-        let _publish = lock.lock().expect("publish lock");
-        let _disk = commit_state
-            .runtime
-            .catalog_disk
-            .lock()
-            .expect("catalog disk lock");
-        if let store::DownloadTransition::Applied { .. } = commit_state
-            .store
-            .commit_download_job(&commit_record.job_id, &installs, now_ms())
-            .map_err(catalog_store_error)?
-        {
-            commit_state
-                .runtime
-                .admission_telemetry
-                .record_job_completed();
-            CatalogCache(&commit_state.model_cache)
-                .delete_staging(&commit_record.job_id)
-                .map_err(catalog_store_error)?;
-            sync_installed_catalog_slots(&commit_state)?;
-        }
-        Ok(())
-    })
-    .await
 }
 
 pub(crate) fn catalog_blob_referenced(

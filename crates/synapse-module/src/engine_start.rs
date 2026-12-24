@@ -325,6 +325,7 @@ impl SynapseHandler {
         diagnostics_findings::start(&state);
         start_catalog_revalidation(Arc::clone(&state));
         media_jobs::start_maintenance(&state);
+        start_download_sweep(&state);
         let _ = start_perf_sampler(state);
         Ok(())
     }

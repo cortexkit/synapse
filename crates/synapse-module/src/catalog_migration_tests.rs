@@ -129,6 +129,7 @@ fn seed_history(store: &SynapseStore) {
             now_ms: 1,
             result_retention_ttl_ms: 100_000,
             entry_complete: false,
+            committed_reuse_ms: None,
         })
         .unwrap();
     store

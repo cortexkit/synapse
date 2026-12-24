@@ -27,6 +27,9 @@ pub const DOWNLOAD_STATE_CANCELLED: &str = "cancelled";
 /// The non-terminal download states as an SQL list, for `state IN ...`.
 #[cfg_attr(not(test), allow(dead_code))]
 const DOWNLOAD_NON_TERMINAL_SQL: &str = "('queued', 'downloading', 'verifying')";
+/// How long the files of a failed download wait for somebody to ask for the
+/// model again before they are deleted.
+pub const ABANDONED_DOWNLOAD_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 /// Engines a free-form embed or rerank registration may name: the owned
 /// accelerated engines, none of which has a CPU execution mode. Embedding and
@@ -97,8 +100,6 @@ pub trait CatalogBlobCache {
     fn remove_pins(&self, digest: &str) -> std::io::Result<()>;
     /// Unlink the blob and its cache metadata; returns the bytes unlinked.
     fn delete_blob(&self, digest: &str) -> std::io::Result<u64>;
-    /// Delete the job's staging directory and everything in it.
-    fn delete_staging(&self, job_id: &str) -> std::io::Result<()>;
 }
 
 /// One file of an installed catalog backend: the path the catalog gives it and
@@ -120,9 +121,10 @@ pub struct CatalogInstallRecord {
 }
 
 /// A blob a download job published or reused and has not yet committed.
-/// `newly_published` is true when the job (or, after a hand-off, another job
-/// whose cleanup left it here) created the blob, so the job's cleanup may
-/// delete it; a pre-existing blob is never deleted.
+/// `newly_published` is true when the job, or another job that ended and passed
+/// the blob on to it, created the blob, so the job's cleanup may delete it; a
+/// pre-existing blob is never deleted. A failed job keeps the rows of what it
+/// published, so that the same download can use those files again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DownloadAcquisition {
     pub job_id: String,
@@ -153,6 +155,10 @@ pub struct DownloadJobRequest<'a> {
     /// returns that job only while this holds; otherwise it binds to a fresh
     /// job that repairs or finishes the install.
     pub entry_complete: bool,
+    /// How long after its commit a finished job still answers this request.
+    /// After that the request gets a new job, which checks the installed files.
+    /// `None` keeps answering with the finished job for as long as it exists.
+    pub committed_reuse_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -201,20 +207,23 @@ pub enum DownloadEnd<'a> {
     Failed { error_json: &'a Value },
 }
 
-/// What a cancel or failure cleanup did with the job's acquired blobs.
+/// What the end of a job that did not commit did with its acquired blobs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DownloadCleanup {
     /// Newly published blobs nothing else referenced, now unlinked.
     pub deleted_blobs: Vec<String>,
     /// Bytes those unlinks freed.
     pub freed_bytes: u64,
-    /// Newly published blobs another job had also acquired; that job's
-    /// acquisition row now carries `newly_published`, so its own cleanup
-    /// deletes the blob if it too ends without committing.
+    /// Newly published blobs another running job had also acquired; that job's
+    /// acquisition row now carries `newly_published`, so its own end decides
+    /// about the blob if it too ends without committing.
     pub handed_off: Vec<String>,
     /// Newly published blobs kept because a member row, a `cache.pin` or a
     /// free-form registration references them.
     pub kept: Vec<String>,
+    /// Newly published blobs of a failed job that nothing else references.
+    /// They wait [`ABANDONED_DOWNLOAD_TTL_MS`] for the next request.
+    pub retained: Vec<String>,
 }
 
 /// Outcome of a compare-and-swap that ends a download job.
@@ -245,7 +254,7 @@ pub struct QuarantineReport {
     pub removed_installs: Vec<CatalogInstallKey>,
     /// Non-terminal download jobs failed because they had acquired the blob.
     pub failed_jobs: Vec<String>,
-    /// Bytes unlinked: the quarantined blob plus the failed jobs' cleanup.
+    /// Bytes of the quarantined blob.
     pub freed_bytes: u64,
 }
 
@@ -275,7 +284,8 @@ impl SynapseStore {
     /// needed. At most one non-terminal download job exists per request digest
     /// (that is, per catalog entry manifest), and every key for that digest
     /// attaches to it. A key keeps returning its committed job only while the
-    /// entry is complete. A key bound to a different digest is an
+    /// entry is complete and [`DownloadJobRequest::committed_reuse_ms`] has not
+    /// passed. A key bound to a different digest is an
     /// [`SynapseStoreError::IdempotencyConflict`].
     ///
     /// The job row gets the internal request key `models.download:<job_id>`,
@@ -301,8 +311,14 @@ impl SynapseStore {
                     return Ok(TxAdmission::Conflict(binding.request_digest));
                 }
                 if let Some(job) = job_by_id_tx(tx, &binding.job_id)? {
+                    let recent = request.committed_reuse_ms.is_none_or(|reuse_ms| {
+                        job.terminal_at_ms
+                            .is_some_and(|at| at.saturating_add(reuse_ms) > request.now_ms)
+                    });
                     let reusable = is_download_non_terminal(&job.state)
-                        || (job.state == DOWNLOAD_STATE_COMMITTED && request.entry_complete);
+                        || (job.state == DOWNLOAD_STATE_COMMITTED
+                            && request.entry_complete
+                            && recent);
                     if reusable {
                         return Ok(TxAdmission::Ready(Box::new(DownloadAdmission::Attached(
                             job,
@@ -401,9 +417,9 @@ impl SynapseStore {
     /// The caller holds the job's publish lock, which the commit, cancel and
     /// failure paths also take, and publishes only on `Proceed`. So no blob is
     /// published after the job is terminal, and every published blob has a row
-    /// its cleanup will see. `newly_published` is true only when the blob is
-    /// absent now; a row this job already holds keeps `newly_published` if
-    /// either write set it.
+    /// its cleanup will see. `newly_published` is true when the blob is absent
+    /// now or a failed job had left it for this download; a row this job
+    /// already holds keeps `newly_published` if either write set it.
     pub fn record_download_publication(
         &self,
         job_id: &str,
@@ -419,6 +435,7 @@ impl SynapseStore {
                 .blob_size(&digest)
                 .map_err(|error| cache_error("stat blob", &digest, error))?
                 .is_none();
+            let newly_published = take_over_abandoned_tx(tx, &digest)? || newly_published;
             tx.execute(
                 "INSERT INTO download_acquisitions (job_id, digest, newly_published)
                  VALUES (?1, ?2, ?3)
@@ -434,9 +451,11 @@ impl SynapseStore {
     /// Root an already-cached blob for this job instead of fetching it.
     ///
     /// In one transaction the job confirms the blob is present with
-    /// `size_bytes` and writes its acquisition row with `newly_published`
-    /// false, so another job's cleanup cannot delete the blob before this job
-    /// commits or ends, and this job's own cleanup never deletes it.
+    /// `size_bytes` and writes its acquisition row, so another job's cleanup
+    /// cannot delete the blob before this job commits or ends. `newly_published`
+    /// is false, which keeps this job's own cleanup from deleting the blob,
+    /// unless a failed job had left it for this download: then this job takes
+    /// over the responsibility for it.
     pub fn root_reused_download_blob(
         &self,
         job_id: &str,
@@ -455,11 +474,13 @@ impl SynapseStore {
             if present != Some(size_bytes) {
                 return Ok(DownloadReuse::Absent);
             }
+            let taken_over = take_over_abandoned_tx(tx, &digest)?;
             tx.execute(
                 "INSERT INTO download_acquisitions (job_id, digest, newly_published)
-                 VALUES (?1, ?2, 0)
-                 ON CONFLICT(job_id, digest) DO NOTHING",
-                params![job_id, digest],
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(job_id, digest) DO UPDATE SET
+                     newly_published = MAX(newly_published, excluded.newly_published)",
+                params![job_id, digest, taken_over],
             )?;
             Ok(DownloadReuse::Rooted)
         })?;
@@ -540,9 +561,10 @@ impl SynapseStore {
     }
 
     /// Cancel or fail a download job: compare-and-swap from a non-terminal
-    /// state, and in the same transaction run the job's cleanup (see
-    /// [`DownloadCleanup`]). A job that already committed, or already ended,
-    /// is left unchanged.
+    /// state, and in the same transaction settle its blobs (see
+    /// [`DownloadCleanup`]). A cancelled job's own blobs are deleted; a failed
+    /// job's wait for the next request. A job that already committed, or
+    /// already ended, is left unchanged.
     pub fn end_download_job(
         &self,
         job_id: &str,
@@ -552,15 +574,8 @@ impl SynapseStore {
     ) -> Result<DownloadTransition, SynapseStoreError> {
         let (state, error_bytes) = download_end_columns(end)?;
         let transition = self.store.with_conn_fenced(|tx| {
-            let Some(cleanup) = end_download_job_tx(
-                tx,
-                job_id,
-                state,
-                error_bytes.as_deref(),
-                now_ms,
-                cache,
-                None,
-            )?
+            let Some(cleanup) =
+                end_download_job_tx(tx, job_id, state, error_bytes.as_deref(), now_ms, cache)?
             else {
                 return Ok(DownloadTransition::Unchanged(download_job_tx(tx, job_id)?));
             };
@@ -572,10 +587,10 @@ impl SynapseStore {
         Ok(transition)
     }
 
-    /// Fail, with cleanup, every non-terminal download job minted by an
-    /// earlier module generation. Runs at startup, before any new download
-    /// job exists; a job whose process died has no one left to finish it.
-    /// Returns the ids of the failed jobs.
+    /// Fail every non-terminal download job minted by an earlier module
+    /// generation. Runs at startup, before any new download job exists; a job
+    /// whose process died has no one left to finish it, but what it published
+    /// stays for the next request. Returns the ids of the failed jobs.
     pub fn fail_interrupted_download_jobs(
         &self,
         current_generation: u64,
@@ -607,7 +622,6 @@ impl SynapseStore {
                     Some(&error_bytes),
                     now_ms,
                     cache,
-                    None,
                 )?
                 .is_some()
                 {
@@ -622,7 +636,7 @@ impl SynapseStore {
     /// Quarantine a cached blob whose bytes no longer match their digest.
     ///
     /// One transaction fails every non-terminal download job holding an
-    /// acquisition row for the blob (running that job's cleanup), deletes
+    /// acquisition row for the blob, drops every such row, deletes
     /// every install record with a member naming the blob and the member rows
     /// naming it, drops the blob's `cache.pin`s and unlinks the blob. Other
     /// blobs are untouched: an affected install's other member rows stay, so
@@ -655,19 +669,24 @@ impl SynapseStore {
                 .collect::<Result<Vec<_>, _>>()?;
             drop(stmt);
             for job_id in holders {
-                if let Some(cleanup) = end_download_job_tx(
+                if end_download_job_tx(
                     tx,
                     &job_id,
                     DOWNLOAD_STATE_FAILED,
                     Some(&error_bytes),
                     now_ms,
                     cache,
-                    Some(&digest),
-                )? {
-                    report.freed_bytes = report.freed_bytes.saturating_add(cleanup.freed_bytes);
+                )?
+                .is_some()
+                {
                     report.failed_jobs.push(job_id);
                 }
             }
+            // The blob goes, so no row may later claim to have published it.
+            tx.execute(
+                "DELETE FROM download_acquisitions WHERE digest = ?1",
+                params![digest],
+            )?;
 
             let mut stmt = tx.prepare(
                 "SELECT DISTINCT catalog_id, manifest_digest, backend
@@ -700,10 +719,9 @@ impl SynapseStore {
             cache
                 .remove_pins(&digest)
                 .map_err(|error| cache_error("remove pins of", &digest, error))?;
-            let freed = cache
+            report.freed_bytes = cache
                 .delete_blob(&digest)
                 .map_err(|error| cache_error("delete blob", &digest, error))?;
-            report.freed_bytes = report.freed_bytes.saturating_add(freed);
             Ok(report)
         })?;
         Ok(report)
@@ -848,6 +866,56 @@ impl SynapseStore {
         Ok(binding)
     }
 
+    /// Delete what failed downloads published and nobody has asked for again
+    /// within [`ABANDONED_DOWNLOAD_TTL_MS`]. It goes by the rows the jobs left,
+    /// never by what lies in the blobs folder, which other programs also use.
+    /// Returns the bytes freed.
+    pub fn delete_abandoned_downloads(
+        &self,
+        cache: &dyn CatalogBlobCache,
+        now_ms: u64,
+    ) -> Result<u64, SynapseStoreError> {
+        let freed = self.store.with_conn_fenced(|tx| {
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT a.job_id FROM download_acquisitions a
+                 JOIN jobs j ON j.job_id = a.job_id
+                 WHERE j.kind = ?1 AND j.state = ?2 AND j.terminal_at_ms <= ?3",
+            )?;
+            let job_ids = stmt
+                .query_map(
+                    params![
+                        DOWNLOAD_JOB_KIND,
+                        DOWNLOAD_STATE_FAILED,
+                        sql_i64(now_ms.saturating_sub(ABANDONED_DOWNLOAD_TTL_MS))?
+                    ],
+                    |row| row.get::<_, String>(0),
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(stmt);
+            let mut freed = 0u64;
+            for job_id in job_ids {
+                let cleanup = settle_acquisitions_tx(tx, &job_id, cache, false)?;
+                freed = freed.saturating_add(cleanup.freed_bytes);
+            }
+            Ok(freed)
+        })?;
+        Ok(freed)
+    }
+
+    /// Every download job that has not ended yet.
+    pub fn active_download_jobs(&self) -> Result<Vec<JobRecord>, SynapseStoreError> {
+        let jobs = self.store.with_conn(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "{JOB_SELECT_SQL} WHERE kind = ?1 AND state IN {DOWNLOAD_NON_TERMINAL_SQL}"
+            ))?;
+            let jobs = stmt
+                .query_map(params![DOWNLOAD_JOB_KIND], row_to_job)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(jobs)
+        })?;
+        Ok(jobs)
+    }
+
     /// The non-terminal download job for a request digest, if one exists.
     pub fn active_download_job(
         &self,
@@ -871,10 +939,9 @@ fn download_end_columns(
     })
 }
 
-/// Compare-and-swap a download job into `state` (cancelled or failed) and run
-/// its cleanup. Returns `None`, changing nothing, when the job is not a
-/// non-terminal download job. `quarantined` names a blob the caller deletes
-/// itself, which the cleanup therefore leaves alone.
+/// Compare-and-swap a download job into `state` (cancelled or failed) and
+/// settle its blobs. Returns `None`, changing nothing, when the job is not a
+/// non-terminal download job.
 #[cfg_attr(not(test), allow(dead_code))]
 fn end_download_job_tx(
     tx: &rusqlite::Transaction<'_>,
@@ -883,7 +950,6 @@ fn end_download_job_tx(
     error_bytes: Option<&[u8]>,
     now_ms: u64,
     cache: &dyn CatalogBlobCache,
-    quarantined: Option<&str>,
 ) -> rusqlite::Result<Option<DownloadCleanup>> {
     let changed = tx.execute(
         &format!(
@@ -903,28 +969,25 @@ fn end_download_job_tx(
     if changed == 0 {
         return Ok(None);
     }
-    cleanup_download_job_tx(tx, job_id, cache, quarantined).map(Some)
+    settle_acquisitions_tx(tx, job_id, cache, state == DOWNLOAD_STATE_FAILED).map(Some)
 }
 
-/// Cleanup for a download job that ends without committing. It runs only in
-/// the transaction that moves the job to `cancelled` or `failed`.
+/// Decide about the blobs of a download job that ended without committing.
 ///
-/// The staging directory is deleted. Each newly published blob is then
-/// handed off when another job also acquired it (that job's row takes over
-/// `newly_published`), kept when a member row, a `cache.pin` or a free-form
-/// registration references it, and otherwise unlinked. Blobs the job only
-/// reused are pre-existing and never deleted. Finally the job's acquisition
-/// rows go.
+/// Each newly published blob is handed off when another running job also
+/// acquired it (that job's row takes over `newly_published`), and kept when a
+/// member row, a `cache.pin` or a free-form registration references it. Of the
+/// rest, `retain` keeps the blob together with this job's row, so that the next
+/// download of the same file can take both over; otherwise the blob is
+/// unlinked. Blobs the job only reused are pre-existing and never deleted. All
+/// the job's other acquisition rows go.
 #[cfg_attr(not(test), allow(dead_code))]
-fn cleanup_download_job_tx(
+fn settle_acquisitions_tx(
     tx: &rusqlite::Transaction<'_>,
     job_id: &str,
     cache: &dyn CatalogBlobCache,
-    quarantined: Option<&str>,
+    retain: bool,
 ) -> rusqlite::Result<DownloadCleanup> {
-    cache
-        .delete_staging(job_id)
-        .map_err(|error| cache_error("delete staging of job", job_id, error))?;
     let mut stmt = tx.prepare(
         "SELECT digest FROM download_acquisitions
          WHERE job_id = ?1 AND newly_published = 1 ORDER BY digest",
@@ -933,44 +996,70 @@ fn cleanup_download_job_tx(
         .query_map(params![job_id], |row| row.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
     drop(stmt);
+    tx.execute(
+        "DELETE FROM download_acquisitions WHERE job_id = ?1 AND (newly_published = 0 OR ?2)",
+        params![job_id, !retain],
+    )?;
 
     let mut cleanup = DownloadCleanup::default();
     for digest in published {
-        if quarantined == Some(digest.as_str()) {
-            continue;
-        }
         let handed_off = tx.execute(
-            "UPDATE download_acquisitions SET newly_published = 1
-             WHERE digest = ?1 AND job_id <> ?2",
+            &format!(
+                "UPDATE download_acquisitions SET newly_published = 1
+                 WHERE digest = ?1 AND job_id <> ?2 AND job_id IN (
+                     SELECT job_id FROM jobs WHERE state IN {DOWNLOAD_NON_TERMINAL_SQL}
+                 )"
+            ),
             params![digest, job_id],
         )?;
-        if handed_off > 0 {
-            cleanup.handed_off.push(digest);
-            continue;
-        }
         let member: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM catalog_install_members WHERE digest = ?1)",
             params![digest],
             |row| row.get(0),
         )?;
-        let pinned = cache
-            .is_pinned(&digest)
-            .map_err(|error| cache_error("read pins of", &digest, error))?;
-        if member || pinned || free_form_references_digest_tx(tx, &digest)? {
-            cleanup.kept.push(digest);
+        let referenced = member
+            || cache
+                .is_pinned(&digest)
+                .map_err(|error| cache_error("read pins of", &digest, error))?
+            || free_form_references_digest_tx(tx, &digest)?;
+        if handed_off == 0 && !referenced && retain {
+            cleanup.retained.push(digest);
             continue;
         }
-        let freed = cache
-            .delete_blob(&digest)
-            .map_err(|error| cache_error("delete blob", &digest, error))?;
-        cleanup.freed_bytes = cleanup.freed_bytes.saturating_add(freed);
-        cleanup.deleted_blobs.push(digest);
+        // Someone else answers for the blob now, or it is deleted below.
+        tx.execute(
+            "DELETE FROM download_acquisitions WHERE job_id = ?1 AND digest = ?2",
+            params![job_id, digest],
+        )?;
+        if handed_off > 0 {
+            cleanup.handed_off.push(digest);
+        } else if referenced {
+            cleanup.kept.push(digest);
+        } else {
+            let freed = cache
+                .delete_blob(&digest)
+                .map_err(|error| cache_error("delete blob", &digest, error))?;
+            cleanup.freed_bytes = cleanup.freed_bytes.saturating_add(freed);
+            cleanup.deleted_blobs.push(digest);
+        }
     }
-    tx.execute(
-        "DELETE FROM download_acquisitions WHERE job_id = ?1",
-        params![job_id],
-    )?;
     Ok(cleanup)
+}
+
+/// Drop the rows that ended jobs left for this blob. True when one of them had
+/// published it, so the job that takes the blob over answers for it from now on.
+#[cfg_attr(not(test), allow(dead_code))]
+fn take_over_abandoned_tx(tx: &rusqlite::Transaction<'_>, digest: &str) -> rusqlite::Result<bool> {
+    let dropped = tx.execute(
+        &format!(
+            "DELETE FROM download_acquisitions
+             WHERE digest = ?1 AND newly_published = 1 AND job_id NOT IN (
+                 SELECT job_id FROM jobs WHERE state IN {DOWNLOAD_NON_TERMINAL_SQL}
+             )"
+        ),
+        params![digest],
+    )?;
+    Ok(dropped > 0)
 }
 
 /// Whether a persisted free-form registration names the blob. The check is a

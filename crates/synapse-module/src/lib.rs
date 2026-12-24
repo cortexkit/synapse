@@ -276,6 +276,7 @@ struct RuntimeState {
     resolver_ready_delay: Mutex<Option<Duration>>,
     download_locks: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
     download_bytes: Mutex<BTreeMap<String, (u64, u64)>>,
+    download_timing: catalog_fetch::Timing,
     catalog_disk: Mutex<()>,
     self_check_holders: Mutex<BTreeMap<String, String>>,
     catalog_jobs: Mutex<BTreeMap<String, String>>,
@@ -569,6 +570,9 @@ pub use catalog_runtime::certification_catalog;
 use catalog_runtime::*;
 mod catalog_downloads;
 use catalog_downloads::*;
+mod catalog_download_job;
+use catalog_download_job::*;
+mod catalog_fetch;
 mod catalog_storage;
 use catalog_storage::*;
 mod catalog_readiness;

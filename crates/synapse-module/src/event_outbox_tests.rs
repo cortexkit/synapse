@@ -172,6 +172,7 @@ fn download_event_is_atomic_and_has_contract_body() {
         now_ms: 1000,
         result_retention_ttl_ms: 10000,
         entry_complete: false,
+        committed_reuse_ms: None,
     };
     fail_after_insert(&store);
     assert!(store.admit_download_job(&request).is_err());

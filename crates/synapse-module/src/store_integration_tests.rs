@@ -232,14 +232,13 @@ fn table_count(store: &SynapseStore, table: &str) -> i64 {
         .unwrap()
 }
 
-/// In-memory stand-in for the model cache: blob sizes by digest, pinned
-/// digests and job ids with a staging directory.
+/// In-memory stand-in for the model cache: blob sizes by digest and pinned
+/// digests.
 #[derive(Default)]
 #[cfg(unix)]
 struct FakeBlobCache {
     blobs: std::cell::RefCell<BTreeMap<String, u64>>,
     pins: std::cell::RefCell<BTreeSet<String>>,
-    staging: std::cell::RefCell<BTreeSet<String>>,
 }
 
 #[cfg(unix)]
@@ -259,10 +258,5 @@ impl CatalogBlobCache for FakeBlobCache {
 
     fn delete_blob(&self, digest: &str) -> std::io::Result<u64> {
         Ok(self.blobs.borrow_mut().remove(digest).unwrap_or(0))
-    }
-
-    fn delete_staging(&self, job_id: &str) -> std::io::Result<()> {
-        self.staging.borrow_mut().remove(job_id);
-        Ok(())
     }
 }

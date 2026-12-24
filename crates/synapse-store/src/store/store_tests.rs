@@ -1072,13 +1072,12 @@ fn drill_bloat_reclaim_measured() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// In-memory stand-in for the model cache: blob sizes by digest, pinned
-/// digests and job ids with a staging directory.
+/// In-memory stand-in for the model cache: blob sizes by digest and pinned
+/// digests.
 #[derive(Default)]
 struct FakeBlobCache {
     blobs: std::cell::RefCell<BTreeMap<String, u64>>,
     pins: std::cell::RefCell<BTreeSet<String>>,
-    staging: std::cell::RefCell<BTreeSet<String>>,
 }
 
 impl FakeBlobCache {
@@ -1096,14 +1095,6 @@ impl FakeBlobCache {
 
     fn pinned(&self, digest: &str) -> bool {
         self.pins.borrow().contains(digest)
-    }
-
-    fn stage(&self, job_id: &str) {
-        self.staging.borrow_mut().insert(job_id.to_string());
-    }
-
-    fn staged(&self, job_id: &str) -> bool {
-        self.staging.borrow().contains(job_id)
     }
 }
 
@@ -1123,11 +1114,6 @@ impl CatalogBlobCache for FakeBlobCache {
 
     fn delete_blob(&self, digest: &str) -> std::io::Result<u64> {
         Ok(self.blobs.borrow_mut().remove(digest).unwrap_or(0))
-    }
-
-    fn delete_staging(&self, job_id: &str) -> std::io::Result<()> {
-        self.staging.borrow_mut().remove(job_id);
-        Ok(())
     }
 }
 
@@ -1151,6 +1137,7 @@ fn download_request<'a>(
         now_ms,
         result_retention_ttl_ms: 1_000,
         entry_complete,
+        committed_reuse_ms: None,
     }
 }
 
@@ -1592,7 +1579,6 @@ fn cancel_cleanup_deletes_only_unreferenced_blobs_the_job_published() {
     store
         .root_reused_download_blob(&job.job_id, &blob('e'), 50, &cache)
         .unwrap();
-    cache.stage(&job.job_id);
 
     // b: a member row of another entry's install references it.
     let other = admit_download(&store, "key-o", "digest-o", 11);
@@ -1629,13 +1615,13 @@ fn cancel_cleanup_deletes_only_unreferenced_blobs_the_job_published() {
             freed_bytes: 1,
             handed_off: Vec::new(),
             kept: vec![blob('b'), blob('c'), blob('d')],
+            retained: Vec::new(),
         }
     );
     assert!(!cache.has_blob(&blob('a')));
     for seed in ['b', 'c', 'd', 'e'] {
         assert!(cache.has_blob(&blob(seed)), "blob {seed} was deleted");
     }
-    assert!(!cache.staged(&job.job_id));
     assert!(acquisitions(&store, &job.job_id).is_empty());
 
     // The cancel won: a late commit writes nothing.
@@ -1695,8 +1681,8 @@ fn cleanup_hands_a_shared_newly_published_blob_to_the_job_that_reused_it() {
     );
     assert!(cache.has_blob(&blob('a')));
 
-    // Same hand-off, but the job that took the blob over then fails: its
-    // cleanup now deletes the blob, and the failure keeps its error.
+    // Same hand-off, but the job that took the blob over then fails: the blob
+    // waits for the next request under that job, which keeps its error.
     let job_c = admit_download(&store, "key-c", "digest-c", 20);
     let job_d = admit_download(&store, "key-d", "digest-d", 20);
     store
@@ -1706,7 +1692,6 @@ fn cleanup_hands_a_shared_newly_published_blob_to_the_job_that_reused_it() {
     store
         .root_reused_download_blob(&job_d.job_id, &blob('c'), 9, &cache)
         .unwrap();
-    cache.stage(&job_d.job_id);
     applied(
         store
             .end_download_job(&job_c.job_id, DownloadEnd::Cancelled, &cache, 21)
@@ -1728,10 +1713,10 @@ fn cleanup_hands_a_shared_newly_published_blob_to_the_job_that_reused_it() {
     );
     assert_eq!(record.state, DOWNLOAD_STATE_FAILED);
     assert_eq!(record.error_json, Some(error));
-    assert_eq!(cleanup.deleted_blobs, vec![blob('c')]);
-    assert_eq!(cleanup.freed_bytes, 9);
-    assert!(!cache.has_blob(&blob('c')));
-    assert!(!cache.staged(&job_d.job_id));
+    assert_eq!(cleanup.retained, vec![blob('c')]);
+    assert_eq!(cleanup.freed_bytes, 0);
+    assert!(cache.has_blob(&blob('c')));
+    assert_eq!(acquisitions(&store, &job_d.job_id), vec![(blob('c'), true)]);
     drop(store);
     let _ = std::fs::remove_dir_all(root);
 }
@@ -1782,7 +1767,6 @@ fn quarantine_removes_the_blob_its_installs_members_and_pins_and_fails_holding_j
         .record_download_publication(&holder.job_id, &blob('d'), &cache)
         .unwrap();
     cache.publish(&blob('d'), 4);
-    cache.stage(&holder.job_id);
     let bystander = admit_download(&store, "key-x", "digest-x", 13);
     store
         .record_download_publication(&bystander.job_id, &blob('e'), &cache)
@@ -1822,7 +1806,7 @@ fn quarantine_removes_the_blob_its_installs_members_and_pins_and_fails_holding_j
                 },
             ],
             failed_jobs: vec![holder.job_id.clone()],
-            freed_bytes: 10 + 4,
+            freed_bytes: 10,
         }
     );
     assert_eq!(
@@ -1835,8 +1819,10 @@ fn quarantine_removes_the_blob_its_installs_members_and_pins_and_fails_holding_j
     for digest in [&shared, &other, &blob('e')] {
         assert!(cache.has_blob(digest), "blob {digest} was touched");
     }
-    assert!(!cache.has_blob(&blob('d')), "the failed job's cleanup ran");
-    assert!(!cache.staged(&holder.job_id));
+    assert!(
+        cache.has_blob(&blob('d')),
+        "the failed job's good file waits for the next request"
+    );
     assert!(store.catalog_installs("gte").unwrap().is_empty());
     assert!(store.catalog_installs("qwen").unwrap().is_empty());
     assert_eq!(store.catalog_installs("rerank").unwrap().len(), 1);
@@ -1869,7 +1855,10 @@ fn quarantine_removes_the_blob_its_installs_members_and_pins_and_fails_holding_j
     let failed = store.get_job_at(&holder.job_id, 0).unwrap().unwrap();
     assert_eq!(failed.state, DOWNLOAD_STATE_FAILED);
     assert_eq!(failed.error_json, Some(error));
-    assert!(acquisitions(&store, &holder.job_id).is_empty());
+    assert_eq!(
+        acquisitions(&store, &holder.job_id),
+        vec![(blob('d'), true)]
+    );
     assert_eq!(job_state(&store, &bystander.job_id), DOWNLOAD_STATE_QUEUED);
     assert_eq!(
         acquisitions(&store, &bystander.job_id),
@@ -1885,7 +1874,7 @@ fn quarantine_removes_the_blob_its_installs_members_and_pins_and_fails_holding_j
 }
 
 #[test]
-fn startup_fails_interrupted_download_jobs_with_cleanup() {
+fn startup_fails_interrupted_download_jobs_and_keeps_what_they_published() {
     let (root, descriptor) = temp_descriptor("download-startup");
     let store = SynapseStore::open(&descriptor).unwrap();
     let cache = FakeBlobCache::default();
@@ -1894,7 +1883,6 @@ fn startup_fails_interrupted_download_jobs_with_cleanup() {
         .record_download_publication(&queued.job_id, &blob('a'), &cache)
         .unwrap();
     cache.publish(&blob('a'), 3);
-    cache.stage(&queued.job_id);
     let verifying = admit_download(&store, "key-v", "digest-v", 11);
     store
         .advance_download_job(&verifying.job_id, DOWNLOAD_STATE_VERIFYING, 12)
@@ -1922,15 +1910,143 @@ fn startup_fails_interrupted_download_jobs_with_cleanup() {
         let record = store.get_job_at(job_id, 0).unwrap().unwrap();
         assert_eq!(record.state, DOWNLOAD_STATE_FAILED);
         assert_eq!(record.error_json.as_ref(), Some(&error));
-        assert!(acquisitions(&store, job_id).is_empty());
     }
-    assert!(!cache.has_blob(&blob('a')));
-    assert!(!cache.staged(&queued.job_id));
+    assert!(cache.has_blob(&blob('a')));
+    assert_eq!(
+        acquisitions(&store, &queued.job_id),
+        vec![(blob('a'), true)]
+    );
+    assert!(acquisitions(&store, &verifying.job_id).is_empty());
     assert_eq!(
         job_state(&store, &committed.job_id),
         DOWNLOAD_STATE_COMMITTED
     );
     assert_eq!(job_state(&store, &current.job_id), DOWNLOAD_STATE_QUEUED);
+    drop(store);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A failed job's files wait for the next download of them, which then answers
+/// for them: its commit frees them for `models.remove`, its cancel deletes them.
+#[test]
+fn a_failed_download_leaves_its_files_to_the_next_request() {
+    let (root, descriptor) = temp_descriptor("download-take-over");
+    let store = SynapseStore::open(&descriptor).unwrap();
+    let cache = FakeBlobCache::default();
+    let error = serde_json::json!({ "code": "download_failed" });
+    let fail = |key: &str, seed: char, now_ms: u64| {
+        let job = admit_download(&store, key, key, now_ms);
+        store
+            .record_download_publication(&job.job_id, &blob(seed), &cache)
+            .unwrap();
+        cache.publish(&blob(seed), 5);
+        applied(
+            store
+                .end_download_job(
+                    &job.job_id,
+                    DownloadEnd::Failed { error_json: &error },
+                    &cache,
+                    now_ms,
+                )
+                .unwrap(),
+        );
+        job
+    };
+    for commit in [true, false] {
+        let failed = fail("digest-a", 'a', 10);
+        assert_eq!(acquisitions(&store, &failed.job_id), [(blob('a'), true)]);
+        let next = admit_download(&store, "digest-a", "digest-a", 11);
+        assert_eq!(
+            store
+                .root_reused_download_blob(&next.job_id, &blob('a'), 5, &cache)
+                .unwrap(),
+            DownloadReuse::Rooted
+        );
+        assert!(acquisitions(&store, &failed.job_id).is_empty());
+        assert_eq!(acquisitions(&store, &next.job_id), [(blob('a'), true)]);
+        if commit {
+            applied(store.commit_download_job(&next.job_id, &[], 12).unwrap());
+            assert!(cache.has_blob(&blob('a')));
+            assert_eq!(table_count(&store, "download_acquisitions"), 0);
+            cache.delete_blob(&blob('a')).unwrap();
+        } else {
+            let (_, cleanup) = applied(
+                store
+                    .end_download_job(&next.job_id, DownloadEnd::Cancelled, &cache, 12)
+                    .unwrap(),
+            );
+            assert_eq!(cleanup.deleted_blobs, [blob('a')]);
+        }
+    }
+    drop(store);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn files_of_a_failed_download_are_deleted_after_seven_days_unless_used() {
+    let (root, descriptor) = temp_descriptor("download-abandoned");
+    let store = SynapseStore::open(&descriptor).unwrap();
+    let cache = FakeBlobCache::default();
+    // Not published by any job: another program put it into the shared folder.
+    cache.publish(&blob('f'), 1);
+    let job = admit_download(&store, "key", "digest", 10);
+    for seed in ['a', 'b'] {
+        store
+            .record_download_publication(&job.job_id, &blob(seed), &cache)
+            .unwrap();
+        cache.publish(&blob(seed), 5);
+    }
+    let error = serde_json::json!({ "code": "download_failed" });
+    let (_, cleanup) = applied(
+        store
+            .end_download_job(
+                &job.job_id,
+                DownloadEnd::Failed { error_json: &error },
+                &cache,
+                1_000,
+            )
+            .unwrap(),
+    );
+    assert_eq!(cleanup.retained, [blob('a'), blob('b')]);
+    cache.pin(&blob('b'));
+
+    let due = 1_000 + ABANDONED_DOWNLOAD_TTL_MS;
+    // The job outlives its own retention of one second, or nobody would know
+    // any more what it published.
+    admit_download(&store, "other", "other", due - 1);
+    assert_eq!(
+        store.delete_abandoned_downloads(&cache, due - 1).unwrap(),
+        0
+    );
+    assert!(cache.has_blob(&blob('a')));
+    assert_eq!(store.delete_abandoned_downloads(&cache, due).unwrap(), 5);
+    assert!(!cache.has_blob(&blob('a')));
+    assert!(cache.has_blob(&blob('b')) && cache.has_blob(&blob('f')));
+    assert_eq!(table_count(&store, "download_acquisitions"), 0);
+    drop(store);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_repeated_request_checks_an_installed_model_again_after_the_reuse_time() {
+    let (root, descriptor) = temp_descriptor("download-recheck");
+    let store = SynapseStore::open(&descriptor).unwrap();
+    let params = serde_json::json!({});
+    let ask = |key: &str, now_ms: u64, committed_reuse_ms: Option<u64>| {
+        let mut request = download_request(key, "digest", &params, now_ms, true);
+        request.result_retention_ttl_ms = 1_000_000;
+        request.committed_reuse_ms = committed_reuse_ms;
+        store.admit_download_job(&request).unwrap().record().clone()
+    };
+    let first = ask("default", 10, Some(60_000));
+    applied(store.commit_download_job(&first.job_id, &[], 100).unwrap());
+    assert_eq!(ask("own-key", 101, None).state, DOWNLOAD_STATE_QUEUED);
+    let own = ask("own-key", 102, None);
+    applied(store.commit_download_job(&own.job_id, &[], 103).unwrap());
+
+    assert_eq!(ask("default", 60_099, Some(60_000)).job_id, first.job_id);
+    assert_ne!(ask("default", 60_100, Some(60_000)).job_id, first.job_id);
+    assert_eq!(ask("own-key", 900_000, None).job_id, own.job_id);
     drop(store);
     let _ = std::fs::remove_dir_all(root);
 }

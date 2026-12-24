@@ -543,6 +543,7 @@ impl RuntimeState {
             fast_path_gate: Mutex::new(None),
             download_locks: Mutex::new(BTreeMap::new()),
             download_bytes: Mutex::new(BTreeMap::new()),
+            download_timing: catalog_fetch::Timing::from_env(),
             catalog_disk: Mutex::new(()),
             self_check_holders: Mutex::new(BTreeMap::new()),
             catalog_jobs: Mutex::new(BTreeMap::new()),

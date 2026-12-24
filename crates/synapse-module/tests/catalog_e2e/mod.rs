@@ -106,7 +106,7 @@ impl CatalogServer {
                     if mode == "drop" {
                         return;
                     }
-                    if mode == "stall" {
+                    if mode == "stall" || mode == "idle" {
                         gate.notified().await;
                     }
                     let tail = if mode == "bad_hash" {
@@ -176,8 +176,23 @@ impl CatalogHarness {
                 file["size_bytes"] = BODY.len().into();
             }
         }
-        let mut harness =
-            Self::start_catalog(mode, barrier, catalog, BTreeMap::new(), "metal", None).await;
+        // These servers never deliver the file. The download tries them ten
+        // times, which takes minutes with the real pauses and timeouts.
+        let hurried: &[(&str, &str)] = if ["http_error", "drop", "idle"].contains(&mode) {
+            &[("SYNAPSE_TEST_DOWNLOAD_IDLE_MS", "200")]
+        } else {
+            &[]
+        };
+        let mut harness = Self::start_catalog_env(
+            mode,
+            barrier,
+            catalog,
+            BTreeMap::new(),
+            "metal",
+            None,
+            hurried,
+        )
+        .await;
         let catalog = harness
             .call(
                 "models.catalog",
@@ -347,7 +362,7 @@ impl CatalogHarness {
                 .unwrap();
             assert_eq!(count, 0, "{table}");
         }
-        for directory in ["blobs", "catalog-staging"] {
+        for directory in ["blobs", "catalog-partial"] {
             let path = self.fixture_root.join("cache").join(directory);
             if path.exists() {
                 assert_eq!(
@@ -478,7 +493,7 @@ async fn catalog_redirect_commit_reuse_projections_and_removal() {
 }
 
 #[tokio::test]
-async fn catalog_failed_downloads_cleanup_and_keep_typed_details() {
+async fn catalog_failed_downloads_keep_typed_details_and_the_bytes_that_arrived() {
     for (mode, code) in [
         ("bad_hash", "artifact_invalid"),
         ("http_error", "download_failed"),
@@ -495,11 +510,27 @@ async fn catalog_failed_downloads_cleanup_and_keep_typed_details() {
         if mode == "http_error" {
             assert_eq!(failed["error"]["details"]["http_status"], 500);
         }
+        // Damaged bytes are never fetched twice. Otherwise ten tries without a
+        // new byte end the job, after the one that brought the first byte.
+        let tries = match mode {
+            "bad_hash" => 1,
+            "http_error" => 10,
+            _ => 11,
+        };
+        assert_eq!(h.server.paths().len(), tries, "{mode}");
         if mode == "bad_hash" {
             assert_eq!(
                 failed["error"]["details"]["expected_sha256"],
                 catalog_sha256(BODY)
             );
+        }
+        if mode == "drop" {
+            let partial = h
+                .fixture_root
+                .join("cache/catalog-partial")
+                .join(format!("{}.part", catalog_sha256(BODY)));
+            assert_eq!(std::fs::read(&partial).unwrap(), BODY[..1]);
+            std::fs::remove_file(partial).unwrap();
         }
         h.assert_clean();
         h.server.assert_pinned_requests();
@@ -1026,7 +1057,7 @@ impl CatalogHarness {
 }
 
 #[tokio::test]
-async fn catalog_restart_at_commit_barrier_fails_job_and_reclaims_orphans() {
+async fn catalog_restart_at_commit_barrier_fails_job_and_a_new_request_reuses_its_files() {
     let root = unique_temp_dir("catalog-restart-barrier");
     let mut h = CatalogHarness::start(
         "ok",
@@ -1043,12 +1074,21 @@ async fn catalog_restart_at_commit_barrier_fails_job_and_reclaims_orphans() {
     h.restart().await;
     let failed = h.wait_state(&job, &["failed"]).await;
     assert_eq!(failed["error"]["code"], "module_restarted");
+    let again = h.download("gte-modernbert-base", "restart").await;
+    let again = again["job_id"].as_str().unwrap().to_owned();
+    assert_ne!(again, job);
+    let done = h.wait_state(&again, &["committed", "failed"]).await;
+    assert_eq!(done["state"], "committed", "{done}");
+    assert_eq!(h.server.paths().len(), 1, "nothing is fetched twice");
+    // The new job answers for the file, so removing the model deletes it.
+    let removed = h
+        .call(
+            "models.remove",
+            serde_json::json!({"catalog_id":"gte-modernbert-base"}),
+        )
+        .await;
+    assert_eq!(removed["freed_bytes"], BODY.len());
     h.assert_clean();
-    assert!(!h
-        .fixture_root
-        .join("cache/blobs")
-        .join(catalog_sha256(BODY))
-        .exists());
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -1510,22 +1550,21 @@ async fn catalog_real_metal_stalled_self_check_keeps_single_flight_holder() {
 }
 
 #[tokio::test]
-async fn catalog_no_body_byte_timeout_fails_and_cleans_download() {
+async fn catalog_no_body_byte_timeout_is_tried_again_and_then_fails_the_download() {
     // Wait for the terminal outcome, not a guessed sleep past the worker's
     // timeout. Bound the whole handshake so a stuck download fails by test name.
     tokio::time::timeout(Duration::from_secs(120), async {
-        let mut h = CatalogHarness::start("stall", None).await;
+        let mut h = CatalogHarness::start("idle", None).await;
         let accepted = h.download("gte-modernbert-base", "idle-timeout").await;
         let job = accepted["job_id"].as_str().unwrap();
-        h.wait_state(job, &["downloading"]).await;
         let failed = h.wait_state(job, &["failed"]).await;
         assert_eq!(failed["error"]["code"], "download_failed");
         assert_eq!(failed["error"]["details"]["reason"], "network");
-        h.assert_clean();
+        assert_eq!(h.server.paths().len(), 11);
         h.server.assert_pinned_requests();
     })
     .await
-    .expect("idle download must fail and clean its state without hanging");
+    .expect("idle download must fail without hanging");
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -2132,7 +2171,7 @@ async fn catalog_shared_member_keeps_derived_packages_until_last_root_is_removed
 }
 
 #[tokio::test]
-async fn catalog_startup_sweeps_renamed_package_removal_orphans() {
+async fn catalog_startup_sweeps_what_an_interrupted_process_left() {
     let mut h = CatalogHarness::start("ok", None).await;
     let orphan = h
         .fixture_root
@@ -2140,6 +2179,19 @@ async fn catalog_startup_sweeps_renamed_package_removal_orphans() {
         .join(format!(".{}.removing-0-1", "a".repeat(64)));
     std::fs::create_dir_all(&orphan).unwrap();
     std::fs::write(orphan.join("model.safetensors"), BODY).unwrap();
+    let left = [
+        "catalog-convert-7-8.safetensors",
+        "tmp/ingest-7-8.tmp",
+        "catalog-staging/job/file",
+    ]
+    .map(|path| h.fixture_root.join("cache").join(path));
+    for path in &left {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, BODY).unwrap();
+    }
     h.restart().await;
     assert!(!orphan.exists());
+    for path in &left {
+        assert!(!path.exists(), "{}", path.display());
+    }
 }

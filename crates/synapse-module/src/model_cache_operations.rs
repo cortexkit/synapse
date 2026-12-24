@@ -338,14 +338,6 @@ impl store::CatalogBlobCache for CatalogCache<'_> {
         remove_catalog_file(&self.0.meta_path(digest))?;
         Ok(bytes.saturating_add(packages))
     }
-    fn delete_staging(&self, id: &str) -> std::io::Result<()> {
-        let path = catalog_staging(self.0, id);
-        match fs::remove_dir_all(path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e),
-        }
-    }
 }
 fn remove_catalog_file(path: &Path) -> std::io::Result<()> {
     match fs::remove_file(path) {
@@ -354,10 +346,6 @@ fn remove_catalog_file(path: &Path) -> std::io::Result<()> {
         Err(e) => Err(e),
     }
 }
-pub(crate) fn catalog_staging(cache: &ModelCache, id: &str) -> PathBuf {
-    cache.root().join("catalog-staging").join(id)
-}
-
 fn catalog_cache_roots(state: &ModuleState) -> Result<Vec<String>, SynapseStoreError> {
     let mut roots = state.store.sqlite().with_conn(|conn| {
         let mut query = conn.prepare("SELECT digest FROM catalog_install_members UNION SELECT digest FROM download_acquisitions")?;

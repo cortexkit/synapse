@@ -824,11 +824,15 @@ pub(crate) async fn revalidate_catalog_lane(
 
 pub(crate) fn startup_catalog_runtime(state: &ModuleState) -> Result<(), ModuleError> {
     sweep_owned_package_orphans(state.model_cache.root());
+    for (path, error) in state.model_cache.remove_interrupted_files() {
+        tracing::warn!(target: "maintenance", path = %path.display(), %error,
+            "could not delete a file that an interrupted process left");
+    }
     state.store.sqlite().with_conn_fenced(|tx| {
         tx.execute("UPDATE catalog_self_checks SET state='pending',checked_at_ms=NULL,reason=NULL WHERE state='running'",[])?;
         Ok(())
     }).map_err(|e| ModuleError::Config(e.to_string()))?;
-    let error = json!({"code":"module_restarted","class":"transient","retry_after_ms":250,"safe_to_retry_same_request":true,"message":"module restarted during download"});
+    let error = json!({"code":"module_restarted","class":"transient","retry_after_ms":250,"safe_to_retry_same_request":true,"message":"the Local AI Engine restarted during the download; download the model again, and it continues where it stopped"});
     let failed = state.store.fail_interrupted_download_jobs(
         state.module_generation,
         &error,

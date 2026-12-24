@@ -133,9 +133,13 @@ result envelope below. In particular, undeclared engines use `unsupported`
   a new request.
 - `download_failed` — class `transient`, `retry_after_ms: 1000`, safe to retry
   the same request. Emitted when a model download fails on the network, on an
-  HTTP error status, or on full storage. `details`: `{file, reason: network |
-  http_status | storage_full, http_status | null}`. **Consumer disposition:**
-  retry the download after `retry_after_ms`.
+  HTTP error status, or on full storage, and with reason `storage_full` also by
+  a serving, load or `cache.pin` call when the disk is full while the engine
+  writes a model file, for example when it converts a model at first use.
+  `details`: `{file, reason: network | http_status | storage_full, http_status |
+  null}`; `file` is empty when the error is not about one file. **Consumer
+  disposition:** retry the request after `retry_after_ms`; for `storage_full`,
+  a person has to free disk space first.
 
 ### Catalog result-envelope rule and reused errors
 
@@ -150,11 +154,14 @@ message. A failed download carries `error` beside `state` in its flat status.
   actual_sha256, expected_size, actual_size, recovery_op: "models.download"}`.
   Loaded fingerprint mismatch: `{model_id, expected_fingerprint, actual_fingerprint}`.
   Corrupt blobs are quarantined and affected installs/pins invalidated; other
-  blobs are untouched. Explicit download repairs the file; serving never fetches.
+  blobs are untouched. A blob counts as corrupt only when it was hashed
+  completely and did not change meanwhile; one that could not be read answers
+  the transient `model_loading` and stays. Explicit download repairs the file; serving never fetches.
 - `module_restarted` — transient, safe to retry the same request. The module
   restarted before this job or download finished, so that job id stays terminal;
-  resubmitting the request starts a new attempt. Non-terminal downloads fail and
-  clean up on restart; committed installs survive. No catalog-specific details
+  resubmitting the request starts a new attempt. Non-terminal downloads fail on
+  restart, but keep the files and partial files they fetched for the next
+  attempt; committed installs survive. No catalog-specific details
   object is added.
 - `deadline_exceeded` — transient, not safe to retry the same request; request budget expired before
   readiness. The deadline is part of the request, and an inline batch records
@@ -765,17 +772,30 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   are omitted; default is `models.download:<catalog_id>:<manifest_digest>`.
   Keys bind to the JCS SHA-256 of `{catalog_id, manifest_digest}`: different
   content is `idempotency_conflict`; non-terminal requests share one job per
-  entry manifest. A committed binding is reusable while the entry is complete.
-  Size-correct digest blobs are reused without network; only missing or
-  wrong-size blobs are fetched. Every fetched body is size- and SHA-256-verified.
+  entry manifest. While the entry is complete, a caller's own request key keeps
+  returning its committed job. The default key does so only for 60000 ms after
+  the commit; later requests get a new job that checks the installed files.
+  Every job hashes the blobs it finds, reuses the intact ones without network,
+  and fetches only missing or damaged ones. Every fetched file is size- and
+  SHA-256-verified. A blob that can't be read, or that changes while it is
+  hashed, fails the job with the transient `model_loading` and stays.
+  A file that arrived in part is continued with a range request, by the same job
+  or a later one, and starts over if the server can't continue it; one with a
+  wrong checksum is deleted. Network errors, idle timeouts and the HTTP
+  statuses 408, 429 and 5xx are retried inside the job with growing pauses, or
+  after `Retry-After` up to 300 s. The job fails after 10 tries in a row that
+  brought no new byte. A download that needs more than the free disk space fails
+  with `storage_full` before it fetches anything. Of two jobs that need the same
+  file, one fetches it and the other waits for it.
   A body is refused as `artifact_invalid` at the first chunk that would take it
-  past its pinned size, before that chunk is staged; that refusal carries
+  past its pinned size, before that chunk is written; that refusal carries
   `actual_sha256: null` and the bytes received so far as `actual_size`.
   The shared flat status shapes are `{job_id, state: queued}`, `{job_id,
   state: downloading, bytes_done, bytes_total}`, `{job_id, state: verifying}`,
   `{job_id, state: committed}`, `{job_id, state: failed, error}` and `{job_id,
   state: cancelled}`. Progress counts (`bytes_done`, `bytes_total`) appear only
-  while downloading and `error` only on failure. Qwen3-ASR job statuses also
+  while downloading, include what an earlier job had fetched of an unfinished
+  file, and `error` only on failure. Qwen3-ASR job statuses also
   include `download_bytes`, the total size of distinct manifest files for
   Qwen3-ASR and any missing same-backend Parakeet installs when the job was
   admitted. This is not a remaining network-byte count. A zero-network-byte
@@ -784,16 +804,20 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   Failure codes include `download_failed {file, reason: network | http_status |
   storage_full, http_status | null}`, `artifact_invalid {file, expected_sha256,
   actual_sha256, expected_size, actual_size, recovery_op: "models.download"}`
-  and `module_restarted`. Downloads have a 60000 ms no-body-byte timeout, not
-  an absolute execution TTL. Terminal jobs and key bindings expire together
-  after the configured result-retention TTL; non-terminal jobs are not purged.
+  and `module_restarted`. Each connection has a 60000 ms no-body-byte timeout;
+  a job has no absolute execution TTL. A failed job's published blobs and
+  partial files are deleted after 7 days unless another request, install, pin or
+  registration uses them. Terminal jobs and key bindings expire together after
+  the configured result-retention TTL, a failed job with such blobs only after
+  they are taken over or deleted; non-terminal jobs are not purged.
 - **`models.download.cancel`** (mutate) `{job_id}` → the same flat download
   status. Cancellation is idempotent and affects every caller attached to the
   shared job. Terminal jobs remain unchanged. An unknown or expired job id is
   `invalid_request`. Publication, commit, cancel and failure share a publish
   fence: exactly one terminal transition wins, and a committed job is never
-  cleaned up by cancellation. Cancel/failure removes staging and only newly
-  published blobs with no remaining install, pin, registration or job root.
+  cleaned up by cancellation. Cancel deletes the job's partial files, except
+  those another running job needs, and the blobs that this download published
+  and that no install, pin, registration or other job uses.
 - **`models.remove`** (mutate) `{catalog_id}` → `{catalog_id, removed_manifests[],
   freed_bytes}`. Removes every current and stale install and its self-check
   rows, then unlinks only unreferenced member blobs and owned compiled packages.

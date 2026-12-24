@@ -176,6 +176,7 @@ pub(crate) fn installed_catalog_boundary_state(
             now_ms: 1,
             result_retention_ttl_ms: 60000,
             entry_complete: false,
+            committed_reuse_ms: None,
         })
         .unwrap();
     state

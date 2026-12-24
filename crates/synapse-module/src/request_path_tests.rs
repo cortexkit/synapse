@@ -248,10 +248,10 @@ async fn catalog_download_refuses_a_body_at_the_chunk_that_passes_its_pinned_siz
 }
 
 /// A cancel that lands before the detached download task plans its work must
-/// not be followed by a staging directory that nothing would ever remove, and
+/// not be followed by a partial file that would stay for a week, and
 /// the ended job must not leave progress counters or publish locks behind.
 #[tokio::test]
-async fn early_download_cancel_leaves_no_staging_or_bookkeeping() {
+async fn early_download_cancel_leaves_no_partial_file_or_bookkeeping() {
     let (root, state) = isolated_catalog_state("download-early-cancel", true);
     // Neither call awaits anything, so on this single-threaded runtime the
     // spawned download task cannot start until the cancel has committed.
@@ -267,8 +267,8 @@ async fn early_download_cancel_leaves_no_staging_or_bookkeeping() {
     assert_eq!(cancelled["state"], "cancelled", "{cancelled}");
     wait_for_sole_reference(&state).await;
     assert!(
-        !catalog_staging(&state.model_cache, &job).exists(),
-        "staging recreated after cancellation"
+        !root.join("cache/catalog-partial").exists(),
+        "partial file created after cancellation"
     );
     assert!(!state
         .runtime
