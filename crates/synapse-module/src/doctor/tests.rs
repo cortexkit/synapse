@@ -15,6 +15,7 @@ use super::{
     models, store,
 };
 use crate::{
+    backend_check::BackendStatus,
     catalog::{compiled_catalog, Catalog},
     startup::SYNAPSE_SINGLETON_LEASE_SCOPE,
     DEFAULT_MODULE_ID,
@@ -226,6 +227,37 @@ fn missing_worker_is_an_error_for_each_shipped_program() {
         fs::write(path, b"worker").unwrap();
     }
     assert!(backend::check_workers(dir.path()).is_empty());
+}
+
+#[test]
+fn an_old_driver_is_worth_an_update_whether_or_not_vulkan_runs() {
+    let row = |backend, reason: Option<&'static str>, details: &str| BackendStatus {
+        backend,
+        runnable: reason.is_none(),
+        reason,
+        details: details.into(),
+        experimental: false,
+    };
+    let below = Some("device_below_floor");
+    for (vulkan, severity) in [
+        (None, Severity::Info),
+        (Some("driver_missing"), Severity::Warning),
+    ] {
+        let findings = backend::backend_findings(&[
+            row("cuda", below, "Update the driver."),
+            row("vulkan", vulkan, ""),
+        ]);
+        assert_eq!(findings.len(), 1);
+        assert_finding(&findings[0], "backend.driver_too_old.cuda", severity);
+        assert_eq!(findings[0].summary(), "Update the driver.");
+    }
+    // No driver helps a GPU that is too old itself.
+    let findings = backend::backend_findings(&[
+        row("cuda", below, ""),
+        row("vulkan", Some("driver_missing"), ""),
+    ]);
+    assert_eq!(findings.len(), 1);
+    assert_finding(&findings[0], "backend.no_supported_gpu", Severity::Info);
 }
 
 struct ModelFixture {

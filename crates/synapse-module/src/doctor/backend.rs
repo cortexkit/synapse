@@ -6,7 +6,7 @@ use synapse_core::worker_engine_names::{
 };
 
 use super::{code, finding};
-use crate::backend_check::{sibling_backend_statuses, sibling_worker_name};
+use crate::backend_check::{sibling_backend_statuses, sibling_worker_name, BackendStatus};
 
 const MISSING_WORKER_SUMMARY: &str =
     "The Local AI Engine's {worker} program is missing. Run `ck setup synapse` to put back its current release.";
@@ -45,12 +45,15 @@ pub(super) fn check_workers(directory: &Path) -> Vec<Finding> {
 }
 
 pub(super) fn check_backend(directory: &Path, deadline: Instant) -> Vec<Finding> {
-    let rows = sibling_backend_statuses(directory, Some(deadline));
+    backend_findings(&sibling_backend_statuses(directory, Some(deadline)))
+}
+
+pub(super) fn backend_findings(rows: &[BackendStatus]) -> Vec<Finding> {
     let mut findings = Vec::new();
     // A missing runtime matters only when nothing else can serve: an NVIDIA
     // computer without cuBLAS can still run models through Vulkan.
     let any_runnable = rows.iter().any(|row| row.runnable);
-    for row in &rows {
+    for row in rows {
         let evidence = |reason| vec![code("backend", row.backend), code("reason", reason)];
         match row.reason {
             Some("runtime_missing") if !any_runnable => {
@@ -67,6 +70,17 @@ pub(super) fn check_backend(directory: &Path, deadline: Instant) -> Vec<Finding>
                 ));
             }
             Some("probe_failed") => findings.push(probe_failed(Some(row.backend), &row.details)),
+            // An older driver has a sentence that says what helps, an older GPU hasn't.
+            Some("device_below_floor") if !row.details.is_empty() => findings.push(finding(
+                &format!("backend.driver_too_old.{}", row.backend),
+                if any_runnable {
+                    Severity::Info
+                } else {
+                    Severity::Warning
+                },
+                &row.details,
+                evidence("device_below_floor"),
+            )),
             _ => {}
         }
     }
@@ -86,7 +100,7 @@ pub(super) fn check_backend(directory: &Path, deadline: Instant) -> Vec<Finding>
                 && row.backend == "cuda"
                 && row.reason == Some("worker_missing")))
     });
-    if no_gpu {
+    if no_gpu && findings.is_empty() {
         findings.push(finding(
             "backend.no_supported_gpu",
             Severity::Info,

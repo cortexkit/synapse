@@ -42,7 +42,7 @@ pub(super) struct BackendStatus {
     #[serde(rename = "reason_details", skip_serializing_if = "String::is_empty")]
     pub(super) details: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    experimental: bool,
+    pub(super) experimental: bool,
 }
 
 /// Run the standalone support check for the `ck-synapse` command line.

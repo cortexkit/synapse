@@ -292,6 +292,11 @@ fn refusal(code: &str) -> BackendRefusal {
              restart the computer."
                 .into()
         }
+        "cuda_driver_too_old" => {
+            "The NVIDIA driver is too old for CUDA, which runs the Local AI Engine's models \
+             fastest. Update the driver to version 580 or newer."
+                .into()
+        }
         "cuda_probe_failed" if !detail.is_empty() => format!(
             "The NVIDIA driver answered {detail} when the GPU was checked; restart the \
              computer, and update the driver if this happens again."
