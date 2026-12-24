@@ -142,6 +142,12 @@ mod enabled {
     /// first, so that a missing library is a Rust error that names the file.
     fn ensure_libraries_loaded() -> Result<()> {
         driver_library()?;
+        load_math_libraries()
+    }
+
+    /// Load cuBLAS, which needs neither a driver nor a GPU for that. A package
+    /// can be checked with this on a computer that has none.
+    pub fn load_math_libraries() -> Result<()> {
         #[cfg(target_os = "linux")]
         {
             use std::sync::LazyLock;
@@ -877,6 +883,10 @@ mod enabled {
         bail!("owned CUDA requires a non-macOS build with cargo feature `cuda`")
     }
 
+    pub fn load_math_libraries() -> Result<()> {
+        bail!("owned CUDA requires a non-macOS build with cargo feature `cuda`")
+    }
+
     pub fn driver_identity() -> Option<crate::DriverIdentity> {
         None
     }
@@ -962,6 +972,6 @@ mod enabled {
 #[cfg(all(feature = "cuda", windows))]
 pub use enabled::load_only_beside_program;
 pub use enabled::{
-    driver_identity, ensure_available, probe_hardware_floor, MiniLmContext, ModernBertContext,
-    Qwen3Context,
+    driver_identity, ensure_available, load_math_libraries, probe_hardware_floor, MiniLmContext,
+    ModernBertContext, Qwen3Context,
 };

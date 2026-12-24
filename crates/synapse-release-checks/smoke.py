@@ -64,7 +64,8 @@ def main(root, commit):
         with tempfile.TemporaryDirectory() as empty:
             alone = Path(empty) / cuda.name
             alone.write_bytes(cuda.read_bytes())
-            run(alone, '--probe-floor', 2, 'cuda_runtime_missing:cublasLt64_13.dll')
+            run(alone, '--probe-libraries', 2, 'cuda_runtime_missing:cublasLt64_13.dll')
+        run(cuda, '--probe-libraries', 0, '"status":"ok"')
     vulkan = root / ('ck-synapse-worker-vulkan' + suffix)
     with tempfile.TemporaryDirectory() as empty:
         env = dict(os.environ, VK_DRIVER_FILES=empty)

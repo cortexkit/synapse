@@ -99,6 +99,21 @@ fn version_probe() -> bool {
     }
 }
 
+/// Load NVIDIA's libraries as serving does and say whether that worked. Unlike
+/// `--probe-floor` this needs no driver and no GPU, so a release build can check
+/// its package on a computer without either.
+fn probe_libraries() -> Result<()> {
+    if let Err(error) = synapse_engine_cuda::load_math_libraries() {
+        println!(
+            "{}",
+            serde_json::json!({"status": "refused", "code": error.to_string()})
+        );
+        std::process::exit(2);
+    }
+    println!("{}", serde_json::json!({"status": "ok"}));
+    Ok(())
+}
+
 fn probe_floor() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     let model = args
@@ -144,6 +159,12 @@ fn main() -> Result<()> {
     synapse_engine_cuda::load_only_beside_program();
     if std::env::args().skip(1).any(|arg| arg == "--probe-floor") {
         return probe_floor();
+    }
+    if std::env::args()
+        .skip(1)
+        .any(|arg| arg == "--probe-libraries")
+    {
+        return probe_libraries();
     }
     let args = Args::parse();
     let hello = worker_hello(args.nonce.clone());

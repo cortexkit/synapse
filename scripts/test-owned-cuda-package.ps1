@@ -56,9 +56,13 @@ try {
     $isolatedExe = Join-Path $empty 'ckdev-synapse-worker-cuda.exe'
     $version = Invoke-Worker $isolatedExe '--version'
     if ($version.Code -ne 0 -or $version.Out -notmatch '^ck-synapse-worker-cuda ') { throw "No-DLL version failed: $($version.Err)" }
-    $missing = Invoke-Worker $isolatedExe '--probe-floor'
+    # The hardware check asks for the driver first, and a build computer has none.
+    # Loading the libraries is checked by itself, so it's proved here as well.
+    $missing = Invoke-Worker $isolatedExe '--probe-libraries'
     $missingFloor = $missing.Out | ConvertFrom-Json
     if ($missing.Code -ne 2 -or $missingFloor.status -ne 'refused' -or $missingFloor.code -ne 'cuda_runtime_missing:cublasLt64_13.dll') { throw "Missing-DLL refusal failed: $($missing.Code) $($missing.Out) $($missing.Err)" }
+    $loaded = Invoke-Worker $devExe '--probe-libraries'
+    if ($loaded.Code -ne 0) { throw "Packaged libraries didn't load: $($loaded.Code) $($loaded.Out) $($loaded.Err)" }
     $present = Invoke-Worker $devExe '--probe-floor'
     if ($present.Code -eq 0) {
         $floor = $present.Out | ConvertFrom-Json

@@ -199,8 +199,8 @@ def require_spirv(output, core):
         raise Refused("SPIR-V set digest differs from synapse-core")
 
 
-def require_floor_refusal(result, code):
-    """Require a --probe-floor run that refused with exactly this code."""
+def require_probe_refusal(result, code):
+    """Require a run of one of the CUDA worker's checks that refused with exactly this code."""
     try:
         actual = json.loads(result.stdout)["code"]
     except (ValueError, KeyError, TypeError):
@@ -211,7 +211,7 @@ def require_floor_refusal(result, code):
 
 
 def require_cuda_startup(worker, cublas):
-    """Start the CUDA worker without GPU software, then add it piece by piece."""
+    """Start the CUDA worker without GPU software, then add cuBLAS piece by piece."""
     clean = {name: value for name, value in os.environ.items() if name != "LD_LIBRARY_PATH"}
 
     def run(argument, libraries=None):
@@ -224,18 +224,16 @@ def require_cuda_startup(worker, cublas):
     version = run("--version")
     if version.returncode != 0:
         raise Refused(f"--version failed without GPU libraries: exit {version.returncode}")
-    require_floor_refusal(run("--probe-floor"), "cuda_no_driver")
+    require_probe_refusal(run("--probe-floor"), "cuda_no_driver")
     with tempfile.TemporaryDirectory() as directory:
         libraries = Path(directory)
-        # A driver without functions: the worker finds the file and goes on to cuBLAS.
-        subprocess.run(["cc", "-shared", "-x", "c", "/dev/null", "-o", str(libraries / "libcuda.so.1")],
-                       check=True)
         for name in ("libcublasLt.so.13", "libcublas.so.13"):
-            require_floor_refusal(run("--probe-floor", libraries), f"cuda_runtime_missing:{name}")
+            require_probe_refusal(run("--probe-libraries", libraries), f"cuda_runtime_missing:{name}")
             (libraries / name).symlink_to((cublas / name).resolve(strict=True))
-        # Both libraries loaded and every function name resolved: only now does
-        # the worker call the driver, which has no cuInit.
-        require_floor_refusal(run("--probe-floor", libraries), "cuda_no_driver")
+        # Both libraries loaded and every function name resolved.
+        loaded = run("--probe-libraries", libraries)
+        if loaded.returncode != 0 or json.loads(loaded.stdout) != {"status": "ok"}:
+            raise Refused(f"cuBLAS didn't load: exit {loaded.returncode}: {loaded.stdout}{loaded.stderr}")
 
 
 class GuardSelfTests(unittest.TestCase):
@@ -350,16 +348,16 @@ class GuardSelfTests(unittest.TestCase):
         self.assert_refused("SPIR-V", require_spirv, "kernel_revision=" + "b" * 64, core)
         self.assert_refused("SPIR-V", require_spirv, "missing revision", core)
 
-    def test_floor_refusal_needs_exit_two_and_exact_code(self):
+    def test_probe_refusal_needs_exit_two_and_exact_code(self):
         def result(code, stdout, stderr=""):
             return subprocess.CompletedProcess(["worker"], code, stdout, stderr)
         expected = "cuda_runtime_missing:libcublasLt.so.13"
         refused = json.dumps({"status": "refused", "code": expected})
-        require_floor_refusal(result(2, refused), expected)
+        require_probe_refusal(result(2, refused), expected)
         loader_failure = "error while loading shared libraries: libcublasLt.so.13"
         for wrong in (result(127, "", loader_failure), result(0, refused), result(2, "null"),
                       result(2, json.dumps({"code": "cuda_no_driver"}))):
-            self.assert_refused("expected refusal", require_floor_refusal, wrong, expected)
+            self.assert_refused("expected refusal", require_probe_refusal, wrong, expected)
 
 
 def main():

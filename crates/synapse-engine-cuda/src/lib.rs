@@ -26,7 +26,7 @@ pub mod transcribe;
 
 #[cfg(all(feature = "cuda", windows))]
 pub use cuda::load_only_beside_program;
-pub use cuda::{driver_identity, probe_hardware_floor};
+pub use cuda::{driver_identity, load_math_libraries, probe_hardware_floor};
 pub use failure::CudaFailure;
 
 pub const ENGINE_VERSION: &str = "owned-cuda-v1";
