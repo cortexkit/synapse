@@ -13,7 +13,7 @@ cargo test --manifest-path crates/synapse-engine-owned/tests/hardware/Cargo.toml
 
 The preparation script copies the manifest-pinned snapshots from the local
 Hugging Face cache with symlinks dereferenced and aborts on any file digest
-mismatch. The test checks all four snapshots again before loading any weights.
+mismatch. The test checks the snapshots again before loading any weights.
 It loads each model with `<slug>.owned-metal` and the manifest operation, executes
 all committed reference sequences (including the 8192-token case and both
 reranker pools), and uses `synapse_parity::evaluator::evaluate` for every gate.

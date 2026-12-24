@@ -329,6 +329,11 @@ NSArray<MPSGraphTensorData *> *synapse_mps_executable_inputs(
     return inputs;
 }
 
+bool synapse_mps_handles_large_attention(void) {
+    if (@available(macOS 26.0, *)) return true;
+    return false;
+}
+
 BOOL synapse_mps_gpu_profile_enabled(void) {
     const char *value = getenv("SYNAPSE_EMBED_PROFILE_GPU");
     return value != NULL && value[0] != '\0' && strcmp(value, "0") != 0;

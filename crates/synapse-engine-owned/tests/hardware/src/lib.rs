@@ -133,16 +133,21 @@ mod tests {
     #[ignore = "requires full Xcode, Metal GPU, and manifest-verified local snapshots"]
     fn catalog_real_weights_pass_committed_evaluator() {
         let manifest = manifest();
-        // Check all four snapshots before any weight tensor is loaded.
-        for slug in manifest.models.keys() {
+        let selected = std::env::var("METAL_PARITY_MODEL").ok();
+        // The speech models have hardware tests of their own.
+        let models = manifest
+            .models
+            .iter()
+            .filter(|(_, model)| model.operation != Operation::Transcribe)
+            .filter(|(slug, _)| selected.as_ref().is_none_or(|s| s == *slug))
+            .collect::<Vec<_>>();
+        assert!(!models.is_empty(), "no such search model: {selected:?}");
+        // Check every snapshot before any weight tensor is loaded.
+        for (slug, _) in &models {
             verify_assets(&manifest, slug);
         }
-        let selected = std::env::var("METAL_PARITY_MODEL").ok();
         let mut failures = Vec::new();
-        for (slug, model) in &manifest.models {
-            if selected.as_ref().is_some_and(|s| s != slug) {
-                continue;
-            }
+        for (slug, model) in models {
             let profile_id = format!("{slug}.owned-metal");
             let reference = fixtures(&manifest, slug);
             let (mut engine, loaded) = load(&manifest, slug, true);

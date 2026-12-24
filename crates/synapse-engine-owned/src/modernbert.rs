@@ -962,6 +962,19 @@ pub(super) fn load_family(path: &Path) -> Result<Box<dyn ModelFamily>> {
 }
 
 impl ModelFamily for ModernBertModel {
+    /// Measured on macOS 15 with 7 GB: longer sequences took 5 to 20 times as long in
+    /// a group as alone, and four of 4,096 tokens in one graph hung the whole Mac.
+    /// From macOS 26 on, a group is up to twice as fast as its sequences alone.
+    #[cfg(target_os = "macos")]
+    fn longest_grouped_sequence(&self) -> usize {
+        // SAFETY: the function takes nothing and only reads the system's version.
+        if unsafe { synapse_mps_handles_large_attention() } {
+            usize::MAX
+        } else {
+            448
+        }
+    }
+
     #[cfg(target_os = "macos")]
     fn prepare_resident_weights(&mut self, provider: &mut super::MetalProvider) -> Result<bool> {
         if self.classification_head.is_none() {
@@ -1390,6 +1403,7 @@ fn metal_error() -> anyhow::Error {
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
+    fn synapse_mps_handles_large_attention() -> bool;
     fn synapse_modernbert_mps_context_new() -> *mut std::ffi::c_void;
     fn synapse_modernbert_mps_context_free(context: *mut std::ffi::c_void);
     fn synapse_modernbert_mps_last_error() -> *const std::ffi::c_char;

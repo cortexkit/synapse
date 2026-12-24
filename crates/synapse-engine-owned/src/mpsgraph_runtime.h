@@ -89,6 +89,11 @@ typedef struct SynapseMpsRunTiming {
     int32_t command_buffers;
 } SynapseMpsRunTiming;
 
+// Whether MPSGraph calculates an attention right whose score table is larger than
+// 2 GB. On macOS 15 it returns wrong numbers and no error (measured on 15.8: right
+// at 1.8 GB, wrong at 3.2 GB); on 26.7 and 27.3 it is right.
+bool synapse_mps_handles_large_attention(void);
+
 BOOL synapse_mps_gpu_profile_enabled(void);
 double synapse_mps_now_ms(void);
 
