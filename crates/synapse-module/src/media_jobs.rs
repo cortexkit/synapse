@@ -46,6 +46,7 @@ pub(super) struct Runtime {
     resting: Mutex<BTreeMap<String, tokio::time::Instant>>,
     unwritten: results::Unwritten,
     leftovers: persistence::Leftovers,
+    store_cleaned_ms: Mutex<Option<u64>>,
     /// Signalled when a queued job is cancelled or passes its deadline.
     changed: tokio::sync::Notify,
     /// Submits per lane that passed the install check but have not yet
@@ -300,6 +301,28 @@ fn maintain(state: &ModuleState) {
         }
     }
     residency::sweep(state);
+    clean_store_daily(state);
+}
+
+/// Deletes jobs whose results have expired and gives their space back. The
+/// store is rewritten for that only when much of it is empty, which holds up
+/// other store access for a moment; hence once a day and not with every purge.
+fn clean_store_daily(state: &ModuleState) {
+    const DAY_MS: u64 = 24 * 3_600_000;
+    let now = clock_ms(state);
+    let mut cleaned = state.runtime.media.store_cleaned_ms.lock().unwrap();
+    if cleaned.is_some_and(|at| now < at.saturating_add(DAY_MS)) {
+        return;
+    }
+    *cleaned = Some(now);
+    let result = state
+        .store
+        .purge_expired_jobs(now)
+        .and_then(|_| state.store.reclaim_freelist_if_needed());
+    if let Err(error) = result {
+        tracing::warn!(target: "maintenance", %error,
+            "daily store cleanup failed; it is tried again in a day");
+    }
 }
 
 pub(super) fn startup(state: &ModuleState) -> Result<(), ModuleError> {

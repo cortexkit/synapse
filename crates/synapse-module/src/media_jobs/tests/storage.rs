@@ -90,7 +90,9 @@ async fn media_silent_upload_expires_after_ten_minutes_and_a_refusal_names_that_
     assert_eq!(wait, UPLOAD_IDLE_MS - 60_000);
 
     set_clock(&state, start + 60_000 + wait);
-    begin(&state, UPLOAD_MAX).await.expect("room after the wait");
+    begin(&state, UPLOAD_MAX)
+        .await
+        .expect("room after the wait");
     let status = call(
         &state,
         "alice",
@@ -142,5 +144,34 @@ async fn media_recording_held_open_does_not_stop_the_start() {
     drop(scanner);
     maintain(&state);
     assert!(!held.exists());
+    cleanup(root, state).await;
+}
+
+#[tokio::test]
+async fn maintenance_reclaims_store_space_once_a_day() {
+    let (root, state) = fixture("store-daily-reclaim", true);
+    let start = now_ms();
+    // The flag a migration sets makes the reclaim run without megabytes of
+    // empty pages.
+    let ask = || {
+        let store = state.store.sqlite();
+        store
+            .with_conn(|c| c.execute("UPDATE module_meta SET vacuum_pending=1", []))
+            .unwrap();
+    };
+    let reclaimed = || -> bool {
+        let store = state.store.sqlite();
+        store
+            .with_conn(|c| {
+                c.query_row("SELECT vacuum_pending=0 FROM module_meta", [], |r| r.get(0))
+            })
+            .unwrap()
+    };
+    for (after_ms, expected) in [(0, true), (23 * 3_600_000, false), (24 * 3_600_000, true)] {
+        ask();
+        set_clock(&state, start + after_ms);
+        maintain(&state);
+        assert_eq!(reclaimed(), expected, "{after_ms} ms after the start");
+    }
     cleanup(root, state).await;
 }
