@@ -37,7 +37,9 @@ use backend_check::{
     resolve_worker_binary_sibling,
 };
 mod settings;
+mod shared_tokenizers;
 use catalog_migration::migrate_compiled_catalog_digests;
+use shared_tokenizers::shared_tokenizer;
 #[cfg(test)]
 mod detection_tests;
 #[cfg(test)]
@@ -123,7 +125,7 @@ use synapse_core::{
     OWNED_CUDA_MINIMUM_DRIVER_API, OWNED_CUDA_PTX_VIRTUAL_ARCH,
 };
 use synapse_engine_owned::{
-    engine_identity_with_projections, ModelFamily as OwnedFamily, OwnedDType,
+    engine_identity_with_projections, release_freed_memory, ModelFamily as OwnedFamily, OwnedDType,
     OwnedMetalEmbedEngine, ProjectionDtype, TokenizerPolicy as OwnedTokenizerPolicy,
     DEFAULT_ATTENTION_UNITS as OWNED_DEFAULT_ATTENTION_UNITS, PROJECTION_DTYPE_CONFIG_KEY,
 };
@@ -449,7 +451,9 @@ struct EmbeddingModel {
     task: ModelTask,
     loaded_model: LoadedModel,
     backend: EmbedBackend,
-    tokenizer: SanitizedTokenizer,
+    /// The same tokenizer as in every other loaded lane with the same tokenizer
+    /// file and settings.
+    tokenizer: Arc<SanitizedTokenizer>,
     fingerprint: Fingerprint,
     engine_identity: EngineIdentity,
     owned_tokenizer_policy: Option<OwnedTokenizerPolicy>,

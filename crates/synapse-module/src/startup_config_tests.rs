@@ -650,7 +650,7 @@ pub(crate) fn catalog_test_model(dir: &Path, spec: &StoredModelConfig) -> Arc<Em
         task: parse_model_task(Some(&spec.task), &spec.engine, &spec.model_id).unwrap(),
         loaded_model: loaded,
         backend,
-        tokenizer: SanitizedTokenizer::from_file(
+        tokenizer: shared_tokenizer(
             &tokenizer_path,
             TokenizerConfig {
                 max_tokens: usize::MAX,
@@ -692,15 +692,14 @@ pub(super) fn catalog_test_state(
     state
 }
 
-fn make_test_tokenizer(dir: &Path, max_tokens: usize) -> SanitizedTokenizer {
+fn make_test_tokenizer(dir: &Path, max_tokens: usize) -> Arc<SanitizedTokenizer> {
     let path = dir.join("tokenizer.json");
     std::fs::write(
         &path,
         r#"{"version":"1.0","truncation":null,"padding":null,"added_tokens":[],"normalizer":null,"pre_tokenizer":null,"post_processor":null,"decoder":null,"model":{"type":"WordLevel","vocab":{"[UNK]":0},"unk_token":"[UNK]"}}"#,
     )
     .expect("write test tokenizer");
-    SanitizedTokenizer::from_file(&path, TokenizerConfig { max_tokens })
-        .expect("load test tokenizer")
+    shared_tokenizer(&path, TokenizerConfig { max_tokens }).expect("load test tokenizer")
 }
 
 #[path = "admission_tests.rs"]

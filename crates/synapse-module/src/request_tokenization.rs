@@ -119,8 +119,8 @@ pub(super) fn preflight_catalog_sequences(
                 .map_err(catalog_store_error)?;
             return Err(error);
         }
-        cold_tokenizer = SanitizedTokenizer::from_file(
-            path,
+        cold_tokenizer = shared_tokenizer(
+            &path,
             TokenizerConfig {
                 max_tokens: usize::MAX,
             },

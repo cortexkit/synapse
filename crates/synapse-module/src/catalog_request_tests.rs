@@ -139,7 +139,7 @@ pub(crate) fn installed_catalog_boundary_state(
     inner.engine_identity = spec.engine_identity.clone();
     inner.fingerprint = spec.fingerprint.clone();
     let owned = stored_owned_profile(&spec).unwrap();
-    inner.tokenizer = SanitizedTokenizer::from_file(
+    inner.tokenizer = shared_tokenizer(
         &tokenizer_path,
         TokenizerConfig {
             max_tokens: if backend.profile.is_some() {

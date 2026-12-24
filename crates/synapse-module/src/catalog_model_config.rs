@@ -265,7 +265,7 @@ pub(crate) fn build_preload_catalog_model(
     } else {
         owned_tokenizer_max_tokens(max_tokens, owned.as_ref())
     };
-    let tokenizer = SanitizedTokenizer::from_file(
+    let tokenizer = shared_tokenizer(
         &preload.tokenizer_path,
         TokenizerConfig {
             max_tokens: tokenizer_max_tokens,

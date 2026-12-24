@@ -65,8 +65,25 @@ impl SanitizedTokenizer {
         config: TokenizerConfig,
     ) -> Result<Self, TokenizationError> {
         let path = path.as_ref();
+        Self::from_bytes(path, &Self::read(path)?, config)
+    }
+
+    /// Read a tokenizer file, for a caller that needs its digest as well.
+    pub fn read(path: &Path) -> Result<Vec<u8>, TokenizationError> {
+        std::fs::read(path).map_err(|error| TokenizationError::Load {
+            path: path.display().to_string(),
+            message: error.to_string(),
+        })
+    }
+
+    /// Build a tokenizer from the contents of the file at `path`.
+    pub fn from_bytes(
+        path: &Path,
+        bytes: &[u8],
+        config: TokenizerConfig,
+    ) -> Result<Self, TokenizationError> {
         let mut tokenizer =
-            Tokenizer::from_file(path).map_err(|error| TokenizationError::Load {
+            Tokenizer::from_bytes(bytes).map_err(|error| TokenizationError::Load {
                 path: path.display().to_string(),
                 message: error.to_string(),
             })?;

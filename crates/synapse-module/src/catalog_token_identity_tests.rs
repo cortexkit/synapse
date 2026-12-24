@@ -53,7 +53,7 @@ fn fixture(lane: &str, assets: &Path) -> (PathBuf, Arc<ModuleState>, Capture) {
     );
     let spec = catalog_lane_spec(&state, entry, backend, false).unwrap();
     let owned = stored_owned_profile(&spec).unwrap();
-    let tokenizer = SanitizedTokenizer::from_file(
+    let tokenizer = shared_tokenizer(
         &tokenizer_path,
         TokenizerConfig {
             max_tokens: if spec.engine_identity.build_flags.contains_key("profile") {

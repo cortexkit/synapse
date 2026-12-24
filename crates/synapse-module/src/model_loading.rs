@@ -231,7 +231,7 @@ pub(crate) fn load_catalog_model_blocking(
     } else {
         model_path.path.clone()
     };
-    let tokenizer = SanitizedTokenizer::from_file(
+    let tokenizer = shared_tokenizer(
         &tokenizer_path.path,
         TokenizerConfig {
             max_tokens: if release_profile(&spec.engine_identity).is_some() {
@@ -628,6 +628,15 @@ fn load_worker_backend_blocking(
 pub(crate) fn unload_embedding_model_blocking(
     model: Arc<EmbeddingModel>,
 ) -> Result<(), WireOperationError> {
+    let unloaded = unload_backend(&model);
+    // The tokenizer goes with the model unless another lane shares it. Its
+    // freed blocks are given back together with the engine's.
+    drop(model);
+    release_freed_memory();
+    unloaded
+}
+
+fn unload_backend(model: &EmbeddingModel) -> Result<(), WireOperationError> {
     match &model.backend {
         #[cfg(feature = "test-support")]
         EmbedBackend::TestDeterministic(_) => Ok(()),
