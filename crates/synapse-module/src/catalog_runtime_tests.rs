@@ -992,6 +992,7 @@ async fn the_catalog_names_a_models_download_only_while_it_runs() {
             now_ms: 1,
             result_retention_ttl_ms: 60_000,
             entry_complete: false,
+            committed_reuse_ms: None,
         })
         .unwrap();
     let job_id = job.record().job_id.clone();

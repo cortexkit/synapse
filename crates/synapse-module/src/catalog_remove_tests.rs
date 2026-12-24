@@ -450,7 +450,7 @@ fn a_built_file_is_hashed_again_only_after_it_changed() {
     // A restart tidies the records and must keep this one.
     state
         .store
-        .reconcile_persisted_registrations(&|_| false, &CatalogCache(&state.model_cache))
+        .reconcile_persisted_registrations(&|_| false, &|_| true, &CatalogCache(&state.model_cache))
         .unwrap();
     assert_eq!(read(&mut hashes).as_ref(), Some(&expected));
     assert_eq!(hashes, 1, "an unchanged file was read again");
