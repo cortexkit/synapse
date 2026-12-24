@@ -26,7 +26,7 @@ runs:
         Get-MpPreference | Select-Object DisableRealtimeMonitoring, ExclusionPath | Format-List
         Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled | Format-List
 
-    - uses: dtolnay/rust-toolchain@stable
+    - uses: dtolnay/rust-toolchain@1.100.1
       with:
         components: clippy, rustfmt
 

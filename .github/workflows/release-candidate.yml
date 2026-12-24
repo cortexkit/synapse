@@ -134,7 +134,9 @@ jobs:
         run: |
           set -euo pipefail
           "$PYTHON" scripts/check-release-candidate.py source --commit "$SOURCE_COMMIT"
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned here and in the tests, so that a new Rust release changes our programs,
+      # their license list and our lints only when we choose it.
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: ${{ matrix.rust_target }}
       - name: Install Zig and cargo-zigbuild
@@ -671,7 +673,7 @@ jobs:
           persist-credentials: false
       - name: Require exact source commit before any build
         run: python scripts/check-release-candidate.py source --commit $env:SOURCE_COMMIT
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
       - name: Build the test runner
         env:
           RUSTFLAGS: -C target-feature=+crt-static
@@ -695,7 +697,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/check-release-candidate.py source --commit "$SOURCE_COMMIT"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
