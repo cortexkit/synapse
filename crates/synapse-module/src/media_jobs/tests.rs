@@ -1106,6 +1106,56 @@ async fn media_large_result_is_a_retained_checksummed_object() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_resting_speech_worker_is_a_finding_until_its_lane_retires() {
+    let (root, state) = fixture("media-rest-finding", true);
+    let (entry, backend) = select(&state, MODEL).unwrap();
+    let lane = backend.lane_id(&entry.id);
+    let engine =
+        worker_host::WorkerEngine::new(worker_host::WorkerHostConfig::new("unused", "unused"))
+            .unwrap();
+    let model = engine.insert_loaded_model_for_test("speech".into(), 0, 0, None);
+    engine.quarantine_transcribe_for_test(&model);
+    let profile =
+        transcribe_host::TranscribeProfile::pinned(backend.profile.as_deref().unwrap()).unwrap();
+    lane_cache(&state.runtime, &lane).lock().await.host = Some(
+        transcribe_host::TranscribeHost::worker_for_test(profile, engine, model),
+    );
+    let findings = || {
+        crate::tests::response_result(
+            crate::diagnostics_findings::handle(&state, Value::Null),
+            "diagnostics.findings",
+        )["findings"]
+            .clone()
+    };
+    let woken = || {
+        use std::future::Future;
+        let mut notified = Box::pin(state.runtime.findings_changed.notified());
+        notified
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            .is_ready()
+    };
+
+    revalidate(state.clone(), entry, backend).await.unwrap();
+    assert!(woken(), "entering the rest must wake the findings event");
+    // A running recording holds the lane, and the diagnosis doesn't wait for it.
+    let running = lane_cache(&state.runtime, &lane).lock_owned().await;
+    let reported = findings();
+    assert_eq!(reported[0]["check"], "worker_quarantined", "{reported}");
+    assert_eq!(
+        reported[0]["samples"],
+        json!([{"lane_id":lane,"cached":false}])
+    );
+    drop(running);
+
+    unload(&state.runtime, None, false, ()).await.unwrap();
+    assert!(woken(), "leaving the rest must wake the findings event");
+    assert_eq!(findings(), json!([]));
+    cleanup(root, state).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn media_quarantine_never_falls_back_and_submit_does_not_store() {
     let (root, state) = fixture("media-quarantine", true);
     let backend = first(&state);

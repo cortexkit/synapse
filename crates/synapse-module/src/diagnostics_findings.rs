@@ -111,6 +111,14 @@ fn inputs(state: &ModuleState, generated_at_ms: u64, read: EngineRead) -> Result
             ));
         }
     }
+    // Speech workers belong to the media lanes and have no loaded model slot.
+    for lane_id in media_jobs::resting_lanes(&state.runtime) {
+        quarantined.push((
+            generated_at_ms,
+            json!({"lane_id": lane_id, "cached": false}),
+        ));
+    }
+    quarantined.sort_by(|(_, a), (_, b)| a["lane_id"].as_str().cmp(&b["lane_id"].as_str()));
     Ok(Inputs {
         failed_checks,
         quarantined,

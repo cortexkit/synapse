@@ -198,6 +198,7 @@ impl Companion {
             }
             Ok(result.transcript)
         })();
+        note_rest(&state.runtime, lane, &self.cached);
         result.map_err(|error| companion_failure(error, lane))
     }
 }

@@ -573,8 +573,10 @@ deleted with the job and remain private to its route principal.
     failed current on-device self-check. Samples contain `lane_id` and
     `checked_at_ms`; the earliest check supplies `first_seen_ms` (report time if
     unknown). Raw failure reasons are not returned.
-  - `worker_quarantined` (`warn`): runtime lanes with a current in-memory worker
-    crash fence or a cached quarantine load refusal. Samples contain `lane_id`
+  - `worker_quarantined` (`warn`): runtime lanes, speech lanes included, with a
+    current in-memory worker crash fence or a cached quarantine load refusal. The
+    answer never waits for a running request: a busy lane reports its last known
+    state. Samples contain `lane_id`
     and `cached`: true means the refusal has no recorded expiry and may outlive
     the fence. No quarantine start time is held, so both evidence timestamps use
     report time. Host-wide quarantine counts are not attributed to unrelated lanes.

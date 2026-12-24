@@ -34,6 +34,9 @@ pub(super) struct Runtime {
     gate: Mutex<()>,
     lanes: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<Lane>>>>,
     last_finished: residency::LastFinished,
+    /// Lanes whose worker rests after repeated crashes, and until when. Kept
+    /// apart from the lane, whose lock is held for a whole recording.
+    resting: Mutex<BTreeMap<String, tokio::time::Instant>>,
     /// Signalled when a queued job is cancelled or passes its deadline.
     changed: tokio::sync::Notify,
     /// Submits per lane that passed the install check but have not yet
@@ -442,6 +445,7 @@ async fn submit(state: Arc<ModuleState>, owner: &str, params: Value) -> Answer<V
                     None => run(&state, &entry, &backend, &bytes, cached, true),
                 })
             };
+            note_rest(&state.runtime, &lane, cached);
             let _gate = state.runtime.media.gate.lock().expect("media gate");
             if let Err(error) = persistence::finish(&state, &job_id, result) {
                 tracing::error!(error = %error.0, "media job completion failed");
@@ -515,6 +519,52 @@ impl Lane {
         }
         Ok(())
     }
+
+    fn rest_ms(&self) -> Option<u64> {
+        let host = self.host.as_ref();
+        host.and_then(|host| host.quarantine_retry_after_ms())
+            .or_else(|| self.asr.as_ref()?.quarantine_retry_after_ms())
+    }
+}
+
+/// Records whether the lane rests, for diagnoses that must not wait for its
+/// lock, and wakes the findings event when that changed. Call it before
+/// releasing a lane whose worker was used or retired.
+fn note_rest(runtime: &RuntimeState, id: &str, lane: &Lane) {
+    let until = lane
+        .rest_ms()
+        .map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms));
+    let mut resting = runtime.media.resting.lock().expect("resting speech lanes");
+    let rests = until.is_some();
+    let rested = match until {
+        Some(until) => resting.insert(id.to_owned(), until),
+        None => resting.remove(id),
+    };
+    if rests != rested.is_some() {
+        runtime.findings_changed.notify_one();
+    }
+}
+
+/// A rest belongs to one worker, so it ends when the lane retires that worker.
+fn forget_rest(runtime: &RuntimeState, id: &str) {
+    let mut resting = runtime.media.resting.lock().expect("resting speech lanes");
+    if resting.remove(id).is_some() {
+        runtime.findings_changed.notify_one();
+    }
+}
+
+/// Speech lanes whose worker rests now.
+pub(super) fn resting_lanes(runtime: &RuntimeState) -> Vec<String> {
+    let now = tokio::time::Instant::now();
+    runtime
+        .media
+        .resting
+        .lock()
+        .expect("resting speech lanes")
+        .iter()
+        .filter(|(_, until)| now < **until)
+        .map(|(id, _)| id.clone())
+        .collect()
 }
 
 // Built once per submit and immediately destructured, so the size gap
@@ -913,6 +963,7 @@ pub(super) async fn revalidate(
     tokio::task::spawn_blocking(move || {
         let _guards = (pause, serving);
         let result = ensure_host(&state, &entry, &backend, &check, &mut cached);
+        note_rest(&state.runtime, &lane, &cached);
         residency::finished(&state.runtime, lane, &backend);
         result
     })
@@ -981,6 +1032,7 @@ async fn observe_rerun(state: Arc<ModuleState>, owner: &str, params: Value) -> A
                 run(&state, &entry, &backend, &bytes, &mut cached, false)
             }))
             .unwrap_or_else(|_| Err(fault("engine_crashed", None)));
+            note_rest(&state.runtime, &lane, &cached);
             let _gate = state.runtime.media.gate.lock().expect("media gate");
             let cleanup = persistence::delete_rerun(&state, &object);
             residency::finished(&state.runtime, lane, &backend);
@@ -1178,10 +1230,11 @@ pub(super) async fn unload<G: Send + Sync + 'static>(
             });
             matches && (!neural_only || id.ends_with("-ane"))
         })
-        .map(|(_, lane)| lane.clone())
+        .map(|(id, lane)| (id.clone(), lane.clone()))
         .collect::<Vec<_>>();
-    for lane in lanes {
+    for (id, lane) in lanes {
         let mut lane = lane.lock_owned().await;
+        forget_rest(runtime, &id);
         let held = held.clone();
         // The blocking task owns the lane guard. If this future is dropped (a
         // pause deadline, resume or cancelled caller), the lane stays locked

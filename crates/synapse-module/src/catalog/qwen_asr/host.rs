@@ -228,6 +228,15 @@ impl Host {
         })
     }
 
+    /// Time left of the worker's rest after repeated crashes, if it rests.
+    pub(crate) fn quarantine_retry_after_ms(&self) -> Option<u64> {
+        match &self.backend {
+            Backend::Worker(worker, loaded) => worker.transcribe_quarantine_retry_after_ms(loaded),
+            #[cfg(target_os = "macos")]
+            Backend::Metal(_) => None,
+        }
+    }
+
     pub(crate) fn unload(&mut self) -> Result<(), WireOperationError> {
         match &mut self.backend {
             Backend::Worker(worker, _) => worker.shutdown_for_pause().map_err(worker_error),

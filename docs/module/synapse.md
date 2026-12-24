@@ -616,7 +616,7 @@ While the engine is still starting, or waiting for its settings, it reports heal
 **Findings.** The engine reports these problems. Checking them never loads a model or changes anything.
 
 - `catalog_self_check_failed` (warning). One or more installed models failed their self-check on this computer, so they will not serve. The finding names the affected lanes. A failed check does not run again by itself until something it depends on changes, such as an operating-system update. To retry it, remove the model and download it again: `ck synapse models remove <catalog-id>`, then `ck synapse models download <catalog-id>`. If it fails again, use another backend of the same model.
-- `worker_quarantined` (warning). A lane's worker process crashed or stopped responding twice in a row, so the lane is resting for a 10-minute cool-down. The finding names the affected lanes. The cool-down lifts by itself; restarting the engine also clears it. If it keeps coming back, check the GPU driver and the engine's logs.
+- `worker_quarantined` (warning). A lane's worker process, for text or for speech, crashed or stopped responding twice in a row, so the lane is resting for a 10-minute cool-down. The finding names the affected lanes. The cool-down lifts by itself; restarting the engine also clears it. If it keeps coming back, check the GPU driver and the engine's logs.
 
 ### Common problems
 
