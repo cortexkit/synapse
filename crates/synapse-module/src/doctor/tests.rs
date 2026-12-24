@@ -201,7 +201,7 @@ fn store_schema_ahead_uses_the_migration_ledger_without_migrating() {
 }
 
 #[test]
-fn missing_worker_is_an_error_for_each_shipped_program() {
+fn each_missing_program_is_reported_and_the_nvidia_one_only_beside_its_driver() {
     let dir = tempfile::tempdir().unwrap();
     let mut expected = vec!["llama"];
     if cfg!(target_os = "macos") {
@@ -212,21 +212,37 @@ fn missing_worker_is_an_error_for_each_shipped_program() {
         }
         expected.push("vulkan");
     }
-    let findings = backend::check_workers(dir.path());
+    let findings = backend::check_workers(dir.path(), true);
     assert_eq!(findings.len(), expected.len());
+    let without_driver = backend::check_workers(dir.path(), false);
+    assert!(without_driver
+        .iter()
+        .all(|item| item.id().as_str() != "workers.missing.cuda"));
+    assert_eq!(
+        without_driver.len(),
+        expected.iter().filter(|worker| **worker != "cuda").count()
+    );
     for (item, worker) in findings.iter().zip(expected) {
-        assert_finding(item, &format!("workers.missing.{worker}"), Severity::Error);
+        let severity = if worker == "cuda" {
+            Severity::Warning
+        } else {
+            Severity::Error
+        };
+        assert_finding(item, &format!("workers.missing.{worker}"), severity);
         let mut path = dir.path().join(format!("ck-synapse-worker-{worker}"));
         if cfg!(windows) {
             path.set_extension("exe");
         }
-        assert!(item
-            .summary()
-            .contains(path.file_name().unwrap().to_str().unwrap()));
+        assert!(
+            worker == "cuda"
+                || item
+                    .summary()
+                    .contains(path.file_name().unwrap().to_str().unwrap())
+        );
         assert!(item.summary().contains("Run `ck setup synapse`"));
         fs::write(path, b"worker").unwrap();
     }
-    assert!(backend::check_workers(dir.path()).is_empty());
+    assert!(backend::check_workers(dir.path(), true).is_empty());
 }
 
 #[test]

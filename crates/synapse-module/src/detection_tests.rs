@@ -4,7 +4,7 @@
 #![cfg(test)]
 
 use super::*;
-use backend_check::{detect_gpu_backends, detect_worker_backend};
+use backend_check::{absent_worker, detect_gpu_backends, detect_worker_backend};
 use catalog_probe::{cached_probe, forget_cached_probes, run_probe, ProbeKind};
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicUsize;
@@ -387,7 +387,10 @@ fn detection_contract_fixture() {
         );
         assert_eq!(stub.counts(), (1, 0));
     }
-    assert_eq!(detect_worker_backend("cuda", None), Err("worker_missing"));
+    assert_eq!(detect_worker_backend("vulkan", None), Err("worker_missing"));
+    assert_eq!(absent_worker("vulkan", false), "worker_missing");
+    assert_eq!(absent_worker("cuda", true), "worker_missing");
+    assert_eq!(absent_worker("cuda", false), "driver_missing");
     let cuda = Stub::new(json!({"version":version("cuda"),"floor":{"envelope":cuda_ok()}}));
     let missing = cuda.root.join("ckdev-absent");
     assert_eq!(
@@ -492,7 +495,7 @@ fn complete_cuda_override_keeps_worker_and_version_admission() {
 #[ignore = "executed with complete CUDA overrides in an isolated process"]
 fn complete_cuda_override_fixture() {
     assert!(cuda_floor_override().is_some());
-    assert_eq!(detect_worker_backend("cuda", None), Err("worker_missing"));
+    assert!(detect_worker_backend("cuda", None).is_err());
     let absent = Stub::new(Value::Null);
     // The stub executable is shared, so name a missing file instead of deleting it.
     let missing = absent.root.join(absent.worker.file_name().unwrap());

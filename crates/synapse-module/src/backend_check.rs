@@ -12,7 +12,9 @@ use std::{
 use anyhow::{bail, Context};
 use serde::Serialize;
 use serde_json::Value;
-use synapse_core::{worker_binary_file_name, Platform, CUDA_WORKER_ENGINE};
+use synapse_core::{
+    nvidia_driver_installed, worker_binary_file_name, Platform, CUDA_WORKER_ENGINE,
+};
 
 use super::{
     backend_availability::BackendLook,
@@ -187,7 +189,8 @@ pub(super) fn configured_worker(config: &ModuleConfig, engine: &str) -> Option<P
 
 /// Check one worker's backend again, past the cached probe results.
 pub(super) fn look(backend: &str, engine: &str, configured: Option<&Path>) -> BackendLook {
-    let worker = resolve_catalog_worker(engine, configured).ok_or("worker_missing")?;
+    let worker = resolve_catalog_worker(engine, configured)
+        .ok_or_else(|| absent_worker(backend, nvidia_driver_installed()))?;
     detect_worker_backend_with(backend, &worker, |kind| {
         catalog_probe::probe_again(&worker, kind)
     })?;
@@ -324,7 +327,7 @@ fn detect_worker_backend_until(
     worker: Option<&Path>,
     deadline: Option<Instant>,
 ) -> Result<(), BackendRefusal> {
-    let worker = worker.ok_or("worker_missing")?;
+    let worker = worker.ok_or_else(|| absent_worker(backend, nvidia_driver_installed()))?;
     detect_worker_backend_with(backend, worker, |kind| {
         #[cfg(not(target_os = "macos"))]
         if let Some(deadline) = deadline {
@@ -333,6 +336,16 @@ fn detect_worker_backend_until(
         let _ = deadline;
         catalog_probe::cached_probe(worker, kind)
     })
+}
+
+/// Why a backend can't run without its worker. `ck setup` installs the CUDA
+/// worker only beside NVIDIA's driver, so without that the driver is what's missing.
+pub(super) fn absent_worker(backend: &str, nvidia_driver: bool) -> &'static str {
+    if backend == "cuda" && !nvidia_driver {
+        "driver_missing"
+    } else {
+        "worker_missing"
+    }
 }
 
 fn detect_worker_backend_with(

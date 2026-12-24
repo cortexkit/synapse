@@ -449,7 +449,7 @@ class ReleaseChecks(unittest.TestCase):
                 (vulkan, '--version'): (0, 'features=vulkan manifest_digest=' + 'a' * 64),
                 (vulkan, '--probe-floor'): (2, 'vulkan_no_device'),
                 (module, '--check-backend'): (backend_code, f'backend_unavailable: vulkan: {backend_reason}\n'
-                                             'backend_unavailable: cuda: worker_missing\n'),
+                                             'backend_unavailable: cuda: driver_missing\n'),
             }[command]
             return subprocess.CompletedProcess(argv, code, output, '')
 

@@ -10,6 +10,10 @@ async fn responses(os_arch: &str) -> [(Value, Value); 2] {
     let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
     runtime.certified_lanes = CertifiedLanes::for_os_arch(os_arch);
     runtime.backends.set_runnable(["vulkan"]);
+    // Whatever the computer that runs this has.
+    runtime
+        .backends
+        .set_refusals(BTreeMap::from([("cuda".into(), "driver_missing".into())]));
     install_record(
         &state,
         state.runtime.release_catalog.entry(MODEL).unwrap(),

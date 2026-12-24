@@ -71,9 +71,9 @@ def main(root, commit):
         env = dict(os.environ, VK_DRIVER_FILES=empty)
         run(vulkan, '--probe-floor', 2, 'vulkan_no_device', env)
         output = run(module, '--check-backend', 2, 'backend_unavailable: vulkan: driver_missing', env)
-        cuda_reason = 'driver_missing' if cuda_shipped else 'worker_missing'
-        if f'backend_unavailable: cuda: {cuda_reason}' not in output.splitlines():
-            raise ValueError(f'expected CUDA refusal: {cuda_reason}')
+        # Also where the CUDA worker isn't shipped: no release runner has NVIDIA's driver.
+        if 'backend_unavailable: cuda: driver_missing' not in output.splitlines():
+            raise ValueError('expected CUDA refusal: driver_missing')
     if not windows:
         lavapipe = list(Path('/usr/share/vulkan/icd.d').glob('lvp*.json'))
         if len(lavapipe) != 1:

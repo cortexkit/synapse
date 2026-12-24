@@ -220,6 +220,37 @@ pub fn revisioned_machine_profile_hash(stable_profile_bytes: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// Whether NVIDIA's driver is on this computer, answered from files alone.
+/// `ck setup` leaves the CUDA worker out by the same test, so on a computer
+/// without the driver it isn't missing. The CUDA worker loads just these files.
+pub fn nvidia_driver_installed() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        // The list of libraries that the system's loader finds by name.
+        std::fs::read("/etc/ld.so.cache").is_ok_and(|cache| lists_cuda_driver(&cache))
+            || std::path::Path::new("/usr/lib/wsl/lib/libcuda.so.1").exists()
+    }
+    #[cfg(windows)]
+    {
+        std::env::var_os("SystemRoot").is_some_and(|root| {
+            std::path::Path::new(&root)
+                .join("System32")
+                .join("nvcuda.dll")
+                .is_file()
+        })
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        false
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn lists_cuda_driver(cache: &[u8]) -> bool {
+    const NAME: &[u8] = b"libcuda.so.1\0";
+    cache.windows(NAME.len()).any(|bytes| bytes == NAME)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,6 +304,20 @@ mod tests {
             worker_runtime_dir_env_var("llama"),
             "SYNAPSE_LLAMA_WORKER_RUNTIME_DIR"
         );
+    }
+
+    #[test]
+    fn the_loaders_list_names_the_driver_only_by_its_whole_name() {
+        assert!(lists_cuda_driver(
+            b"libc.so.6\0/lib/libc.so.6\0libcuda.so.1\0/usr/lib/libcuda.so.1\0"
+        ));
+        for without in [
+            &b"libc.so.6\0/lib/libc.so.6\0"[..],
+            b"libcuda.so\0/usr/lib/libcuda.so\0libcuda.so.10\0",
+            b"",
+        ] {
+            assert!(!lists_cuda_driver(without));
+        }
     }
 
     #[test]

@@ -806,7 +806,8 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   shares the backend's install and files. Rows without a variant retain their
   `<catalog_id>-<backend>` IDs. Reason is null when
   runnable, otherwise `not_supported_on_platform`, `device_missing`,
-  `device_below_floor` or `worker_missing`. `download_bytes` sums the sizes of
+  `device_below_floor`, `driver_missing` (for CUDA also when `ck setup` left its worker out,
+  because the computer has no NVIDIA driver) or `worker_missing`. `download_bytes` sums the sizes of
   distinct manifest files for runnable backends (zero with none). For Qwen3-ASR,
   this includes the files of any missing same-backend Parakeet installs.
   `download_job_id` is present only while a download of the entry runs; it is the

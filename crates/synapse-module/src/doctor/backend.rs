@@ -10,6 +10,8 @@ use crate::backend_check::{sibling_backend_statuses, sibling_worker_name, Backen
 
 const MISSING_WORKER_SUMMARY: &str =
     "The Local AI Engine's {worker} program is missing. Run `ck setup synapse` to put back its current release.";
+const MISSING_CUDA_WORKER_SUMMARY: &str =
+    "This computer has NVIDIA's driver, but the Local AI Engine's program for NVIDIA GPUs isn't installed. Run `ck setup synapse` to add it.";
 
 fn shipped_workers() -> impl Iterator<Item = (&'static str, &'static str)> {
     // These are the archive-root programs in the release build matrix. The
@@ -28,15 +30,24 @@ fn shipped_workers() -> impl Iterator<Item = (&'static str, &'static str)> {
     .flatten()
 }
 
-pub(super) fn check_workers(directory: &Path) -> Vec<Finding> {
+pub(super) fn check_workers(directory: &Path, nvidia_driver: bool) -> Vec<Finding> {
     shipped_workers()
+        // `ck setup` leaves the CUDA worker out where NVIDIA's driver isn't.
+        .filter(|(id, _)| *id != "cuda" || nvidia_driver)
         .filter_map(|(id, engine)| {
             let name = sibling_worker_name(engine).expect("shipped engine has a binary name");
             (!directory.join(&name).is_file()).then(|| {
+                // Vulkan serves meanwhile, and the driver may be newer than the installation.
+                let (severity, summary) = if id == "cuda" {
+                    (Severity::Warning, MISSING_CUDA_WORKER_SUMMARY.into())
+                } else {
+                    let summary = MISSING_WORKER_SUMMARY.replace("{worker}", &name);
+                    (Severity::Error, summary)
+                };
                 finding(
                     &format!("workers.missing.{id}"),
-                    Severity::Error,
-                    MISSING_WORKER_SUMMARY.replace("{worker}", &name),
+                    severity,
+                    summary,
                     vec![code("worker", &name)],
                 )
             })

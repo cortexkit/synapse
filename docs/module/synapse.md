@@ -569,7 +569,7 @@ The reasons it can give:
 | --- | --- |
 | `not_supported_on_platform` | This backend does not exist on this operating system (CUDA and Vulkan on macOS; Metal and the Neural Engine elsewhere). |
 | `device_missing` | No Metal GPU was found. |
-| `worker_missing` | The backend's worker program is not next to `ck-synapse`. |
+| `worker_missing` | The backend's worker program is not next to `ck-synapse`. Run `ck setup synapse`. |
 | `backend_not_built` | The worker program was built without this backend. |
 | `driver_missing` | No NVIDIA driver, or no Vulkan device, was found. |
 | `runtime_missing` | NVIDIA's cuBLAS 13 libraries (on Windows, the CUDA DLLs next to the worker program) are missing. |
@@ -631,7 +631,7 @@ Shows, for each loaded model, how many requests are running and waiting, typical
 
 `ck health synapse` shows the engine's status. `ck doctor` checks that its program is installed and that it runs healthy. It also makes checks of its own for this module, which change nothing:
 
-- **Programs.** Every worker program that belongs to this kind of computer is there. If one is missing, run `ck setup synapse`.
+- **Programs.** Every worker program that belongs to this kind of computer is there. If one is missing, run `ck setup synapse`. The program for NVIDIA GPUs is needed only if NVIDIA's driver is installed.
 - **GPU.** A supported GPU is there and its driver and libraries are found. A computer without a supported GPU gets a note, not an error.
 - **Store.** The store isn't newer than the installed program. While the engine is running, this check and the next one are skipped with a note. They run when the engine is stopped.
 - **Models.** The files of every installed model are there and have the right size. The complete check, `ck doctor --full`, also compares their checksums. If a file is missing or damaged, run `ck synapse models download <catalog-id>` again.

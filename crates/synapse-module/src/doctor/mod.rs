@@ -46,7 +46,8 @@ fn check(mode: Mode) -> Result<Vec<Finding>, CheckError> {
     let backend_dir = directory.clone();
     let backend = start_check(move || backend::check_backend(&backend_dir, probe_deadline))?;
     let disk = start_check(move || {
-        let mut findings = backend::check_workers(&directory);
+        let mut findings =
+            backend::check_workers(&directory, synapse_core::nvidia_driver_installed());
         // The runner may pass a Windows verbatim path (`\\?\C:\...`). Joining
         // forward-slash store paths onto one names no file, so use the plain
         // drive-letter form when one exists.
