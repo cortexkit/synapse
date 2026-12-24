@@ -54,7 +54,17 @@ impl Layout {
             )
             .map_err(|e| refuse(e.to_string()))
         };
-        let candidate = link("ck-synapse")?;
+        let candidate = if os_arch.starts_with("darwin-") {
+            // macOS refuses a hard link or copy of a program inside an app bundle.
+            // A symlink runs the signed program in place; helpers stay hard links.
+            synapse_core::dev_binary::ckdev_binary_symlink(
+                extracted.join(binary_file(row, "ck-synapse")),
+                scratch.join("ck-synapse"),
+            )
+            .map_err(|e| refuse(e.to_string()))?
+        } else {
+            link("ck-synapse")?
+        };
         let mut artifacts = vec![ArtifactFile {
             role: "ck-synapse".into(),
             file: format!("{os_arch}/{}", binary_file(row, "ck-synapse")),
@@ -182,6 +192,20 @@ mod tests {
         )
         .unwrap();
         let layout = Layout::new(&assets, &root.join("scratch"), "cuda-windows-nvidia").unwrap();
+        assert!(!std::fs::symlink_metadata(&layout.candidate)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(
+                std::fs::metadata(&layout.candidate).unwrap().ino(),
+                std::fs::metadata(extracted.join("ck-synapse.exe"))
+                    .unwrap()
+                    .ino()
+            );
+        }
         let alias = layout.worker.as_ref().unwrap();
         assert_eq!(alias.file_name().unwrap(), "ckdev-synapse-worker-cuda.exe");
         let names = std::fs::read_dir(alias.parent().unwrap())
@@ -362,6 +386,94 @@ mod tests {
             tasks: [(model.into(), "embed".into())].into_iter().collect(),
         };
         synapse_certify::validate_record(&round_trip, &checkout, &assets, &catalog).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn macos_layout_symlinks_engine_into_app_and_hard_links_workers() {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::{symlink, MetadataExt};
+
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(format!(".live/macos-layout-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let assets = root.join("assets");
+        let extracted = assets.join("darwin-arm64");
+        let app_program = extracted.join("Local AI Engine.app/Contents/MacOS/ck-synapse");
+        std::fs::create_dir_all(app_program.parent().unwrap()).unwrap();
+        let program_bytes = b"signed mac engine bytes";
+        std::fs::write(&app_program, program_bytes).unwrap();
+        symlink(
+            "Local AI Engine.app/Contents/MacOS/ck-synapse",
+            extracted.join("ck-synapse"),
+        )
+        .unwrap();
+        let worker_file = extracted.join("ck-synapse-worker-ane-direct");
+        std::fs::write(&worker_file, b"ane worker bytes").unwrap();
+
+        let layout = Layout::new(&assets, &root.join("scratch-ane"), "ane-m5").unwrap();
+        assert_eq!(
+            layout.candidate.file_name().unwrap().to_str().unwrap(),
+            "ckdev-synapse"
+        );
+        assert!(
+            std::fs::symlink_metadata(&layout.candidate)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "macOS engine development name must be a symlink"
+        );
+        assert_eq!(
+            std::fs::read_link(&layout.candidate).unwrap(),
+            std::fs::canonicalize(&app_program).unwrap(),
+            "development name must point at the program inside the app"
+        );
+
+        let worker = layout.worker.as_ref().unwrap();
+        assert!(
+            !std::fs::symlink_metadata(worker)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "workers stay hard links, not symlinks"
+        );
+        assert_eq!(
+            std::fs::metadata(worker).unwrap().ino(),
+            std::fs::metadata(&worker_file).unwrap().ino()
+        );
+
+        let expected_digest = format!("{:x}", Sha256::digest(program_bytes));
+        assert_eq!(
+            synapse_certify::digest(&assets, "darwin-arm64/ck-synapse").unwrap(),
+            expected_digest,
+            "recorded SHA-256 stays that of the real program file"
+        );
+        assert_eq!(
+            format!(
+                "{:x}",
+                Sha256::digest(std::fs::read(&layout.candidate).unwrap())
+            ),
+            expected_digest
+        );
+        let executed = layout
+            .artifacts
+            .iter()
+            .map(|a| synapse_certify::Artifact {
+                role: a.role.clone(),
+                file: a.file.clone(),
+                sha256: synapse_certify::digest(&assets, &a.file).unwrap(),
+            })
+            .collect::<Vec<_>>();
+        crate::transcribe::verify_shard_binaries(&layout, &executed).unwrap();
+
+        let metal_layout = Layout::new(&assets, &root.join("scratch-metal"), "metal-m5").unwrap();
+        assert!(std::fs::symlink_metadata(&metal_layout.candidate)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(metal_layout.worker.is_none());
+
         std::fs::remove_dir_all(root).unwrap();
     }
 }

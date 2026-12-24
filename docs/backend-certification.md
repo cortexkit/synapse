@@ -42,6 +42,7 @@ cargo build --release --locked -p synapse-certify-runner
 
 Keep assets and scratch state on one filesystem: execution uses development-named
 hard links, and a cross-filesystem copy would no longer execute the attested file.
+Only the engine on macOS runs through a symlink, because it belongs to an app.
 The candidate's `certify source` stamp must match the runner's clean source.
 A candidate from a dirty tree or without git has no stamp and is refused.
 

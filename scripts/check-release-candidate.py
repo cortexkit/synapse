@@ -184,12 +184,17 @@ def require_package_inventory(inventory, platform, downloads):
         raise Refused(f"{platform}: expected ZIPs {sorted(expected)}, found {sorted(actual)}")
     for name in sorted(expected):
         with zipfile.ZipFile(downloads / name) as archive:
-            gate.require_notices(archive, name)
+            macos_engine = platform.startswith("darwin-") and name == f"ck-synapse-{platform}.zip"
+            if macos_engine:
+                gate.require_macos_engine_app(archive, name)
+            else:
+                gate.require_notices(archive, name)
             for member in archive.namelist():
-                if member.startswith("ck-") and (path := HOME_FOLDER.search(archive.read(member))):
+                is_program = member.startswith("ck-") or (macos_engine and member == gate.MACOS_ENGINE_BINARY)
+                if is_program and (path := HOME_FOLDER.search(archive.read(member))):
                     raise Refused(f"{name}: {member} names a home folder of the build machine: "
                                   f"{path.group().decode()}")
-    print(f"checked root {NOTICES} in {len(expected)} {platform} ZIPs")
+    print(f"checked notices in {len(expected)} {platform} ZIPs")
 
 
 def require_spirv(output, pinned):
@@ -338,6 +343,43 @@ class GuardSelfTests(unittest.TestCase):
             with zipfile.ZipFile(root / names[-1], "w") as archive:
                 archive.writestr("ck-synapse-worker-vulkan", b"worker")
             with self.assertRaisesRegex(ValueError, r"worker-vulkan.*: expected one root THIRD-PARTY-NOTICES\.md"):
+                require_package_inventory(inventory, platform, root)
+
+    def test_macos_package_inventory_reads_notices_and_program_inside_the_app(self):
+        platform = "darwin-arm64"
+        app_name = "ck-synapse-darwin-arm64.zip"
+        worker_name = "ck-synapse-worker-llama-darwin-arm64.zip"
+        names = [app_name, worker_name]
+        inventory = {"assets": [{"asset": name, "os_arch": platform} for name in names]}
+        binary = "Local AI Engine.app/Contents/MacOS/ck-synapse"
+        notices = "Local AI Engine.app/Contents/Resources/THIRD-PARTY-NOTICES.md"
+
+        def write_app(zip_path, program_data=b"engine program", notice_path=notices):
+            with zipfile.ZipFile(zip_path, "w") as archive:
+                archive.writestr(binary, program_data)
+                if notice_path is not None:
+                    archive.writestr(notice_path, b"App notices")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_app(root / app_name)
+            with zipfile.ZipFile(root / worker_name, "w") as archive:
+                archive.writestr("ck-synapse-worker-llama", b"worker")
+                archive.writestr(NOTICES, b"Worker notices")
+            require_package_inventory(inventory, platform, root)
+
+            write_app(root / app_name, program_data=b"/Users/runner/.cargo/a.rs")
+            self.assert_refused("home folder", require_package_inventory, inventory, platform, root)
+
+            # The old bare-program layout is refused by package-inventory too.
+            with zipfile.ZipFile(root / app_name, "w") as archive:
+                archive.writestr("ck-synapse", b"engine program")
+                archive.writestr(NOTICES, b"App notices")
+            with self.assertRaisesRegex(ValueError, r"Local AI Engine\.app"):
+                require_package_inventory(inventory, platform, root)
+
+            write_app(root / app_name, notice_path=None)
+            with self.assertRaisesRegex(ValueError, r"THIRD-PARTY-NOTICES\.md"):
                 require_package_inventory(inventory, platform, root)
 
     def test_spirv_digest_matches_the_pin(self):

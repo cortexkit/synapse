@@ -58,10 +58,15 @@ filesystem-resolved canonical path are outside macOS's `/var/folders` and
 `/private/var`. Otherwise it uses
 `/tmp/synapse-exec/<sha256-prefix>/`. These directories are private to the
 current user, and callers with identical bytes reuse the same copy. Windows
-keeps its existing artifact-adjacent location. Certification uses
-`ckdev_binary_hard_link` instead: it remains beside the candidate scratch area
-and refuses cross-filesystem layouts rather than executing a copy of the
-attested assets.
+keeps its existing artifact-adjacent location. Certification uses links beside
+the candidate scratch area instead (`ckdev_binary_hard_link`, or
+`ckdev_binary_symlink` on macOS rows): hard links refuse cross-filesystem layouts
+rather than executing a copy of the attested assets. On macOS, `ck-synapse` is
+extracted inside `Local AI Engine.app` with a relative `ck-synapse` symlink beside
+the workers, as the installer lays it out, and its development name is a symlink
+to the program inside the app because macOS refuses a hard link or copy of a bundle
+executable. Workers on macOS, Linux and Windows, and `ck-synapse` on Linux and
+Windows, keep hard links.
 Worker overrides in module tests point to these development images; installed
 worker discovery is unchanged.
 

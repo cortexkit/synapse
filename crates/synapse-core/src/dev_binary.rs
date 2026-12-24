@@ -33,6 +33,18 @@ pub fn ckdev_binary_hard_link(
     hard_link_alias(binary.as_ref(), scratch.as_ref())
 }
 
+/// Point a development name at a program inside a macOS app bundle through a
+/// symlink. macOS refuses to run a hard-linked or copied bundle executable with
+/// its original signature, while a symlink executes the signed program in place.
+/// The link resolves to the program file itself, so hashing it still hashes the
+/// real program bytes.
+pub fn ckdev_binary_symlink(
+    binary: impl AsRef<Path>,
+    scratch: impl AsRef<Path>,
+) -> io::Result<PathBuf> {
+    symlink_alias(binary.as_ref(), scratch.as_ref())
+}
+
 /// Publish a script to a stable content-addressed path under a development name.
 /// The script bytes are written once per unique content and published via `ckdev_binary`.
 /// Subsequent calls with identical bytes return the existing executable without rewriting.
@@ -464,8 +476,7 @@ fn destination_is_hard_link(destination: &Path, binary: &Path) -> io::Result<boo
     }
 }
 
-fn hard_link_alias(binary: &Path, scratch: &Path) -> io::Result<PathBuf> {
-    let name = development_name(binary)?;
+fn binary_sha256_hex(binary: &Path) -> io::Result<String> {
     let mut source = File::open(binary)?;
     let mut hasher = Sha256::new();
     let mut buffer = [0; 64 * 1024];
@@ -476,7 +487,12 @@ fn hard_link_alias(binary: &Path, scratch: &Path) -> io::Result<PathBuf> {
         }
         hasher.update(&buffer[..read]);
     }
-    let digest = hex::encode(hasher.finalize());
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn hard_link_alias(binary: &Path, scratch: &Path) -> io::Result<PathBuf> {
+    let name = development_name(binary)?;
+    let digest = binary_sha256_hex(binary)?;
     let dir = scratch.join(&digest[..16]);
     fs::create_dir_all(&dir)?;
     let destination = dir.join(format!("ckdev-{name}"));
@@ -495,6 +511,49 @@ fn hard_link_alias(binary: &Path, scratch: &Path) -> io::Result<PathBuf> {
         }
         Err(e) => Err(e),
     }
+}
+
+#[cfg(unix)]
+fn symlink_points_to(link: &Path, target: &Path) -> io::Result<bool> {
+    match fs::read_link(link) {
+        Ok(found) => Ok(found == target),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(unix)]
+fn symlink_alias(binary: &Path, scratch: &Path) -> io::Result<PathBuf> {
+    let name = development_name(binary)?;
+    // Resolve links so the development alias points directly at the program in the app.
+    let target = fs::canonicalize(binary)?;
+    let digest = binary_sha256_hex(&target)?;
+    let dir = scratch.join(&digest[..16]);
+    fs::create_dir_all(&dir)?;
+    let destination = dir.join(format!("ckdev-{name}"));
+    if symlink_points_to(&destination, &target)? {
+        return Ok(destination);
+    }
+    let _ = fs::remove_file(&destination);
+    match std::os::unix::fs::symlink(&target, &destination) {
+        Ok(()) => Ok(destination),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            if symlink_points_to(&destination, &target)? {
+                Ok(destination)
+            } else {
+                Err(e)
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(not(unix))]
+fn symlink_alias(_binary: &Path, _scratch: &Path) -> io::Result<PathBuf> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "app-bundle development symlinks need a Unix host",
+    ))
 }
 
 #[cfg(test)]
@@ -838,6 +897,61 @@ mod tests {
         assert_eq!(
             fs::metadata(&source).unwrap().ino(),
             fs::metadata(alias).unwrap().ino()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn app_symlink_alias_links_to_program_in_place_and_workers_keep_hard_links() {
+        use std::os::unix::fs::{symlink, MetadataExt};
+
+        let root = test_root("app-symlink");
+        let app_macos = root
+            .join("darwin-arm64")
+            .join("Local AI Engine.app/Contents/MacOS");
+        fs::create_dir_all(&app_macos).unwrap();
+        let program = app_macos.join("ck-synapse");
+        fs::write(&program, b"app program bytes").unwrap();
+        let extracted_link = root.join("darwin-arm64").join("ck-synapse");
+        symlink(
+            "Local AI Engine.app/Contents/MacOS/ck-synapse",
+            &extracted_link,
+        )
+        .unwrap();
+        let worker = root
+            .join("darwin-arm64")
+            .join("ck-synapse-worker-ane-direct");
+        fs::write(&worker, b"worker bytes").unwrap();
+
+        let scratch = root.join("scratch");
+        let alias = ckdev_binary_symlink(&extracted_link, &scratch).unwrap();
+        assert!(fs::symlink_metadata(&alias)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            fs::read_link(&alias).unwrap(),
+            fs::canonicalize(&program).unwrap()
+        );
+        assert_eq!(fs::read(&alias).unwrap(), b"app program bytes");
+        assert_eq!(
+            binary_sha256_hex(&alias).unwrap(),
+            binary_sha256_hex(&program).unwrap()
+        );
+        assert_eq!(
+            ckdev_binary_symlink(&extracted_link, &scratch).unwrap(),
+            alias
+        );
+
+        let worker_alias = ckdev_binary_hard_link(&worker, &scratch).unwrap();
+        assert!(!fs::symlink_metadata(&worker_alias)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            fs::metadata(&worker).unwrap().ino(),
+            fs::metadata(&worker_alias).unwrap().ino()
         );
         fs::remove_dir_all(root).unwrap();
     }

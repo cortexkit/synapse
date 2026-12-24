@@ -29,7 +29,8 @@ record describes only the candidate assets.
 and row worker, never a Cargo-built fallback. Assets are extracted beneath
 `<aggregate-root>/<os_arch>/`. The mirror holds the pinned files at
 `<hf_repo>/resolve/<revision>/<file>` and is served locally through `hf_endpoint`.
-Candidate and worker execution use hard links under `ckdev-*` names, never copies;
+Candidate and worker execution use hard links under `ckdev-*` names, never copies
+(for the engine inside its macOS app, a symlink);
 keep the assets and scratch checkout on the same filesystem. Their release bytes
 remain the artifacts hashed in the record. Only the runner links the private
 in-process daemon; the shipped module retains offline validation and self-checks.

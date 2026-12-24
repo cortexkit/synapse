@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Sign the macOS release programs with the Developer ID, and have Apple
-# notarize the ZIPs that carry them.
-#   sign <directory> <program>...   before packaging; needs the certificate
-#   notarize <zip>...               after packaging; needs the App Store key
+# Import the Developer ID into a keychain under $RUNNER_TEMP so later steps can
+# sign with it: our script signs and notarizes the macOS worker programs, while
+# the shared macOS app step signs, notarizes and packs ck-synapse from the same
+# keychain and from the App Store key file at $RUNNER_TEMP/app-store-connect.p8.
+#   import                            before signing; needs certificate and App Store key
+#   sign <directory> <program>...     after import; needs no certificate secret
+#   notarize <zip>...                 after packaging; needs the App Store key
+#   cleanup                           removes keychain and key file, restores search list
 # Each hardware test record names the checksum of the program it tested. Signing
 # changes that checksum, so it happens in the candidate build, before the tests.
 set -euo pipefail
@@ -22,39 +26,91 @@ verify() {
   [ -z "$(codesign -d --entitlements - --xml "$program" 2>/dev/null)" ] || die "$name: unexpected entitlements"
 }
 
+restore_search_list() {
+  [ -n "${RUNNER_TEMP:-}" ] || return 0
+  local saved="$RUNNER_TEMP/synapse-signing-state/search-list"
+  [ -f "$saved" ] || return 0
+  local others=() other
+  while IFS= read -r other; do others+=("$other"); done < "$saved"
+  # macOS Bash 3.2 treats "${others[@]}" as unset when the array is empty under `set -u`.
+  if [ "${#others[@]}" -gt 0 ]; then
+    security list-keychains -d user -s "${others[@]}"
+  else
+    security list-keychains -d user -s
+  fi
+}
+
+remove_keychain_and_key() {
+  [ -n "${RUNNER_TEMP:-}" ] || return 0
+  security delete-keychain "$RUNNER_TEMP/synapse-signing.keychain-db" 2>/dev/null || true
+  rm -f "$RUNNER_TEMP/app-store-connect.p8"
+}
+
 # macOS still ships Bash 3.2, whose EXIT trap can turn an abort into success.
 # Only reaching the end sets `finished`.
 finished=
+action=${1:-}
 scratch=$(mktemp -d)
-keychain="$scratch/signing.keychain-db"
 cleanup() {
-  security delete-keychain "$keychain" 2>/dev/null || true
   rm -rf "$scratch"
-  [ -n "$finished" ] || exit 1
+  if [ -z "$finished" ]; then
+    # A failed import must not leave a half-imported keychain, key or search list.
+    if [ "$action" = import ]; then
+      restore_search_list || true
+      remove_keychain_and_key || true
+      [ -n "${RUNNER_TEMP:-}" ] && rm -rf "$RUNNER_TEMP/synapse-signing-state"
+    fi
+    exit 1
+  fi
 }
 trap cleanup EXIT
 umask 077
 
-case "${1:-}" in
+case "$action" in
+  import)
+    : "${RUNNER_TEMP:?missing RUNNER_TEMP}"
+    : "${DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64:?missing Developer ID certificate}"
+    : "${DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD:?missing Developer ID certificate password}"
+    : "${APP_STORE_CONNECT_API_KEY:?missing App Store Connect API key}"
+    state="$RUNNER_TEMP/synapse-signing-state"
+    keychain="$RUNNER_TEMP/synapse-signing.keychain-db"
+    mkdir -p "$state"
+    chmod 700 "$state"
+    # Keep the caller's search list before adding ours so cleanup can put it back.
+    security list-keychains -d user | sed 's/^ *"//; s/"$//' > "$state/search-list"
+    printf '%s' "$DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64" | base64 -D > "$scratch/certificate.p12"
+    password=$(openssl rand -hex 32)
+    printf '%s' "$password" > "$state/keychain-password"
+    security create-keychain -p "$password" "$keychain"
+    # A new keychain locks itself after five minutes, but the app step signs
+    # after Apple has notarized the workers. Without options it stays open.
+    security set-keychain-settings "$keychain"
+    security unlock-keychain -p "$password" "$keychain"
+    security import "$scratch/certificate.p12" -k "$keychain" \
+      -P "$DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
+    rm -f "$scratch/certificate.p12"
+    security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+    # codesign and the app step build the certificate chain from the search list,
+    # so our keychain has to be on it, beside those already there.
+    others=()
+    while IFS= read -r other; do others+=("$other"); done < "$state/search-list"
+    if [ "${#others[@]}" -gt 0 ]; then
+      security list-keychains -d user -s "$keychain" "${others[@]}"
+    else
+      security list-keychains -d user -s "$keychain"
+    fi
+    printf '%s' "$APP_STORE_CONNECT_API_KEY" > "$RUNNER_TEMP/app-store-connect.p8"
+    ;;
   sign)
     directory=${2:?directory of the programs is required}
     shift 2
     [ "$#" -gt 0 ] || die "name at least one program"
-    : "${DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64:?missing Developer ID certificate}"
-    : "${DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD:?missing Developer ID certificate password}"
-    printf '%s' "$DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64" | base64 -D > "$scratch/certificate.p12"
-    password=$(openssl rand -hex 32)
-    security create-keychain -p "$password" "$keychain"
+    : "${RUNNER_TEMP:?missing RUNNER_TEMP}"
+    state="$RUNNER_TEMP/synapse-signing-state"
+    keychain="$RUNNER_TEMP/synapse-signing.keychain-db"
+    [ -f "$state/keychain-password" ] || die "signing keychain was not imported"
+    password=$(cat "$state/keychain-password")
     security unlock-keychain -p "$password" "$keychain"
-    security import "$scratch/certificate.p12" -k "$keychain" \
-      -P "$DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
-    security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
-    # codesign builds the certificate chain from the search list, so the
-    # keychain has to be on it, beside those already there.
-    security list-keychains -d user | sed 's/^ *"//; s/"$//' > "$scratch/search-list"
-    others=()
-    while IFS= read -r other; do others+=("$other"); done < "$scratch/search-list"
-    security list-keychains -d user -s "$keychain" ${others[@]+"${others[@]}"}
     identity=$(security find-identity -v -p codesigning "$keychain" \
       | awk -F'"' '$2 ~ /^Developer ID Application:/ { print $2 }')
     [ -n "$identity" ] || die "the certificate holds no valid Developer ID Application identity"
@@ -96,6 +152,12 @@ case "${1:-}" in
       printf '%s: notarized\n' "$(basename "$zip")"
     done
     ;;
-  *) die "usage: $0 sign <directory> <program>... | notarize <zip>..." ;;
+  cleanup)
+    : "${RUNNER_TEMP:?missing RUNNER_TEMP}"
+    restore_search_list
+    remove_keychain_and_key
+    rm -rf "$RUNNER_TEMP/synapse-signing-state"
+    ;;
+  *) die "usage: $0 import | sign <directory> <program>... | notarize <zip>... | cleanup" ;;
 esac
 finished=1

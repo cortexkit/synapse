@@ -73,9 +73,10 @@ pub fn dispatch(command: Command, source: Option<&str>) -> Result<serde_json::Va
         .options
         .ok_or_else(|| refuse(LIVE_OPTIONS_MISSING))?;
     let source = source.ok_or_else(|| refuse("runner was built from a dirty tree or without git; evidence cannot be bound to a commit"))?;
+    let os_arch = crate::assets::os_arch(&command.row)?;
     let candidate = options
         .assets
-        .join(crate::assets::os_arch(&command.row)?)
+        .join(&os_arch)
         .join(crate::assets::binary_file(&command.row, "ck-synapse"));
     verify_candidate_source(
         &candidate,
@@ -83,6 +84,7 @@ pub fn dispatch(command: Command, source: Option<&str>) -> Result<serde_json::Va
             .checkout
             .join("crates/synapse-certify-runner/.live/source"),
         source,
+        os_arch.starts_with("darwin-"),
     )?;
     let mut runner = live::LiveRunner::new(options.clone(), source)?;
     if command.model == synapse_parity::speech::MODEL {
@@ -97,10 +99,20 @@ pub fn dispatch(command: Command, source: Option<&str>) -> Result<serde_json::Va
     serde_json::to_value(record).map_err(|error| refuse(error.to_string()))
 }
 
-pub fn verify_candidate_source(candidate: &Path, scratch: &Path, source: &str) -> Result<()> {
-    // Probe the candidate's exact bytes through a ckdev-* hard link, never an executable copy.
-    let alias = synapse_core::dev_binary::ckdev_binary_hard_link(candidate, scratch)
-        .map_err(|error| refuse(error.to_string()))?;
+pub fn verify_candidate_source(
+    candidate: &Path,
+    scratch: &Path,
+    source: &str,
+    app_symlink: bool,
+) -> Result<()> {
+    // Probe the candidate's exact bytes through a ckdev-* link, never an executable copy.
+    // macOS refuses a hard link to a program inside an app bundle, so link to it in place.
+    let alias = if app_symlink {
+        synapse_core::dev_binary::ckdev_binary_symlink(candidate, scratch)
+    } else {
+        synapse_core::dev_binary::ckdev_binary_hard_link(candidate, scratch)
+    }
+    .map_err(|error| refuse(error.to_string()))?;
     let output = synapse_core::without_launch_nonce(std::process::Command::new(alias))
         .args(["certify", "source"])
         .output()
@@ -197,7 +209,7 @@ mod tests {
             std::fs::write(&candidate, &script).unwrap();
             std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        verify_candidate_source(&candidate, &root.join("probe"), COMMIT).unwrap();
+        verify_candidate_source(&candidate, &root.join("probe"), COMMIT, false).unwrap();
         let alias_dir = std::fs::read_dir(root.join("probe"))
             .unwrap()
             .next()
@@ -209,6 +221,45 @@ mod tests {
             std::fs::metadata(&candidate).unwrap().ino(),
             std::fs::metadata(&alias).unwrap().ino()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn source_probe_executes_app_program_through_a_symlink() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = synapse_core::dev_binary::test_script_dir()
+            .join(format!("certify-source-app-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let macos_dir = root.join("Local AI Engine.app/Contents/MacOS");
+        std::fs::create_dir_all(&macos_dir).unwrap();
+        let program = macos_dir.join("ck-synapse");
+        let script = format!(
+            "#!/bin/sh\n[ \"$1 $2\" = 'certify source' ] || exit 2\nprintf '%s\\n' '{COMMIT}'\n"
+        );
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let candidate = root.join("ck-synapse");
+        symlink("Local AI Engine.app/Contents/MacOS/ck-synapse", &candidate).unwrap();
+
+        let scratch = root.join("probe");
+        verify_candidate_source(&candidate, &scratch, COMMIT, true).unwrap();
+        let alias = std::fs::read_dir(&scratch)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+            .join("ckdev-synapse");
+        assert!(std::fs::symlink_metadata(&alias)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            std::fs::read_link(&alias).unwrap(),
+            std::fs::canonicalize(&program).unwrap()
+        );
+        assert!(verify_candidate_source(&candidate, &scratch, &"b".repeat(40), true).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

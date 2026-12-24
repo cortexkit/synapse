@@ -1,11 +1,13 @@
 import copy
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
 import subprocess
 import tempfile
 import unittest
+import warnings
 import zipfile
 from unittest.mock import patch
 import check
@@ -234,8 +236,15 @@ class ReleaseChecks(unittest.TestCase):
             if p.suffix == '.zip':
                 with zipfile.ZipFile(p, 'w') as z:
                     data = e['binary'].encode()
-                    z.writestr(e['binary'], data)
-                    z.writestr(check.NOTICES, f'Notices for {e["binary"]}')
+                    if check.is_macos_engine(e['os_arch'], e['binary']):
+                        program = zipfile.ZipInfo(check.MACOS_ENGINE_BINARY)
+                        program.external_attr = 0o100755 << 16
+                        z.writestr(program, data)
+                        z.writestr(f'{check.MACOS_ENGINE_APP}/Contents/Info.plist', b'<plist/>')
+                        z.writestr(check.MACOS_ENGINE_NOTICES, f'Notices for {e["binary"]}')
+                    else:
+                        z.writestr(e['binary'], data)
+                        z.writestr(check.NOTICES, f'Notices for {e["binary"]}')
                     if e.get('runtime_files_from'):
                         runtime = 'runtime.dll' if e['os_arch'].startswith('windows-') else 'libruntime.so.13'
                         z.writestr(runtime, b'runtime')
@@ -254,6 +263,101 @@ class ReleaseChecks(unittest.TestCase):
         self.assertEqual((cuda / 'licenses/x-cuda_cudart/LICENSE').read_bytes(), b'runtime terms')
         self.assertTrue((cuda / 'manifest.json').is_file())
         self.assertFalse((cuda / check.NOTICES).exists())
+
+    def test_macos_engine_app_extracts_with_executable_program_and_relative_link(self):
+        _, assets, _ = self.fixture_inventory()
+        platform_dir = assets / 'darwin-arm64'
+        program = platform_dir / check.MACOS_ENGINE_BINARY
+        self.assertTrue(program.is_file())
+        self.assertFalse(program.is_symlink())
+        self.assertEqual(os.stat(program).st_mode & 0o111, 0o111, 'app program must be executable')
+
+        link = platform_dir / 'ck-synapse'
+        self.assertTrue(link.is_symlink(), 'ck-synapse beside the helpers must be a symlink')
+        target = os.readlink(link)
+        self.assertFalse(Path(target).is_absolute(), 'link must be relative')
+        self.assertEqual(target, f'{check.MACOS_ENGINE_APP}/Contents/MacOS/ck-synapse')
+        self.assertEqual(link.read_bytes(), b'ck-synapse')
+        self.assertEqual((platform_dir / target).resolve(), program.resolve())
+        self.assertEqual((platform_dir / 'ck-synapse-worker-ane-direct').read_bytes(),
+                         b'ck-synapse-worker-ane-direct')
+        self.assertEqual((platform_dir / 'ck-synapse-worker-llama').read_bytes(),
+                         b'ck-synapse-worker-llama')
+        self.assertFalse((platform_dir / check.NOTICES).exists())
+        self.assertTrue(program.resolve().is_relative_to(platform_dir.resolve()))
+
+        # smoke.py starts the link and the workers beside it without darwin-specific paths.
+        calls = []
+        headline = 'Local AI Engine: models, Neural Engine pause and status\n'
+
+        def fake_process(argv, **kwargs):
+            self.assertEqual(Path(argv[0]).parent, platform_dir)
+            name = Path(argv[0]).name
+            calls.append((name, tuple(argv[1:])))
+            key = (name, tuple(argv[1:]))
+            answers = {
+                ('ck-synapse', ('--ck-domain',)): (0, headline),
+                ('ck-synapse', ('certify', 'source')): (0, RELEASE + '\n'),
+                ('ck-synapse', ('--version',)): (0, 'ck-synapse 0.1.0-alpha.3\n'),
+                ('ck-synapse-worker-llama', ('--version',)): (0, 'ck-synapse-worker-llama 0.1.0-alpha.3\n'),
+                ('ck-synapse-worker-ane-direct', ('--version',)): (0, 'ck-synapse-worker-ane-direct 0.1.0-alpha.3\n'),
+            }
+            self.assertIn(key, answers)
+            code, output = answers[key]
+            return subprocess.CompletedProcess(argv, code, output, '')
+
+        with patch.object(smoke.subprocess, 'run', side_effect=fake_process):
+            smoke.main(platform_dir, RELEASE)
+        self.assertIn(('ck-synapse', ('certify', 'source')), calls)
+
+    def test_macos_engine_extract_refuses_a_bare_program_and_unsafe_app_zips(self):
+        name = 'ck-synapse-darwin-arm64.zip'
+        entries = [{'asset': name, 'binary': 'ck-synapse', 'os_arch': 'darwin-arm64'}]
+        downloads = self.root / 'mac-downloads'
+        downloads.mkdir()
+        zip_path = downloads / name
+
+        def write_zip(members, extra_attrs=None):
+            with warnings.catch_warnings(), zipfile.ZipFile(zip_path, 'w') as archive:
+                warnings.simplefilter('ignore', UserWarning)
+                for member, data in members:
+                    if extra_attrs and member in extra_attrs:
+                        info = zipfile.ZipInfo(member)
+                        info.external_attr = extra_attrs[member]
+                        archive.writestr(info, data)
+                    else:
+                        archive.writestr(member, data)
+            (downloads / (name + '.sha256')).write_text(
+                check.digest(zip_path.read_bytes()) + '  ' + name + '\n')
+
+        app_program = (check.MACOS_ENGINE_BINARY, b'macos engine')
+        app_notices = (check.MACOS_ENGINE_NOTICES, b'App notices')
+        cases = {
+            # The pre-app Mac package: bare program and notices at the root.
+            'bare_program': [('ck-synapse', b'macos engine'), (check.NOTICES, b'Notices')],
+            'bare_program_beside_app': [app_program, app_notices, ('ck-synapse', b'bare')],
+            'root_notices_beside_app': [app_program, app_notices, (check.NOTICES, b'Notices')],
+            'missing_app_program': [app_notices],
+            'missing_app_notices': [app_program],
+            'empty_app_notices': [app_program, (check.MACOS_ENGINE_NOTICES, b'')],
+            'parent_escape': [app_program, app_notices,
+                              (f'{check.MACOS_ENGINE_APP}/Contents/../../escape', b'bad')],
+            'absolute_member': [app_program, app_notices, ('/tmp/evil', b'bad')],
+            'duplicate_program': [app_program, app_notices, app_program],
+        }
+        for label, members in cases.items():
+            with self.subTest(case=label):
+                write_zip(members)
+                out = self.root / f'out-{label}'
+                with self.assertRaises(ValueError):
+                    check.extract(downloads, out, entries)
+                platform_out = out / 'darwin-arm64'
+                self.assertFalse((platform_out / 'ck-synapse').is_symlink())
+
+        link_info = {check.MACOS_ENGINE_BINARY: 0o120777 << 16}
+        write_zip([app_program, app_notices], extra_attrs=link_info)
+        with self.assertRaises(ValueError):
+            check.extract(downloads, self.root / 'out-symlink-program', entries)
 
     def test_extract_refuses_zip_without_regular_root_notices(self):
         name = 'ck-synapse-linux-x64.zip'

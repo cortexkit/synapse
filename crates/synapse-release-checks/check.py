@@ -14,6 +14,9 @@ ROW_BACKENDS = {'vulkan-windows-amd': 'vulkan', 'vulkan-linux-amd': 'vulkan',
                 'metal-m5': 'metal', 'ane-m5': 'ane'}
 QWEN_ASR = 'qwen3-asr-1.7b'
 NOTICES = 'THIRD-PARTY-NOTICES.md'
+MACOS_ENGINE_APP = 'Local AI Engine.app'
+MACOS_ENGINE_BINARY = f'{MACOS_ENGINE_APP}/Contents/MacOS/ck-synapse'
+MACOS_ENGINE_NOTICES = f'{MACOS_ENGINE_APP}/Contents/Resources/{NOTICES}'
 
 
 def require(ok, message):
@@ -86,14 +89,39 @@ def candidate_source(root, tag):
     return s
 
 
-def require_notices(archive, name):
-    entries = [item for item in archive.infolist() if item.filename == NOTICES]
-    require(len(entries) == 1, f'{name}: expected one root {NOTICES}, found {len(entries)}')
+def is_macos_engine(os_arch, binary):
+    return os_arch.startswith('darwin-') and binary == 'ck-synapse'
+
+
+def require_notices(archive, name, member=NOTICES):
+    entries = [item for item in archive.infolist() if item.filename == member]
+    where = 'root ' if member == NOTICES else ''
+    require(len(entries) == 1, f'{name}: expected one {where}{member}, found {len(entries)}')
     [entry] = entries
     # ZIP writers on Windows can leave the Unix file type unset.
     mode = stat.S_IFMT(entry.external_attr >> 16)
     require(mode in {0, stat.S_IFREG} and not entry.external_attr & 0x10 and entry.file_size > 0,
-            f'{name}: {NOTICES} must be a nonempty regular file')
+            f'{name}: {member} must be a nonempty regular file')
+
+
+def require_macos_engine_app(archive, name):
+    """The macOS engine ZIP holds the signed app alone, with its program and notices inside it."""
+    names_in_zip = archive.namelist()
+    require(len(names_in_zip) == len(set(names_in_zip)), 'duplicate zip member')
+    tops = {member.split('/')[0] for member in names_in_zip}
+    require(tops == {MACOS_ENGINE_APP},
+            f'{name}: expected only {MACOS_ENGINE_APP} at the ZIP root, found {sorted(tops)}')
+    for item in archive.infolist():
+        mode = stat.S_IFMT(item.external_attr >> 16)
+        require(mode in {0, stat.S_IFREG, stat.S_IFDIR},
+                f'{name}: {item.filename} must be a plain file or directory')
+    require(MACOS_ENGINE_BINARY in names_in_zip, 'missing extracted binary: ' + name)
+    program = archive.getinfo(MACOS_ENGINE_BINARY)
+    program_mode = stat.S_IFMT(program.external_attr >> 16)
+    require(program_mode in {0, stat.S_IFREG} and not program.external_attr & 0x10
+            and program.file_size > 0,
+            f'{name}: {MACOS_ENGINE_BINARY} must be a nonempty regular file')
+    require_notices(archive, name, MACOS_ENGINE_NOTICES)
 
 
 def extract(download, target, entries):
@@ -110,19 +138,32 @@ def extract(download, target, entries):
         out.mkdir(parents=True, exist_ok=True)
         if not name.endswith('.zip'):
             continue
+        macos_engine = is_macos_engine(entry['os_arch'], entry['binary'])
         with zipfile.ZipFile(download / name) as archive:
-            require_notices(archive, name)
+            if macos_engine:
+                require_macos_engine_app(archive, name)
+            else:
+                require_notices(archive, name)
             names_in_zip = archive.namelist()
             require(len(names_in_zip) == len(set(names_in_zip)), 'duplicate zip member')
             # The notices describe a ZIP, not the merged directory of executables.
             members = [member for member in names_in_zip if member != NOTICES]
-            require(entry['binary'] in members, 'missing extracted binary: ' + name)
+            expected_binary = MACOS_ENGINE_BINARY if macos_engine else entry['binary']
+            require(expected_binary in members, 'missing extracted binary: ' + name)
             for member in members:
                 require(not Path(member).is_absolute() and '..' not in Path(member).parts and '\\' not in member, 'unsafe zip member')
                 require(not (out / member).exists(), 'overlapping zip member: ' + member)
             archive.extractall(out, members)
+            if macos_engine:
+                program = out / MACOS_ENGINE_BINARY
+                program.chmod(0o755)
+                link = out / 'ck-synapse'
+                require(not link.exists() and not link.is_symlink(), 'overlapping zip member: ck-synapse')
+                # The installer links bin/ck-synapse into the app and keeps the helpers
+                # beside the link; starting through it keeps the bundle's signature valid.
+                link.symlink_to(f'{MACOS_ENGINE_APP}/Contents/MacOS/ck-synapse')
         for path in out.iterdir():
-            if path.name.startswith('ck-'):
+            if path.name.startswith('ck-') and not path.is_symlink():
                 path.chmod(0o755)
 
 

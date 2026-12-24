@@ -8,6 +8,14 @@ system and checks that the engine was built from the released commit, plus exact
 refusal exits; `promote.py` rechecks the
 sidecars after artifact transport and publishes the original archive bytes.
 
+On macOS, `ck-synapse-darwin-arm64.zip` holds `Local AI Engine.app` and nothing
+else at its root, with the program at `Contents/MacOS/ck-synapse` and notices at
+`Contents/Resources/THIRD-PARTY-NOTICES.md`. `check.py extract` unpacks it, makes
+the program executable and puts a relative `ck-synapse` symlink into the platform
+folder pointing into the app, beside the extracted workers, as the installer does;
+`smoke.py` starts that link and the workers beside it unchanged. Mac worker ZIPs
+and all Linux and Windows ZIPs keep the bare program and root `THIRD-PARTY-NOTICES.md`.
+
 Run fixtures with `python3 -m unittest discover -s crates/synapse-release-checks -v`.
 
 The separate evidence formats are JSON objects with the following fields:
