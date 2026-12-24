@@ -6,7 +6,8 @@ use subc_client_rs::SubcConsumer;
 use subc_protocol::BindIdentity;
 
 use crate::{
-    call, emit_output, ensure_no_error_envelope, response_error, CommandOutput, EngineAway,
+    call, emit_output, ensure_no_error_envelope, human_bytes, response_error, CommandOutput,
+    EngineAway,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -157,14 +158,30 @@ fn refused(output: &CommandOutput) -> bool {
 }
 
 fn progress_line(status: &Value) -> String {
-    let state = status["state"].as_str().unwrap_or_default();
-    match (
-        status["bytes_done"].as_u64(),
-        status["bytes_total"].as_u64(),
-    ) {
-        (Some(done), Some(total)) => format!("{state} ({done}/{total} bytes)"),
-        _ => state.to_owned(),
+    let state = short_state(status).unwrap_or_default();
+    match status["bytes_total"].as_u64() {
+        Some(total) if state.ends_with('%') => format!("{state} of {}", human_bytes(total)),
+        _ => state,
     }
+}
+
+/// What a running download is doing, such as "downloading, 73 %", from its
+/// `model.status`. None if it has ended.
+pub(super) fn short_state(status: &Value) -> Option<String> {
+    let state = match status["state"].as_str()? {
+        "queued" => return Some("waiting to download".into()),
+        "downloading" => "downloading",
+        "verifying" => "checking",
+        _ => return None,
+    };
+    let percent = status["bytes_done"]
+        .as_u64()
+        .zip(status["bytes_total"].as_u64().filter(|&total| total > 0))
+        .map(|(done, total)| u128::from(done) * 100 / u128::from(total));
+    Some(match percent {
+        Some(percent) => format!("{state}, {percent} %"),
+        None => state.into(),
+    })
 }
 
 async fn installed_lanes(
@@ -237,7 +254,14 @@ mod tests {
             .unwrap();
         assert_eq!(outcome, Outcome::Committed);
         assert_eq!(output.primary(), &json!({ "result": committed }));
-        assert_eq!(progress, ["queued", "downloading (2/3 bytes)", "verifying"]);
+        assert_eq!(
+            progress,
+            [
+                "waiting to download",
+                "downloading, 66 % of 3 B",
+                "checking"
+            ]
+        );
 
         let (output, outcome) =
             download_and_watch(catalog_id, &mut request, Duration::ZERO, |_| {

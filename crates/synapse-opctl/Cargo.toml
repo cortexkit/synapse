@@ -16,3 +16,6 @@ sha2 = { workspace = true }
 subc-client-rs = { workspace = true }
 subc-protocol = { workspace = true }
 tokio = { workspace = true, features = ["signal"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

@@ -466,6 +466,7 @@ fn human_bytes(bytes: u64) -> String {
 /// One row per catalog model. Lanes are the backends runnable here; the lane
 /// that `models.list` marks with `default_for_task` gets a `(default)` tag.
 /// Lanes without reference hardware coverage get an `(experimental)` tag.
+/// `download` holds the `model.status` of a running download.
 fn render_models_list(catalog: &Value, list: &Value) -> String {
     let mut defaults = HashSet::new();
     if let Some(models) = list.pointer("/result/models").and_then(Value::as_array) {
@@ -506,7 +507,9 @@ fn render_models_list(catalog: &Value, list: &Value) -> String {
                 .and_then(Value::as_u64)
                 .map(human_bytes)
                 .unwrap_or_else(|| "<missing>".to_string());
+            let download = model.get("download").and_then(model_download::short_state);
             let state = match model.get("install_state").and_then(Value::as_str) {
+                _ if download.is_some() => download.unwrap_or_default(),
                 Some("installed") => "installed".to_string(),
                 Some("not_installed") => "not installed".to_string(),
                 Some("stale") => "stale".to_string(),
@@ -586,7 +589,7 @@ fn render_models_remove(response: &Value) -> String {
 }
 
 async fn models_list_view(consumer: &SubcConsumer, identity: &BindIdentity) -> Result<()> {
-    let catalog = call(consumer, identity, "models.catalog", json!({})).await?;
+    let mut catalog = call(consumer, identity, "models.catalog", json!({})).await?;
     if response_error(catalog.primary()).is_some() {
         println!("{}", serde_json::to_string_pretty(&catalog.json_value())?);
         return ensure_no_error_envelope(&catalog);
@@ -595,6 +598,16 @@ async fn models_list_view(consumer: &SubcConsumer, identity: &BindIdentity) -> R
     if response_error(list.primary()).is_some() {
         println!("{}", serde_json::to_string_pretty(&list.json_value())?);
         return ensure_no_error_envelope(&list);
+    }
+    let models = catalog.responses[0]
+        .pointer_mut("/result/models")
+        .and_then(Value::as_array_mut);
+    for model in models.into_iter().flatten() {
+        // Only a model whose download is running has this job.
+        if let Some(job) = model.get("download_job_id").cloned() {
+            let status = call(consumer, identity, "model.status", json!({ "job_id": job })).await?;
+            model["download"] = status.primary()["result"].clone();
+        }
     }
     println!("{}", render_models_list(catalog.primary(), list.primary()));
     ensure_no_error_envelope(&catalog)?;
@@ -1125,6 +1138,12 @@ mod tests {
                 "catalog_revision": 2,
                 "models": [
                     {
+                        "id": "parakeet-tdt-0.6b-v3",
+                        "task": "transcribe",
+                        "install_state": "not_installed",
+                        "download": {"state": "downloading", "bytes_done": 1839u64, "bytes_total": 2508u64}
+                    },
+                    {
                         "id": "gte-reranker-modernbert-base",
                         "task": "rerank",
                         "download_bytes": 602021540u64,
@@ -1155,6 +1174,10 @@ mod tests {
         assert!(
             table.contains("not installed"),
             "not_installed renders with a space: {table}"
+        );
+        assert!(
+            table.contains("downloading, 73 %"),
+            "a running download shows its progress: {table}"
         );
         assert!(
             table.contains("qwen3-embedding-0.6b-metal (default)"),

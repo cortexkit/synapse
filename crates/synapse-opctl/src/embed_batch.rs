@@ -1,4 +1,4 @@
-use std::ops::AsyncFnMut;
+use std::{ops::AsyncFnMut, time::Duration};
 
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -8,6 +8,12 @@ use crate::{response_error, CommandOutput, SubmittedItem};
 
 /// Keys tried before a conflict is reported.
 const KEYS: usize = 4;
+
+/// How long the command waits for a model that is still loading.
+const LOAD_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// The engine asks for a longer wait only when waiting at the terminal is no use,
+/// such as for a lane that rests after a crash.
+const LONGEST_WAIT: Duration = Duration::from_secs(10);
 
 /// Send the texts with a key made from the model and the texts, so that the same
 /// command finds the job that it started before.
@@ -23,9 +29,19 @@ pub(super) async fn submit(
     let mut params = json!({ "model": model, "items": wire_items });
     let digest = hex::encode(Sha256::digest(serde_json::to_vec(&params)?));
     let mut attempt = 0;
+    let since = tokio::time::Instant::now();
+    let mut told = false;
     loop {
         params["request_key"] = json!(format!("ck-synapse-embed:{digest}:{attempt}"));
         let output = request(params.clone()).await?;
+        if let Some(wait) = short_wait(&output).filter(|_| since.elapsed() < LOAD_LIMIT) {
+            if !told {
+                eprintln!("{model} isn't ready yet; waiting for it");
+                told = true;
+            }
+            tokio::time::sleep(wait).await;
+            continue;
+        }
         attempt += 1;
         // The engine keeps a finished job for a day. If the model name has since
         // come to mean another lane, or the lane's fingerprint has changed, the
@@ -36,6 +52,14 @@ pub(super) async fn submit(
             return Ok(output);
         }
     }
+}
+
+/// How long the engine asks to wait before the same texts are sent again.
+fn short_wait(output: &CommandOutput) -> Option<Duration> {
+    let wait = response_error(output.primary())?
+        .get("retry_after_ms")?
+        .as_u64()?;
+    Some(Duration::from_millis(wait)).filter(|wait| *wait <= LONGEST_WAIT)
 }
 
 /// What to tell a person whose texts became a background job.
@@ -103,6 +127,31 @@ mod tests {
 
         let (keys, output) = sent_keys(&["a"], usize::MAX).await;
         assert_eq!(keys.len(), KEYS);
+        assert!(response_error(output.primary()).is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waits_for_a_model_that_loads_but_not_for_a_long_rest() {
+        async fn asked(retry_after_ms: u64) -> (usize, CommandOutput) {
+            let mut asked = 0;
+            let output = submit("model", &items(&["a"]), async |_| {
+                asked += 1;
+                let result = if asked <= 3 {
+                    json!({ "error": { "code": "model_loading", "retry_after_ms": retry_after_ms } })
+                } else {
+                    json!({ "job_id": "job-1", "state": "queued" })
+                };
+                Ok(CommandOutput::one(json!({ "result": result })))
+            })
+            .await
+            .unwrap();
+            (asked, output)
+        }
+        let (times, output) = asked(250).await;
+        assert_eq!(times, 4);
+        assert!(job_view(output.primary()).is_some());
+        let (times, output) = asked(600_000).await;
+        assert_eq!(times, 1);
         assert!(response_error(output.primary()).is_some());
     }
 }
