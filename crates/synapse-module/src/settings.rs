@@ -6,10 +6,8 @@ mod tests;
 use super::*;
 use subc_client_rs::config::{
     ApplyKind, ConfigDeclareRequest, ConfigReviewRefusal, ConfigReviewReply, ConfigReviewRequest,
-    ConfigState, ConfigView, FieldChange, Layer, LayerValue, RecordedValue, Schema,
-    ValidationContext, CONFIG_GATE_CAPABILITY,
+    ConfigView, FieldChange, Layer, LayerValue, RecordedValue, Schema, ValidationContext,
 };
-use tokio::sync::watch;
 
 pub(super) const SYNAPSE_CONFIG_PATH_ENV: &str = "SYNAPSE_CONFIG_PATH";
 
@@ -417,136 +415,40 @@ fn leaf_paths(old: Option<&Value>, new: &Value) -> BTreeSet<String> {
     paths
 }
 
-type BootResult = Result<(), String>;
-
-pub(super) struct Startup {
-    pub(super) ack: OnceLock<ModuleHelloAckBody>,
-    effective: OnceLock<Option<Value>>,
-    completion: watch::Sender<Option<BootResult>>,
-    last_status: Mutex<Option<&'static str>>,
-}
-
-impl Default for Startup {
-    fn default() -> Self {
-        Self {
-            ack: OnceLock::new(),
-            effective: OnceLock::new(),
-            completion: watch::Sender::new(None),
-            last_status: Mutex::new(None),
-        }
-    }
-}
-
-impl Startup {
-    fn managed(&self) -> bool {
-        self.ack.get().is_some_and(|ack| {
-            ack.subc_capabilities
-                .iter()
-                .any(|capability| capability == CONFIG_GATE_CAPABILITY)
-        })
-    }
-
-    pub(super) fn observe(&self, state: ConfigState) {
-        let status = state.as_str();
-        let mut last = self.last_status.lock().expect("config state");
-        if last.replace(status) != Some(status)
-            && matches!(
-                state,
-                ConfigState::Failed { .. }
-                    | ConfigState::ConfigGated { .. }
-                    | ConfigState::NotDeliveryTarget { .. }
-                    | ConfigState::AnchorPending { .. }
-            )
-        {
-            tracing::warn!(target: "config", status, "daemon settings are not ready");
-        }
-    }
-
-    pub(super) async fn completed(&self) -> BootResult {
-        self.completion
-            .subscribe()
-            .wait_for(Option::is_some)
-            .await
-            .expect("boot completion sender is held by Startup")
-            .as_ref()
-            .expect("completed boot")
-            .clone()
-    }
-
-    fn finish(&self, result: BootResult) {
-        if let Err(error) = &result {
-            tracing::error!(target: "config", %error, "synapse boot failed after HELLO_ACK");
-        }
-        self.completion.send_replace(Some(result));
-    }
-}
-
 impl SynapseHandler {
-    async fn start_once(
-        &self,
-        effective: Option<Value>,
-        config: impl FnOnce() -> Result<ModuleConfig, ModuleError> + Send + 'static,
-    ) -> Result<(), Vec<String>> {
-        let startup = &self.inner.startup;
-        let chosen = startup.effective.get_or_init(|| {
-            let handler = self.clone();
-            // Own boot independently of a waiting callback so cancellation cannot
-            // start it twice or leave a partially initialized runtime in use.
-            tokio::spawn(async move {
-                let worker = handler.clone();
-                let result = tokio::task::spawn_blocking(move || {
-                    let ack = worker
-                        .inner
-                        .startup
-                        .ack
-                        .get()
-                        .expect("boot follows HELLO_ACK");
-                    let config = config().map_err(|error| error.to_string())?;
-                    let state = worker
-                        .initialize(ack, config)
-                        .map_err(|error| error.to_string())?;
-                    let _ = worker.inner.state.set(Arc::clone(&state));
-                    diagnostics_findings::start(&state);
-                    start_catalog_revalidation(Arc::clone(&state));
-                    media_jobs::start_maintenance(&state);
-                    let _ = start_perf_sampler(state);
-                    Ok(())
-                })
-                .await
-                .unwrap_or_else(|error| Err(error.to_string()));
-                handler.inner.startup.finish(result);
-            });
-            effective.clone()
-        });
-        if let (Some(chosen), Some(effective)) = (chosen, &effective) {
-            // The SDK currently can replay the old active view before delivering
-            // the pending view on a restart child. Until it delivers pending
-            // first, refuse a change rather than acknowledge unapplied settings.
-            let changes = restart_required(chosen, effective);
-            if !changes.is_empty() {
-                return Err(changes);
-            }
-        }
-        startup
-            .completed()
-            .await
-            .map_err(|_| vec!["Synapse boot failed; see module log".into()])
-    }
-
+    /// Accepts the delivered settings unless they themselves are wrong. The
+    /// daemon never delivers refused settings again, so whether the engine then
+    /// starts is not part of the answer: `engine_start` reports and retries that.
     pub(super) async fn apply_settings(&self, view: ConfigView) -> Result<(), Vec<String>> {
         if view.project_id.is_some() {
             return Err(vec!["Synapse has no project settings".into()]);
         }
-        let config = decode_config(view.effective.clone(), "managed settings")
-            .map_err(|_| vec!["invalid Synapse settings in delivered effective view".into()])?;
+        let config = decode_config(view.effective.clone(), "managed settings").map_err(
+            |error| match error {
+                ModuleError::Config(reason) => vec![reason],
+                _ => vec!["invalid Synapse settings in delivered effective view".into()],
+            },
+        )?;
         validate_hf_endpoint(&config.hf_endpoint)
             .map_err(|_| vec!["/hf_endpoint: invalid Hugging Face endpoint URL".into()])?;
-        self.start_once(Some(view.effective), move || Ok(config))
-            .await
+        let chosen = self.begin_start(Some(view.effective.clone()), move || Ok(config));
+        // After this process restarts, the SDK can still replay the old active
+        // view before it delivers the pending one. Until it delivers pending
+        // first, refuse a change rather than acknowledge unapplied settings.
+        let changes = chosen
+            .as_ref()
+            .map(|chosen| restart_required(chosen, &view.effective))
+            .unwrap_or_default();
+        if changes.is_empty() {
+            Ok(())
+        } else {
+            Err(changes)
+        }
     }
 
     pub(super) async fn apply_legacy_settings(&self) {
-        let _ = self.start_once(None, load_legacy_config).await;
+        self.begin_start(None, load_legacy_config);
+        let _ = self.inner.startup.settled().await;
     }
 
     pub(super) async fn serve_with_settings(
@@ -557,11 +459,11 @@ impl SynapseHandler {
     ) -> Result<(), ModuleError> {
         tokio::select! {
             result = &mut serving => return result.map_err(ModuleError::Serve),
-            boot = self.inner.startup.completed() => match boot {
+            // With managed settings this waits through failed attempts, so the
+            // publisher also starts after a late success.
+            settled = self.inner.startup.settled() => match settled {
                 Ok(()) => event_outbox::start(&self.state().expect("boot installed state"), handle, connection_file),
-                // Managed boot failure must leave the connection up to send the NACK.
-                Err(error) if !self.inner.startup.managed() => return Err(ModuleError::Config(error)),
-                Err(_) => {},
+                Err(error) => return Err(ModuleError::Config(error)),
             }
         }
         serving.await.map_err(ModuleError::Serve)

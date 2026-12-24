@@ -24,9 +24,9 @@ const PROBE_POLL: Duration = Duration::from_millis(10);
 /// Deliberately a hard error rather than a default. Every field it guards feeds
 /// the machine-profile hash, and that hash gates serving: a substituted
 /// placeholder rotates the profile, fails every certified lane closed, and
-/// rotates BACK on the next boot that happens to succeed. A silent,
-/// self-reverting identity change is far worse to operate than a refusal to
-/// start, which the daemon surfaces and retries.
+/// rotates BACK on the next start that happens to succeed. A silent,
+/// self-reverting identity change is far worse to operate than a failed start,
+/// which the module reports in its health and tries again by itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileProbeError {
     program: String,

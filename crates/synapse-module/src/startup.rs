@@ -4,8 +4,19 @@ const SYNAPSE_OS_BUILD_OVERRIDE_ENV: &str = "SYNAPSE_OS_BUILD_OVERRIDE";
 
 const SYNAPSE_SINGLETON_LEASE_SCOPE: &str = "singleton";
 
-struct SynapseSingletonLease {
+pub(crate) struct SynapseSingletonLease {
     _handle: Box<dyn LeaseHandle>,
+}
+
+/// This process's hold on "only one synapse module per machine".
+#[derive(Default)]
+pub(crate) enum Singleton {
+    /// Not a served module process: tests build handlers without the lease.
+    #[default]
+    NotNeeded,
+    /// Taking the lease failed for another reason than a live holder.
+    Wanted,
+    Held(#[allow(dead_code)] SynapseSingletonLease),
 }
 
 /// Restore the owner-approved trust set from an Engram scratch database.
@@ -67,9 +78,20 @@ pub async fn run_from_env() -> Result<(), ModuleError> {
             "failed to write Engram catalog; startup continues"
         );
     }
-    let _singleton = acquire_synapse_singleton_lease(&module_id)?;
+    let singleton = match acquire_synapse_singleton_lease(&module_id) {
+        Ok(lease) => Singleton::Held(lease),
+        Err(error @ ModuleError::SingletonHeld(_)) => return Err(error),
+        // Taking the lease writes a few bytes, which a full disk refuses. The
+        // start takes it before it touches anything, and says why it can't.
+        Err(error) => {
+            tracing::warn!(target: "lifecycle", module = %module_id, %error,
+                "could not take the synapse singleton lease; the engine start tries again");
+            Singleton::Wanted
+        }
+    };
     let connection_file = subc_connection_file_from_args()?;
     let handler = SynapseHandler::new(module_id.clone());
+    *handler.inner.singleton.lock().expect("singleton lease") = singleton;
     // On the registration-channel launch path the SDK exits the process from
     // inside `on_connection_end` and never returns from `serve`, so the stop line
     // is written in that hook. This slot tells the code after `serve` whether the
@@ -276,6 +298,10 @@ pub enum ModuleError {
     Config(String),
     #[error("singleton: {0}")]
     SingletonHeld(String),
+    /// A step of the engine's start failed. `reason` completes the sentence
+    /// "The Local AI Engine can't start because ..." for people.
+    #[error("{error}")]
+    StartStep { reason: &'static str, error: String },
 }
 
 impl SynapseHandlerInner {
@@ -338,7 +364,8 @@ impl SynapseHandler {
             inner: Arc::new(SynapseHandlerInner {
                 module_id,
                 state: OnceLock::new(),
-                startup: settings::Startup::default(),
+                startup: engine_start::Startup::default(),
+                singleton: Mutex::default(),
                 #[cfg(feature = "test-support")]
                 initialize_count: std::sync::atomic::AtomicUsize::new(0),
                 media_principals: Mutex::new(HashMap::new()),
@@ -352,6 +379,15 @@ impl SynapseHandler {
 
     pub(crate) fn state(&self) -> Option<Arc<ModuleState>> {
         self.inner.state.get().cloned()
+    }
+
+    /// Takes the machine-wide singleton lease if this process still needs it.
+    pub(crate) fn hold_singleton(&self) -> Result<(), ModuleError> {
+        let mut singleton = self.inner.singleton.lock().expect("singleton lease");
+        if matches!(*singleton, Singleton::Wanted) {
+            *singleton = Singleton::Held(acquire_synapse_singleton_lease(&self.inner.module_id)?);
+        }
+        Ok(())
     }
 
     pub(crate) fn initialize(
@@ -370,19 +406,22 @@ impl SynapseHandler {
         migrate_compiled_catalog_digests(&store, &model_cache)?;
         let catalog_models =
             sync_and_load_catalog_models(&store, &config, &release_catalog, &model_cache)?;
-        // A machine-identity probe that cannot be established refuses the boot
+        // A machine-identity probe that cannot be established fails this start
         // rather than substituting a placeholder. A substituted value would
         // rotate the profile hash, fail every certified lane closed, and rotate
-        // back on the next boot that happens to succeed -- a silent,
+        // back on the next start that happens to succeed -- a silent,
         // self-reverting identity change with nothing in the record to explain
-        // it. The daemon surfaces this refusal and retries under its backoff.
+        // it. `engine_start` reports the failure and tries the start again.
         let collected = MachineProfile::collect(
             &SystemMachineProfileCollector,
             catalog_models
                 .iter()
                 .map(|model| model.engine_identity.clone()),
         )
-        .map_err(|error| ModuleError::Config(error.to_string()))?;
+        .map_err(|error| ModuleError::StartStep {
+            reason: "the operating system didn't say in time what kind of computer this is",
+            error: error.to_string(),
+        })?;
         let machine_profile = machine_profile_with_overrides(collected);
         let (machine_profile_hash, revisioned_machine_profile_hash) =
             module_state_machine_profile_hashes(&machine_profile);
@@ -578,10 +617,7 @@ impl ModuleHandler for SynapseHandler {
 
     async fn on_bind(&self, req: &RouteBindRequest) -> BindDecision {
         if self.state().is_none() {
-            return BindDecision::reject(
-                "module_warming",
-                "synapse is waiting for settings or completing startup",
-            );
+            return self.inner.startup.refusal().bind();
         }
         if let Some(principal) = req.principal.as_ref() {
             let owner = match principal {
@@ -631,7 +667,7 @@ impl ModuleHandler for SynapseHandler {
 
     async fn health(&self) -> HealthReport {
         let Some(state) = self.state() else {
-            return HealthReport::ok();
+            return self.inner.startup.health();
         };
         run_background_maintenance(&state);
         let health = module_health(&state);
@@ -645,10 +681,7 @@ impl ModuleHandler for SynapseHandler {
 
     async fn handle(&self, ctx: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
         let Some(state) = self.state() else {
-            return channel_error(
-                "module_warming",
-                "synapse is waiting for settings or completing startup",
-            );
+            return self.inner.startup.refusal().request();
         };
 
         let handle_started = Instant::now();

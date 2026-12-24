@@ -38,8 +38,26 @@ Download statuses are flat inside `result`.
 ## 2. Errors (stable codes, typed recovery)
 
 Checks: `stable_errors_are_exhaustively_documented_and_keep_wire_names`
-(`wire_contract` integration target) and
-`embed_query_deadline_one_returns_typed_rejection` (skeleton e2e).
+(`wire_contract` integration target),
+`embed_query_deadline_one_returns_typed_rejection` (skeleton e2e) and
+`refusals_follow_the_attempts_and_a_newer_store_is_never_retried` (module library).
+
+Before the engine is ready, every route bind and every request is refused with
+one of two channel errors, whose fields live in singular `detail`:
+
+- `module_warming` — no `detail`. The module waits for its settings, a start
+  attempt is running, or the next attempt is at most 3 seconds away. Ask again.
+- `start_failed` — the last start attempt failed. The message is one plain
+  sentence with the reason, the same one that health shows as `summary` with
+  status `failing`. `detail` is `{class: "transient", retry_after_ms}`, where
+  `retry_after_ms` is the time to the next attempt: the module repeats the whole
+  start every 30 seconds until it works. If the store was written by a newer
+  release, `detail` is `{class: "permanent"}` and nothing is retried; the
+  module must be upgraded.
+
+A failed start never refuses the settings. They are refused only if they are
+wrong in themselves, whatever the machine's state. With a daemon that doesn't
+manage settings, a failed first attempt ends the process instead.
 
 Every error: {code, class: transient|permanent, retry_after_ms?,
 safe_to_retry_same_request, message, details?}. `details` is an optional object.

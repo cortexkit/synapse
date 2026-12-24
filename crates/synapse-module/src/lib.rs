@@ -22,6 +22,7 @@ mod diagnostics_findings;
 mod doctor;
 pub use doctor::run as run_doctor;
 mod embed_job;
+mod engine_start;
 mod engram_catalog;
 mod event_outbox;
 mod health;
@@ -161,7 +162,8 @@ struct SynapseHandler {
 struct SynapseHandlerInner {
     module_id: String,
     state: OnceLock<Arc<ModuleState>>,
-    startup: settings::Startup,
+    startup: engine_start::Startup,
+    singleton: Mutex<startup::Singleton>,
     #[cfg(feature = "test-support")]
     initialize_count: std::sync::atomic::AtomicUsize,
     media_principals: Mutex<HashMap<RouteHandle, String>>,

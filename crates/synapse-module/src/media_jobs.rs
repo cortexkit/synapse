@@ -290,7 +290,10 @@ fn maintain(state: &ModuleState) {
 }
 
 pub(super) fn startup(state: &ModuleState) -> Result<(), ModuleError> {
-    persistence::recover(state).map_err(|e| ModuleError::Config(e.0.to_string()))
+    persistence::recover(state).map_err(|e| ModuleError::StartStep {
+        reason: "its folder for recordings can't be used",
+        error: e.0.to_string(),
+    })
 }
 
 pub(super) async fn certify_asr(state: Arc<ModuleState>, mut params: Value) -> HandlerOutcome {

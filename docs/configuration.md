@@ -19,7 +19,10 @@ An absolute `XDG_CONFIG_HOME` overrides the config home on all three platforms.
 Use the daemon's settings review and approval flow after editing the user file.
 File edits alone do not change a running Synapse. If approval is required and
 the daemon has not delivered approved settings, Synapse waits and refuses
-route binds with `module_warming`. If the daemon is not yet enforcing settings
+route binds with `module_warming`. Approved settings are refused only if they
+are wrong in themselves. Other trouble while starting, such as a full disk, shows
+in the module's health, and Synapse tries the start again every 30 seconds.
+If the daemon is not yet enforcing settings
 approvals, it delivers the current user settings with defaults for unspecified
 fields, including when the user file does not exist.
 

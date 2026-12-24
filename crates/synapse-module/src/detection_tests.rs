@@ -228,7 +228,7 @@ fn refusing(backend: &str, code: &str) -> Value {
 /// environment and its own stub state directory. The child is the shared
 /// content-addressed copy of this test binary, so every isolated test reuses
 /// one executable path per build.
-fn isolated_test(name: &str, extra_env: &[(&str, &str)]) {
+pub(crate) fn isolated_test(name: &str, extra_env: &[(&str, &str)]) {
     let executable = std::env::current_exe().unwrap();
     let state = env::temp_dir().join(format!(
         "synapse-isolated-{}-{}",
@@ -680,7 +680,7 @@ async fn management_fixture() {
     fs::remove_dir_all(root).unwrap();
 }
 
-fn ack(storage: Option<Value>) -> ModuleHelloAckBody {
+pub(crate) fn ack(storage: Option<Value>) -> ModuleHelloAckBody {
     ModuleHelloAckBody {
         negotiated_ver: PROTOCOL_VERSION,
         subc_ops: vec![],
@@ -692,24 +692,15 @@ fn ack(storage: Option<Value>) -> ModuleHelloAckBody {
 }
 
 #[tokio::test]
-async fn failed_blocking_boot_refuses_managed_settings() {
-    use subc_client_rs::config::ConfigStatus;
-
+async fn a_failed_start_without_managed_settings_ends_with_its_error() {
     let handler = SynapseHandler::new("synapse-test".into());
     handler
         .on_hello_ack(&ack(Some(json!({"malformed":"storage"}))))
         .await;
-    assert!(handler.state().is_none());
-    let view = ConfigView::new(
-        0,
-        settings::schema().defaults(),
-        BTreeMap::new(),
-        vec![],
-        ConfigStatus::Unstamped,
-    );
-    let nack = handler.config_apply(view).await.unwrap_err();
-    assert!(nack[0].contains("boot failed"));
-    assert!(handler.inner.startup.completed().await.is_err());
+    handler.begin_start(None, || Ok(ModuleConfig::default()));
+    let error = handler.inner.startup.settled().await.unwrap_err();
+    assert!(error.starts_with("json:"), "{error}");
+    assert_eq!(handler.inner.initialize_count.load(Ordering::SeqCst), 1);
     assert!(handler.state().is_none());
 }
 
@@ -796,6 +787,8 @@ async fn joined_boot_fixture() {
         assert!(!had_state);
     };
     let ((), (), ()) = tokio::join!(apply(), apply(), waiting);
+    // Settings are accepted before the engine has started with them.
+    handler.inner.startup.settled().await.unwrap();
     let state = handler.state().expect("settings boot completes");
     let expected_cache_bytes = if managed {
         DEFAULT_CACHE_MAX_BYTES
