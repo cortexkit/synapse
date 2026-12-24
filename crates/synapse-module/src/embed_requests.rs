@@ -777,10 +777,10 @@ pub(crate) async fn execute_embedding_with_catalog_guard(
             .await
         }
     };
-    if result.is_ok() {
-        runtime.activity_telemetry.record_completed_tokens(tokens);
-    }
-    result
+    let vectors = result?;
+    require_numbers(&model.model_id, vectors.iter().flatten())?;
+    runtime.activity_telemetry.record_completed_tokens(tokens);
+    Ok(vectors)
 }
 
 pub(crate) fn batch_items(

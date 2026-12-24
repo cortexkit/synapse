@@ -532,19 +532,20 @@ int32_t synapse_qwen3_forward(
                 }
             }
             MPSGraphTensorData *result = nil;
+            NSString *failure = @"Qwen3 MPSGraph returned no output";
             SynapseMpsRunTiming run_timing = { -1.0, -1.0, -1.0, 0 };
             double upload_ms = -1.0;
             if (plan->executable != nil) {
                 NSArray<MPSGraphTensorData *> *inputs = synapse_mps_executable_inputs(plan->executable_feed_tensors, feeds);
                 upload_ms = synapse_mps_now_ms() - upload_started;
-                result = synapse_mps_run_executable(&context->runtime, plan->executable, inputs, profile ? &run_timing : NULL);
+                result = synapse_mps_run_executable(&context->runtime, plan->executable, inputs, profile ? &run_timing : NULL, &failure);
             } else {
                 NSDictionary *results = [plan->graph runWithMTLCommandQueue:context->runtime.queue feeds:feeds targetTensors:@[ plan->output ] targetOperations:nil];
                 result = [results objectForKey:plan->output];
             }
             MPSNDArray *array = [result mpsndarray];
             if (array == nil) {
-                set_error(@"Qwen3 MPSGraph returned no output");
+                set_error(failure);
                 [feeds release]; [input_buffer release]; [mask_buffer release]; [cos_buffer release]; [sin_buffer release];
                 return -5;
             }

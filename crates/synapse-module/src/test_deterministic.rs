@@ -38,6 +38,10 @@ fn dense() -> bool {
     std::env::var("SYNAPSE_TEST_DETERMINISTIC_DENSE").as_deref() == Ok("1")
 }
 
+/// A token whose result is not a number, as from a GPU that failed. The tests'
+/// real tokenizers have fewer tokens than this.
+pub const FAULTY_TOKEN: u32 = 40_000;
+
 #[derive(Default)]
 pub struct TestDeterministic;
 
@@ -47,6 +51,10 @@ pub fn vector(ids: &[u32]) -> Vector {
 
 fn vector_with(ids: &[u32], dims: usize, dense: bool) -> Vector {
     let mut vector = vec![0.0_f32; dims];
+    if ids.contains(&FAULTY_TOKEN) {
+        vector[1] = f32::NAN;
+        return vector;
+    }
     // A seed component gives even an empty token sequence a unit-norm result.
     vector[0] = 1.0;
     for &id in ids {

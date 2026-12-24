@@ -199,19 +199,18 @@ async fn bulk_waiters_that_go_away_block_nobody() {
     }
 }
 
-/// Which requests count as a search. The execution turnstile is held for the
-/// whole test, so a bulk request runs into its deadline and a search passes.
-#[tokio::test(start_paused = true)]
-async fn queries_and_short_reranks_pass_the_turnstile_and_batches_queue_at_it() {
-    let (dir, descriptor) = test_storage_descriptor("search-priority");
+/// A state with the models `<name>-embed` and `<name>-rerank` on the test engine.
+/// They know the word "hello", and "faulty", whose result is not a number.
+fn deterministic_state(name: &str) -> (PathBuf, Arc<ModuleState>) {
+    let (dir, descriptor) = test_storage_descriptor(name);
     let store = Arc::new(SynapseStore::open(&descriptor).unwrap());
-    let profile = test_machine_profile("search-priority");
+    let profile = test_machine_profile(name);
     store.observe_profile(&profile, 10, 1).unwrap();
     let mut state = test_module_state(store, profile);
     let config = ModuleConfig::default();
     std::fs::write(
         dir.join("tokenizer.json"),
-        br#"{"version":"1.0","truncation":null,"padding":null,"added_tokens":[],"normalizer":null,"pre_tokenizer":{"type":"WhitespaceSplit"},"post_processor":null,"decoder":null,"model":{"type":"WordLevel","vocab":{"[UNK]":0,"hello":1},"unk_token":"[UNK]"}}"#,
+        br#"{"version":"1.0","truncation":null,"padding":null,"added_tokens":[],"normalizer":null,"pre_tokenizer":{"type":"WhitespaceSplit"},"post_processor":null,"decoder":null,"model":{"type":"WordLevel","vocab":{"[UNK]":0,"hello":1,"faulty":40000},"unk_token":"[UNK]"}}"#,
     )
     .unwrap();
     let specs = ["embed", "rerank"]
@@ -221,7 +220,7 @@ async fn queries_and_short_reranks_pass_the_turnstile_and_batches_queue_at_it() 
             let path = dir.join(format!("{task}.safetensors"));
             std::fs::write(&path, task).unwrap();
             let preload = serde_json::from_value(json!({
-                "model_id": format!("search-priority-{task}"),
+                "model_id": format!("{name}-{task}"),
                 "engine": test_deterministic::NAME,
                 "task": task,
                 "profile": test_deterministic::PROFILE,
@@ -236,7 +235,30 @@ async fn queries_and_short_reranks_pass_the_turnstile_and_batches_queue_at_it() 
     let inner = Arc::get_mut(&mut state).unwrap();
     inner.model_cache = Arc::new(ModelCache::new(dir.join("cache")));
     inner.runtime = Arc::new(RuntimeState::from_catalog(config, specs).unwrap());
+    (dir, state)
+}
 
+#[tokio::test]
+async fn a_result_that_is_not_a_number_is_an_error_and_not_a_vector_or_score() {
+    let (dir, state) = deterministic_state("not-a-number");
+    let query = json!({"model": "not-a-number-embed", "text": "faulty"});
+    let reply = response_result(embed_query(state.clone(), query).await, "embed.query");
+    assert_eq!(reply["error"]["code"], "engine_crashed", "{reply}");
+    let batch = json!({"model": "not-a-number-embed", "texts": ["hello", "faulty"]});
+    let reply = response_result(embed_batch(state.clone(), batch).await, "embed.batch");
+    assert_eq!(reply["error"]["code"], "engine_crashed", "{reply}");
+    let rerank = json!({"model": "not-a-number-rerank", "query": "hello", "candidates": ["hello", "faulty"]});
+    let reply = response_result(rerank_score(state.clone(), rerank).await, "rerank.score");
+    assert_eq!(reply["error"]["code"], "engine_crashed", "{reply}");
+    drop(state);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Which requests count as a search. The execution turnstile is held for the
+/// whole test, so a bulk request runs into its deadline and a search passes.
+#[tokio::test(start_paused = true)]
+async fn queries_and_short_reranks_pass_the_turnstile_and_batches_queue_at_it() {
+    let (dir, state) = deterministic_state("search-priority");
     let turnstile = state.runtime.execution_turnstile.clone();
     let mut held = Box::pin(turnstile.wait(QueueClass::Bulk, std::future::pending::<()>()));
     assert!(poll_once(held.as_mut()).await.is_none());

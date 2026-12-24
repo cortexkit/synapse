@@ -340,11 +340,18 @@ double synapse_mps_now_ms(void) {
     return (double)time.tv_sec * 1000.0 + (double)time.tv_nsec / 1e6;
 }
 
+static MPSGraphTensorData *synapse_mps_checked(MPSGraphTensorData *result, NSError *gpu_error, NSString **failure) {
+    if (gpu_error == nil) return result;
+    if (failure != NULL) *failure = [NSString stringWithFormat:@"the GPU reported an error: %@", gpu_error.localizedDescription];
+    return nil;
+}
+
 MPSGraphTensorData *synapse_mps_run_executable(
     SynapseMpsRuntimeContext *context,
     MPSGraphExecutable *executable,
     NSArray<MPSGraphTensorData *> *inputs,
-    SynapseMpsRunTiming *timing
+    SynapseMpsRunTiming *timing,
+    NSString **failure
 ) {
     if (context == NULL || executable == nil || inputs == nil) return nil;
     const double started = synapse_mps_now_ms();
@@ -354,12 +361,20 @@ MPSGraphTensorData *synapse_mps_run_executable(
         timing->command_buffers = 0;
     }
     if (timing == NULL || !synapse_mps_gpu_profile_enabled()) {
+        __block NSError *gpu_error = nil;
+        MPSGraphExecutableExecutionDescriptor *descriptor = [[MPSGraphExecutableExecutionDescriptor alloc] init];
+        descriptor.waitUntilCompleted = YES;
+        descriptor.completionHandler = ^(NSArray<MPSGraphTensorData *> *results, NSError *error) {
+            (void)results;
+            if (error != nil && gpu_error == nil) gpu_error = [error retain];
+        };
         MPSGraphTensorData *result = [[executable runWithMTLCommandQueue:context->queue
                                                              inputsArray:inputs
                                                             resultsArray:nil
-                                                     executionDescriptor:nil] firstObject];
+                                                     executionDescriptor:descriptor] firstObject];
+        [descriptor release];
         if (timing != NULL) timing->run_ms = synapse_mps_now_ms() - started;
-        return result;
+        return synapse_mps_checked(result, [gpu_error autorelease], failure);
     }
     // Profiling path. MPSGraph may commit the root command buffer and continue on
     // a fresh one while encoding; the first and last root buffers bound the GPU
@@ -379,7 +394,8 @@ MPSGraphTensorData *synapse_mps_run_executable(
     timing->encode_ms = encoded - started;
     timing->gpu_ms = (last.GPUEndTime - first.GPUStartTime) * 1000.0;
     timing->command_buffers = first == last ? 1 : 2;
+    NSError *gpu_error = [[(first.error ?: last.error) retain] autorelease];
     [first release];
     [last release];
-    return [results firstObject];
+    return synapse_mps_checked([results firstObject], gpu_error, failure);
 }

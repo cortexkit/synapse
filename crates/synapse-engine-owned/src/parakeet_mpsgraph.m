@@ -167,7 +167,15 @@ static MPSGraphTensorData *run(PKContext *c, PKPlan *p, NSDictionary<NSString *,
         if (!value) [NSException raise:@"Parakeet" format:@"missing executable feed"];
         [inputs addObject:value];
     }
-    MPSGraphTensorData *result = [[p.executable runWithMTLCommandQueue:c.queue inputsArray:inputs resultsArray:nil executionDescriptor:nil] firstObject];
+    __block NSError *gpuError = nil;
+    MPSGraphExecutableExecutionDescriptor *run = [MPSGraphExecutableExecutionDescriptor new];
+    run.waitUntilCompleted = YES;
+    run.completionHandler = ^(NSArray<MPSGraphTensorData *> *results, NSError *error) {
+        (void)results;
+        if (error && !gpuError) gpuError = error;
+    };
+    MPSGraphTensorData *result = [[p.executable runWithMTLCommandQueue:c.queue inputsArray:inputs resultsArray:nil executionDescriptor:run] firstObject];
+    if (gpuError) [NSException raise:@"Parakeet" format:@"the GPU reported an error: %@", gpuError.localizedDescription];
     if (!result) [NSException raise:@"Parakeet" format:@"GPU returned no result"];
     return result;
 }

@@ -455,12 +455,12 @@ pub(crate) async fn execute_rerank_with_catalog_guard(
             .await
         }
     };
-    if result.is_ok() {
-        runtime.activity_telemetry.record_completed_tokens(tokens);
-    }
+    let scores = result?;
+    require_numbers(&model.model_id, &scores.scores)?;
+    runtime.activity_telemetry.record_completed_tokens(tokens);
     // Serving and certification share this boundary. A lane resolved from the
     // release catalog must return probabilities; an ordinary preload keeps its
     // engine's bytes. Native catalog lanes have no profile flag, so that flag
     // cannot distinguish catalog serving from legacy serving.
-    result.map(|scores| RerankReadout::select(catalog_lane, &model.engine_identity).apply(scores))
+    Ok(RerankReadout::select(catalog_lane, &model.engine_identity).apply(scores))
 }

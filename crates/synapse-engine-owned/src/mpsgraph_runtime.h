@@ -92,7 +92,9 @@ typedef struct SynapseMpsRunTiming {
 BOOL synapse_mps_gpu_profile_enabled(void);
 double synapse_mps_now_ms(void);
 
-// Runs `executable` to completion and returns its first result.
+// Runs `executable` to completion and returns its first result, or nil with the
+// reason in `failure` if the GPU reported an error: MPSGraph then still returns a
+// result, with whatever its memory held.
 //
 // The serving path is `runWithMTLCommandQueue`, which encodes, commits and waits
 // inside one call. With SYNAPSE_EMBED_PROFILE_GPU=1 the same executable is
@@ -103,7 +105,8 @@ MPSGraphTensorData *synapse_mps_run_executable(
     SynapseMpsRuntimeContext *context,
     MPSGraphExecutable *executable,
     NSArray<MPSGraphTensorData *> *inputs,
-    SynapseMpsRunTiming *timing
+    SynapseMpsRunTiming *timing,
+    NSString **failure
 );
 
 #endif

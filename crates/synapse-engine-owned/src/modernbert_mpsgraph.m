@@ -776,13 +776,14 @@ int32_t synapse_modernbert_mps_forward(
                 status = -5;
             } else {
                 MPSGraphTensorData *result = nil;
+                NSString *failure = @"MPSGraph did not return ModernBERT output";
                 SynapseMpsRunTiming run_timing = { -1.0, -1.0, -1.0, 0 };
                 double upload_ms = -1.0;
                 const double execute_started = modernbert_profile_now();
                 if (plan->executable != nil) {
                     NSArray<MPSGraphTensorData *> *inputs = synapse_mps_executable_inputs(plan->executable_feed_tensors, feeds);
                     upload_ms = (modernbert_profile_now() - upload_started) * 1000.0;
-                    result = synapse_mps_run_executable(&context->runtime, plan->executable, inputs, profile ? &run_timing : NULL);
+                    result = synapse_mps_run_executable(&context->runtime, plan->executable, inputs, profile ? &run_timing : NULL, &failure);
                 } else {
                     NSString *dump_dir = [[[NSProcessInfo processInfo] environment] objectForKey:@"SYNAPSE_MODERNBERT_DUMP_DIR"];
                     NSArray<MPSGraphTensor *> *targets = @[ plan->output_tensor ];
@@ -824,7 +825,7 @@ int32_t synapse_modernbert_mps_forward(
                 }
                 MPSNDArray *array = [result mpsndarray];
                 if (array == nil) {
-                    modernbert_set_error("MPSGraph did not return ModernBERT output");
+                    modernbert_set_ns_error(failure);
                     status = -6;
                 } else {
                     const double readback_started = modernbert_profile_now();

@@ -172,6 +172,22 @@ pub(crate) fn execution_wait_percentile(stats: &InlineExecutionStats, quantile: 
     samples[index]
 }
 
+/// Refuse a result that holds NaN or infinity, from whichever engine. JSON has no
+/// form for them, so a caller would store a vector with `null` in it.
+pub(crate) fn require_numbers<'a>(
+    model_id: &str,
+    values: impl IntoIterator<Item = &'a f32>,
+) -> Result<(), WireOperationError> {
+    if values.into_iter().all(|value| value.is_finite()) {
+        return Ok(());
+    }
+    tracing::error!(target: "catalog", model = model_id, "the engine returned a value that is not a number");
+    Err(WireOperationError::from_stable(
+        StableError::engine_crashed(None),
+        format!("model '{model_id}' returned a value that is not a number"),
+    ))
+}
+
 pub(crate) async fn execute_embedding(
     runtime: &RuntimeState,
     model: &EmbeddingModel,
