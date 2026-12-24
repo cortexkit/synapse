@@ -583,7 +583,11 @@ impl OwnedMetalEmbedEngine {
             pad_token_id: policy.pad_token_id,
             terminal_token_id: policy.terminal_token_id,
         };
-        let buckets = runtime::bucket_shapes(max_length, attention_units);
+        let buckets = runtime::bucket_shapes(
+            max_length,
+            attention_units,
+            family.longest_grouped_sequence(),
+        );
         if buckets.len() > MAX_SEQUENCE_BUCKETS {
             return Err(Self::error(
                 EngineErrorStage::Load,
@@ -1054,11 +1058,24 @@ fn package_root(
     resolve_package_root(
         cache_root,
         &package_family(family, projections),
-        graph_revision(projections),
+        package_revision(family, projections),
         &model_hash,
         dtype.as_str(),
         &os_build,
     )
+}
+
+/// Revision of the compiled graphs in the package cache. It is the graph revision
+/// of the engine identity, unless a family's graph was rebuilt since then with the
+/// same results. Such a change must not touch the identity, which is part of every
+/// stored vector's fingerprint, but the graphs compiled before it have to go.
+#[cfg(target_os = "macos")]
+const fn package_revision(family: ModelFamily, projections: ProjectionDtype) -> u32 {
+    match family {
+        // Long sequences: attention in parts, and one sequence to a graph.
+        ModelFamily::Qwen3 => 6,
+        _ => graph_revision(projections),
+    }
 }
 
 /// Family component of a package directory name. The f16-projection graph gets a

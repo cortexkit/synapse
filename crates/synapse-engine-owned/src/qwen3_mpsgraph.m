@@ -162,6 +162,56 @@ static MPSGraphTensor *repeat_kv(
                            name:nil];
 }
 
+// The attention of some query rows over all keys and values.
+static MPSGraphTensor *attention_rows(
+    MPSGraph *graph,
+    MPSGraphTensor *q,
+    MPSGraphTensor *k_transposed,
+    MPSGraphTensor *v,
+    MPSGraphTensor *mask,
+    uint64_t head_dim,
+    MPSDataType data_type
+) {
+    MPSGraphTensor *scores = [graph matrixMultiplicationWithPrimaryTensor:q secondaryTensor:k_transposed name:nil];
+    scores = qwen3_cast(graph, scores, MPSDataTypeFloat32);
+    MPSGraphTensor *scale = [graph constantWithScalar:1.0 / sqrt((double)head_dim) dataType:MPSDataTypeFloat32];
+    scores = [graph multiplicationWithPrimaryTensor:scores secondaryTensor:scale name:nil];
+    scores = [graph additionWithPrimaryTensor:scores secondaryTensor:mask name:nil];
+    scores = [graph softMaxWithTensor:scores axis:3 name:nil];
+    scores = qwen3_cast(graph, scores, data_type);
+    return [graph matrixMultiplicationWithPrimaryTensor:scores secondaryTensor:v name:nil];
+}
+
+// Sequences longer than ATTENTION_WHOLE_LIMIT are calculated ATTENTION_ROWS
+// query rows at a time. The score table of a whole sequence has heads * seq * seq
+// elements, and the graph holds several copies of it at once: 8.6 GB at 4,096
+// tokens, which a Mac with 8 GB does not have, against 1.9 GB this way. Every
+// query row depends on no other, so the result is the same bit for bit, and it
+// takes the same time. Fewer rows at a time save little more and run slower.
+static const uint64_t ATTENTION_WHOLE_LIMIT = 1024;
+static const uint64_t ATTENTION_ROWS = 512;
+
+static MPSGraphTensor *attention(
+    MPSGraph *graph,
+    MPSGraphTensor *q,
+    MPSGraphTensor *k_transposed,
+    MPSGraphTensor *v,
+    MPSGraphTensor *mask,
+    uint64_t seq,
+    uint64_t head_dim,
+    MPSDataType data_type
+) {
+    if (seq <= ATTENTION_WHOLE_LIMIT) return attention_rows(graph, q, k_transposed, v, mask, head_dim, data_type);
+    NSMutableArray<MPSGraphTensor *> *parts = [NSMutableArray array];
+    for (uint64_t start = 0; start < seq; start += ATTENTION_ROWS) {
+        const NSInteger count = (NSInteger)MIN(ATTENTION_ROWS, seq - start);
+        MPSGraphTensor *q_rows = [graph sliceTensor:q dimension:2 start:(NSInteger)start length:count name:nil];
+        MPSGraphTensor *mask_rows = [graph sliceTensor:mask dimension:2 start:(NSInteger)start length:count name:nil];
+        [parts addObject:attention_rows(graph, q_rows, k_transposed, v, mask_rows, head_dim, data_type)];
+    }
+    return [graph concatTensors:parts dimension:2 name:nil];
+}
+
 static void release_layer(Qwen3LayerTensors *layer) {
     [layer->down_weight release];
     [layer->up_weight release];
@@ -286,14 +336,7 @@ static Qwen3Plan *new_plan(
         k = repeat_kv(plan->graph, k, batch, kv_heads, groups, seq, head_dim);
         v = repeat_kv(plan->graph, v, batch, kv_heads, groups, seq, head_dim);
         MPSGraphTensor *k_transposed = [plan->graph transposeTensor:k dimension:2 withDimension:3 name:nil];
-        MPSGraphTensor *scores = [plan->graph matrixMultiplicationWithPrimaryTensor:q secondaryTensor:k_transposed name:nil];
-        scores = qwen3_cast(plan->graph, scores, MPSDataTypeFloat32);
-        MPSGraphTensor *scale = [plan->graph constantWithScalar:1.0 / sqrt((double)head_dim) dataType:MPSDataTypeFloat32];
-        scores = [plan->graph multiplicationWithPrimaryTensor:scores secondaryTensor:scale name:nil];
-        scores = [plan->graph additionWithPrimaryTensor:scores secondaryTensor:plan->mask name:nil];
-        scores = [plan->graph softMaxWithTensor:scores axis:3 name:nil];
-        scores = qwen3_cast(plan->graph, scores, data_type);
-        MPSGraphTensor *context = [plan->graph matrixMultiplicationWithPrimaryTensor:scores secondaryTensor:v name:nil];
+        MPSGraphTensor *context = attention(plan->graph, q, k_transposed, v, plan->mask, seq, head_dim, data_type);
         context = [plan->graph transposeTensor:context permutation:@[ @0, @2, @1, @3 ] name:nil];
         context = [plan->graph reshapeTensor:context withShape:@[ @(rows), @(q_width) ] name:nil];
         x = [plan->graph additionWithPrimaryTensor:attention_residual

@@ -129,6 +129,11 @@ pub(crate) trait ModelFamily: Send {
     fn supports_rerank(&self) -> bool {
         false
     }
+    /// The longest sequence length whose sequences run several to a graph.
+    /// Longer ones run one at a time.
+    fn longest_grouped_sequence(&self) -> usize {
+        usize::MAX
+    }
     /// Give the GPU its own copy of the weights, one at a time, straight from
     /// the mapped file. `false` means that this model has no resident copy and
     /// needs `load_host_weights` before its first forward pass.
@@ -202,7 +207,14 @@ fn detect_minilm_config(config: &serde_json::Value) -> bool {
     config.get("model_type").and_then(serde_json::Value::as_str) == Some("bert")
 }
 
-pub(crate) fn bucket_shapes(max_length: usize, attention_units: usize) -> Vec<BatchShape> {
+/// The graph shapes of an engine, one per sequence length. Only the lengths are
+/// part of `BUCKET_POLICY_VERSION`, because padding changes a result; how many
+/// sequences share a graph does not.
+pub(crate) fn bucket_shapes(
+    max_length: usize,
+    attention_units: usize,
+    longest_grouped: usize,
+) -> Vec<BatchShape> {
     let mut sequence_lengths = BUCKET_SEQUENCE_LADDER
         .iter()
         .copied()
@@ -215,7 +227,12 @@ pub(crate) fn bucket_shapes(max_length: usize, attention_units: usize) -> Vec<Ba
         .into_iter()
         .filter_map(|seq| {
             let attention_per_row = seq.checked_mul(seq)?;
-            let batch = BUCKET_MAX_BATCH_ROWS.min(attention_units / attention_per_row);
+            let rows = if seq > longest_grouped {
+                1
+            } else {
+                BUCKET_MAX_BATCH_ROWS
+            };
+            let batch = rows.min(attention_units / attention_per_row);
             (batch > 0).then_some(BatchShape { batch, seq })
         })
         .collect()
@@ -2060,7 +2077,7 @@ mod bucket_policy_tests {
 
     #[test]
     fn policy_v2_covers_full_context_with_bounded_sequence_padding() {
-        let buckets = bucket_shapes(FULL_CONTEXT, FULL_CONTEXT_ATTENTION_UNITS);
+        let buckets = bucket_shapes(FULL_CONTEXT, FULL_CONTEXT_ATTENTION_UNITS, usize::MAX);
         assert_eq!(
             buckets.iter().map(|shape| shape.seq).collect::<Vec<_>>(),
             BUCKET_SEQUENCE_LADDER
@@ -2094,7 +2111,7 @@ mod bucket_policy_tests {
 
     #[test]
     fn policy_v2_maps_profile_lengths_to_nearby_singleton_shapes() {
-        let buckets = bucket_shapes(FULL_CONTEXT, FULL_CONTEXT_ATTENTION_UNITS);
+        let buckets = bucket_shapes(FULL_CONTEXT, FULL_CONTEXT_ATTENTION_UNITS, usize::MAX);
         for (length, expected_seq) in [
             (511, 512),
             (513, 768),
@@ -2117,7 +2134,7 @@ mod bucket_policy_tests {
 
     #[test]
     fn policy_v2_keeps_existing_short_full_batches_on_capacity_graphs() {
-        let buckets = bucket_shapes(FULL_CONTEXT, FULL_CONTEXT_ATTENTION_UNITS);
+        let buckets = bucket_shapes(FULL_CONTEXT, FULL_CONTEXT_ATTENTION_UNITS, usize::MAX);
         for (length, expected_seq) in [(131, 160), (320, 320), (448, 448)] {
             let plans = plan_batches(&[length; 8], &buckets).expect("short batch must be covered");
             assert_eq!(plans.len(), 1);
@@ -2133,8 +2150,27 @@ mod bucket_policy_tests {
     }
 
     #[test]
+    fn sequences_longer_than_the_grouped_length_run_one_at_a_time() {
+        let buckets = bucket_shapes(FULL_CONTEXT, FULL_CONTEXT_ATTENTION_UNITS, 448);
+        let plans = plan_batches(&[300, 2000, 310, 500, 1900, 448], &buckets).unwrap();
+        let runs = plans
+            .iter()
+            .map(|plan| (plan.indices.as_slice(), plan.shape.batch, plan.shape.seq))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            runs,
+            [
+                (&[0, 2, 5][..], 8, 448),
+                (&[3], 1, 512),
+                (&[4], 1, 2048),
+                (&[1], 1, 2048),
+            ]
+        );
+    }
+
+    #[test]
     fn planner_respects_capacity_and_restores_original_order() {
-        let buckets = bucket_shapes(FULL_CONTEXT, FULL_CONTEXT_ATTENTION_UNITS);
+        let buckets = bucket_shapes(FULL_CONTEXT, FULL_CONTEXT_ATTENTION_UNITS, usize::MAX);
         let lengths = [1203, 63, 603, 511, 4096, 513, 2600];
         let plans = plan_batches(&lengths, &buckets).expect("mixed batch must be covered");
         let mut restored = vec![usize::MAX; lengths.len()];
@@ -2159,6 +2195,7 @@ mod bucket_policy_tests {
         let buckets = bucket_shapes(
             FULL_CONTEXT,
             BUCKET_MAX_BATCH_ROWS * FULL_CONTEXT_ATTENTION_UNITS,
+            usize::MAX,
         );
         let shapes = cache_shapes(&buckets);
         assert_eq!(shapes.len(), 36);
@@ -2173,7 +2210,7 @@ mod bucket_policy_tests {
 
     #[test]
     fn bucket_builder_omits_shape_that_public_load_rejects_as_over_budget() {
-        let buckets = bucket_shapes(FULL_CONTEXT, FULL_CONTEXT_ATTENTION_UNITS - 1);
+        let buckets = bucket_shapes(FULL_CONTEXT, FULL_CONTEXT_ATTENTION_UNITS - 1, usize::MAX);
         assert_eq!(covering_bucket(FULL_CONTEXT, &buckets), None);
         assert_eq!(plan_batches(&[FULL_CONTEXT], &buckets), Err(FULL_CONTEXT));
     }

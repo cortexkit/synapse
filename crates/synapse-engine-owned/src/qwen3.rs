@@ -373,6 +373,14 @@ impl Model {
 }
 
 impl ModelFamily for Model {
+    /// From 512 tokens on, a full graph of eight sequences takes at least as long
+    /// as eight runs of one, a partly filled one takes much longer, because its
+    /// empty rows are calculated too, and it needs several times the memory. The
+    /// vectors are the same bit for bit.
+    fn longest_grouped_sequence(&self) -> usize {
+        448
+    }
+
     #[cfg(target_os = "macos")]
     fn prepare_resident_weights(&mut self, provider: &mut super::MetalProvider) -> Result<bool> {
         if self.readout.is_some() || !matches!(provider.dtype, super::Precision::F16) {
