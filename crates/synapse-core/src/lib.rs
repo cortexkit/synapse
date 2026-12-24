@@ -5,6 +5,7 @@ pub mod child_process;
 pub use child_process::{without_launch_nonce, without_launch_nonce_tokio};
 pub mod cuda;
 pub mod dev_binary;
+pub mod disk;
 pub mod engine;
 pub mod envelope;
 pub mod error_contract;
@@ -24,6 +25,7 @@ pub mod worker_transport;
 
 pub use cache::*;
 pub use cuda::*;
+pub use disk::*;
 pub use engine::*;
 pub use envelope::*;
 pub use error_contract::*;

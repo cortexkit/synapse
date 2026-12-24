@@ -10,11 +10,18 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+mod partial;
+pub use partial::PartialDownload;
+
 use crate::{SanitizedTokenizer, TokenizationError, TokenizerConfig};
 
 const CACHE_MODULE_ID: &str = "models-cache";
 const CACHE_LEASE_BACKEND: &str = "file";
 const TMP_DIR: &str = "tmp";
+const INGEST_TEMP_PREFIX: &str = "ingest-";
+/// Start of the names of the packages the engine converts in the cache root
+/// before it hands them over with [`ModelCache::ingest_owned`].
+pub const CONVERSION_TEMP_PREFIX: &str = "catalog-convert-";
 const TMP_CLEANUP_MIN_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const BLOBS_DIR: &str = "blobs";
 const META_DIR: &str = "meta";
@@ -42,6 +49,14 @@ pub enum ModelCacheError {
     NotFound(String),
     #[error("tokenizer sanitization: {0}")]
     Tokenizer(#[from] TokenizationError),
+}
+
+impl ModelCacheError {
+    /// Whether the drive holding the cache ran out of space.
+    #[must_use]
+    pub fn is_storage_full(&self) -> bool {
+        matches!(self, Self::Io { source, .. } if crate::is_storage_full(source))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +93,28 @@ pub struct ModelCacheIngest {
     pub format: String,
     pub tokenizer_path: Option<PathBuf>,
     pub pin_module_id: Option<String>,
+}
+
+/// A finished file that the caller owns and hands over to the cache.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnedCacheFile<'a> {
+    pub path: &'a Path,
+    /// SHA-256 of the file. The caller has computed it from the bytes it wrote,
+    /// so the cache does not read a model of several gigabytes once more.
+    pub digest: &'a str,
+    /// Where the bytes came from, kept in the cache metadata.
+    pub source_url: String,
+    pub format: String,
+}
+
+/// Deletes a temporary file when it goes out of scope. After the file has been
+/// renamed there is nothing left at its path, so the deletion does nothing.
+struct RemoveOnDrop(PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,17 +205,12 @@ impl ModelCache {
     {
         self.ensure_layout()?;
         self.cleanup_tmp()?;
-        let temp_path = self.root.join(TMP_DIR).join(format!(
-            "ingest-{}-{}.tmp",
-            std::process::id(),
-            now_nanos()
-        ));
-        let actual_hex = self.write_source_to_temp(&request.source_url, &temp_path)?;
+        let (temp, output) = self.create_ingest_temp()?;
+        let actual_hex = self.write_source_to_temp(&request.source_url, &temp.0, output)?;
         let actual_digest = format!("sha256:{actual_hex}");
         if let Some(expected) = request.expected_digest.as_deref() {
             let expected = normalize_digest(expected)?;
             if expected != actual_digest {
-                let _ = fs::remove_file(&temp_path);
                 return Err(ModelCacheError::ArtifactInvalid(format!(
                     "digest mismatch for {}: expected {expected}, got {actual_digest}",
                     request.source_url
@@ -200,23 +232,82 @@ impl ModelCache {
             })
             .transpose()?;
 
-        let blob_path = self.blob_path(&actual_digest);
-        if !blob_path.exists() {
-            fs::rename(&temp_path, &blob_path).map_err(|source| ModelCacheError::Io {
-                action: "publish blob",
-                path: blob_path.display().to_string(),
-                source,
-            })?;
-            sync_parent(&blob_path);
-        } else {
-            before_duplicate_cleanup(&temp_path);
-            remove_file_if_absent(&temp_path, "remove duplicate temp blob")?;
-        }
+        self.publish_blob(&temp.0, &actual_digest, before_duplicate_cleanup)?;
+        self.record_blob(
+            actual_digest,
+            request.source_url,
+            request.format,
+            sanitized_tokenizer_digest,
+            request.pin_module_id,
+        )
+    }
 
+    /// Takes over a finished file by moving it into place, so that a model
+    /// needs its size on the disk only once. A file on another drive is copied
+    /// and then deleted. After an error the file is still at its old path.
+    pub fn ingest_owned(
+        &self,
+        file: OwnedCacheFile<'_>,
+    ) -> Result<ModelCacheMeta, ModelCacheError> {
+        self.ensure_layout()?;
+        let digest = normalize_digest(file.digest)?;
+        match self.publish_blob(file.path, &digest, |_| {}) {
+            Err(ModelCacheError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::CrossesDevices =>
+            {
+                let (temp, output) = self.create_ingest_temp()?;
+                let mut input = open_source(file.path)?;
+                let copied = fill_temp(&mut input, output, &temp.0)?;
+                if format!("sha256:{copied}") != digest {
+                    return Err(ModelCacheError::ArtifactInvalid(format!(
+                        "digest mismatch for {}: expected {digest}, got sha256:{copied}",
+                        file.path.display()
+                    )));
+                }
+                self.publish_blob(&temp.0, &digest, |_| {})?;
+                remove_file_if_absent(file.path, "remove ingested source")?;
+            }
+            published => published?,
+        }
+        self.record_blob(digest, file.source_url, file.format, None, None)
+    }
+
+    /// Moves verified bytes to the blob path. An existing blob with the right
+    /// content stays, because an engine may have it open. One with other
+    /// content, or one that can't be read, is damaged and is replaced: nothing
+    /// else would ever repair a file that only its name vouches for.
+    fn publish_blob(
+        &self,
+        verified: &Path,
+        digest: &str,
+        before_duplicate_cleanup: impl FnOnce(&Path),
+    ) -> Result<(), ModelCacheError> {
+        let blob_path = self.blob_path(digest);
+        if hash_file(&blob_path).is_ok_and(|actual| format!("sha256:{actual}") == digest) {
+            before_duplicate_cleanup(verified);
+            return remove_file_if_absent(verified, "remove duplicate temp blob");
+        }
+        fs::rename(verified, &blob_path).map_err(|source| ModelCacheError::Io {
+            action: "publish blob",
+            path: blob_path.display().to_string(),
+            source,
+        })?;
+        sync_parent(&blob_path);
+        Ok(())
+    }
+
+    fn record_blob(
+        &self,
+        actual_digest: String,
+        source_url: String,
+        format: String,
+        sanitized_tokenizer_digest: Option<String>,
+        pin_module_id: Option<String>,
+    ) -> Result<ModelCacheMeta, ModelCacheError> {
         let mut meta = match self.read_meta(&actual_digest) {
             Ok(mut existing) => {
-                existing.source_url = request.source_url;
-                existing.format = request.format;
+                existing.source_url = source_url;
+                existing.format = format;
                 existing.sanitized_tokenizer_digest = sanitized_tokenizer_digest;
                 existing.validation_state = CacheValidationState::Valid;
                 existing.tombstone = None;
@@ -224,8 +315,8 @@ impl ModelCache {
             }
             Err(ModelCacheError::NotFound(_)) => ModelCacheMeta {
                 digest: actual_digest.clone(),
-                source_url: request.source_url,
-                format: request.format,
+                source_url,
+                format,
                 sanitized_tokenizer_digest,
                 validation_state: CacheValidationState::Valid,
                 pins: Vec::new(),
@@ -233,7 +324,7 @@ impl ModelCache {
             },
             Err(error) => return Err(error),
         };
-        if let Some(module_id) = request.pin_module_id {
+        if let Some(module_id) = pin_module_id {
             add_pin(&mut meta.pins, module_id);
         }
         self.write_meta(&meta)?;
@@ -519,28 +610,67 @@ impl ModelCache {
         Ok(())
     }
 
+    /// Deletes what a killed process left while it was filling the cache:
+    /// copies under `tmp`, converted packages, and the download folders of
+    /// earlier versions, which kept one folder per download job. Call it once
+    /// at startup, before anything is written. Returns what could not be
+    /// deleted, because a leftover is no reason to refuse to start.
+    #[must_use]
+    pub fn remove_interrupted_files(&self) -> Vec<(PathBuf, std::io::Error)> {
+        let mut failed = Vec::new();
+        for (folder, prefix) in [
+            (self.root.join(TMP_DIR), INGEST_TEMP_PREFIX),
+            (self.root.clone(), CONVERSION_TEMP_PREFIX),
+        ] {
+            let Ok(entries) = fs::read_dir(&folder) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if entry.file_name().to_string_lossy().starts_with(prefix)
+                    && entry.file_type().is_ok_and(|kind| kind.is_file())
+                {
+                    if let Err(error) = fs::remove_file(entry.path()) {
+                        failed.push((entry.path(), error));
+                    }
+                }
+            }
+        }
+        let staging = self.root.join("catalog-staging");
+        match fs::remove_dir_all(&staging) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                failed.push((staging, error));
+            }
+            _ => {}
+        }
+        failed
+    }
+
+    fn create_ingest_temp(&self) -> Result<(RemoveOnDrop, File), ModelCacheError> {
+        let path = self.root.join(TMP_DIR).join(format!(
+            "{INGEST_TEMP_PREFIX}{}-{}.tmp",
+            std::process::id(),
+            now_nanos()
+        ));
+        let output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|source| ModelCacheError::Io {
+                action: "create temp cache blob",
+                path: path.display().to_string(),
+                source,
+            })?;
+        Ok((RemoveOnDrop(path), output))
+    }
+
     fn write_source_to_temp(
         &self,
         source_url: &str,
         temp_path: &Path,
+        output: File,
     ) -> Result<String, ModelCacheError> {
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(temp_path)
-            .map_err(|source| ModelCacheError::Io {
-                action: "create temp cache blob",
-                path: temp_path.display().to_string(),
-                source,
-            })?;
-        let mut hasher = Sha256::new();
         if let Some(path) = source_url.strip_prefix("file://") {
-            let mut input = File::open(path).map_err(|source| ModelCacheError::Io {
-                action: "open source artifact",
-                path: path.to_string(),
-                source,
-            })?;
-            copy_and_hash(&mut input, &mut output, &mut hasher, temp_path)?;
+            fill_temp(&mut open_source(Path::new(path))?, output, temp_path)
         } else if source_url.starts_with("http://") || source_url.starts_with("https://") {
             crate::tls::install_default_crypto_provider();
             let mut response = reqwest::blocking::Client::builder()
@@ -556,25 +686,12 @@ impl ModelCache {
                     url: source_url.to_string(),
                     message: error.to_string(),
                 })?;
-            copy_and_hash(&mut response, &mut output, &mut hasher, temp_path)?;
+            fill_temp(&mut response, output, temp_path)
         } else if !source_url.contains("://") {
-            let mut input = File::open(source_url).map_err(|source| ModelCacheError::Io {
-                action: "open source artifact",
-                path: source_url.to_string(),
-                source,
-            })?;
-            copy_and_hash(&mut input, &mut output, &mut hasher, temp_path)?;
+            fill_temp(&mut open_source(Path::new(source_url))?, output, temp_path)
         } else {
-            let _ = fs::remove_file(temp_path);
-            return Err(ModelCacheError::InvalidSource(source_url.to_string()));
+            Err(ModelCacheError::InvalidSource(source_url.to_string()))
         }
-        output.sync_all().map_err(|source| ModelCacheError::Io {
-            action: "fsync temp cache blob",
-            path: temp_path.display().to_string(),
-            source,
-        })?;
-        sync_parent(temp_path);
-        Ok(hex::encode(hasher.finalize()))
     }
 
     fn write_meta(&self, meta: &ModelCacheMeta) -> Result<(), ModelCacheError> {
@@ -585,6 +702,7 @@ impl ModelCache {
             now_nanos()
         ));
         let bytes = serde_json::to_vec_pretty(meta)?;
+        let _temp;
         {
             let mut file = OpenOptions::new()
                 .write(true)
@@ -595,6 +713,7 @@ impl ModelCache {
                     path: temp_path.display().to_string(),
                     source,
                 })?;
+            _temp = RemoveOnDrop(temp_path.clone());
             file.write_all(&bytes)
                 .map_err(|source| ModelCacheError::Io {
                     action: "write temp cache metadata",
@@ -624,12 +743,22 @@ fn add_pin(pins: &mut Vec<String>, module_id: String) {
     }
 }
 
-fn copy_and_hash(
+fn open_source(path: &Path) -> Result<File, ModelCacheError> {
+    File::open(path).map_err(|source| ModelCacheError::Io {
+        action: "open source artifact",
+        path: path.display().to_string(),
+        source,
+    })
+}
+
+/// Copies `input` into the new file `output` at `temp_path` and closes it,
+/// returning the SHA-256 of the copied bytes.
+fn fill_temp(
     input: &mut impl Read,
-    output: &mut File,
-    hasher: &mut Sha256,
+    mut output: File,
     temp_path: &Path,
-) -> Result<(), ModelCacheError> {
+) -> Result<String, ModelCacheError> {
+    let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     loop {
         let read = input
@@ -640,7 +769,7 @@ fn copy_and_hash(
                 source,
             })?;
         if read == 0 {
-            return Ok(());
+            break;
         }
         hasher.update(&buffer[..read]);
         output
@@ -650,6 +779,26 @@ fn copy_and_hash(
                 path: temp_path.display().to_string(),
                 source,
             })?;
+    }
+    output.sync_all().map_err(|source| ModelCacheError::Io {
+        action: "fsync temp cache blob",
+        path: temp_path.display().to_string(),
+        source,
+    })?;
+    sync_parent(temp_path);
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn hash_file(path: &Path) -> std::io::Result<String> {
+    let mut input = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = input.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(hex::encode(hasher.finalize()));
+        }
+        hasher.update(&buffer[..read]);
     }
 }
 
@@ -918,6 +1067,211 @@ mod tests {
             .iter()
             .any(|o| matches!(o, CacheGcOutcome::Deleted { .. })));
         assert!(!cache.blob_path(&meta.digest).exists());
+    }
+
+    fn sha256(bytes: &[u8]) -> String {
+        hex::encode(Sha256::digest(bytes))
+    }
+
+    fn file_names(folder: &Path) -> Vec<String> {
+        let mut names = fs::read_dir(folder)
+            .map(|entries| {
+                entries
+                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn an_owned_file_is_moved_and_not_copied() {
+        let root = temp_root("owned-move");
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("catalog-convert-1.safetensors");
+        fs::write(&source, b"converted").unwrap();
+        #[cfg(unix)]
+        let inode = std::os::unix::fs::MetadataExt::ino(&fs::metadata(&source).unwrap());
+        let cache = ModelCache::new(&root);
+        let digest = sha256(b"converted");
+        let meta = cache
+            .ingest_owned(OwnedCacheFile {
+                path: &source,
+                digest: &digest,
+                source_url: "https://example.test/model".into(),
+                format: "safetensors".into(),
+            })
+            .unwrap();
+        assert_eq!(meta.digest, format!("sha256:{digest}"));
+        assert!(!source.exists());
+        assert_eq!(fs::read(cache.blob_path(&digest)).unwrap(), b"converted");
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::ino(&fs::metadata(cache.blob_path(&digest)).unwrap()),
+            inode,
+            "the blob must be the same file, not a second copy"
+        );
+        assert!(file_names(&root.join(TMP_DIR)).is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// `/dev/shm` is a drive of its own on Linux, so a rename from there fails.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_owned_file_on_another_drive_is_copied_and_deleted() {
+        use std::os::unix::fs::MetadataExt;
+        let root = temp_root("owned-other-drive");
+        fs::create_dir_all(&root).unwrap();
+        let source =
+            Path::new("/dev/shm").join(format!("synapse-{}-{}", std::process::id(), now_nanos()));
+        fs::write(&source, b"elsewhere").unwrap();
+        assert_ne!(
+            fs::metadata(&source).unwrap().dev(),
+            fs::metadata(&root).unwrap().dev(),
+            "the test needs two drives"
+        );
+        let cache = ModelCache::new(&root);
+        let digest = sha256(b"elsewhere");
+        let file = |digest| OwnedCacheFile {
+            path: &source,
+            digest,
+            source_url: String::new(),
+            format: "bin".into(),
+        };
+        // The copy is checked, and a wrong one leaves nothing behind.
+        let wrong = "0".repeat(64);
+        cache.ingest_owned(file(&wrong)).unwrap_err();
+        assert!(source.exists());
+        assert!(file_names(&root.join(TMP_DIR)).is_empty());
+
+        cache.ingest_owned(file(&digest)).unwrap();
+        assert!(!source.exists());
+        assert_eq!(fs::read(cache.blob_path(&digest)).unwrap(), b"elsewhere");
+        assert!(file_names(&root.join(TMP_DIR)).is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ingest_replaces_a_blob_whose_content_differs_from_its_name() {
+        let (cache, meta) = ingest_fixture("replace-damaged", b"good bytes", Some("synapse"));
+        let blob = cache.blob_path(&meta.digest);
+        let root = cache.root().to_path_buf();
+        let again = || ModelCacheIngest {
+            source_url: format!("file://{}", root.join("source.bin").display()),
+            expected_digest: Some(meta.digest.clone()),
+            format: "bin".to_string(),
+            tokenizer_path: None,
+            pin_module_id: None,
+        };
+        fs::write(&blob, b"bad! bytes").unwrap();
+        cache.ingest(again()).unwrap();
+        assert_eq!(fs::read(&blob).unwrap(), b"good bytes");
+
+        fs::write(&blob, b"bad! bytes").unwrap();
+        let converted = root.join("converted");
+        fs::write(&converted, b"good bytes").unwrap();
+        let kept = cache
+            .ingest_owned(OwnedCacheFile {
+                path: &converted,
+                digest: &meta.digest,
+                source_url: String::new(),
+                format: "bin".into(),
+            })
+            .unwrap();
+        assert_eq!(fs::read(&blob).unwrap(), b"good bytes");
+        assert_eq!(kept.pins, ["synapse"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_copy_leaves_no_temporary_file() {
+        let root = temp_root("failed-copy");
+        fs::create_dir_all(&root).unwrap();
+        let cache = ModelCache::new(&root);
+        // The temporary file exists by the time the missing source, or the
+        // folder that can't be read as a file, stops the copy.
+        for source in [root.join("missing"), root.clone()] {
+            let error = cache
+                .ingest(ModelCacheIngest {
+                    source_url: format!("file://{}", source.display()),
+                    expected_digest: None,
+                    format: "bin".to_string(),
+                    tokenizer_path: None,
+                    pin_module_id: None,
+                })
+                .unwrap_err();
+            assert!(matches!(error, ModelCacheError::Io { .. }), "{error}");
+            assert_eq!(file_names(&root.join(TMP_DIR)), Vec::<String>::new());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn startup_deletes_only_what_an_interrupted_process_left() {
+        let (cache, meta) = ingest_fixture("startup-sweep", b"kept", None);
+        let root = cache.root().to_path_buf();
+        for path in [
+            "tmp/ingest-7-8.tmp",
+            "catalog-convert-7-8.safetensors",
+            "catalog-staging/job_1/aaaa",
+            "tmp/other.tmp",
+            "catalog-partial/a.part",
+        ] {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"left").unwrap();
+        }
+        assert!(cache.remove_interrupted_files().is_empty());
+        assert_eq!(file_names(&root.join("tmp")), ["other.tmp"]);
+        assert_eq!(file_names(&root.join("catalog-partial")), ["a.part"]);
+        assert!(!root.join("catalog-staging").exists());
+        assert!(!root.join("catalog-convert-7-8.safetensors").exists());
+        assert!(cache.blob_path(&meta.digest).exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn one_download_at_a_time_owns_a_partial_file_and_old_ones_go() {
+        let root = temp_root("partial-claim");
+        let cache = ModelCache::new(&root);
+        let digests = ['a', 'b', 'c', 'd'].map(|seed| seed.to_string().repeat(64));
+        let claims = digests
+            .iter()
+            .map(|digest| {
+                let claim = cache.claim_partial(digest).unwrap().unwrap();
+                fs::write(claim.path(), b"part").unwrap();
+                claim
+            })
+            .collect::<Vec<_>>();
+        assert!(cache.claim_partial(&digests[0]).unwrap().is_none());
+        let mut claims = claims.into_iter();
+        let still_claimed = claims.next();
+        drop(claims);
+        let recent = File::options()
+            .write(true)
+            .open(cache.partial_path(&digests[3]))
+            .unwrap();
+        let now = SystemTime::now();
+        recent.set_modified(now + Duration::from_secs(60)).unwrap();
+        drop(recent);
+        let needed = [digests[1].clone()].into();
+        cache
+            .remove_partials_unused_since(now + Duration::from_secs(30), &needed)
+            .unwrap();
+        // a is claimed, b is needed, d was written after the cutoff.
+        assert_eq!(
+            digests
+                .iter()
+                .map(|digest| cache.partial_path(digest).exists())
+                .collect::<Vec<_>>(),
+            [true, true, false, true]
+        );
+        cache.remove_partial(&digests[1]).unwrap();
+        cache.remove_partial(&digests[1]).unwrap();
+        assert!(!cache.partial_path(&digests[1]).exists());
+        drop(still_claimed);
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn ingest_fixture(

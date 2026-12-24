@@ -29,6 +29,35 @@ pub fn current_rss_bytes() -> Option<u64> {
     (ok != 0).then_some(reading.WorkingSetSize as u64)
 }
 
+/// Bytes the calling user can still write on the drive holding the folder
+/// `path`, with a disk quota already taken into account.
+pub fn available_space(path: &std::path::Path) -> io::Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let wide = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let mut available = 0u64;
+    // SAFETY: `wide` is a NUL-terminated path that outlives the call, and
+    // `available` is writable for its duration. Null is allowed for the two
+    // totals that are not needed.
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &raw mut available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(available)
+}
+
 /// The native major, minor and build numbers, without a manifest-dependent version shim.
 pub fn version() -> io::Result<(u32, u32, u32)> {
     let mut reading = OSVERSIONINFOW {
