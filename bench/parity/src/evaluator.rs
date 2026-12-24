@@ -162,7 +162,7 @@ pub struct ObservedCase {
     pub readout: Option<(u32, u32)>,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Serialize)]
 pub struct Gates {
     pub complete: bool,
     pub dimension: bool,
@@ -197,6 +197,40 @@ pub struct Evaluation {
     pub metrics: Metrics,
     pub gates: Gates,
     pub failures: Vec<String>,
+}
+
+impl Evaluation {
+    /// Whether every gate holds. `failures` alone doesn't tell: it names only
+    /// malformed output, not a gate that a measured value misses.
+    pub fn passed(&self) -> bool {
+        let Gates {
+            complete,
+            dimension,
+            finite,
+            unit_norm,
+            cosine,
+            score,
+            ranking,
+            coverage_8192,
+            coverage,
+            semantics,
+        } = self.gates;
+        self.failures.is_empty()
+            && [
+                complete,
+                dimension,
+                finite,
+                unit_norm,
+                cosine,
+                score,
+                ranking,
+                coverage_8192,
+                coverage,
+                semantics,
+            ]
+            .into_iter()
+            .all(|gate| gate)
+    }
 }
 
 fn norm(v: &[f64]) -> f64 {

@@ -389,10 +389,19 @@ fn speech_self_check_real_metal() {
     assert_eq!(env::var("SYNAPSE_METAL_SPEECH_GPU").as_deref(), Ok("1"));
     let (root, state, lane) = fixture("speech-real-metal", "metal");
     let cfg = RuntimeConfig {
-        values: [(
-            "model_path".into(),
-            env::var("SYNAPSE_METAL_SPEECH_MODEL").unwrap(),
-        )]
+        values: [
+            (
+                "model_path".into(),
+                env::var("SYNAPSE_METAL_SPEECH_MODEL").unwrap(),
+            ),
+            (
+                "config_path".into(),
+                Path::new(&env::var("SYNAPSE_METAL_SPEECH_MODEL").unwrap())
+                    .with_file_name("config.json")
+                    .display()
+                    .to_string(),
+            ),
+        ]
         .into(),
     };
     drop(

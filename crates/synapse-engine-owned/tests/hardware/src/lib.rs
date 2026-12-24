@@ -203,8 +203,8 @@ mod tests {
             let json = serde_json::to_string_pretty(&result).unwrap();
             println!("{json}");
             write_result(&format!("{slug}.evaluation.json"), json.as_bytes());
-            if !result.failures.is_empty() {
-                failures.push((slug.clone(), result.failures));
+            if !result.passed() {
+                failures.push((slug.clone(), result.failures, result.gates));
             }
             engine.unload(&loaded);
         }

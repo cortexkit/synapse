@@ -48,6 +48,7 @@ fn committed_references_pass_every_profile_and_report_identity() {
         let fixtures = FixtureSet::load(&parity_dir(), &manifest, &profile.model).unwrap();
         let outputs = reference_outputs(&manifest, &profile.model, &fixtures);
         let report = evaluate(&manifest, id, "runtime-fingerprint", &fixtures, &outputs).unwrap();
+        assert!(report.passed(), "{id}: {report:?}");
         assert!(
             report.gates.complete
                 && report.gates.finite
@@ -163,6 +164,7 @@ fn embedding_dimension_finiteness_norm_and_cosine_are_independent() {
             &outputs,
         )
         .unwrap();
+        assert!(!report.passed(), "{kind}");
         match kind {
             "dimension" => assert!(!report.gates.dimension),
             "finite" => assert!(!report.gates.finite),

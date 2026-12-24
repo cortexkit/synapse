@@ -97,7 +97,7 @@ pub(super) fn run(
     let all_full_order = rankings
         .values()
         .all(|row| row["full_order_agrees"] == true);
-    let passed = baseline.failures.is_empty() && trial.failures.is_empty() && all_top1;
+    let passed = baseline.passed() && trial.passed() && all_top1;
     let path = output.join("parity.json");
     serde_json::to_writer_pretty(
         File::create(&path)?,
