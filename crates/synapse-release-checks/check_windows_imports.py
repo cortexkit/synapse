@@ -29,6 +29,7 @@ WINDOWS_DLLS = {
     "crypt32.dll",
     "kernel32.dll",
     "ntdll.dll",
+    "userenv.dll",
     "ws2_32.dll",
 }
 
