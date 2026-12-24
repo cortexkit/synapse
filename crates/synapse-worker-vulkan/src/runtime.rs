@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     collections::BTreeMap,
     ffi::CStr,
     io::Cursor,
@@ -521,11 +522,11 @@ impl Device {
         device.descriptor_layout = descriptor_layout;
         let pool_sizes = [vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::STORAGE_BUFFER)
-            .descriptor_count(7)];
+            .descriptor_count(7 * STEP_CAPACITY as u32)];
         let descriptor_pool = unsafe {
             raw.create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
-                    .max_sets(1)
+                    .max_sets(STEP_CAPACITY as u32)
                     .pool_sizes(&pool_sizes),
                 None,
             )
@@ -875,98 +876,135 @@ impl Arena {
         Ok(())
     }
 
-    fn dispatch(&self, params: Params, buffers: [&str; 7], count: u32) -> Result<()> {
+    /// Resolve one dispatch of the embedding and reranking kernels.
+    fn step(&self, params: Params, buffers: [&str; 7], count: u32) -> Result<Step> {
         let device = &self.device;
-        let cooperative = params.op == 1
-            && params.inner.is_multiple_of(16)
-            && params.cols.is_multiple_of(16)
-            && device.cooperative.is_some();
-        let pipeline = if params.op == 100 {
-            device.speech_gemm
-        } else if params.op >= 100 {
-            device.speech
-        } else if params.op == ATTENTION_OP {
-            device.attention
-        } else if cooperative {
-            device.cooperative.unwrap()
-        } else {
-            device.plain
+        let cooperative = device.cooperative.filter(|_| {
+            params.op == 1 && params.inner.is_multiple_of(16) && params.cols.is_multiple_of(16)
+        });
+        let (pipeline, groups) = match cooperative {
+            Some(pipeline) => (
+                pipeline,
+                params.rows.div_ceil(16) * params.cols.div_ceil(16),
+            ),
+            None if params.op == ATTENTION_OP => (device.attention, count.div_ceil(64)),
+            None => (device.plain, count.div_ceil(64)),
         };
-        let descriptors: Vec<_> = buffers
+        let descriptors = buffers
             .iter()
             .map(|name| self.descriptor(name))
             .collect::<Result<_>>()?;
-        let layouts = [device.descriptor_layout];
+        Ok(Step {
+            params,
+            descriptors,
+            pipeline,
+            groups,
+            work: step_work(&params, count),
+        })
+    }
+
+    /// Run the steps in order in one submission and wait until the GPU is done.
+    fn submit_steps(&self, steps: &[Step]) -> Result<()> {
+        let device = &self.device;
+        // The preceding submission has completed, so no command buffer still
+        // refers to a set of this pool.
         unsafe {
             device.raw.reset_descriptor_pool(
                 device.descriptor_pool,
                 vk::DescriptorPoolResetFlags::empty(),
             )?;
         }
-        let set = unsafe {
+        let layouts = vec![device.descriptor_layout; steps.len()];
+        let sets = unsafe {
             device.raw.allocate_descriptor_sets(
                 &vk::DescriptorSetAllocateInfo::default()
                     .descriptor_pool(device.descriptor_pool)
                     .set_layouts(&layouts),
             )
-        }?[0];
-        let writes: Vec<_> = descriptors
-            .iter()
-            .enumerate()
-            .map(|(i, d)| {
-                vk::WriteDescriptorSet::default()
-                    .dst_set(set)
-                    .dst_binding(i as u32)
-                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-                    .buffer_info(std::slice::from_ref(d))
-            })
-            .collect();
-        unsafe {
-            device.raw.update_descriptor_sets(&writes, &[]);
+        }?;
+        for (step, &set) in steps.iter().zip(&sets) {
+            let writes: Vec<_> = step
+                .descriptors
+                .iter()
+                .enumerate()
+                .map(|(i, d)| {
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(set)
+                        .dst_binding(i as u32)
+                        .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                        .buffer_info(std::slice::from_ref(d))
+                })
+                .collect();
+            unsafe { device.raw.update_descriptor_sets(&writes, &[]) };
         }
-        let groups = if params.op >= 100 {
-            speech_groups(&params, count)
-        } else if cooperative {
-            params.rows.div_ceil(16) * params.cols.div_ceil(16)
-        } else {
-            count.div_ceil(64)
-        };
-        let words = params.words();
-        let bytes: Vec<_> = words.into_iter().flat_map(u32::to_ne_bytes).collect();
         device.submit(|command| unsafe {
-            let barrier = [vk::MemoryBarrier::default()
-                .src_access_mask(vk::AccessFlags::MEMORY_WRITE)
-                .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE)];
-            device.raw.cmd_pipeline_barrier(
-                command,
-                vk::PipelineStageFlags::ALL_COMMANDS,
-                vk::PipelineStageFlags::COMPUTE_SHADER,
-                vk::DependencyFlags::empty(),
-                &barrier,
-                &[],
-                &[],
-            );
-            device
-                .raw
-                .cmd_bind_pipeline(command, vk::PipelineBindPoint::COMPUTE, pipeline);
-            device.raw.cmd_bind_descriptor_sets(
-                command,
-                vk::PipelineBindPoint::COMPUTE,
-                device.pipeline_layout,
-                0,
-                &[set],
-                &[],
-            );
-            device.raw.cmd_push_constants(
-                command,
-                device.pipeline_layout,
-                vk::ShaderStageFlags::COMPUTE,
-                0,
-                &bytes,
-            );
-            device
-                .raw
-                .cmd_dispatch(command, groups.min(65535), groups.div_ceil(65535), 1);
+            // Steps since the last barrier. They may run at the same time.
+            let mut together: &[Step] = &[];
+            for (index, (step, &set)) in steps.iter().zip(&sets).enumerate() {
+                let first = index == 0;
+                if first || together.iter().any(|earlier| step.conflicts_with(earlier)) {
+                    together = &steps[index..index];
+                    let (source_stage, source_access) = if first {
+                        // What the uploads and the preceding submission wrote.
+                        (
+                            vk::PipelineStageFlags::ALL_COMMANDS,
+                            vk::AccessFlags::MEMORY_WRITE,
+                        )
+                    } else {
+                        (
+                            vk::PipelineStageFlags::COMPUTE_SHADER,
+                            vk::AccessFlags::SHADER_WRITE,
+                        )
+                    };
+                    let barrier = [vk::MemoryBarrier::default()
+                        .src_access_mask(source_access)
+                        .dst_access_mask(
+                            vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                        )];
+                    device.raw.cmd_pipeline_barrier(
+                        command,
+                        source_stage,
+                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        vk::DependencyFlags::empty(),
+                        &barrier,
+                        &[],
+                        &[],
+                    );
+                }
+                together = &steps[index - together.len()..=index];
+                device.raw.cmd_bind_pipeline(
+                    command,
+                    vk::PipelineBindPoint::COMPUTE,
+                    step.pipeline,
+                );
+                device.raw.cmd_bind_descriptor_sets(
+                    command,
+                    vk::PipelineBindPoint::COMPUTE,
+                    device.pipeline_layout,
+                    0,
+                    &[set],
+                    &[],
+                );
+                let bytes: Vec<_> = step
+                    .params
+                    .words()
+                    .into_iter()
+                    .flat_map(u32::to_ne_bytes)
+                    .collect();
+                device.raw.cmd_push_constants(
+                    command,
+                    device.pipeline_layout,
+                    vk::ShaderStageFlags::COMPUTE,
+                    0,
+                    &bytes,
+                );
+                device.raw.cmd_dispatch(
+                    command,
+                    step.groups.min(65535),
+                    step.groups.div_ceil(65535),
+                    1,
+                );
+            }
             let barrier = [vk::MemoryBarrier::default()
                 .src_access_mask(vk::AccessFlags::SHADER_WRITE)
                 .dst_access_mask(vk::AccessFlags::MEMORY_READ)];
@@ -981,6 +1019,65 @@ impl Arena {
             );
         })
     }
+}
+
+/// The most steps that one submission of the embedding and reranking path holds.
+const STEP_CAPACITY: usize = 128;
+
+/// The most multiply-adds that share a submission. A short text takes hundreds of
+/// tiny steps, and waiting for the GPU after each of them took a third of the
+/// time. A submission must also end long before the two seconds
+/// after which Windows resets a GPU, on the slowest supported card and while
+/// others use its memory. A larger step runs alone. Grouping changes neither the
+/// steps nor their order, so results keep their bits.
+const SUBMISSION_WORK: u64 = 1 << 30;
+
+/// One dispatch, ready to be recorded.
+struct Step {
+    params: Params,
+    descriptors: Vec<vk::DescriptorBufferInfo>,
+    pipeline: vk::Pipeline,
+    groups: u32,
+    work: u64,
+}
+
+/// The binding that a kernel writes. It only reads the others.
+const OUTPUT_BINDING: usize = 2;
+
+impl Step {
+    /// Whether this step has to wait for an earlier one: it touches what the other
+    /// one writes, or writes what the other one reads.
+    fn conflicts_with(&self, earlier: &Self) -> bool {
+        let overlap = |a: &vk::DescriptorBufferInfo, b: &vk::DescriptorBufferInfo| {
+            a.offset < b.offset + b.range && b.offset < a.offset + a.range
+        };
+        let writes = |step: &Self, other: &Self| {
+            let output = step.descriptors[OUTPUT_BINDING];
+            other.descriptors.iter().any(|used| overlap(&output, used))
+        };
+        writes(earlier, self) || writes(self, earlier)
+    }
+}
+
+/// Roughly how many multiply-adds a dispatch takes.
+fn step_work(params: &Params, count: u32) -> u64 {
+    let product = |factors: &[u32]| factors.iter().map(|&f| u64::from(f)).product::<u64>();
+    match params.op {
+        1 => product(&[params.rows, params.cols, params.inner]),
+        2 => product(&[params.rows, params.cols]),
+        // Scores and weighted values.
+        ATTENTION_OP => 2 * product(&[params.rows, params.seq, params.heads, params.dim]),
+        _ => u64::from(count),
+    }
+}
+
+/// Steps that wait for their submission.
+#[derive(Default)]
+struct Queue {
+    steps: Vec<Step>,
+    work: u64,
+    /// Whether the GPU has completed a submission since progress was last reported.
+    completed: bool,
 }
 
 /// Speech GEMM flag: add the bias bound at binding 4.
@@ -1020,7 +1117,7 @@ struct SpeechDispatch {
 }
 
 /// Keeps descriptor sets immutable until the complete layer has finished. The
-/// embedding/reranking path retains its independent single-dispatch pool.
+/// embedding/reranking path has a pool of its own.
 struct SpeechBatch {
     device: Arc<Device>,
     pool: vk::DescriptorPool,
@@ -1336,6 +1433,7 @@ impl Params {
 
 pub struct Engine {
     arena: Arena,
+    queue: RefCell<Queue>,
     model: Model,
     profile: Profile,
     manifest_context: u32,
@@ -1377,6 +1475,19 @@ impl Engine {
             arena.slices.insert("qkv:k".into(), (base + q, kv));
             arena.slices.insert("qkv:v".into(), (base + q + kv, kv));
         }
+        // The plan has room for the pooled row of one sequence. A group needs one
+        // per sequence, and the MLP's buffers are free again when pooling starts.
+        for (small, free) in [
+            ("activation:pooled", "activation:mlp_act"),
+            ("activation:head_scratch", "activation:mlp_in"),
+        ] {
+            if let Some(&large) = arena.slices.get(free) {
+                arena
+                    .slices
+                    .entry(small.into())
+                    .and_modify(|slice| *slice = large);
+            }
+        }
         for (name, tensor) in &header.tensors {
             let mut bytes = data[tensor.data_offsets.0..tensor.data_offsets.1].to_vec();
             arena.transfer(&format!("weight:{name}"), &mut bytes, true)?;
@@ -1387,6 +1498,7 @@ impl Engine {
         );
         Ok(Self {
             arena,
+            queue: RefCell::default(),
             model,
             profile,
             manifest_context: context,
@@ -1408,7 +1520,7 @@ impl Engine {
         values: &str,
         count: u32,
     ) -> Result<()> {
-        self.arena.dispatch(
+        let step = self.arena.step(
             p,
             [
                 input,
@@ -1420,7 +1532,27 @@ impl Engine {
                 values,
             ],
             count,
-        )
+        )?;
+        let mut queue = self.queue.borrow_mut();
+        let full = queue.steps.len() == STEP_CAPACITY || queue.work + step.work > SUBMISSION_WORK;
+        if full {
+            self.flush(&mut queue)?;
+        }
+        queue.work += step.work;
+        queue.steps.push(step);
+        Ok(())
+    }
+
+    /// Have the GPU run everything that is queued, and wait for it.
+    fn flush(&self, queue: &mut Queue) -> Result<()> {
+        if queue.steps.is_empty() {
+            return Ok(());
+        }
+        let steps = std::mem::take(&mut queue.steps);
+        queue.work = 0;
+        self.arena.submit_steps(&steps)?;
+        queue.completed = true;
+        Ok(())
     }
     // Matrix geometry and buffer operands remain explicit at projection call sites.
     #[allow(clippy::too_many_arguments)]
@@ -1503,14 +1635,18 @@ impl Engine {
             longest <= self.profile.vulkan_sub_batch_max_tokens.unwrap() as usize,
             "sequence_too_long"
         );
-        let mut result = Vec::new();
-        // The arena holds one sequence at a time. Run each row at its own width
-        // to avoid projecting and attending to padding from longer rows.
-        crate::for_each_inference_row(sequences, self.model.grammar()?.pad.id as i32, |row| {
-            result.extend(self.forward(row, progress)?);
+        let pad_id = self.model.grammar()?.pad.id as i32;
+        let dimension = self.model.output()?.dimension as usize;
+        let mut result = vec![0.0; sequences.len() * dimension];
+        for group in crate::inference_groups(sequences) {
+            let rows: Vec<_> = group.iter().map(|&i| sequences[i].clone()).collect();
+            let padded = crate::pad(&rows, pad_id).map_err(anyhow::Error::msg)?;
+            let values = self.forward(&padded, progress)?;
+            for (&index, row) in group.iter().zip(values.chunks_exact(dimension)) {
+                result[index * dimension..][..dimension].copy_from_slice(row);
+            }
             progress()?;
-            Ok(())
-        })?;
+        }
         Ok(result)
     }
 
@@ -1546,6 +1682,8 @@ impl Engine {
             padded.ids.iter().all(|id| *id >= 0 && *id < vocab),
             "invalid_tokens"
         );
+        // A text that failed midway may have left steps behind.
+        self.queue.take();
         self.arena.transfer(
             "activation:token_ids",
             &mut padded
@@ -1597,7 +1735,6 @@ impl Engine {
             // The first layer's residual must be the normalized embeddings.
             self.copy("activation:normed", "activation:hidden", rows * h, dummy)?;
         }
-        progress()?;
         for layer in 0..arch.int("num_hidden_layers")? {
             let prefix = format!("layers.{layer}");
             if modern {
@@ -1890,9 +2027,11 @@ impl Engine {
                 true,
             )?;
             self.copy("activation:normed", "activation:hidden", rows * h, dummy)?;
-            // Each dispatch above waits for queue idle. This layer's GPU work
-            // has completed before reporting progress; submission alone is not enough.
-            progress()?;
+            // Only work that the GPU has completed counts as progress; queued or
+            // submitted steps don't.
+            if std::mem::take(&mut self.queue.borrow_mut().completed) {
+                progress()?;
+            }
         }
         self.norm(
             rows,
@@ -2065,6 +2204,7 @@ impl Engine {
                 )?;
             }
         }
+        self.flush(&mut self.queue.borrow_mut())?;
         let mut bytes = vec![0; (batch * output_dim * 4) as usize];
         self.arena.transfer("result", &mut bytes, false)?;
         Ok(bytes

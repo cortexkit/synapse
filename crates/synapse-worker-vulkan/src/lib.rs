@@ -88,19 +88,29 @@ pub fn pad(sequences: &[Vec<i32>], pad_id: i32) -> Result<Padded, String> {
     })
 }
 
+/// The most tokens, padding included, that share the steps of one forward pass.
 #[cfg(any(feature = "vulkan", test))]
-fn for_each_inference_row(
-    sequences: &[Vec<i32>],
-    pad_id: i32,
-    mut run_row: impl FnMut(&Padded) -> anyhow::Result<()>,
-) -> anyhow::Result<()> {
-    // Reject malformed batches before running any rows.
-    padding_width(sequences).map_err(anyhow::Error::msg)?;
-    for sequence in sequences {
-        let row = pad(std::slice::from_ref(sequence), pad_id).map_err(anyhow::Error::msg)?;
-        run_row(&row)?;
+const GROUP_TOKENS: usize = 512;
+
+/// Which sequences run together, as positions in `sequences`.
+///
+/// Every step takes a minimum time, however few rows it has, and a card is only
+/// busy with a few hundred. So short sequences share a pass, padded to the longest
+/// of them; longer ones run alone. Padding doesn't change the bits of a result.
+#[cfg(any(feature = "vulkan", test))]
+fn inference_groups(sequences: &[Vec<i32>]) -> Vec<Vec<usize>> {
+    let mut order: Vec<_> = (0..sequences.len()).collect();
+    order.sort_by_key(|&index| std::cmp::Reverse(sequences[index].len()));
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for index in order {
+        match groups.last_mut() {
+            Some(group) if (group.len() + 1) * sequences[group[0]].len() <= GROUP_TOKENS => {
+                group.push(index);
+            }
+            _ => groups.push(vec![index]),
+        }
     }
-    Ok(())
+    groups
 }
 
 #[cfg(test)]
@@ -109,15 +119,12 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     #[test]
-    fn mixed_lengths_dispatch_at_each_rows_own_width() {
-        let sequences = [vec![1; 7], vec![2; 1_000], vec![3; 300]];
-        let mut dispatched = Vec::new();
-        for_each_inference_row(&sequences, 0, |row| {
-            dispatched.push(row.width);
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(dispatched, [7, 1_000, 300]);
+    fn short_sequences_share_a_pass_and_long_ones_run_alone() {
+        let sequences = [7, 1_000, 200, 300, 230, 10, 100].map(|length| vec![1; length]);
+        assert_eq!(
+            inference_groups(&sequences),
+            [vec![1], vec![3], vec![4, 2], vec![6, 5, 0]]
+        );
     }
 
     #[test]
