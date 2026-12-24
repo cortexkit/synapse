@@ -210,18 +210,18 @@ async fn catalog_download_refuses_a_body_at_the_chunk_that_passes_its_pinned_siz
 #[tokio::test]
 async fn early_download_cancel_leaves_no_partial_file_or_bookkeeping() {
     let (root, state) = isolated_catalog_state("download-early-cancel", true);
-    // Neither call awaits anything, so on this single-threaded runtime the
-    // spawned download task cannot start until the cancel has committed.
-    let accepted = response_result(
-        models_download(state.clone(), json!({"catalog_id":"gte-modernbert-base"})).await,
-        "models.download",
-    );
-    let job = accepted["job_id"].as_str().unwrap().to_string();
+    // Admit the job without starting it, so that the cancel surely comes first.
+    let admission = admit_catalog_download(&state, "gte-modernbert-base", None).unwrap();
+    let store::DownloadAdmission::Created(record) = admission else {
+        panic!("a new download must create a job");
+    };
+    let job = record.job_id.clone();
     let cancelled = response_result(
         models_download_cancel(state.clone(), json!({"job_id": job})).await,
         "models.download.cancel",
     );
     assert_eq!(cancelled["state"], "cancelled", "{cancelled}");
+    execute_catalog_download(state.clone(), record).await;
     wait_for_sole_reference(&state).await;
     assert!(
         !root.join("cache/catalog-partial").exists(),

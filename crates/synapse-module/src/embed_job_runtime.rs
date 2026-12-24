@@ -905,55 +905,27 @@ pub(crate) async fn submit_catalog_embed_job(
             "job-shaped embed.batch requires a non-empty request_key",
         );
     };
+    let key = key.to_owned();
+    // Admission waits for a lock and writes the store. The job is started in the
+    // same task: a caller that goes away in between must not leave a recorded
+    // job that never runs.
+    tokio::task::spawn_blocking(move || {
+        start_catalog_embed_job(state, entry, backend, params, &key)
+            .unwrap_or_else(|refusal| refusal)
+    })
+    .await
+    .unwrap_or_else(|error| channel_error("store_failure", format!("admitting the job: {error}")))
+}
+
+fn start_catalog_embed_job(
+    state: Arc<ModuleState>,
+    entry: catalog::CatalogEntry,
+    backend: catalog::CatalogBackend,
+    params: Value,
+    key: &str,
+) -> Result<HandlerOutcome, HandlerOutcome> {
     let digest = compute_request_digest("embed.batch", &backend.lane_id(&entry.id), &params, &[]);
-    let admission = {
-        let _disk = state
-            .runtime
-            .catalog_disk
-            .lock()
-            .expect("catalog disk lock");
-        if let Err(e) = select_catalog_lane(
-            &state,
-            Some(&backend.lane_id(&entry.id)),
-            ModelTask::Embed,
-            Some(&backend.fingerprint),
-            None,
-        ) {
-            return result_outcome(error_payload(&state, e));
-        }
-        match state.store.admit_job(
-            key,
-            &digest,
-            "embed.batch",
-            state.module_generation,
-            &params,
-            now_ms(),
-            state.runtime.jobs.execution_ttl_ms,
-            state.runtime.jobs.result_retention_ttl_ms,
-        ) {
-            Ok(admission) => {
-                if matches!(admission, JobAdmission::Admitted(_)) {
-                    state
-                        .runtime
-                        .catalog_jobs
-                        .lock()
-                        .expect("catalog jobs")
-                        .insert(admission.record().job_id.clone(), entry.id.clone());
-                }
-                admission
-            }
-            Err(e @ SynapseStoreError::IdempotencyConflict { .. }) => {
-                return result_outcome(error_payload(
-                    &state,
-                    WireOperationError::from_stable(
-                        StableError::idempotency_conflict(),
-                        e.to_string(),
-                    ),
-                ))
-            }
-            Err(e) => return channel_error("store_failure", e.to_string()),
-        }
-    };
+    let admission = admit_catalog_embed_job(&state, &entry, &backend, key, &digest, &params)?;
     let record = admission.record().clone();
     if let Err(error) =
         embed_job::refuse_foreign_retained_pages(&state, &admission, &backend.fingerprint)
@@ -964,7 +936,7 @@ pub(crate) async fn submit_catalog_embed_job(
             .lock()
             .expect("catalog jobs")
             .remove(&record.job_id);
-        return result_outcome(error_payload(&state, error));
+        return Err(result_outcome(error_payload(&state, error)));
     }
     let response = job_status_payload(&state, &record);
     if matches!(admission, JobAdmission::Admitted(_)) {
@@ -973,5 +945,60 @@ pub(crate) async fn submit_catalog_embed_job(
             state, record, entry, backend, params, digest,
         ));
     }
-    result_outcome(response)
+    Ok(result_outcome(response))
+}
+
+/// Records the job and registers it as a holder of its model, both under
+/// `catalog_disk`, so a removal either precedes the install check or finds the
+/// job. Blocks on that lock.
+fn admit_catalog_embed_job(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: &catalog::CatalogBackend,
+    key: &str,
+    digest: &str,
+    params: &Value,
+) -> Result<JobAdmission, HandlerOutcome> {
+    let _disk = state
+        .runtime
+        .catalog_disk
+        .lock()
+        .expect("catalog disk lock");
+    if let Err(e) = select_catalog_lane(
+        state,
+        Some(&backend.lane_id(&entry.id)),
+        ModelTask::Embed,
+        Some(&backend.fingerprint),
+        None,
+    ) {
+        return Err(result_outcome(error_payload(state, e)));
+    }
+    let admission = state
+        .store
+        .admit_job(
+            key,
+            digest,
+            "embed.batch",
+            state.module_generation,
+            params,
+            now_ms(),
+            state.runtime.jobs.execution_ttl_ms,
+            state.runtime.jobs.result_retention_ttl_ms,
+        )
+        .map_err(|e| match e {
+            SynapseStoreError::IdempotencyConflict { .. } => result_outcome(error_payload(
+                state,
+                WireOperationError::from_stable(StableError::idempotency_conflict(), e.to_string()),
+            )),
+            _ => channel_error("store_failure", e.to_string()),
+        })?;
+    if matches!(admission, JobAdmission::Admitted(_)) {
+        state
+            .runtime
+            .catalog_jobs
+            .lock()
+            .expect("catalog jobs")
+            .insert(admission.record().job_id.clone(), entry.id.clone());
+    }
+    Ok(admission)
 }

@@ -18,6 +18,13 @@ pub(crate) async fn cache_gc(state: Arc<ModuleState>, params: Value) -> HandlerO
             )
         }
     };
+    // Waits for a lock, then lists, reads and deletes files.
+    tokio::task::spawn_blocking(move || collect_cache_garbage(&state, params))
+        .await
+        .unwrap_or_else(|error| channel_error("store_failure", format!("cache.gc: {error}")))
+}
+
+fn collect_cache_garbage(state: &ModuleState, params: CacheGcParams) -> HandlerOutcome {
     let now = now_ms();
     let grace_ms = params.grace_ms.unwrap_or(60_000);
     let _catalog_disk = state
@@ -25,9 +32,9 @@ pub(crate) async fn cache_gc(state: Arc<ModuleState>, params: Value) -> HandlerO
         .catalog_disk
         .lock()
         .expect("catalog disk lock");
-    let roots = match catalog_cache_roots(&state) {
+    let roots = match catalog_cache_roots(state) {
         Ok(r) => r,
-        Err(e) => return channel_error("store_failure", e.to_string()),
+        Err(e) => return result_outcome(error_payload(state, e)),
     };
     let _catalog_roots = match roots
         .iter()
@@ -35,7 +42,7 @@ pub(crate) async fn cache_gc(state: Arc<ModuleState>, params: Value) -> HandlerO
         .collect::<Result<Vec<_>, _>>()
     {
         Ok(r) => r,
-        Err(e) => return result_outcome(error_payload(&state, cache_error_to_wire(e))),
+        Err(e) => return result_outcome(error_payload(state, cache_error_to_wire(e))),
     };
     let result: Result<Vec<CacheGcOutcome>, ModelCacheError> = (|| {
         let sweep_started = SystemTime::now();
@@ -79,7 +86,7 @@ pub(crate) async fn cache_gc(state: Arc<ModuleState>, params: Value) -> HandlerO
                 "outcomes": outcomes,
             }))
         }
-        Err(error) => result_outcome(error_payload(&state, cache_error_to_wire(error))),
+        Err(error) => result_outcome(error_payload(state, cache_error_to_wire(error))),
     }
 }
 
@@ -295,13 +302,16 @@ fn remove_catalog_file(path: &Path) -> std::io::Result<()> {
         Err(e) => Err(e),
     }
 }
-fn catalog_cache_roots(state: &ModuleState) -> Result<Vec<String>, SynapseStoreError> {
+fn catalog_cache_roots(state: &ModuleState) -> Result<Vec<String>, WireOperationError> {
     let mut roots = state.store.sqlite().with_conn(|conn| {
         let mut query = conn.prepare("SELECT digest FROM catalog_install_members UNION SELECT digest FROM download_acquisitions")?;
         let roots = query.query_map([],|r| r.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
         Ok(roots)
-    })?;
-    for model in state.store.catalog_models()? {
+    })
+    .map_err(catalog_store_error)?;
+    // Install rows don't name the packages converted from the downloaded files.
+    roots.extend(catalog_disk::digests_in_use(state)?);
+    for model in state.store.catalog_models().map_err(catalog_store_error)? {
         for locator in std::iter::once(&model.model_locator)
             .chain(std::iter::once(&model.tokenizer_locator))
             .chain(model.config_locator.iter())

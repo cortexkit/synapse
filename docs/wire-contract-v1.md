@@ -1019,7 +1019,8 @@ restore the pre-upgrade store backup before restarting the older binary.
   live execution state. The contract lives in per-request budgets, not this
   snapshot.
 - **cache.gc** — model cache management (content-addressed, shared-lease
-  readers, two-phase GC; GC never deletes under a live reader or a pin).
+  readers, two-phase GC; GC never deletes under a live reader or a pin, nor the
+  downloaded files and converted packages of an installed or loading model).
 
 ### Model unload
 

@@ -1,7 +1,8 @@
-//! The files that loads leave in the model folder.
+//! The files that loads leave in the model folder, and who may hold its lock.
 
 use super::*;
 use catalog_runtime_tests::isolated_catalog_state;
+use tests::response_result;
 
 const GTE: &str = "gte-modernbert-base";
 const QWEN_ASR: &str = catalog::qwen_asr::MODEL;
@@ -34,11 +35,172 @@ fn install(state: &ModuleState, id: &str, backend: &str, members: &[&str]) {
         .unwrap();
 }
 
+async fn remove(state: &Arc<ModuleState>, id: &str) -> Value {
+    response_result(
+        models_remove(state.clone(), json!({"catalog_id":id})).await,
+        "models.remove",
+    )
+}
+
 fn write_blob(state: &ModuleState, digest: &str, bytes: &[u8]) -> PathBuf {
     let path = state.model_cache.blob_path(digest);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, bytes).unwrap();
     path
+}
+
+fn converted_digest(state: &ModuleState, id: &str, backend: &str) -> String {
+    let entry = state.runtime.release_catalog.entry(id).unwrap();
+    let profile = entry.backend(backend).unwrap().profile.as_deref().unwrap();
+    CatalogProfile::load(profile)
+        .unwrap()
+        .artifact_digest()
+        .trim_start_matches("sha256:")
+        .into()
+}
+
+#[tokio::test]
+async fn cache_gc_keeps_the_converted_packages_of_installed_models() {
+    let (root, mut state) = isolated_catalog_state("gc-converted", true);
+    let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
+    runtime.cache_max_bytes = 0;
+    let digest = converted_digest(&state, GTE, "vulkan");
+    install(&state, GTE, "vulkan", &[]);
+    let package = write_blob(&state, &digest, b"converted");
+    let meta = state.model_cache.meta_path(&digest);
+    fs::create_dir_all(meta.parent().unwrap()).unwrap();
+    fs::write(
+        &meta,
+        json!({"digest":format!("sha256:{digest}"),"source_url":"","format":"safetensors","validation_state":"valid"}).to_string(),
+    )
+    .unwrap();
+    // The first pass would mark an unused file, the second would delete it.
+    for _ in 0..2 {
+        let swept = response_result(
+            cache_gc(state.clone(), json!({"grace_ms":0})).await,
+            "cache.gc",
+        );
+        assert_eq!(swept["outcomes"][0]["state"], "kept", "{swept}");
+    }
+    assert!(package.exists());
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A first load can take minutes. It must hold neither the folder's lock, which
+/// other callers need, nor be invisible to a removal.
+// The guard stands in for a load's slow work, which outlives the removal.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test(start_paused = true)]
+async fn a_loading_speech_model_holds_its_files_but_not_the_folder_lock() {
+    let (root, state) = isolated_catalog_state("load-outside-lock", true);
+    install(&state, QWEN_ASR, "cuda", &[]);
+    let lane = "qwen3-asr-1.7b-cuda";
+    // Stands in for the hashing and converting of another lane of the model.
+    let preparation = catalog_disk::catalog_preparation_lock(&state.runtime, QWEN_ASR);
+    let preparing = catalog_disk::hold_preparation(&preparation);
+    let loading = std::thread::spawn({
+        let state = state.clone();
+        move || {
+            let entry = state.runtime.release_catalog.entry(QWEN_ASR).unwrap();
+            let backend = entry.backend("cuda").unwrap();
+            catalog::qwen_asr::ensure_host(&state, entry, backend).map(|_| ())
+        }
+    });
+    while !state
+        .runtime
+        .catalog_loads
+        .lock()
+        .unwrap()
+        .contains_key(lane)
+    {
+        assert!(!loading.is_finished(), "the load ended before it prepared");
+        std::thread::yield_now();
+    }
+    let free = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(1));
+        state.runtime.catalog_disk.try_lock().is_ok()
+    });
+    let refused = if free {
+        remove(&state, QWEN_ASR).await
+    } else {
+        Value::Null
+    };
+    drop(preparing);
+    let result = loading.join().unwrap();
+    assert!(free, "the load holds the folder's lock while it works");
+    assert_eq!(
+        refused["error"]["details"]["holders"],
+        json!([{"kind":"request","lease_id":format!("catalog-load:{lane}")}]),
+        "{refused}"
+    );
+    // No file was ever downloaded in this fixture.
+    assert_eq!(result.unwrap_err().code, "artifact_invalid");
+    assert!(state.runtime.catalog_loads.lock().unwrap().is_empty());
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Each handler waits for the folder's lock while the only runtime thread keeps
+/// serving other work.
+#[test]
+fn handlers_wait_for_the_folder_lock_off_the_runtime_threads() {
+    let (root, state) = isolated_catalog_state("handlers-off-runtime", true);
+    install(&state, GTE, "metal", &[]);
+    let mut blocking = Vec::new();
+    for method in [
+        "models.download",
+        "models.download.cancel",
+        "cache.gc",
+        "embed.batch",
+    ] {
+        let disk = state.runtime.catalog_disk.lock().unwrap();
+        let (served, serving) = std::sync::mpsc::channel();
+        let handler = std::thread::spawn({
+            let state = state.clone();
+            move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                runtime.block_on(async {
+                    let call = async {
+                        match method {
+                            "models.download" => {
+                                // An unknown model is refused under the lock,
+                                // so this starts no download.
+                                models_download(state, json!({"catalog_id":"no-such-model"})).await
+                            }
+                            "models.download.cancel" => {
+                                models_download_cancel(state, json!({"job_id":"none"})).await
+                            }
+                            "cache.gc" => cache_gc(state, json!({})).await,
+                            _ => {
+                                let entry =
+                                    state.runtime.release_catalog.entry(GTE).unwrap().clone();
+                                let backend = entry.backend("cuda").unwrap().clone();
+                                let params = json!({"request_key":"waits"});
+                                submit_catalog_embed_job(state, entry, backend, params).await
+                            }
+                        }
+                    };
+                    // Polled in order: the second runs when the first waits.
+                    tokio::join!(biased; call, async { served.send(()).unwrap() }).0
+                });
+            }
+        });
+        if serving.recv_timeout(Duration::from_secs(5)).is_err() {
+            blocking.push(method);
+        }
+        drop(disk);
+        handler.join().unwrap();
+    }
+    assert!(
+        blocking.is_empty(),
+        "these block a runtime thread on the lock: {blocking:?}"
+    );
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -94,7 +256,7 @@ fn a_built_file_is_hashed_again_only_after_it_changed() {
             &path,
             |path| {
                 *hashes += 1;
-                sha256_file(path).ok()
+                sha256_file(path)
             },
         )
         .unwrap()

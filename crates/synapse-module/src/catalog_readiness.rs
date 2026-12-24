@@ -101,7 +101,9 @@ pub(crate) fn catalog_lane_lock(runtime: &RuntimeState, id: &str) -> Arc<tokio::
 //    call at a time, taken before the execution permit so a queued request
 //    does not hold a permit. Direct-ANE lanes skip it: their worker stream
 //    serialises calls, and they take the permit after that stream.
-// No path takes the lane lock while it holds a serving-gate guard.
+// No embedding or reranking path takes the lane lock while it holds a
+// serving-gate guard. A speech lane does: its job keeps the serving guard and
+// the host owner while a first load runs under the lane lock.
 pub(crate) fn lane_serving_gate(runtime: &RuntimeState, id: &str) -> Arc<tokio::sync::RwLock<()>> {
     runtime
         .serving_gates
@@ -950,7 +952,8 @@ pub(crate) async fn run_lane_check(
                 format!("model '{model_id}' is not loaded"),
             )
         })?;
-    let model = check_profile_model(state, model, guard).await?;
+    check_profile_model(state, model.clone()).await?;
+    drop(guard);
     start_ready_lane_work(&state.runtime, &model);
     Ok(model)
 }
@@ -986,13 +989,14 @@ pub(crate) fn start_work_for_already_checked_lane(
         return;
     }
     let state = state.clone();
-    let model = model.clone();
+    // Only the lane's name: a task that kept the model while it waits for the
+    // lane lock would look like a live request to whoever unloads the lane
+    // under that lock.
+    let lane = model.model_id.clone();
     tokio::spawn(async move {
-        let guard = catalog_lane_lock(&state.runtime, &model.model_id)
-            .lock_owned()
-            .await;
+        let guard = catalog_lane_lock(&state.runtime, &lane).lock_owned().await;
         drop(guard);
-        if profile_check_passed(&state, &model.model_id).is_ok_and(|m| m.is_some()) {
+        if let Ok(Some(model)) = profile_check_passed(&state, &lane) {
             start_ready_lane_work(&state.runtime, &model);
         }
     });
@@ -1049,11 +1053,11 @@ pub(crate) fn profile_check_identity(
 // copied from bench/parity, checked by SHA-256 and embedded in synapse-certify.
 // Use the production execution path so validation exercises the same worker
 // and hardware routing as serving requests, not a separate implementation.
+// The caller holds the lane lock.
 async fn check_profile_model(
     state: &ModuleState,
     model: Arc<EmbeddingModel>,
-    _lane: tokio::sync::OwnedMutexGuard<()>,
-) -> Result<Arc<EmbeddingModel>, WireOperationError> {
+) -> Result<(), WireOperationError> {
     let profile = model
         .engine_identity
         .build_flags
@@ -1069,7 +1073,7 @@ async fn check_profile_model(
         }
     };
     match profile_preload_check_status(state, &id)?.as_str() {
-        "passed" => return Ok(model),
+        "passed" => return Ok(()),
         "failed" => {
             return Err(profile_preload_check_error(
                 profile,
@@ -1112,11 +1116,9 @@ async fn check_profile_model(
         .lock()
         .expect("verdict override")
     {
-        catalog_complete_check(state, &id, generation, "passed", None)?;
-        return Ok(model);
+        return catalog_complete_check(state, &id, generation, "passed", None).map(|_| ());
     }
-    complete_profile_preload_check(state, profile, &id, generation, &evaluation)?;
-    Ok(model)
+    complete_profile_preload_check(state, profile, &id, generation, &evaluation)
 }
 
 #[cfg(test)]
@@ -1613,22 +1615,28 @@ async fn ensure_catalog_lane_ready_owned(
             let backend = verify_backend;
             let lane = verify_lane;
             let lock_started = std::time::Instant::now();
-            let _disk = state.runtime.catalog_disk.lock().expect("catalog disk lock");
+            let (install, lease) = catalog_disk::begin_catalog_load(&state, &entry, &backend)?;
             catalog_validation_timing(&lane, "disk_lock", lock_started);
-            let install = current_catalog_install(&state,&entry,&backend.backend)?.ok_or_else(|| catalog_wire_error("model_not_installed",json!({"catalog_id":entry.id,"lane_id":lane,"download_op":"models.download","download_job_id":null}),"catalog installation disappeared"))?;
+            let preparation = catalog_disk::catalog_preparation_lock(&state.runtime, &entry.id);
+            let _preparation = catalog_disk::hold_preparation(&preparation);
             for (_, file) in entry.backend_named_files(&backend.backend) {
                 let member = install
                     .members
                     .iter()
                     .find(|m| m.path == file.path)
                     .ok_or_else(|| catalog_artifact_error(file, None, None))?;
+                let path = state.model_cache.blob_path(&member.digest);
+                let checked = catalog_file_stamp(&path);
                 let size = CatalogCache(&state.model_cache)
                     .blob_size(&member.digest)
                     .map_err(catalog_store_error)?;
-                let path = state.model_cache.blob_path(&member.digest);
                 let hash_started = std::time::Instant::now();
                 let digest = verified_catalog_file_digest(
-                    &state.store, &install, &file.path, &file.sha256, &path,
+                    &state.store,
+                    &install,
+                    &file.path,
+                    &file.sha256,
+                    &path,
                     hash_model_file,
                 )?;
                 catalog_validation_timing(&lane, &file.path, hash_started);
@@ -1637,15 +1645,24 @@ async fn ensure_catalog_lane_ready_owned(
                     || member.digest != file.sha256
                 {
                     let error = catalog_artifact_error(file, digest, size);
-                    state
-                        .store
-                        .quarantine_catalog_blob(
-                            &member.digest,
-                            &serde_json::to_value(&error).expect("wire error"),
-                            &CatalogCache(&state.model_cache),
-                            now_ms(),
-                        )
-                        .map_err(catalog_store_error)?;
+                    let _disk = state
+                        .runtime
+                        .catalog_disk
+                        .lock()
+                        .expect("catalog disk lock");
+                    // The file was read without the lock. Delete only the file
+                    // that was found bad, not one published in its place since.
+                    if catalog_file_stamp(&path) == checked {
+                        state
+                            .store
+                            .quarantine_catalog_blob(
+                                &member.digest,
+                                &serde_json::to_value(&error).expect("wire error"),
+                                &CatalogCache(&state.model_cache),
+                                now_ms(),
+                            )
+                            .map_err(catalog_store_error)?;
+                    }
                     return Err(error);
                 }
             }
@@ -1666,18 +1683,27 @@ async fn ensure_catalog_lane_ready_owned(
                 }
                 slot.state = ModelRuntimeState::Loading;
             }
-            Ok(())
-        }).await.unwrap_or_else(|error| Err(WireOperationError::from_stable(
-            StableError::engine_crashed(Some(250)), format!("catalog verification task failed: {error}"),
-        )));
-        if let Err(error) = verified {
-            set_model_slot_state(
-                &state.runtime,
-                &lane,
-                ModelRuntimeState::Failed(error.clone()),
-            );
-            return Err(error);
-        }
+            Ok(lease)
+        })
+        .await
+        .unwrap_or_else(|error| {
+            Err(WireOperationError::from_stable(
+                StableError::engine_crashed(Some(250)),
+                format!("catalog verification task failed: {error}"),
+            ))
+        });
+        // Kept until the engine has opened the files.
+        let _lease = match verified {
+            Ok(lease) => lease,
+            Err(error) => {
+                set_model_slot_state(
+                    &state.runtime,
+                    &lane,
+                    ModelRuntimeState::Failed(error.clone()),
+                );
+                return Err(error);
+            }
+        };
         let load_state = state.clone();
         let load_lane = lane.clone();
         // The lane guard belongs to this task, not the waiting request. A request

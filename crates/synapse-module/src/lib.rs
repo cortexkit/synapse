@@ -277,7 +277,32 @@ struct RuntimeState {
     download_locks: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
     download_bytes: Mutex<BTreeMap<String, (u64, u64)>>,
     download_timing: catalog_fetch::Timing,
+    /// Serializes bookkeeping on the model folder: checking or changing which
+    /// catalog models are installed, publishing and deleting their files.
+    /// Hold it only for that. Hashing, converting, starting a worker and loading
+    /// happen after it is released, under a `CatalogLoadLease` that removal and
+    /// `cache.gc` respect (see `catalog_disk`), so a load that takes minutes
+    /// never blocks another caller here.
+    ///
+    /// Lock order, outermost first:
+    /// 1. A lane's guards. A speech lane: `lane_serving_gate`, then its host
+    ///    owner (`media.lanes`), then `catalog_lane_lock`, the order a running
+    ///    recording takes them in. Any other lane: `catalog_lane_lock`, then
+    ///    `lane_serving_gate`.
+    /// 2. The preparation lock of the model (`catalog_preparations`).
+    /// 3. A download's publish fence (`download_locks`).
+    /// 4. `catalog_disk`.
+    /// 5. The short maps below and SQLite.
+    ///
+    /// Code holding `catalog_disk` may try a guard of step 1 but never waits
+    /// for one. The media gate and `catalog_disk` are never held together: every
+    /// speech call needs that gate. Both locks block their thread, so an async
+    /// handler takes them inside `spawn_blocking`.
     catalog_disk: Mutex<()>,
+    /// Loads per lane between their install check and the end of loading.
+    catalog_loads: Mutex<BTreeMap<String, usize>>,
+    /// One lock per catalog model whose files are being checked or converted.
+    catalog_preparations: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
     self_check_holders: Mutex<BTreeMap<String, String>>,
     catalog_jobs: Mutex<BTreeMap<String, String>>,
     embed_digest_writers: embed_job::DigestWriters,
@@ -518,6 +543,7 @@ impl Clock for SystemClock {
 #[path = "catalog_lane_tests.rs"]
 mod catalog_lane_tests;
 
+mod catalog_disk;
 mod catalog_remove;
 #[cfg(test)]
 mod catalog_remove_tests;

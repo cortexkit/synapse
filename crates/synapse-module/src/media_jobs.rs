@@ -585,18 +585,22 @@ enum Admission {
     },
 }
 
-/// Admits a submit in three steps so that reading and inspecting a large
-/// recording never holds a shared lock: checks under the media gate (the
-/// catalog-disk lock only for the install decision), then reading, inspection
-/// and staging with no lock held, then a recheck and the job record under the
-/// media gate again. Run it on the blocking pool.
+/// Admits a submit in steps so that no shared lock is held longer than its
+/// decision takes: the replay check under the media gate, the install decision
+/// under the catalog-disk lock, the other checks under the gate again, then
+/// reading, inspection and staging of a large recording with no lock held, and
+/// at last a recheck and the job record under the gate. The gate is released
+/// before waiting for the catalog-disk lock, because every other speech call
+/// needs the gate. Run it on the blocking pool.
 fn admit_submission(state: &Arc<ModuleState>, owner: &str, params: Value) -> Answer<Admission> {
     let binding = persistence::binding(&params);
     let client = string(&params, "client_job_id")?.to_owned();
-    let gate = state.runtime.media.gate.lock().expect("media gate");
-    persistence::sweep(state, clock_ms(state))?;
-    if let Some(id) = persistence::replay(state, owner, &client, &binding)? {
-        return Ok(Admission::Replay(id));
+    {
+        let _gate = state.runtime.media.gate.lock().expect("media gate");
+        persistence::sweep(state, clock_ms(state))?;
+        if let Some(id) = persistence::replay(state, owner, &client, &binding)? {
+            return Ok(Admission::Replay(id));
+        }
     }
     let request: SubmitRequest = parse(params, "params")?;
     if request.kind != Kind::Transcribe {
@@ -624,6 +628,7 @@ fn admit_submission(state: &Arc<ModuleState>, owner: &str, params: Value) -> Ans
         let (guard, lease) = guard_installed(state, &entry, &backend, &lane)?;
         (entry, backend, lane, guard, lease)
     };
+    let gate = state.runtime.media.gate.lock().expect("media gate");
     check_self_check(state, &entry, &backend)?;
     if let Ok(mut cached) = lane_cache(&state.runtime, &lane).try_lock() {
         cached.check_available(&lane)?;
@@ -913,6 +918,8 @@ fn ensure_host(
     if cached.host.is_some() {
         return Ok(());
     }
+    // Removal finds the load by this lease until the engine has its files.
+    let _lease = catalog_disk::begin_catalog_load(state, entry, backend)?;
     let load = || {
         #[cfg(test)]
         {
@@ -997,9 +1004,10 @@ async fn observe_rerun(state: Arc<ModuleState>, owner: &str, params: Value) -> A
     let (entry, backend, bytes, object, guard) = {
         let (state, owner) = (state.clone(), owner.to_owned());
         blocking(move || {
-            let _gate = state.runtime.media.gate.lock().expect("media gate");
-            let input = persistence::rerun_input(&state, &owner, &params)?;
-            let _disk = state.runtime.catalog_disk.lock().expect("catalog disk");
+            let input = {
+                let _gate = state.runtime.media.gate.lock().expect("media gate");
+                persistence::rerun_input(&state, &owner, &params)?
+            };
             let (entry, backend) = select(&state, &input.lane)?;
             // This rerun returns Parakeet token ids, frame positions and
             // durations. ASR certification calls its own engine directly.
@@ -1009,19 +1017,15 @@ async fn observe_rerun(state: Arc<ModuleState>, owner: &str, params: Value) -> A
             if backend.fingerprint != input.fingerprint {
                 return Err(fault("object_mismatch", Some("job_id")));
             }
-            let pause = lane_pause::admit(&state.runtime, &input.lane).map_err(wire)?;
-            let serving = lane_serving_gate(&state.runtime, &input.lane)
-                .try_read_owned()
-                .map_err(|_| fault("model_loading", None))?;
-            if current_catalog_install(&state, &entry, &backend.backend)
-                .map_err(wire)?
-                .is_none()
-            {
-                return Err(fault("model_not_installed", None));
-            }
+            // The serving guard keeps removal out after the lease is gone.
+            let (guards, _lease) = {
+                let _disk = state.runtime.catalog_disk.lock().expect("catalog disk");
+                guard_installed(&state, &entry, &backend, &input.lane)?
+            };
+            let _gate = state.runtime.media.gate.lock().expect("media gate");
             persistence::check_lane_capacity(&state, &input.lane)?;
             persistence::claim_rerun(&state, &input.object)?;
-            Ok((entry, backend, input.bytes, input.object, (pause, serving)))
+            Ok((entry, backend, input.bytes, input.object, guards))
         })
         .await?
     };
@@ -1115,14 +1119,18 @@ fn load_host(
             TranscribeHostError::Profile(e.message)
         }
     };
-    let spec = catalog_profile_lane_spec(
-        state,
-        entry,
-        backend,
-        backend.profile.as_deref().unwrap_or(""),
-        true,
-    )
-    .map_err(err)?;
+    let spec = {
+        let preparation = catalog_disk::catalog_preparation_lock(&state.runtime, &entry.id);
+        let _preparation = catalog_disk::hold_preparation(&preparation);
+        catalog_profile_lane_spec(
+            state,
+            entry,
+            backend,
+            backend.profile.as_deref().unwrap_or(""),
+            true,
+        )
+        .map_err(err)?
+    };
     let config =
         transcribe_runtime_config(&spec, &state.model_cache, state.runtime.microllm_max_tokens)
             .map_err(err)?;

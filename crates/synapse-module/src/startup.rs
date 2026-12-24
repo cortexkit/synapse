@@ -545,6 +545,8 @@ impl RuntimeState {
             download_bytes: Mutex::new(BTreeMap::new()),
             download_timing: catalog_fetch::Timing::from_env(),
             catalog_disk: Mutex::new(()),
+            catalog_loads: Mutex::new(BTreeMap::new()),
+            catalog_preparations: Mutex::new(BTreeMap::new()),
             self_check_holders: Mutex::new(BTreeMap::new()),
             catalog_jobs: Mutex::new(BTreeMap::new()),
             embed_digest_writers: Default::default(),

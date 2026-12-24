@@ -33,10 +33,9 @@ use super::{
 #[path = "observation.rs"]
 mod observation;
 use crate::{
-    artifact_invalid_error,
+    artifact_invalid_error, catalog_disk,
     catalog_runtime::{
-        catalog_transcribe_lane, catalog_wire_error, current_catalog_install,
-        validate_catalog_lane_fingerprint,
+        catalog_transcribe_lane, catalog_wire_error, validate_catalog_lane_fingerprint,
     },
     hash_model_file, resolve_worker_binary_sibling, sha256_file, sha256_hex, store, transcribe_self_check,
     transient_model_load_error, verified_catalog_file_digest, verified_derived_file_digest,
@@ -68,20 +67,9 @@ pub(crate) fn ensure_host(
         &lane,
         reference::load,
         || {
-            // Keep removal from sweeping the source package during derivation and LOAD.
-            let _disk = state
-                .runtime
-                .catalog_disk
-                .lock()
-                .expect("catalog disk lock");
-            let install =
-                current_catalog_install(state, entry, &backend.backend)?.ok_or_else(|| {
-                    catalog_wire_error(
-                        "model_not_installed",
-                        serde_json::json!({"model_id":backend.lane_id(&entry.id)}),
-                        "Qwen3-ASR lane is not installed",
-                    )
-                })?;
+            // Removal finds this load by its lease until the engine has read the
+            // files, so none of the slow work below needs the catalog_disk lock.
+            let (install, _lease) = catalog_disk::begin_catalog_load(state, entry, backend)?;
             let digests = InstallDigests {
                 state,
                 install: &install,
@@ -172,6 +160,10 @@ impl Host {
             .as_ref()
             .ok_or_else(|| artifact_invalid_error("missing Qwen3-ASR declaration"))?;
         validate_catalog_lane_fingerprint(entry, backend, &declaration.fingerprint(backend))?;
+        // One load of this model at a time from here until its weights are
+        // converted; the CUDA and Vulkan lanes write the same files.
+        let preparation = catalog_disk::catalog_preparation_lock(&state.runtime, &entry.id);
+        let preparing = catalog_disk::hold_preparation(&preparation);
         let source = &assemble_source_package(entry, backend, &state.model_cache, digests)?;
         let read = |name| {
             fs::read(source.join(name)).map_err(|error| artifact_invalid_error(error.to_string()))
@@ -236,6 +228,7 @@ impl Host {
                     return Err(artifact_invalid_error(error.to_string()));
                 }
             }
+            drop(preparing);
             let lane = backend.lane_id(&entry.id);
             let binary = std::env::var_os(worker_binary_env_var(&backend.engine))
                 .map(Into::into)

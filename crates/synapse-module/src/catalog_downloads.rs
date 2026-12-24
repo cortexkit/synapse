@@ -118,21 +118,88 @@ pub(crate) async fn models_download(state: Arc<ModuleState>, params: Value) -> H
         Ok(p) => p,
         Err(e) => return channel_error("invalid_request", e.to_string()),
     };
-    let admitted = (|| {
-        let _disk = state
-            .runtime
-            .catalog_disk
-            .lock()
-            .expect("catalog disk lock");
-        let entry = catalog_entry_for_management(&state.runtime, &params.catalog_id)?;
-        if !entry.backends.iter().any(|b| {
+    // Admission waits for a lock and writes the store. The download is started in
+    // the same task: a caller that goes away in between must not leave a recorded
+    // job that never runs.
+    let started = {
+        let state = state.clone();
+        catalog_download_blocking(move || {
+            let admission =
+                admit_catalog_download(&state, &params.catalog_id, params.request_key.as_deref())?;
+            let response = download_status_payload(&state, admission.record(), false);
+            if let store::DownloadAdmission::Created(record) = admission {
+                state.runtime.admission_telemetry.record_job_minted();
+                tokio::spawn(async move {
+                    execute_catalog_download(state, record).await;
+                });
+            }
+            Ok(response)
+        })
+        .await
+    };
+    match started {
+        Ok(response) => result_outcome(response),
+        Err(e) => result_outcome(error_payload(&state, e)),
+    }
+}
+
+/// Records a download job, or finds the one that already covers the request.
+/// Blocks on the `catalog_disk` lock.
+pub(crate) fn admit_catalog_download(
+    state: &ModuleState,
+    catalog_id: &str,
+    request_key: Option<&str>,
+) -> Result<store::DownloadAdmission, WireOperationError> {
+    let _disk = state
+        .runtime
+        .catalog_disk
+        .lock()
+        .expect("catalog disk lock");
+    let entry = catalog_entry_for_management(&state.runtime, catalog_id)?;
+    if !entry.backends.iter().any(|b| {
+        catalog_lane_backend_reason(&state.runtime, entry, b, synapse_core::Platform::current())
+            .is_none()
+    }) {
+        return Err(catalog_backend_unavailable(state, entry, None));
+    }
+    if entry.task == "transcribe" {
+        for backend in entry.backends.iter().filter(|b| {
             catalog_lane_backend_reason(&state.runtime, entry, b, synapse_core::Platform::current())
                 .is_none()
         }) {
-            return Err(catalog_backend_unavailable(&state, entry, None));
+            if let Some(asr) = &backend.asr {
+                validate_catalog_lane_fingerprint(entry, backend, &asr.fingerprint(backend))?;
+                continue;
+            }
+            let profile = CatalogProfile::load(backend.profile.as_deref().expect("speech profile"))
+                .map_err(|error| artifact_invalid_error(error.to_string()))?;
+            let config = profile
+                .transcribe_config()
+                .map_err(|error| artifact_invalid_error(error.to_string()))?;
+            validate_catalog_lane_fingerprint(
+                entry,
+                backend,
+                &profile.transcribe_numeric_profile(&config).fingerprint(),
+            )?;
         }
-        if entry.task == "transcribe" {
-            for backend in entry.backends.iter().filter(|b| {
+    }
+    let own_key = request_key
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(str::to_string);
+    // Asking again for an installed model checks its files, which is how a
+    // damaged one is repaired. A caller that repeats the request until it
+    // reads `committed` must still see that: the finished job answers for a
+    // minute, and with the caller's own key for as long as it is kept.
+    let committed_reuse_ms = own_key.is_none().then_some(60_000);
+    let request_key = own_key
+        .unwrap_or_else(|| format!("models.download:{}:{}", entry.id, entry.manifest_digest()));
+    let mut job_params = json!({"catalog_id":entry.id,"manifest_digest":entry.manifest_digest()});
+    if entry.backends.iter().any(|b| b.asr.is_some()) {
+        let runnable = entry
+            .backends
+            .iter()
+            .filter(|b| {
                 catalog_lane_backend_reason(
                     &state.runtime,
                     entry,
@@ -140,90 +207,29 @@ pub(crate) async fn models_download(state: Arc<ModuleState>, params: Value) -> H
                     synapse_core::Platform::current(),
                 )
                 .is_none()
-            }) {
-                if let Some(asr) = &backend.asr {
-                    validate_catalog_lane_fingerprint(entry, backend, &asr.fingerprint(backend))?;
-                    continue;
-                }
-                let profile =
-                    CatalogProfile::load(backend.profile.as_deref().expect("speech profile"))
-                        .map_err(|error| artifact_invalid_error(error.to_string()))?;
-                let config = profile
-                    .transcribe_config()
-                    .map_err(|error| artifact_invalid_error(error.to_string()))?;
-                validate_catalog_lane_fingerprint(
-                    entry,
-                    backend,
-                    &profile.transcribe_numeric_profile(&config).fingerprint(),
-                )?;
-            }
-        }
-        let own_key = params
-            .request_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
-            .map(str::to_string);
-        // Asking again for an installed model checks its files, which is how a
-        // damaged one is repaired. A caller that repeats the request until it
-        // reads `committed` must still see that: the finished job answers for a
-        // minute, and with the caller's own key for as long as it is kept.
-        let committed_reuse_ms = own_key.is_none().then_some(60_000);
-        let request_key = own_key
-            .unwrap_or_else(|| format!("models.download:{}:{}", entry.id, entry.manifest_digest()));
-        let mut job_params =
-            json!({"catalog_id":entry.id,"manifest_digest":entry.manifest_digest()});
-        if entry.backends.iter().any(|b| b.asr.is_some()) {
-            let runnable = entry
-                .backends
-                .iter()
-                .filter(|b| {
-                    catalog_lane_backend_reason(
-                        &state.runtime,
-                        entry,
-                        b,
-                        synapse_core::Platform::current(),
-                    )
-                    .is_none()
-                })
-                .map(|b| b.backend.as_str())
-                .collect::<Vec<_>>();
-            job_params["download_bytes"] = json!(catalog_download_bytes(&state, entry, &runnable)?);
-        }
-        state
-            .store
-            .admit_download_job(&store::DownloadJobRequest {
-                request_key: &request_key,
-                request_digest: &catalog_request_digest(entry),
-                module_generation: state.module_generation,
-                params_json: &job_params,
-                now_ms: now_ms(),
-                result_retention_ttl_ms: state.runtime.jobs.result_retention_ttl_ms,
-                entry_complete: catalog_entry_complete(&state, entry)?,
-                committed_reuse_ms,
             })
-            .map_err(|e| match e {
-                SynapseStoreError::IdempotencyConflict { .. } => WireOperationError::from_stable(
-                    StableError::idempotency_conflict(),
-                    e.to_string(),
-                ),
-                _ => catalog_store_error(e),
-            })
-    })();
-    match admitted {
-        Ok(admission) => {
-            let response = download_status_payload(&state, admission.record(), false);
-            if let store::DownloadAdmission::Created(record) = admission {
-                state.runtime.admission_telemetry.record_job_minted();
-                let task_state = state.clone();
-                tokio::spawn(async move {
-                    execute_catalog_download(task_state, record).await;
-                });
-            }
-            result_outcome(response)
-        }
-        Err(e) => result_outcome(error_payload(&state, e)),
+            .map(|b| b.backend.as_str())
+            .collect::<Vec<_>>();
+        job_params["download_bytes"] = json!(catalog_download_bytes(state, entry, &runnable)?);
     }
+    state
+        .store
+        .admit_download_job(&store::DownloadJobRequest {
+            request_key: &request_key,
+            request_digest: &catalog_request_digest(entry),
+            module_generation: state.module_generation,
+            params_json: &job_params,
+            now_ms: now_ms(),
+            result_retention_ttl_ms: state.runtime.jobs.result_retention_ttl_ms,
+            entry_complete: catalog_entry_complete(state, entry)?,
+            committed_reuse_ms,
+        })
+        .map_err(|e| match e {
+            SynapseStoreError::IdempotencyConflict { .. } => {
+                WireOperationError::from_stable(StableError::idempotency_conflict(), e.to_string())
+            }
+            _ => catalog_store_error(e),
+        })
 }
 pub(crate) async fn models_download_cancel(
     state: Arc<ModuleState>,
@@ -233,22 +239,38 @@ pub(crate) async fn models_download_cancel(
         Ok(p) => p,
         Err(e) => return channel_error("invalid_request", e.to_string()),
     };
-    let lock = download_publish_lock(&state.runtime, &params.job_id);
-    let _publish = lock.lock().expect("publish lock");
-    let _disk = state
-        .runtime
-        .catalog_disk
-        .lock()
-        .expect("catalog disk lock");
-    match state.store.end_download_job(
-        &params.job_id,
-        store::DownloadEnd::Cancelled,
-        &CatalogCache(&state.model_cache),
-        now_ms(),
-    ) {
+    let cancelled = {
+        let state = state.clone();
+        tokio::task::spawn_blocking(move || {
+            let lock = download_publish_lock(&state.runtime, &params.job_id);
+            let _publish = lock.lock().expect("publish lock");
+            let _disk = state
+                .runtime
+                .catalog_disk
+                .lock()
+                .expect("catalog disk lock");
+            let ended = state.store.end_download_job(
+                &params.job_id,
+                store::DownloadEnd::Cancelled,
+                &CatalogCache(&state.model_cache),
+                now_ms(),
+            );
+            if let Ok(store::DownloadTransition::Applied { record, .. }) = &ended {
+                delete_cancelled_partials(&state, record);
+            }
+            ended
+        })
+        .await
+    };
+    let cancelled = match cancelled {
+        Ok(cancelled) => cancelled,
+        Err(error) => {
+            return channel_error("store_failure", format!("cancelling the download: {error}"))
+        }
+    };
+    match cancelled {
         Ok(store::DownloadTransition::Applied { record, .. }) => {
             state.runtime.admission_telemetry.record_job_failed();
-            delete_cancelled_partials(&state, &record);
             result_outcome(download_status_payload(&state, &record, false))
         }
         Ok(store::DownloadTransition::Unchanged(Some(record))) => {
@@ -451,6 +473,7 @@ pub(crate) fn catalog_blob_referenced(
     }
     Ok(false)
 }
+
 fn catalog_holders(
     state: &ModuleState,
     entry: &catalog::CatalogEntry,
@@ -468,6 +491,15 @@ fn catalog_holders(
             ) {
                 holders.push(json!({"kind":"request","lease_id":format!("catalog-load:{id}")}));
             }
+        }
+        if state
+            .runtime
+            .catalog_loads
+            .lock()
+            .expect("catalog loads")
+            .contains_key(&id)
+        {
+            holders.push(json!({"kind":"request","lease_id":format!("catalog-load:{id}")}));
         }
         if let Some(check_id) = state
             .runtime

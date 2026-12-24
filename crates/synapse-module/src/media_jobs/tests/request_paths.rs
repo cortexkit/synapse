@@ -307,3 +307,39 @@ async fn media_audio_shorter_than_one_mel_hop_is_permanent_invalid_audio() {
     ));
     cleanup(root, state).await;
 }
+
+/// Every other speech call needs the media gate, so a submit that has to wait
+/// for the model folder's lock must not keep the gate meanwhile.
+#[tokio::test]
+async fn media_submit_waiting_for_the_model_folder_lets_other_speech_calls_through() {
+    let (root, state) = fixture("media-submit-waits-for-disk", true);
+    let (held, holding) = tokio::sync::oneshot::channel();
+    let release = Release::default();
+    let holder = std::thread::spawn({
+        let (state, release) = (state.clone(), release.clone());
+        move || {
+            let _disk = state.runtime.catalog_disk.lock().unwrap();
+            held.send(()).unwrap();
+            release.wait();
+        }
+    });
+    holding.await.unwrap();
+    let submit = tokio::spawn({
+        let state = state.clone();
+        async move { call(&state, "alice", "media.submit", request("waits")).await }
+    });
+    // Time for the submit to reach the lock.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let other = tokio::time::timeout(
+        Duration::from_secs(5),
+        call(&state, "alice", "media.status", json!({"job_id":"none"})),
+    )
+    .await;
+    assert!(!submit.is_finished());
+    release.open();
+    holder.join().unwrap();
+    let id = submit.await.unwrap().unwrap()["job_id"].clone();
+    assert!(other.is_ok(), "media.status waited for the submit");
+    done(&state, id.as_str().unwrap()).await;
+    cleanup(root, state).await;
+}
