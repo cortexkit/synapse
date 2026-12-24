@@ -99,6 +99,7 @@ fn inspect(instance: &Instance, physical: vk::PhysicalDevice, index: usize) -> A
             .raw
             .get_physical_device_features2(physical, &mut features);
         let memory = instance.raw.get_physical_device_memory_properties(physical);
+        let driver_version = driver_version(instance, physical, &p);
         let extensions = instance
             .raw
             .enumerate_device_extension_properties(physical)
@@ -128,14 +129,41 @@ fn inspect(instance: &Instance, physical: vk::PhysicalDevice, index: usize) -> A
                 .map(|h| h.size)
                 .collect(),
             cooperative_matrix,
+            device_name: CStr::from_ptr(p.device_name.as_ptr())
+                .to_string_lossy()
+                .into_owned(),
+            driver_version,
         }
     }
 }
 
+/// The driver's own version number, and its readable release where it gives
+/// one: some drivers keep the number across releases.
+fn driver_version(
+    instance: &Instance,
+    physical: vk::PhysicalDevice,
+    properties: &vk::PhysicalDeviceProperties,
+) -> String {
+    let number = properties.driver_version;
+    if properties.api_version < vk::API_VERSION_1_2 {
+        return number.to_string();
+    }
+    let mut driver = vk::PhysicalDeviceDriverProperties::default();
+    let mut query = vk::PhysicalDeviceProperties2::default().push_next(&mut driver);
+    let release = unsafe {
+        instance
+            .raw
+            .get_physical_device_properties2(physical, &mut query);
+        CStr::from_ptr(driver.driver_info.as_ptr()).to_string_lossy()
+    };
+    format!("{release} ({number})").trim_start().to_owned()
+}
+
 pub fn enumerate() -> Result<Vec<Adapter>, String> {
-    let instance = instance().map_err(|_| "vulkan_no_device".to_owned())?;
+    use crate::driver_failure::enumeration_code;
+    let instance = instance().map_err(|error| enumeration_code(&error))?;
     let physical = unsafe { instance.raw.enumerate_physical_devices() }
-        .map_err(|_| "vulkan_no_device".to_owned())?;
+        .map_err(|error| enumeration_code(&error.into()))?;
     Ok(physical
         .into_iter()
         .enumerate()

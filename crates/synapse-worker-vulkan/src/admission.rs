@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use synapse_parity::manifest::{Lane, Manifest, Operation};
+use synapse_parity::manifest::{Lane, Manifest, Operation, Profile};
 use synapse_parity::vulkan::{vulkan_floors, FLOOR_SEQUENCES};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -8,25 +8,56 @@ pub struct Required {
     pub min_device_local_bytes: u64,
 }
 
-pub fn requirements(manifest: &Manifest, slug: Option<&str>) -> Result<Required, String> {
-    let mut required = Required {
-        min_storage_buffer_range: 0,
-        min_device_local_bytes: 0,
-    };
-    let mut found = false;
+/// What a GPU needs to serve the model named by `slug`.
+pub fn requirements(manifest: &Manifest, slug: &str) -> Result<Required, String> {
+    floors(manifest, |profile| profile.model == slug)?
+        .into_iter()
+        .reduce(|a, b| Required {
+            min_storage_buffer_range: a.min_storage_buffer_range.max(b.min_storage_buffer_range),
+            min_device_local_bytes: a.min_device_local_bytes.max(b.min_device_local_bytes),
+        })
+        .ok_or_else(|| "model_unsupported".into())
+}
+
+/// What the search models of the catalog need.
+#[derive(Clone, Copy, Debug)]
+pub struct SearchRequirements {
+    /// The model that needs the least memory. A GPU with this much makes the
+    /// backend usable.
+    pub smallest: Required,
+    /// Enough for every search model.
+    pub all: Required,
+}
+
+/// Speech models are left out: their needs are several times larger, and each
+/// speech lane is checked against its own.
+pub fn search_requirements(manifest: &Manifest) -> Result<SearchRequirements, String> {
+    let floors = floors(manifest, |profile| {
+        manifest.models[&profile.model].operation != Operation::Transcribe
+    })?;
+    let smallest = floors
+        .iter()
+        .copied()
+        .min_by_key(|floor| floor.min_device_local_bytes)
+        .ok_or("model_unsupported")?;
+    let largest = |need: fn(&Required) -> u64| floors.iter().map(need).max().unwrap_or(0);
+    Ok(SearchRequirements {
+        smallest,
+        all: Required {
+            min_storage_buffer_range: largest(|floor| floor.min_storage_buffer_range),
+            min_device_local_bytes: largest(|floor| floor.min_device_local_bytes),
+        },
+    })
+}
+
+fn floors(manifest: &Manifest, wanted: impl Fn(&Profile) -> bool) -> Result<Vec<Required>, String> {
+    let mut found = Vec::new();
     for profile in manifest
         .profiles
         .values()
-        .filter(|p| p.lane == Lane::OwnedVulkan && slug.is_none_or(|s| p.model == s))
+        .filter(|p| p.lane == Lane::OwnedVulkan && wanted(p))
     {
         let model = &manifest.models[&profile.model];
-        // The model-less probe gates the whole Vulkan backend for embedding and
-        // reranking. Speech floors are several times larger, so folding them in
-        // would switch off embedding on GPUs that run it fine; a speech lane is
-        // checked against its own floor when it is probed by model.
-        if slug.is_none() && model.operation == Operation::Transcribe {
-            continue;
-        }
         let floors = if model.operation == Operation::Transcribe {
             crate::transcribe::floors(
                 model,
@@ -57,19 +88,9 @@ pub fn requirements(manifest: &Manifest, slug: Option<&str>) -> Result<Required,
         {
             return Err("manifest_mismatch".into());
         }
-        required.min_storage_buffer_range = required
-            .min_storage_buffer_range
-            .max(floors.min_storage_buffer_range);
-        required.min_device_local_bytes = required
-            .min_device_local_bytes
-            .max(floors.min_device_local_bytes);
-        found = true;
+        found.push(floors);
     }
-    if found {
-        Ok(required)
-    } else {
-        Err("model_unsupported".into())
-    }
+    Ok(found)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -87,6 +108,9 @@ pub struct Adapter {
     pub max_storage_buffer_range: u64,
     pub device_local_heaps: Vec<u64>,
     pub cooperative_matrix: bool,
+    pub device_name: String,
+    /// The driver release. The module repeats self-checks when it changes.
+    pub driver_version: String,
 }
 
 impl Adapter {
@@ -185,6 +209,28 @@ pub fn probe(required: Required, lookup: impl FnOnce() -> Result<Vec<Adapter>, S
     }
 }
 
+/// The check without a model: can this computer serve any search model through
+/// Vulkan? With several GPUs it reports the one that serves the most, so that a
+/// small discrete GPU doesn't hide a larger integrated one.
+pub fn probe_backend(
+    required: SearchRequirements,
+    lookup: impl FnOnce() -> Result<Vec<Adapter>, String>,
+) -> Probe {
+    let devices = match lookup() {
+        Ok(devices) => devices,
+        Err(code) => return probe(required.smallest, || Err(code)),
+    };
+    match select(devices.clone(), required.all) {
+        Ok(device) => Probe {
+            status: "ok",
+            code: None,
+            required: required.smallest,
+            observed: Some(device),
+        },
+        Err(_) => probe(required.smallest, || Ok(devices)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,11 +249,13 @@ mod tests {
             max_storage_buffer_range: u64::MAX,
             device_local_heaps: vec![1, u64::MAX],
             cooperative_matrix: true,
+            device_name: "Test GPU".into(),
+            driver_version: "1".into(),
         }
     }
     #[test]
     fn ordered_vendor_refusal_and_selection() {
-        let required = requirements(&crate::manifest(), None).unwrap();
+        let required = search_requirements(&crate::manifest()).unwrap().smallest;
         let mut intel = device();
         intel.vendor = 0x8086;
         let mut cpu = device();
@@ -233,7 +281,7 @@ mod tests {
     }
     #[test]
     fn each_missing_requirement_has_exact_code() {
-        let required = requirements(&crate::manifest(), None).unwrap();
+        let required = search_requirements(&crate::manifest()).unwrap().smallest;
         type RefusalCase = (&'static str, Box<dyn Fn(&mut Adapter)>);
         let cases: Vec<RefusalCase> = vec![
             (
@@ -271,7 +319,7 @@ mod tests {
     #[test]
     fn pinned_byte_floors_use_largest_heap_not_sum() {
         for slug in synapse_parity::manifest::MODEL_SLUGS {
-            let required = requirements(&crate::manifest(), Some(slug)).unwrap();
+            let required = requirements(&crate::manifest(), slug).unwrap();
             let mut a = device();
             a.max_storage_buffer_range = required.min_storage_buffer_range;
             a.device_local_heaps = vec![
@@ -285,6 +333,35 @@ mod tests {
             a.device_local_heaps[1] -= 1;
             assert_eq!(a.check(required).unwrap_err(), "vulkan_insufficient_memory");
         }
+    }
+    #[test]
+    fn a_small_gpu_keeps_the_smallest_model_and_a_larger_one_is_preferred() {
+        let manifest = crate::manifest();
+        let required = search_requirements(&manifest).unwrap();
+        assert_eq!(
+            required.smallest,
+            requirements(&manifest, "gte-modernbert-base").unwrap()
+        );
+        assert!(required.smallest.min_device_local_bytes < required.all.min_device_local_bytes);
+        let mut small = device();
+        small.device_local_heaps = vec![1 << 30];
+        let found = probe_backend(required, || Ok(vec![small.clone()]));
+        assert_eq!((found.status, found.exit_code()), ("ok", 0));
+        // It is still too small for the largest search model.
+        assert_eq!(
+            small.check(required.all).unwrap_err(),
+            "vulkan_insufficient_memory"
+        );
+        let mut integrated = device();
+        integrated.index = 1;
+        integrated.discrete = false;
+        let found = probe_backend(required, || Ok(vec![small.clone(), integrated]));
+        assert_eq!(found.observed.unwrap().index, 1);
+        // A software renderer with any amount of memory stays refused.
+        small.cpu = true;
+        small.device_local_heaps = vec![u64::MAX];
+        let found = probe_backend(required, || Ok(vec![small]));
+        assert_eq!(found.code.as_deref(), Some("vulkan_software_device"));
     }
     #[test]
     fn cooperative_requires_both_api_and_extension() {

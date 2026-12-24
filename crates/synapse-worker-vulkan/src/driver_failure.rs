@@ -54,6 +54,20 @@ pub(crate) fn first_with_room<C: Copy, M>(
     Err(failure)
 }
 
+/// The hardware-check code for a failure to list the GPUs. Without the loader,
+/// a driver or a GPU there is no device; the loader reports the last two as an
+/// incompatible driver or a failed initialization. Any other error comes from a
+/// driver that is there but doesn't work.
+pub(crate) fn enumeration_code(error: &anyhow::Error) -> String {
+    match error.downcast_ref::<vk::Result>() {
+        None
+        | Some(&vk::Result::ERROR_INCOMPATIBLE_DRIVER | &vk::Result::ERROR_INITIALIZATION_FAILED) => {
+            "vulkan_no_device".into()
+        }
+        Some(error) => format!("vulkan_probe_failed:{error:?}"),
+    }
+}
+
 pub(crate) fn is_fatal(error: &anyhow::Error) -> bool {
     error.is::<QueueWaitFailed>()
         || error.downcast_ref::<vk::Result>() == Some(&vk::Result::ERROR_DEVICE_LOST)
@@ -62,6 +76,23 @@ pub(crate) fn is_fatal(error: &anyhow::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_missing_driver_or_device_is_reported_as_missing() {
+        use anyhow::Context;
+        let code = |error: vk::Result| {
+            let error = Err::<(), _>(error).context("vulkan_no_device").unwrap_err();
+            enumeration_code(&error)
+        };
+        assert_eq!(
+            code(vk::Result::ERROR_INCOMPATIBLE_DRIVER),
+            "vulkan_no_device"
+        );
+        assert_eq!(
+            code(vk::Result::ERROR_DEVICE_LOST),
+            "vulkan_probe_failed:ERROR_DEVICE_LOST"
+        );
+    }
 
     const FULL: vk::Result = vk::Result::ERROR_OUT_OF_DEVICE_MEMORY;
 

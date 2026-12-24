@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use clap::Parser;
 use synapse_worker_vulkan::{
-    admission::{probe, requirements, Required},
+    admission::{probe, probe_backend, requirements, search_requirements, Required},
     protocol, KERNEL_REVISION, MANIFEST_DIGEST,
 };
 
@@ -64,18 +64,22 @@ fn main() -> Result<()> {
         return Ok(());
     }
     if args.probe_floor {
-        let result = match requirements(&synapse_worker_vulkan::manifest(), args.model.as_deref()) {
-            Ok(required) => probe(required, synapse_worker_vulkan::enumerate),
-            Err(code) => synapse_worker_vulkan::admission::Probe {
-                status: "refused",
-                code: Some(code),
-                required: Required {
-                    min_storage_buffer_range: 0,
-                    min_device_local_bytes: 0,
-                },
-                observed: None,
+        let manifest = synapse_worker_vulkan::manifest();
+        let result = match args.model.as_deref() {
+            Some(model) => requirements(&manifest, model)
+                .map(|required| probe(required, synapse_worker_vulkan::enumerate)),
+            None => search_requirements(&manifest)
+                .map(|required| probe_backend(required, synapse_worker_vulkan::enumerate)),
+        }
+        .unwrap_or_else(|code| synapse_worker_vulkan::admission::Probe {
+            status: "refused",
+            code: Some(code),
+            required: Required {
+                min_storage_buffer_range: 0,
+                min_device_local_bytes: 0,
             },
-        };
+            observed: None,
+        });
         println!("{}", serde_json::to_string(&result)?);
         std::process::exit(result.exit_code());
     }

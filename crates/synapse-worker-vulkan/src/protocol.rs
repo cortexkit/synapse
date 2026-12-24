@@ -189,7 +189,7 @@ fn preflight_with<E: From<String> + for<'a> From<&'a str>>(
     if profile.converted_package_digest.as_deref().map(digest) != Some(digest(artifact_digest)) {
         return Err("package_digest_mismatch".into());
     }
-    let required = requirements(&manifest, Some(&profile.model))?;
+    let required = requirements(&manifest, &profile.model)?;
     let adapter = select(lookup()?, required)?;
     let header = open_header()?;
     if let Some(head) = &model.head {
@@ -566,7 +566,7 @@ fn load(
     let lookup = || {
         let manifest = crate::manifest();
         let profile = &manifest.profiles[&config["profile"]];
-        let required = requirements(&manifest, Some(&profile.model))?;
+        let required = requirements(&manifest, &profile.model)?;
         select(lookup()?, required)?;
         // Keep the admitted logical device alive before opening the package;
         // loader or instance startup must not occur again after artifact reads.
@@ -635,7 +635,7 @@ fn load(
             model.output().map_err(|_| "model_unsupported")?.dimension as usize
         };
         let operation = model.operation;
-        let required = requirements(&crate::manifest(), Some(&profile.model))?;
+        let required = requirements(&crate::manifest(), &profile.model)?;
         let engine = if operation == Operation::Transcribe {
             LoadedEngine::Speech(Box::new(
                 crate::runtime::transcribe::Engine::load(
@@ -1109,6 +1109,8 @@ mod tests {
             max_storage_buffer_range: u64::MAX,
             device_local_heaps: vec![1, u64::MAX],
             cooperative_matrix: false,
+            device_name: "Test GPU".into(),
+            driver_version: "1".into(),
         }
     }
     #[test]
@@ -1119,7 +1121,7 @@ mod tests {
             ("profile".into(), "gte-modernbert-base.owned-vulkan".into()),
             ("operation".into(), "embed".into()),
         ]);
-        let required = requirements(&manifest, Some(&profile.model)).unwrap();
+        let required = requirements(&manifest, &profile.model).unwrap();
         let mut devices = Vec::new();
         let mut d = eligible();
         d.cpu = true;

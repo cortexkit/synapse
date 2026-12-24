@@ -102,7 +102,7 @@ fn load_engine(manifest: &Manifest, packages: &Path, slug: &str) -> Engine {
     let model = manifest.models[slug].clone();
     let profile_name = format!("{slug}.owned-vulkan");
     let profile = manifest.profiles[&profile_name].clone();
-    let required = requirements(manifest, Some(slug)).unwrap();
+    let required = requirements(manifest, slug).unwrap();
     #[cfg(all(target_os = "macos", feature = "moltenvk-diagnostic"))]
     let prepared = synapse_worker_vulkan::runtime::prepare_moltenvk_parity(
         &PathBuf::from(

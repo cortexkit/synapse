@@ -477,7 +477,7 @@ fn load_hardware() -> Loaded {
     {
         // This constructor is deliberately test-only. Production LOAD continues
         // to reject Apple Vulkan adapters, so no macOS Vulkan lane is exposed.
-        let required = requirements(&manifest, Some(&profile.model)).unwrap();
+        let required = requirements(&manifest, &profile.model).unwrap();
         let prepared =
             crate::runtime::prepare_moltenvk_parity(&env_path("SYNAPSE_MOLTENVK_LOADER"), required)
                 .unwrap();
