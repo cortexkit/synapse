@@ -75,8 +75,8 @@ impl Drop for Fixture {
     }
 }
 
-/// The conversion of the loader that read the whole file into a buffer, kept
-/// here so that the values can never drift from what models were certified with.
+/// The conversion of an earlier loader that read the whole file into a buffer.
+/// The mapped loader must produce the same bits, or results would change.
 fn buffered_values(dtype: Dtype, bytes: &[u8]) -> Vec<f32> {
     match dtype {
         Dtype::F32 => bytes
