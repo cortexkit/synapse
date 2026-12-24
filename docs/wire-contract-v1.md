@@ -641,7 +641,9 @@ deleted with the job and remain private to its route principal.
   cutting off admitted requests or abandoning an unload's lifecycle guards.
 - **lanes.status** {} — query. Returns the pause status above, or
   `{phase: "running", hardware_free: false, lane_ids: []}` with the pause fields
-  absent. Expiry is automatic using a monotonic timer, even without another call.
+  absent. Expiry is automatic, even without another call. The pause also ends
+  once the wall clock has passed `paused_until_ms`, so time asleep counts; the
+  module compares them at each refused request and every 30 seconds.
   After expiry or resume the module re-acquires the global lock **before** opening
   admission. If a private daemon still holds it, `phase: "waiting_for_lock"`
   remains paused and a warning is logged on each one-second retry. No worker is

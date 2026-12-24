@@ -4,6 +4,8 @@ use super::*;
 use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 
 const MAX_DURATION_MS: u64 = 120 * 60 * 1000;
+/// How often a pause compares its end with the wall clock.
+const WALL_CLOCK_CHECK: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(super) struct LanePause {
@@ -34,6 +36,27 @@ struct PauseParams {
     scope: String,
     duration_ms: u64,
     reason: String,
+}
+
+impl Pause {
+    /// The tokio clock stands still while a Mac sleeps, so a pause also ends
+    /// when the wall clock has passed the end that its owner was told.
+    fn has_ended(&self) -> bool {
+        tokio::time::Instant::now() >= self.deadline || now_ms() >= self.until_ms
+    }
+
+    /// When to look at `has_ended` again, at the latest.
+    fn next_check(&self) -> tokio::time::Instant {
+        self.deadline
+            .min(tokio::time::Instant::now() + WALL_CLOCK_CHECK)
+    }
+}
+
+/// When to look at the active pause again, or `None` once it has ended.
+fn next_check(runtime: &RuntimeState) -> Option<tokio::time::Instant> {
+    let current = runtime.lane_pause.current.lock().expect("pause state");
+    let pause = current.as_ref().expect("active pause");
+    (!pause.has_ended()).then(|| pause.next_check())
 }
 
 fn uses_ane(engine: &str) -> bool {
@@ -97,7 +120,7 @@ fn refusal(runtime: &RuntimeState, lane: &str, pause: &Pause) -> WireOperationEr
         .deadline
         .saturating_duration_since(tokio::time::Instant::now())
         .as_millis()
-        .min(u64::MAX as u128) as u64;
+        .min(u128::from(pause.until_ms.saturating_sub(now_ms()))) as u64;
     let mut details =
         json!({"lane_id":lane,"paused_until_ms":pause.until_ms,"reason":pause.reason});
     let fingerprint = resolved_catalog_lane(runtime, lane)
@@ -140,6 +163,10 @@ fn admit_ane(
 ) -> Result<Option<OwnedRwLockReadGuard<()>>, WireOperationError> {
     let current = runtime.lane_pause.current.lock().expect("pause state");
     if let Some(pause) = current.as_ref() {
+        if pause.has_ended() {
+            // Don't leave this caller's retry waiting for the next timed check.
+            runtime.lane_pause.changed.notify_one();
+        }
         return Err(refusal(runtime, lane, pause));
     }
     Ok(Some(
@@ -406,20 +433,10 @@ async fn until_pause_end<T>(
         let notified = runtime.lane_pause.changed.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
-        let deadline = runtime
-            .lane_pause
-            .current
-            .lock()
-            .expect("pause state")
-            .as_ref()
-            .expect("active pause")
-            .deadline;
-        if tokio::time::Instant::now() >= deadline {
-            return None;
-        }
+        let check = next_check(runtime)?;
         tokio::select! {
             biased;
-            _ = tokio::time::sleep_until(deadline) => return None,
+            _ = tokio::time::sleep_until(check) => {},
             _ = notified => {},
             result = &mut work => return Some(result),
         }
@@ -461,19 +478,10 @@ async fn run_pause(state: Arc<ModuleState>) {
             let notified = state.runtime.lane_pause.changed.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            let deadline = state
-                .runtime
-                .lane_pause
-                .current
-                .lock()
-                .expect("pause state")
-                .as_ref()
-                .expect("active pause")
-                .deadline;
-            if tokio::time::Instant::now() >= deadline {
+            let Some(check) = next_check(&state.runtime) else {
                 break;
-            }
-            tokio::select! { _ = tokio::time::sleep_until(deadline) => {}, _ = notified => {} }
+            };
+            tokio::select! { _ = tokio::time::sleep_until(check) => {}, _ = notified => {} }
         }
     } else {
         let current = state
@@ -514,6 +522,14 @@ async fn run_pause(state: Arc<ModuleState>) {
         .expect("pause state");
     drop(gate);
     *current = None;
+}
+
+/// Move the pause's promised end into the past, as a sleep does while the
+/// tokio clock stands still.
+#[cfg(all(test, unix))]
+pub(super) fn sleep_past_the_end(runtime: &RuntimeState) {
+    let mut current = runtime.lane_pause.current.lock().unwrap();
+    current.as_mut().unwrap().until_ms = now_ms();
 }
 
 #[cfg(unix)]

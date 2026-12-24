@@ -381,6 +381,31 @@ async fn pause_auto_expires_with_tokio_time_without_resume() {
 }
 
 #[tokio::test]
+async fn a_pause_that_ended_while_the_mac_slept_ends_after_waking() {
+    let fixture = pause_fixture().await;
+    let state = &fixture.state;
+    install_lock(&fixture);
+    for a_request_asks in [true, false] {
+        start_pause(state).await;
+        wait_phase(state, "paused").await;
+        lane_pause::sleep_past_the_end(&state.runtime);
+        tokio::time::pause();
+        if a_request_asks {
+            let refused = query(state).await;
+            assert_eq!(refused["error"]["code"], "lane_paused", "{refused}");
+            assert_eq!(refused["error"]["retry_after_ms"], 1000);
+        } else {
+            // Nobody asks: the timed check ends the pause.
+            tokio::time::advance(Duration::from_secs(30)).await;
+        }
+        tokio::time::resume();
+        wait_phase(state, "running").await;
+    }
+    assert!(lane_pause::admit(&state.runtime, ANE_TEST_LANE).is_ok());
+    finish_ane_lane_fixture(fixture).await;
+}
+
+#[tokio::test]
 async fn failed_pause_drain_expires_and_serves_again_with_global_lock_held() {
     let fixture = pause_fixture().await;
     let path = install_lock(&fixture);
