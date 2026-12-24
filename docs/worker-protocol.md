@@ -61,9 +61,11 @@ Unix hosts use local sockets; Windows hosts use named pipes called
 `\\.\pipe\synapse-<digest>-<random>`. Pipe names count for the whole computer, so the
 random part, new for every start, lets several users run the same model at once.
 The same framing and handshake semantics apply.
-The sockets lie in `synapse-workers-<user number>` in the temp folder unless a
-worker runtime directory is set. Either one must belong to the current user and
-not be writable for others; the engine creates it with mode 0700.
+The sockets lie in the worker runtime directory if one is set. Otherwise, on Linux,
+they lie in `synapse-workers` in `$XDG_RUNTIME_DIR` if that folder belongs to the
+current user and is short enough for a socket path, and in all other cases in
+`synapse-workers-<user number>` in the temp folder. The directory must belong to the
+current user and not be writable for others; the engine creates it with mode 0700.
 `every_start_gets_its_own_pipe_name` proves naming; the Windows-only
 `pipe_framing_round_trip` proves a named-pipe JSON/raw-frame exchange.
 

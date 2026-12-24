@@ -39,15 +39,35 @@ pub fn worker_endpoint_digest(worker_id: &str) -> String {
 
 /// Default directory for worker sockets.
 ///
-/// Linux shares the temp folder between all users of a computer. With one name
-/// for everybody, the directory belongs to whoever starts first, and no other
-/// user's workers can connect.
+/// Linux shares the temp folder between all users of a computer, so anyone there
+/// can create a folder with the name below first, and this user's workers could
+/// never start. `XDG_RUNTIME_DIR` is private to the user, but only exists in a
+/// login session.
 pub fn default_worker_runtime_dir() -> PathBuf {
+    #[cfg(target_os = "linux")]
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").and_then(|dir| own_runtime_dir(&dir)) {
+        return dir;
+    }
     #[cfg(unix)]
     let name = format!("synapse-workers-{}", rustix::process::geteuid().as_raw());
     #[cfg(not(unix))]
     let name = "synapse-workers";
     std::env::temp_dir().join(name)
+}
+
+/// The socket directory inside the session's runtime folder, unless that folder
+/// isn't this user's own or its path is too long for a socket.
+#[cfg(target_os = "linux")]
+fn own_runtime_dir(session: &std::ffi::OsStr) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let session = Path::new(session);
+    let folder = std::fs::metadata(session).ok()?;
+    let dir = session.join("synapse-workers");
+    (session.is_absolute()
+        && folder.is_dir()
+        && folder.uid() == rustix::process::geteuid().as_raw()
+        && unix::check_socket_path_len(&worker_socket_path(&dir, "")).is_ok())
+    .then_some(dir)
 }
 
 /// Module-owned Unix socket path: `<runtime_dir>/wk-<digest>.sock`.
@@ -93,6 +113,28 @@ mod tests {
         let name = path.file_name().unwrap().to_string_lossy();
         assert!(name.starts_with("wk-"));
         assert!(name.ends_with(".sock"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sockets_go_to_the_users_own_session_folder_if_they_fit_there() {
+        let root = std::env::temp_dir().join(format!("syn-run-{}", std::process::id()));
+        let session = root.join("session");
+        std::fs::create_dir_all(&session).unwrap();
+        assert_eq!(
+            own_runtime_dir(session.as_os_str()),
+            Some(session.join("synapse-workers"))
+        );
+        // Socket names have a fixed length, so every worker's path fits.
+        let long = root.join("d".repeat(100 - root.as_os_str().len()));
+        std::fs::create_dir_all(&long).unwrap();
+        assert_eq!(own_runtime_dir(long.as_os_str()), None);
+        assert_eq!(own_runtime_dir(root.join("missing").as_os_str()), None);
+        assert_eq!(own_runtime_dir("".as_ref()), None);
+        if !rustix::process::geteuid().is_root() {
+            assert_eq!(own_runtime_dir("/usr".as_ref()), None);
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

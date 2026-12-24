@@ -78,7 +78,7 @@ const SUN_PATH_BYTES: usize = 104;
 /// Refuses a socket path the kernel cannot bind, naming the path, its length
 /// and the limit, so an overlong runtime directory is reported as a
 /// configuration problem rather than a bind failure.
-fn check_socket_path_len(socket_path: &std::path::Path) -> Result<(), TransportError> {
+pub(super) fn check_socket_path_len(socket_path: &std::path::Path) -> Result<(), TransportError> {
     use std::os::unix::ffi::OsStrExt;
     let len = socket_path.as_os_str().as_bytes().len();
     if len >= SUN_PATH_BYTES {
