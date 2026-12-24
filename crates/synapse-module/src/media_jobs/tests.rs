@@ -4,6 +4,7 @@ mod conformance;
 mod request_paths;
 mod result_files;
 mod results;
+mod unwritten;
 
 pub(super) async fn cleanup(root: PathBuf, state: Arc<ModuleState>) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -1000,8 +1001,7 @@ async fn media_restart_fails_only_nonterminal_work_and_retains_objects_for_one_h
                 &state,
                 &id,
                 Ok(json!({"text":"saved","words":[],"no_speech":false})),
-            )
-            .unwrap();
+            );
         }
         ids.push(id);
     }
@@ -1031,7 +1031,7 @@ async fn media_restart_fails_only_nonterminal_work_and_retains_objects_for_one_h
             .unwrap()["text"],
         "saved"
     );
-    super::results::finish(&state, &ids[0], Ok(json!({"text":"late result"}))).unwrap();
+    super::results::finish(&state, &ids[0], Ok(json!({"text":"late result"})));
     assert_eq!(
         call(&state, "alice", "media.status", json!({"job_id":ids[0]}))
             .await

@@ -526,13 +526,12 @@ pub(super) fn sweep(state: &ModuleState, now: u64) -> Answer<()> {
             .collect();
         rows
     })?;
-    let folder = directory(state)?;
     for (kind, id) in expired {
         // A file that cannot be removed (for example one another process holds
         // open without delete sharing on Windows) keeps its object committed, so
         // it stays charged against the storage quota and the next sweep retries
         // it. It must not stop housekeeping for other rows or fail other calls.
-        match fs::remove_file(folder.join(file_name(&kind, &id))) {
+        match fs::remove_file(directory(state)?.join(file_name(&kind, &id))) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {

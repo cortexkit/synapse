@@ -40,6 +40,7 @@ pub(super) struct Runtime {
     /// Lanes whose worker rests after repeated crashes, and until when. Kept
     /// apart from the lane, whose lock is held for a whole recording.
     resting: Mutex<BTreeMap<String, tokio::time::Instant>>,
+    unwritten: results::Unwritten,
     /// Signalled when a queued job is cancelled or passes its deadline.
     changed: tokio::sync::Notify,
     /// Submits per lane that passed the install check but have not yet
@@ -282,7 +283,10 @@ pub(super) fn start_maintenance(state: &Arc<ModuleState>) {
     });
 }
 
+/// Everything that has to happen again and again, once a minute.
 fn maintain(state: &ModuleState) {
+    results::retry_unwritten(state);
+    embed_job::retry_unwritten_failures(state);
     {
         let _gate = state.runtime.media.gate.lock().expect("media gate");
         if let Err(error) = persistence::sweep(state, clock_ms(state)) {
@@ -443,8 +447,14 @@ async fn submit(state: Arc<ModuleState>, owner: &str, params: Value) -> Answer<V
         let _ = tokio::task::spawn_blocking(move || {
             let cached = &mut *owner;
             let _pause_guard = guard;
-            if !persistence::start(&state, &job_id).unwrap_or(false) {
-                return;
+            match persistence::start(&state, &job_id) {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => {
+                    tracing::error!(error = %error.0, "media job could not be started");
+                    results::finish(&state, &job_id, Err(results::not_saved()));
+                    return;
+                }
             }
             let result = if let Some(error) = duration_failure {
                 Err(error)
@@ -458,9 +468,7 @@ async fn submit(state: Arc<ModuleState>, owner: &str, params: Value) -> Answer<V
             // Before the job shows as done, so whoever sees it done also sees
             // its lane as just used.
             residency::finished(&state.runtime, lane, &backend);
-            if let Err(error) = results::finish(&state, &job_id, result) {
-                tracing::error!(error = %error.0, "media job completion failed");
-            }
+            results::finish(&state, &job_id, result);
         })
         .await;
     });
@@ -810,6 +818,12 @@ async fn wait_while_queued<T>(
             Ok(None) => return None,
             Err(error) => {
                 tracing::error!(error = %error.0, "media job could not read its queue state");
+                let (state, job) = (state.clone(), job.to_owned());
+                let _ = blocking(move || {
+                    results::finish(&state, &job, Err(results::not_saved()));
+                    Ok(())
+                })
+                .await;
                 return None;
             }
         };

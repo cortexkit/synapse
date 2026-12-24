@@ -433,6 +433,33 @@ async fn a_job_that_skips_finished_items_still_returns_their_vectors() {
     close_fixture(dir, state).await;
 }
 
+/// A full disk refuses the start of a job and then its failure too. The job
+/// must still end, or its request key would attach to it for a whole day.
+#[tokio::test]
+async fn a_failure_the_store_refuses_is_written_later() {
+    let (dir, state, _) = fixture(60_000);
+    let sql = |sql: &str| {
+        let store = state.store.sqlite();
+        store.with_conn(|c| c.execute_batch(sql)).unwrap();
+    };
+    sql("CREATE TRIGGER disk_full BEFORE UPDATE ON jobs \
+         BEGIN SELECT RAISE(ABORT,'database or disk is full'); END;");
+    let reply =
+        response_json(embed_batch(state.clone(), batch_params(&ITEMS, Some("full-disk"))).await);
+    let id = job_id(&reply).to_owned();
+    wait_for_detached_jobs(&state).await;
+    embed_job::retry_unwritten_failures(&state);
+    let record = state.store.get_job(&id).unwrap().unwrap();
+    assert_eq!(record.state, JOB_STATE_QUEUED);
+
+    sql("DROP TRIGGER disk_full;");
+    embed_job::retry_unwritten_failures(&state);
+    let record = finished(&state, &id).await;
+    assert_eq!(record["state"], JOB_STATE_FAILED_TRANSIENT);
+    assert!(record["error_json"]["code"].is_string());
+    close_fixture(dir, state).await;
+}
+
 #[derive(Default)]
 struct Samples(BTreeMap<&'static str, Vec<u8>>);
 

@@ -547,6 +547,7 @@ impl RuntimeState {
             self_check_holders: Mutex::new(BTreeMap::new()),
             catalog_jobs: Mutex::new(BTreeMap::new()),
             embed_digest_writers: Default::default(),
+            unwritten_embed_failures: Default::default(),
             inline,
             jobs,
             log,

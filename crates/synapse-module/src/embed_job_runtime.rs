@@ -153,8 +153,16 @@ async fn execute_embed_batch_job(
     {
         Ok(JobAttemptClaim::Claimed(record)) => record,
         Ok(JobAttemptClaim::Attached { .. } | JobAttemptClaim::NotClaimable(_)) => return,
-        Err(_) => {
-            log_stored_embed_failure(&state, &job_id, "store_failure");
+        Err(error) => {
+            fail_job_with_wire_error(
+                &state,
+                &job_id,
+                true,
+                WireOperationError::from_stable(
+                    StableError::engine_crashed(Some(100)),
+                    format!("start the stored job: {error}"),
+                ),
+            );
             return;
         }
     };
@@ -650,11 +658,11 @@ pub(crate) fn fail_job_with_wire_error(
     error: WireOperationError,
 ) {
     log_stored_embed_failure(state, job_id, &error.code);
-    let _ = state.store.fail_job(
+    embed_job::record_failure(
+        state,
         job_id,
         transient,
-        &serde_json::to_value(error).expect("wire error serializes"),
-        now_ms(),
+        serde_json::to_value(error).expect("wire error serializes"),
     );
     state.runtime.admission_telemetry.record_job_failed();
 }

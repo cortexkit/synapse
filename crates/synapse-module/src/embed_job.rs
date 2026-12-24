@@ -85,6 +85,48 @@ pub(crate) fn refuse_foreign_retained_pages(
     })
 }
 
+/// Failures of embedding jobs that the store refused, by job id, with whether
+/// the failure is transient and the error callers will see.
+pub(crate) type UnwrittenFailures = Mutex<HashMap<String, (bool, serde_json::Value)>>;
+
+/// Records that a job failed. If the store refuses, for example on a full disk,
+/// the failure is kept in memory for `retry_unwritten_failures`: until it is
+/// written, the job shows as queued or running and its request key attaches to
+/// it instead of starting a new attempt.
+pub(crate) fn record_failure(
+    state: &crate::ModuleState,
+    job_id: &str,
+    transient: bool,
+    error: serde_json::Value,
+) {
+    let recorded = state
+        .store
+        .fail_job(job_id, transient, &error, crate::now_ms());
+    if let Err(refused) = recorded {
+        tracing::error!(%job_id, error = %refused,
+            "embedding job failure could not be stored; the next maintenance pass tries again");
+        state
+            .runtime
+            .unwritten_embed_failures
+            .lock()
+            .expect("unwritten embedding failures")
+            .insert(job_id.to_owned(), (transient, error));
+    }
+}
+
+pub(crate) fn retry_unwritten_failures(state: &crate::ModuleState) {
+    let unwritten = std::mem::take(
+        &mut *state
+            .runtime
+            .unwritten_embed_failures
+            .lock()
+            .expect("unwritten embedding failures"),
+    );
+    for (job_id, (transient, error)) in unwritten {
+        record_failure(state, &job_id, transient, error);
+    }
+}
+
 fn store_error(error: SynapseStoreError) -> WireOperationError {
     WireOperationError::from_stable(
         StableError::engine_crashed(Some(100)),

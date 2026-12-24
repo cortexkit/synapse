@@ -5,7 +5,7 @@
 //! it like a recording.
 use super::persistence::{db, directory, expire_deadlines, failure, is_object_id, mutate, new_id};
 use super::*;
-use crate::sqlite_integer::{row_u64, sql_i64};
+use crate::sqlite_integer::sql_i64;
 
 /// A result file that has been written, but may not be recorded yet.
 pub(super) struct ResultFile {
@@ -89,9 +89,7 @@ pub(super) fn read(state: &ModuleState, id: &str) -> Answer<Vec<u8>> {
         )
         .optional()
     })?;
-    let sha256 = sha256
-        .filter(|_| is_object_id(id))
-        .ok_or_else(damaged)?;
+    let sha256 = sha256.filter(|_| is_object_id(id)).ok_or_else(damaged)?;
     match fs::read(directory(state)?.join(file_name(id))) {
         Ok(bytes) if format!("{:x}", Sha256::digest(&bytes)) == sha256 => Ok(bytes),
         Ok(_) => Err(damaged()),
@@ -124,8 +122,23 @@ pub(super) fn answer(state: &ModuleState, id: Option<&str>) -> Answer<Value> {
     serde_json::from_slice(&bytes).map_err(|_| damaged())
 }
 
+/// The job's outcome couldn't be written. The engine's work is lost, so the job
+/// ends as failed instead of staying queued or running.
+pub(super) fn not_saved() -> Fault {
+    let mut error = fault("store_failure", None);
+    error.0["message"] = json!(
+        "The transcription could not be saved, most likely because the disk is full. Free some space and submit the recording again as a new job."
+    );
+    error.0["detail"]["class"] = json!("transient");
+    error.0["detail"]["retry_after_ms"] = json!(60_000);
+    error
+}
+
+/// Outcomes the store refused, by job id, until a later try writes them.
+pub(super) type Unwritten = Mutex<BTreeMap<String, Outcome>>;
+
 /// How a job ended, ready to be recorded. Its transcript is already on disk.
-struct Outcome {
+pub(super) struct Outcome {
     failure: Option<Value>,
     file: Option<ResultFile>,
     measurements: Option<Value>,
@@ -166,7 +179,10 @@ impl Outcome {
             attach_certify_observation(&mut output, Some(metadata));
         }
         let bytes = serde_json::to_vec(&output).expect("JSON output");
-        let file = ResultFile::write(state, &bytes)?;
+        let file = ResultFile::write(state, &bytes).map_err(|error| {
+            tracing::error!(error = %error.0, "speech result could not be written");
+            not_saved()
+        })?;
         Ok(Self {
             failure: None,
             file: Some(file),
@@ -174,6 +190,12 @@ impl Outcome {
             fingerprint,
             observation,
         })
+    }
+
+    fn discard(&self, state: &ModuleState) {
+        if let Some(file) = &self.file {
+            file.remove(state);
+        }
     }
 
     /// Stores the outcome in one transaction. Returns `false`, changing
@@ -220,43 +242,58 @@ impl Outcome {
 
 /// Records how a job ended. Call it without the media gate: the result file is
 /// written and synced before the gate is taken for the short transaction.
-pub(super) fn finish(state: &ModuleState, id: &str, result: Answer<Value>) -> Answer<()> {
-    let pending: bool = db(state, |c| {
+pub(super) fn finish(state: &ModuleState, id: &str, result: Answer<Value>) {
+    let pending: Answer<bool> = db(state, |c| {
         c.query_row(
             "SELECT EXISTS(SELECT 1 FROM media_jobs WHERE id=?1 AND state IN ('queued','running'))",
             [id],
             |r| r.get(0),
         )
-    })?;
-    if !pending {
-        return Ok(());
+    });
+    // Nothing to write for a cancelled job. If the store can't tell, go on: the
+    // transaction that records the outcome checks again.
+    if !matches!(pending, Ok(false)) {
+        record(state, id, Outcome::new(state, result));
     }
-    let outcome = Outcome::new(state, result);
-    record(state, id, outcome)
 }
 
-fn record(state: &ModuleState, id: &str, outcome: Outcome) -> Answer<()> {
+/// Tries again to record outcomes the store refused earlier, for example while
+/// the disk was full. Without this their jobs would show as queued or running
+/// until a restart, hold a place in the lane and block removal of the model.
+pub(super) fn retry_unwritten(state: &ModuleState) {
+    let unwritten = std::mem::take(&mut *state.runtime.media.unwritten.lock().unwrap());
+    for (id, outcome) in unwritten {
+        record(state, &id, outcome);
+    }
+}
+
+fn record(state: &ModuleState, id: &str, mut outcome: Outcome) {
     let _gate = state.runtime.media.gate.lock().expect("media gate");
-    expire_deadlines(state, clock_ms(state))?;
-    let outcome = match &outcome.file {
-        // A short transcript is worth more than an exact quota: only a result
-        // too large for one message can be refused for lack of space.
-        Some(file) if file.bytes > cortexkit_role_media::MESSAGE_MAX as u64 => {
-            match persistence::capacity(state, file.bytes) {
-                Ok(()) => outcome,
-                Err(error) => {
-                    file.remove(state);
-                    Outcome::failed(error)
-                }
-            }
-        }
-        _ => outcome,
-    };
-    let recorded = outcome.commit(state, id);
-    if !matches!(recorded, Ok(true)) {
-        if let Some(file) = &outcome.file {
-            file.remove(state);
+    match try_record(state, id, &mut outcome) {
+        Ok(true) => {}
+        Ok(false) => outcome.discard(state),
+        Err(error) => {
+            tracing::error!(job_id = %id, error = %error.0,
+                "media job outcome could not be stored; the next maintenance pass tries again");
+            let mut unwritten = state.runtime.media.unwritten.lock().unwrap();
+            unwritten.insert(id.to_owned(), outcome);
         }
     }
-    recorded.map(drop)
+}
+
+fn try_record(state: &ModuleState, id: &str, outcome: &mut Outcome) -> Answer<bool> {
+    expire_deadlines(state, clock_ms(state))?;
+    // A short transcript is worth more than an exact quota: only a result too
+    // large for one message can be refused for lack of space.
+    let bytes = outcome.file.as_ref().map_or(0, |file| file.bytes);
+    if bytes > cortexkit_role_media::MESSAGE_MAX as u64 {
+        match persistence::capacity(state, bytes) {
+            Err(full) if full.0["code"] == "queue_full" => {
+                outcome.discard(state);
+                *outcome = Outcome::failed(full);
+            }
+            room => room?,
+        }
+    }
+    outcome.commit(state, id)
 }
