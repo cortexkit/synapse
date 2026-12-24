@@ -1,4 +1,4 @@
-"""Run portable and Mac-only landing checks against the same source contents."""
+"""Run landing checks on a build server against exactly the source that lands."""
 
 import argparse
 import hashlib
@@ -111,32 +111,21 @@ def motor_command(command, *, cwd=None, vcpus=4, platform=None, timeout=3600,
     return args + ["--", *command]
 
 
-def run(remote_commands, local_commands=(), vcpus=4):
+def run(remote_commands, vcpus=4):
     start = time.monotonic()
     expected = fingerprint()
     print(f"TREE requested {expected}", flush=True)
-    helper = "scripts/lib/remote_gate.py"
-    local = None
-    # Start the Mac half before submitting the snapshot, and always join it even
-    # when MOTOR refuses. No compiler should outlive a failed landing gate.
-    if local_commands:
-        local = subprocess.Popen([sys.executable, helper, "--worker", "macos", expected,
-                                  json.dumps(local_commands)])
-    remote_status = 1
-    try:
-        remote_status = motor(motor_command([
-            "python3", helper, "--worker", "linux", expected, json.dumps(remote_commands),
-        ], vcpus=vcpus))
-    finally:
-        local_status = local.wait() if local else 0
+    status = motor(motor_command([
+        "python3", "scripts/lib/remote_gate.py", "--worker", "linux", expected,
+        json.dumps(remote_commands),
+    ], vcpus=vcpus))
     current = fingerprint()
     print(f"TREE joined {current}", flush=True)
-    print(f"TIMING preflight wall {time.monotonic() - start:.2f}s "
-          f"remote_exit={remote_status} macos_exit={local_status}", flush=True)
+    print(f"TIMING preflight wall {time.monotonic() - start:.2f}s remote_exit={status}", flush=True)
     if current != expected:
         print("REFUSE: source changed while landing checks ran", flush=True)
         return 1
-    return remote_status or local_status
+    return status
 
 
 def main():

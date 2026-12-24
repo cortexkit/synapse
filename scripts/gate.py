@@ -96,7 +96,8 @@ def plan():
 
     workflow = yaml.safe_load(Path(".github/workflows/tests.yml").read_text())
     portable = yaml.safe_load(Path(".github/workflows/portable.yml").read_text())
-    allowed = {"linux-checks", "windows-checks", "test", "linux", "windows",
+    # MOTOR's Macs have no Xcode, so macos-checks only runs on GitHub.
+    allowed = {"linux-checks", "windows-checks", "macos-checks", "test", "linux", "windows",
                "e2e", "linux-llama-cuda-manual", "windows-llama-vulkan-manual",
                "windows-owned-cuda-manual"}
     if set(workflow["jobs"]) != allowed or set(portable["jobs"]) != {"clippy", "nextest", "llama"}:

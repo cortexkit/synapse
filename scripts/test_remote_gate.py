@@ -114,15 +114,12 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(now[0], 180)
         self.assertEqual(run.call_count, 13)
 
-    def test_remote_failure_still_joins_mac_and_checks_current_tree(self):
+    def test_a_remote_failure_is_the_result(self):
         with patch.object(remote_gate, "fingerprint", return_value="tree"), \
-                patch.object(remote_gate, "motor", return_value=201), \
-                patch.object(remote_gate.subprocess, "Popen") as child:
-            child.return_value.wait.return_value = 0
-            self.assertEqual(remote_gate.run([["remote"]], [["local"]]), 201)
-        child.return_value.wait.assert_called_once()
+                patch.object(remote_gate, "motor", return_value=201):
+            self.assertEqual(remote_gate.run([["remote"]]), 201)
 
-    def test_parent_rejects_change_even_if_both_halves_pass(self):
+    def test_a_change_during_the_checks_is_refused_even_if_they_pass(self):
         with patch.object(remote_gate, "fingerprint", side_effect=["before", "after"]), \
                 patch.object(remote_gate, "motor", return_value=0):
             self.assertEqual(remote_gate.run([]), 1)
@@ -147,31 +144,22 @@ class SnapshotTests(unittest.TestCase):
 
 
 class PreflightPlanTests(unittest.TestCase):
-    def test_portable_checks_only_run_remotely(self):
+    def test_the_portable_checks_run_remotely(self):
         remote = PREFLIGHT["remote_commands"]()
-        native = PREFLIGHT["macos_commands"]()
         for command in (["cargo", "fmt", "--all", "--check"],
                         ["bash", "scripts/check-train-preconditions.sh"],
                         ["bash", "scripts/check-no-external-path-deps.sh"],
                         ["python3", "scripts/check-module-runtime-deps.py"]):
             self.assertIn(command, remote)
-            self.assertNotIn(command, native)
         windows = next(command for command in remote if "x86_64-pc-windows-gnu" in command)
         self.assertEqual(windows[windows.index("cargo"):], [
             "cargo", "clippy", "--locked", "-p", "synapse-module", "--features", "test-support",
             "--all-targets", "--target", "x86_64-pc-windows-gnu", "--", "-D", "warnings"])
         self.assertIn("CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc", windows)
 
-    def test_preflight_runs_nothing_locally_except_on_macos(self):
-        self.assertEqual(PREFLIGHT["local_commands"]("Linux"), [])
-        self.assertEqual(PREFLIGHT["local_commands"]("Darwin"), PREFLIGHT["macos_commands"]())
-
-    def test_all_existing_mac_coverage_is_preserved(self):
-        native = PREFLIGHT["macos_commands"]()
-        self.assertIn(["xcrun", "--find", "metal"], native)
-        self.assertIn(["cargo", "clippy", "--locked", "-p", "synapse-module", "-p", "synapse-engine-owned",
-                       "-p", "synapse-worker-ane-direct", "--all-targets", "--", "-D", "warnings"], native)
-        self.assertIn(["cargo", "test", "--locked", "-p", "synapse-engine-owned", "--lib"], native)
+    def test_preflight_compiles_nothing_on_the_computer_that_lands(self):
+        with patch.dict(PREFLIGHT["main"].__globals__, run=lambda *plan, **limits: plan):
+            self.assertEqual(PREFLIGHT["main"](), (PREFLIGHT["remote_commands"](),))
 
 
 if __name__ == "__main__":

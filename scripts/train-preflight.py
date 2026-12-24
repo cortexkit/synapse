@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Repository preflight: portable builds on MOTOR; Apple builds locally."""
+"""Repository preflight on a build server, before a train is pushed."""
 
-import os
 from pathlib import Path
-import platform
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -28,29 +26,10 @@ def remote_commands():
     ]
 
 
-def macos_commands():
-    # These packages compile Metal/Objective-C or Swift, or lint the module's
-    # macOS-only Metal integration. Linux clippy cannot replace this coverage.
-    return [
-        ["cargo", "--version"],
-        ["rustc", "--version"],
-        ["cargo", "clippy", "--version"],
-        ["xcrun", "--find", "metal"],
-        ["cargo", "clippy", "--locked", "-p", "synapse-module", "-p", "synapse-engine-owned",
-         "-p", "synapse-worker-ane-direct", "--all-targets", "--", "-D", "warnings"],
-        ["cargo", "test", "--locked", "-p", "synapse-engine-owned", "--lib"],
-    ]
-
-
-def local_commands(system):
-    return macos_commands() if system == "Darwin" else []
-
-
 def main():
-    system = platform.system()
-    if system == "Darwin" and Path("/Applications/Xcode.app").is_dir():
-        os.environ.setdefault("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer")
-    return run(remote_commands(), local_commands(system), vcpus=4)
+    # Code that only macOS compiles is checked by the macos-checks job of the
+    # train's CI run, not on the computer that lands it.
+    return run(remote_commands(), vcpus=4)
 
 
 if __name__ == "__main__":

@@ -20,7 +20,7 @@ Keep the pull request to the issue's scope; a second improvement noticed along t
 
 What a review checks:
 
-- **It builds where we cannot see it.** CI runs Linux and Windows. The macOS Metal, CUDA, and Vulkan lanes are manual gates a maintainer dispatches — say if your change touches them so we run the right one.
+- **It builds where we cannot see it.** CI builds and lints Linux, Windows and macOS, and runs the tests that need no GPU. The Metal, CUDA and Vulkan engines on real hardware are manual checks a maintainer runs — say if your change touches them so we run the right one.
 - **The tests fail without the fix.** We revert the fix and run the test: a test that passes on unpatched code proves nothing, and we will say so.
 - **No new suppressions.** No `as any`-equivalents: `#[allow(...)]` added to quiet a real lint, `unsafe` without a stated invariant, an ignored test, or a widened tolerance to make a gate pass.
 - **Comments explain the reason,** for a reader who was not in the discussion. No references to issue numbers, review rounds, or "as discussed".

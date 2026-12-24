@@ -42,12 +42,12 @@ Routine verification repairs do not need a question or permission pause:
 - Feature-list corrections and test-only seam fixes are pre-approved. Keep them
   scoped and verify the affected feature/test configuration.
 - Submit build/test jobs to the build servers without asking. Never compile on
-  the Mac except macOS-only Metal/ANE checks, with
-  `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` and your
-  worktree's own `target/`. Those checks are pre-approved: `cargo check`,
-  Clippy, and filtered tests of the macOS-gated code you touched that don't run
-  on the GPU or Neural Engine. The macOS build servers have no Xcode, so don't
-  try them for these crates.
+  the Mac: a person works on it. The macOS build servers have no Xcode, so they
+  can't build the Metal and Neural Engine crates. CI's `macos-checks` job
+  compiles and lints that code when a change lands. If you touched
+  code that only macOS compiles, say in your report that it hasn't been
+  compiled. If your task is mostly such code, ask the head how to check it
+  before you start.
 
 ## Landing execution location
 
@@ -55,9 +55,8 @@ Run portable Cargo checks, Clippy, tests and Nextest on the Linux build server,
 not on the Mac. With the agent shell use `runon: "linux,4c"`. From a shell use
 `ck motor run --vcpus 4 --cwd "$PWD" -- COMMAND...`; it snapshots the current
 checkout, including dirty source. Native Windows checks use the Windows build
-server, not Linux GNU cross-compilation. Only macOS-only Metal/ANE type-checks
-belong on the Mac, with the full Xcode `DEVELOPER_DIR` above. Hardware execution
-still needs the hardware owner's arrangement and explicit opt-ins below.
+server, not Linux GNU cross-compilation. macOS-only code is compiled by CI's
+`macos-checks` job. Hardware execution still needs the hardware owner's arrangement and explicit opt-ins below.
 
 `scripts/gate.sh` reads executable push steps from the CI workflows. Phase 1
 runs the guard scripts, workflow/release/doc-contract self-tests and formatting

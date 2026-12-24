@@ -1,4 +1,4 @@
-"""Contracts for the parallel CI lanes and the repository-local preflight."""
+"""Contracts for the parallel CI lanes."""
 
 import itertools
 import json
@@ -37,18 +37,18 @@ class ParallelCiTests(unittest.TestCase):
             gate = WORKFLOW["jobs"][platform]
             self.assertEqual(gate["name"], platform)
             self.assertEqual(gate["if"], "${{ always() }}")
-            expected_needs = [f"{platform}-checks"] + (["test"] if platform == "linux" else [])
+            expected_needs = [f"{platform}-checks"] + (["test", "macos-checks"] if platform == "linux" else [])
             self.assertEqual(gate["needs"], expected_needs)
             script = gate["steps"][0]["run"]
             statuses = ("success", "failure", "cancelled", "skipped")
-            for native, guards in itertools.product(statuses, repeat=2):
-                with self.subTest(platform=platform, native=native, guards=guards):
+            for native, guards, macos in itertools.product(statuses, repeat=3):
+                with self.subTest(platform=platform, native=native, guards=guards, macos=macos):
                     result = subprocess.run(
                         ["bash", "-e", "-c", script],
-                        env=dict(os.environ, NATIVE_RESULT=native, GUARDS_RESULT=guards),
+                        env=dict(os.environ, NATIVE_RESULT=native, GUARDS_RESULT=guards, MACOS_RESULT=macos),
                         capture_output=True,
                     )
-                    expected = native == "success" and (platform == "windows" or guards == "success")
+                    expected = native == "success" and (platform == "windows" or guards == macos == "success")
                     self.assertEqual(result.returncode == 0, expected)
 
     def test_native_lanes_start_independently_and_shards_cover_the_suite(self):
@@ -161,98 +161,6 @@ class ParallelCiTests(unittest.TestCase):
                                  ["--features", "synapse-module/test-support"] + build +
                                  ["--retries", "0", "--partition", f"count:{partition}",
                                   "-E", "not binary(skeleton_e2e)"])
-
-
-class LocalPreflightTests(unittest.TestCase):
-    def run_preflight(self, windows_status=0, native_status=0):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp).resolve()
-            tools = root / "bin"
-            tools.mkdir()
-            local, remote = root / "local", root / "remote"
-            for checkout in (local, remote):
-                (checkout / "scripts/lib").mkdir(parents=True)
-                for name in ("train-preflight.py", "lib/remote_gate.py"):
-                    (checkout / "scripts" / name).write_text((ROOT / "scripts" / name).read_text())
-                for name in ("check-train-preconditions.sh", "check-no-external-path-deps.sh",
-                             "check-module-runtime-deps.py"):
-                    (checkout / "scripts" / name).write_text("")
-                # Mirror the repository's ignore rule: importing remote_gate writes a
-                # .pyc that embeds the source mtime, which differs between the two
-                # copies and would otherwise change the tree fingerprint.
-                (checkout / ".gitignore").write_text("__pycache__/\n")
-                subprocess.run(["git", "init", "-q", str(checkout)], check=True)
-            import sys
-            cargo = tools / "cargo"
-            cargo.write_text(f"#!{sys.executable}\n" + '''
-import json, os, sys, time
-from pathlib import Path
-args = sys.argv[1:]
-remote = os.getenv('REMOTE') == '1'
-name = 'windows' if remote else 'native'
-events = Path(os.environ['EVENTS'])
-with (events / (name + '.commands')).open('a') as log:
-    log.write(json.dumps(args) + '\\n')
-if args[0] != 'clippy' or '--version' in args:
-    sys.exit(0)
-assert ('--target' in args) == remote
-Path(events / (name + '.json')).write_text(json.dumps({'args': args,
-    'target': os.getenv('CARGO_TARGET_DIR'), 'cc': os.getenv('CC_x86_64_pc_windows_gnu'),
-    'ar': os.getenv('AR_x86_64_pc_windows_gnu')}))
-other = 'native' if remote else 'windows'
-deadline = time.monotonic() + 5
-while not (events / (other + '.json')).exists():
-    if time.monotonic() > deadline:
-        sys.exit(90)
-    time.sleep(0.01)
-(events / (name + '.joined')).touch()
-sys.exit(int(os.environ['WINDOWS_STATUS' if remote else 'NATIVE_STATUS']))
-''')
-            cargo.chmod(0o755)
-            ck = tools / "ck"
-            ck.write_text(f"#!{sys.executable}\n" + '''
-import os, subprocess, sys
-args = sys.argv[1:]
-assert args[:2] == ['motor', 'run']
-assert args[args.index('--vcpus') + 1] == '4'
-sys.exit(subprocess.run(args[args.index('--') + 1:], cwd=os.environ['REMOTE_ROOT'],
-    env=dict(os.environ, REMOTE='1')).returncode)
-''')
-            ck.chmod(0o755)
-            for name in ("gh", "xcrun"):
-                tool = tools / name
-                tool.write_text("#!/bin/sh\nexit 0\n")
-                tool.chmod(0o755)
-            result = subprocess.run(
-                [sys.executable, "-c", "import runpy; from unittest.mock import patch; "
-                 "p=patch('platform.system', return_value='Darwin'); p.start(); "
-                 "runpy.run_path('scripts/train-preflight.py', run_name='__main__')"],
-                cwd=local,
-                env=dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
-                         REMOTE_ROOT=str(remote), EVENTS=str(root),
-                         WINDOWS_STATUS=str(windows_status), NATIVE_STATUS=str(native_status)),
-                text=True, capture_output=True, timeout=15,
-            )
-            windows = json.loads((root / "windows.json").read_text())
-            self.assertEqual(windows["target"], "target/train-windows-clippy")
-            self.assertEqual(windows["cc"], "x86_64-w64-mingw32-gcc")
-            self.assertEqual(windows["ar"], "x86_64-w64-mingw32-ar")
-            self.assertTrue((root / "windows.joined").exists(), result.stdout + result.stderr)
-            self.assertTrue((root / "native.joined").exists(), result.stdout + result.stderr)
-            self.assertIn("TREE linux ", result.stdout)
-            self.assertIn("TREE macos ", result.stdout)
-            self.assertIn("TIMING preflight wall", result.stdout)
-            return result
-
-    def test_windows_cross_clippy_overlaps_native_preflight(self):
-        result = self.run_preflight()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-    def test_either_failure_refuses_after_both_children_join(self):
-        for windows, native in ((1, 0), (0, 1), (1, 1)):
-            with self.subTest(windows=windows, native=native):
-                result = self.run_preflight(windows, native)
-                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

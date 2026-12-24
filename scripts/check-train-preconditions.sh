@@ -136,14 +136,15 @@ def check(workflow: object, portable: dict) -> list[str]:
         } or "if" in caller or caller.get("continue-on-error", False):
             failures.append(f"train precondition failed: {platform} portable gates drifted")
         gate = jobs.get(platform, {})
-        expected_needs = [f"{platform}-checks"] + (["test"] if platform == "linux" else [])
+        expected_needs = [f"{platform}-checks"] + (["test", "macos-checks"] if platform == "linux" else [])
         expected_run = 'test "$NATIVE_RESULT" = success'
         expected_env = {
             "NATIVE_RESULT": "${{ needs." + platform + "-checks.result }}",
         }
         if platform == "linux":
-            expected_run += ' && test "$GUARDS_RESULT" = success'
+            expected_run += ' && test "$GUARDS_RESULT" = success && test "$MACOS_RESULT" = success'
             expected_env["GUARDS_RESULT"] = "${{ needs.test.result }}"
+            expected_env["MACOS_RESULT"] = "${{ needs.macos-checks.result }}"
         gate_steps = gate.get("steps", [])
         if (gate.get("name") != platform or gate.get("if") != "${{ always() }}"
                 or gate.get("needs") != expected_needs or len(gate_steps) != 1
@@ -190,10 +191,11 @@ def control_workflow() -> tuple[dict, dict]:
         gate_run = 'test "$NATIVE_RESULT" = success'
         if platform == "linux":
             gate_env["GUARDS_RESULT"] = "${{ needs.test.result }}"
-            gate_run += ' && test "$GUARDS_RESULT" = success'
+            gate_env["MACOS_RESULT"] = "${{ needs.macos-checks.result }}"
+            gate_run += ' && test "$GUARDS_RESULT" = success && test "$MACOS_RESULT" = success'
         jobs[platform] = {
             "name": platform, "if": "${{ always() }}",
-            "needs": [f"{platform}-checks"] + (["test"] if platform == "linux" else []),
+            "needs": [f"{platform}-checks"] + (["test", "macos-checks"] if platform == "linux" else []),
             "steps": [{"env": gate_env, "run": gate_run}],
         }
     for job_id, (condition, _reason) in ALLOWED_JOB_CONDITIONS.items():
