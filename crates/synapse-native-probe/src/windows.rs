@@ -91,6 +91,22 @@ pub fn processor_architecture() -> io::Result<u16> {
     Ok(unsafe { reading.Anonymous.Anonymous.wProcessorArchitecture })
 }
 
+/// How long the computer has been running, without the time it slept or
+/// hibernated. `None` if Windows doesn't tell.
+///
+/// Rust's `Instant` counts that time on Windows.
+pub fn awake_time() -> Option<std::time::Duration> {
+    use windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
+
+    let mut ticks = 0;
+    // SAFETY: ticks is writable for this synchronous call, which does not
+    // retain its pointer.
+    let ok = unsafe { QueryUnbiasedInterruptTime(&mut ticks) };
+    // One tick is 100 ns.
+    (ok != 0)
+        .then(|| std::time::Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100))
+}
+
 /// Total physical memory in bytes, not available memory or commit capacity.
 pub fn total_physical_memory() -> io::Result<u64> {
     let mut reading = MEMORYSTATUSEX {
@@ -191,6 +207,9 @@ mod tests {
             9 | 12
         ));
         assert!(total_physical_memory().expect("GlobalMemoryStatusEx") > 0);
+        let first = awake_time().expect("QueryUnbiasedInterruptTime");
+        assert!(!first.is_zero());
+        assert!(awake_time().unwrap() >= first);
     }
 
     #[test]

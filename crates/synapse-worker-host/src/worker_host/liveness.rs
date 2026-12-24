@@ -4,8 +4,9 @@ use synapse_core::{
     read_json, read_raw, write_json, write_raw, WorkerProgressPhase, WorkerRequest, WorkerResponse,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::time::{timeout_at, Instant};
+use tokio::time::Instant;
 
+use super::silence::Silence;
 use super::{ensure_req_id, WorkerHostError};
 
 // INFERENCE_IDLE bounds silence between completed-work signals, not total time.
@@ -171,7 +172,7 @@ pub(super) async fn exchange_collect<S: AsyncRead + AsyncWrite + Unpin>(
     let started = Instant::now();
     let mut last = started;
     let mut timing_last = started;
-    let mut idle_until = last + window(phase);
+    let mut silence = Silence::new(window(phase));
     let mut completed = 0;
     let mut max_gap = Duration::ZERO;
     let fault = |completed, phase| {
@@ -179,19 +180,21 @@ pub(super) async fn exchange_collect<S: AsyncRead + AsyncWrite + Unpin>(
         "no-progress hang: {} req_id={req_id} completed={completed} phase={phase:?} idle_window_ms={}",
         request.wire_type(), window(phase).as_millis()))
     };
-    timeout_at(idle_until, async {
-        write_json(stream, request, max_frame).await?;
-        if let Some(raw) = raw {
-            write_raw(stream, raw, max_frame).await?;
-        }
-        Ok::<_, WorkerHostError>(())
-    })
-    .await
-    .map_err(|_| fault(completed, phase))??;
+    silence
+        .bound(async {
+            write_json(stream, request, max_frame).await?;
+            if let Some(raw) = raw {
+                write_raw(stream, raw, max_frame).await?;
+            }
+            Ok::<_, WorkerHostError>(())
+        })
+        .await
+        .ok_or_else(|| fault(completed, phase))??;
     loop {
-        let response: WorkerResponse = timeout_at(idle_until, read_json(stream, max_frame))
+        let response: WorkerResponse = silence
+            .bound(read_json(stream, max_frame))
             .await
-            .map_err(|_| fault(completed, phase))??;
+            .ok_or_else(|| fault(completed, phase))??;
         ensure_req_id(req_id, response.req_id().unwrap_or_default())?;
         if let WorkerResponse::Progress {
             completed: next,
@@ -232,7 +235,7 @@ pub(super) async fn exchange_collect<S: AsyncRead + AsyncWrite + Unpin>(
             timing_last = Instant::now();
             phase = next_phase;
             last = Instant::now();
-            idle_until = last + window(phase);
+            silence = Silence::new(window(phase));
             continue;
         }
         if is_transcribe(request) {
@@ -267,9 +270,10 @@ pub(super) async fn exchange_collect<S: AsyncRead + AsyncWrite + Unpin>(
                 }
             }
             if response.carries_raw_frame() {
-                let raw = timeout_at(idle_until, read_raw(stream, max_frame))
+                let raw = silence
+                    .bound(read_raw(stream, max_frame))
                     .await
-                    .map_err(|_| fault(completed, phase))??;
+                    .ok_or_else(|| fault(completed, phase))??;
                 response
                     .validate_raw_frame(&raw)
                     .map_err(|error| WorkerHostError::Protocol(error.to_string()))?;
@@ -329,9 +333,10 @@ pub(super) async fn exchange_collect<S: AsyncRead + AsyncWrite + Unpin>(
         }
         let raw = if response.carries_raw_frame() {
             Some(
-                timeout_at(idle_until, read_raw(stream, max_frame))
+                silence
+                    .bound(read_raw(stream, max_frame))
                     .await
-                    .map_err(|_| fault(completed, phase))??,
+                    .ok_or_else(|| fault(completed, phase))??,
             )
         } else {
             None

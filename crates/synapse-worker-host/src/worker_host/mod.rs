@@ -40,6 +40,7 @@ pub const QUARANTINE_COOLDOWN: Duration = Duration::from_secs(600);
 mod errors;
 mod exit_fence;
 mod liveness;
+mod silence;
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub mod test_support;
 mod transcribe;

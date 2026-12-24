@@ -20,6 +20,9 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+synapse-native-probe = { path = "../synapse-native-probe" }
+
 [dev-dependencies]
 synapse-certify = { path = "../synapse-certify" }
 tokio = { workspace = true, features = ["test-util"] }
