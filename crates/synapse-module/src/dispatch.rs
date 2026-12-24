@@ -175,7 +175,11 @@ pub(crate) fn manifest(module_id: &str) -> ModuleManifest {
             "findings_changed",
             1,
         )
-        .with_headers(vec!["event_key".to_string()])]))
+        .with_headers(vec!["event_key".to_string()])
+        // Apps read it after "When ".
+        .with_summary(Some(
+            "the result of the Local AI Engine's own check changes".to_string(),
+        ))]))
         // Examined and none declarable (Some([]) is the wire form of that claim;
         // None would mean the vocabulary is un-adopted): synapse mutates nothing
         // outside its own store and models directory, and observation-anchored

@@ -110,7 +110,10 @@ fn flow_routes_serve_diagnostics_and_event_bodies_only() {
             "findings_changed",
             1
         )
-        .with_headers(vec!["event_key".into()])])
+        .with_headers(vec!["event_key".into()])
+        .with_summary(Some(
+            "the result of the Local AI Engine's own check changes".into()
+        ))])
     );
     assert!(operations.iter().any(|op| op.name == "embed.query"));
     for op in &operations {
