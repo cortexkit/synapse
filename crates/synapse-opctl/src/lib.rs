@@ -419,10 +419,35 @@ fn single_response(output: CommandOutput) -> Result<Value> {
         .context("Synapse call returned no response envelope")
 }
 
+/// A call that got no answer from the engine, or only that it is starting.
+/// The same call can work in a moment, for example after a restart.
+#[derive(Debug)]
+struct EngineAway(String);
+
+impl std::fmt::Display for EngineAway {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for EngineAway {}
+
 fn format_call_error(error: CallError) -> anyhow::Error {
     match error {
         CallError::Module(body) => {
-            anyhow!("code={} layer=module message={}", body.code, body.message)
+            let message = format!("code={} layer=module message={}", body.code, body.message);
+            if matches!(
+                body.code.as_str(),
+                "module_warming" | "module_reloading" | "target_unavailable"
+            ) {
+                EngineAway(message).into()
+            } else {
+                anyhow!(message)
+            }
+        }
+        error
+        @ (CallError::NotSent(_) | CallError::OutcomeUnknown(_) | CallError::RouteDead(_)) => {
+            EngineAway(format!("code=subc_call_failed layer=subc message={error}")).into()
         }
         other => anyhow!("code=subc_call_failed layer=subc message={other}"),
     }

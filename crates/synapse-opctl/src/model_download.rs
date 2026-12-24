@@ -5,9 +5,13 @@ use serde_json::{json, Value};
 use subc_client_rs::SubcConsumer;
 use subc_protocol::BindIdentity;
 
-use crate::{call, emit_output, ensure_no_error_envelope, response_error, CommandOutput};
+use crate::{
+    call, emit_output, ensure_no_error_envelope, response_error, CommandOutput, EngineAway,
+};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
+/// How long the command waits for the engine to come back after a restart.
+const RESTART_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 pub(super) async fn run(
     consumer: &SubcConsumer,
@@ -21,13 +25,10 @@ pub(super) async fn run(
             catalog_id,
             async |method, params| call(consumer, identity, method, params).await,
             POLL_INTERVAL,
-            |status| {
-                if !raw_json {
-                    let line = progress_line(status);
-                    if line != last_progress {
-                        eprintln!("{catalog_id}: {line}");
-                        last_progress = line;
-                    }
+            |line| {
+                if !raw_json && line != last_progress {
+                    eprintln!("{catalog_id}: {line}");
+                    last_progress = line;
                 }
             },
         )
@@ -85,12 +86,41 @@ async fn download_and_watch(
     catalog_id: &str,
     mut request: impl AsyncFnMut(&'static str, Value) -> Result<CommandOutput>,
     interval: Duration,
-    mut progress: impl FnMut(&Value),
+    mut progress: impl FnMut(String),
 ) -> Result<(CommandOutput, Outcome)> {
-    // Let Synapse derive the key from the catalog ID and manifest. Rerunning
-    // attaches to an active job or reuses a commit if the model is still installed.
-    let mut output = request("models.download", json!({ "catalog_id": catalog_id })).await?;
-    if response_error(output.primary()).is_some() {
+    // Let Synapse derive the key from the catalog ID and manifest. Asking again
+    // attaches to an active job, continues what an ended one left, or checks
+    // the files if the model is installed.
+    let params = json!({ "catalog_id": catalog_id });
+    let mut output = request("models.download", params.clone()).await?;
+    loop {
+        let watched = watch(output, &mut request, interval, &mut progress).await;
+        match &watched {
+            Ok((ended, Outcome::Failed))
+                if ended.primary()["result"]["error"]["code"] == "module_restarted" => {}
+            Err(error) if error.is::<EngineAway>() => {}
+            _ => return watched,
+        }
+        progress("the Local AI Engine restarted; waiting for it to continue the download".into());
+        let since = tokio::time::Instant::now();
+        output = loop {
+            tokio::time::sleep(interval).await;
+            match request("models.download", params.clone()).await {
+                Err(error) if error.is::<EngineAway>() && since.elapsed() < RESTART_LIMIT => {}
+                answer => break answer?,
+            }
+        };
+    }
+}
+
+/// Follows the job named in a `models.download` reply to its end.
+async fn watch(
+    mut output: CommandOutput,
+    request: &mut impl AsyncFnMut(&'static str, Value) -> Result<CommandOutput>,
+    interval: Duration,
+    progress: &mut impl FnMut(String),
+) -> Result<(CommandOutput, Outcome)> {
+    if refused(&output) {
         return Ok((output, Outcome::Refused));
     }
     let job_id = output.primary()["result"]["job_id"]
@@ -99,7 +129,7 @@ async fn download_and_watch(
         .to_owned();
 
     loop {
-        if response_error(output.primary()).is_some() {
+        if refused(&output) {
             return Ok((output, Outcome::Refused));
         }
         let status = &output.primary()["result"];
@@ -108,7 +138,7 @@ async fn download_and_watch(
             Some("failed") => Outcome::Failed,
             Some("cancelled") => Outcome::Cancelled,
             Some("queued" | "downloading" | "verifying") => {
-                progress(status);
+                progress(progress_line(status));
                 tokio::time::sleep(interval).await;
                 output = request("model.status", json!({ "job_id": job_id })).await?;
                 continue;
@@ -117,6 +147,12 @@ async fn download_and_watch(
         };
         return Ok((output, outcome));
     }
+}
+
+/// A failed job also carries an error, but beside its state.
+fn refused(output: &CommandOutput) -> bool {
+    let reply = output.primary();
+    response_error(reply).is_some() && reply["result"]["state"].is_null()
 }
 
 fn progress_line(status: &Value) -> String {
@@ -193,8 +229,8 @@ mod tests {
         let mut progress = Vec::new();
 
         let (output, outcome) =
-            download_and_watch(catalog_id, &mut request, Duration::ZERO, |status| {
-                progress.push(progress_line(status))
+            download_and_watch(catalog_id, &mut request, Duration::ZERO, |line| {
+                progress.push(line)
             })
             .await
             .unwrap();
@@ -211,5 +247,61 @@ mod tests {
         assert_eq!(outcome, Outcome::Committed);
         assert_eq!(output.primary(), &json!({ "result": replay }));
         assert!(replies.next().is_none());
+    }
+
+    /// The engine restarts twice: once so quickly that only the ended job tells,
+    /// and once while the command asks, which gets no answer for a while.
+    #[tokio::test]
+    async fn an_engine_restart_makes_the_command_ask_again() {
+        let failed = |code: &str| {
+            Ok(json!({"job_id": "one", "state": "failed", "error": {"code": code, "message": ""}}))
+        };
+        let running = |job: &str| Ok(json!({"job_id": job, "state": "downloading"}));
+        let away = || Err(EngineAway("not reachable".into()).into());
+        let mut replies = [
+            ("models.download", running("one")),
+            ("model.status", failed("module_restarted")),
+            ("models.download", running("two")),
+            ("model.status", away()),
+            ("models.download", away()),
+            ("models.download", away()),
+            ("models.download", running("three")),
+            (
+                "model.status",
+                Ok(json!({"job_id": "three", "state": "committed"})),
+            ),
+        ]
+        .into_iter();
+        let mut waits = 0;
+        let (output, outcome) = download_and_watch(
+            "gte-modernbert-base",
+            async |method, _| {
+                let (expected, reply): (_, Result<Value>) =
+                    replies.next().expect("unexpected extra call");
+                assert_eq!(method, expected);
+                reply.map(|reply| CommandOutput::one(json!({ "result": reply })))
+            },
+            Duration::ZERO,
+            |line| waits += usize::from(line.contains("restarted")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, Outcome::Committed);
+        assert_eq!(output.primary()["result"]["job_id"], "three");
+        assert_eq!(waits, 2);
+        assert!(replies.next().is_none());
+    }
+
+    #[tokio::test]
+    async fn an_engine_that_does_not_run_at_all_is_an_error_at_once() {
+        let error = download_and_watch(
+            "gte-modernbert-base",
+            async |_, _| Err(EngineAway("not reachable".into()).into()),
+            Duration::ZERO,
+            |_| panic!("no progress without an answer"),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.is::<EngineAway>());
     }
 }
