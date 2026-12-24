@@ -103,10 +103,11 @@ pub(crate) fn catalog_lane_lock(runtime: &RuntimeState, id: &str) -> Arc<tokio::
 //    serialises calls, and they take the permit after that stream.
 //
 // The execution lock (or worker stream) and then the execution permit are the
-// last locks a call takes. Each has a turnstile in front of it, where bulk work
-// queues so that a search passes it: turnstile, its lock, next turnstile, its
-// lock. A turnstile is held only while waiting for the lock behind it, so
-// nothing may be acquired between the two (see `synapse_core::Turnstile`).
+// last locks an embedding or reranking call takes. Each has a turnstile in
+// front of it, where bulk work queues so that a search passes it: turnstile,
+// its lock, next turnstile, its lock. A turnstile is held only while waiting
+// for the lock behind it, so nothing may be acquired between the two (see
+// `synapse_core::Turnstile`).
 //
 // No embedding or reranking path takes the lane lock while it holds a
 // serving-gate guard. A speech lane does: its job keeps the serving guard and

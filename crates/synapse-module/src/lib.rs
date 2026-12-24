@@ -295,9 +295,10 @@ struct RuntimeState {
     /// 4. `catalog_disk`.
     /// 5. The short maps below and SQLite.
     ///
-    /// The locks of a model run (see `lane_serving_gate`) come after a lane's
-    /// guards. Code that holds or waits for one of them, or for the turnstile in
-    /// front of it, takes no lock of steps 2 to 4.
+    /// The locks of a model run (see `lane_serving_gate`) and their turnstiles
+    /// come after a lane's serving guard. Never wait for one of them while
+    /// holding a lock of steps 2 to 5: a Qwen3-ASR recording loads its engines
+    /// while it holds an execution permit, and that load takes those locks.
     ///
     /// Code holding `catalog_disk` may try a guard of step 1 but never waits
     /// for one. The media gate and `catalog_disk` are never held together: every
