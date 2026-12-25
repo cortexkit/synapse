@@ -1,0 +1,3848 @@
+{
+  "admission_timeline": [
+    {
+      "at_ms": 5634.723292000001,
+      "event": "queue_entry",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-2048",
+      "shape": 2048,
+      "ticket": 1
+    },
+    {
+      "at_ms": 5634.835833,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-256",
+      "shape": 256,
+      "ticket": 2
+    },
+    {
+      "at_ms": 5634.837125,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-512",
+      "shape": 512,
+      "ticket": 3
+    },
+    {
+      "at_ms": 5634.837792,
+      "event": "queue_entry",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-128",
+      "shape": 128,
+      "ticket": 4
+    },
+    {
+      "at_ms": 5634.8385419999995,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-256",
+      "shape": 256,
+      "ticket": 5
+    },
+    {
+      "at_ms": 5634.839125,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-1024",
+      "shape": 1024,
+      "ticket": 7
+    },
+    {
+      "at_ms": 5634.839833,
+      "event": "queue_entry",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-256",
+      "shape": 256,
+      "ticket": 6
+    },
+    {
+      "at_ms": 5635.60425,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-7",
+      "shape": 128,
+      "ticket": 8
+    },
+    {
+      "at_ms": 5635.626417,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-0",
+      "shape": 128,
+      "ticket": 9
+    },
+    {
+      "at_ms": 5635.677874999999,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-6",
+      "shape": 128,
+      "ticket": 10
+    },
+    {
+      "at_ms": 5635.681458,
+      "event": "queue_entry",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-1024",
+      "shape": 1024,
+      "ticket": 11
+    },
+    {
+      "at_ms": 5635.682708,
+      "event": "queue_entry",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-4096",
+      "shape": 4096,
+      "ticket": 12
+    },
+    {
+      "at_ms": 5635.685125,
+      "event": "queue_entry",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-128",
+      "shape": 128,
+      "ticket": 13
+    },
+    {
+      "at_ms": 5635.687125,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-8192",
+      "shape": 8192,
+      "ticket": 14
+    },
+    {
+      "at_ms": 5635.843792000001,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-3",
+      "shape": 128,
+      "ticket": 15
+    },
+    {
+      "at_ms": 5635.858208000001,
+      "event": "queue_entry",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-1024",
+      "shape": 1024,
+      "ticket": 16
+    },
+    {
+      "at_ms": 5635.8595000000005,
+      "event": "queue_entry",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-256",
+      "shape": 256,
+      "ticket": 17
+    },
+    {
+      "at_ms": 5635.860292,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-4096",
+      "shape": 4096,
+      "ticket": 18
+    },
+    {
+      "at_ms": 5635.9508749999995,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-128",
+      "shape": 128,
+      "ticket": 19
+    },
+    {
+      "at_ms": 5635.956249999999,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-512",
+      "shape": 512,
+      "ticket": 20
+    },
+    {
+      "at_ms": 5636.031375,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-8192",
+      "shape": 8192,
+      "ticket": 21
+    },
+    {
+      "at_ms": 5636.033042,
+      "event": "queue_entry",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-8192",
+      "shape": 8192,
+      "ticket": 22
+    },
+    {
+      "at_ms": 5636.0338329999995,
+      "event": "queue_entry",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-4096",
+      "shape": 4096,
+      "ticket": 23
+    },
+    {
+      "at_ms": 5636.937125,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-5",
+      "shape": 128,
+      "ticket": 24
+    },
+    {
+      "at_ms": 5636.940958,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-4096",
+      "shape": 4096,
+      "ticket": 25
+    },
+    {
+      "at_ms": 5636.941917,
+      "event": "queue_entry",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-8192",
+      "shape": 8192,
+      "ticket": 26
+    },
+    {
+      "at_ms": 5636.945125,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-4",
+      "shape": 128,
+      "ticket": 27
+    },
+    {
+      "at_ms": 5636.948958,
+      "event": "queue_entry",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-512",
+      "shape": 512,
+      "ticket": 29
+    },
+    {
+      "at_ms": 5636.951125,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-1024",
+      "shape": 1024,
+      "ticket": 30
+    },
+    {
+      "at_ms": 5636.9527499999995,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-128",
+      "shape": 128,
+      "ticket": 28
+    },
+    {
+      "at_ms": 5637.111542,
+      "event": "queue_entry",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-512",
+      "shape": 512,
+      "ticket": 31
+    },
+    {
+      "at_ms": 5637.112542,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-2048",
+      "shape": 2048,
+      "ticket": 32
+    },
+    {
+      "at_ms": 5637.115583,
+      "event": "queue_entry",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-2048",
+      "shape": 2048,
+      "ticket": 33
+    },
+    {
+      "at_ms": 5637.1175,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-2048",
+      "shape": 2048,
+      "ticket": 34
+    },
+    {
+      "at_ms": 5637.249917,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/reranker-pool",
+      "shape": 128,
+      "ticket": 35
+    },
+    {
+      "at_ms": 5637.29475,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-2",
+      "shape": 128,
+      "ticket": 36
+    },
+    {
+      "at_ms": 5638.135208,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-1",
+      "shape": 128,
+      "ticket": 37
+    },
+    {
+      "at_ms": 5687.9175000000005,
+      "event": "reservation",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-7",
+      "shape": 128,
+      "ticket": 8
+    },
+    {
+      "at_ms": 5688.236208,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-7",
+      "shape": 128,
+      "ticket": 8
+    },
+    {
+      "at_ms": 5688.241542,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-7",
+      "shape": 128,
+      "ticket": 8
+    },
+    {
+      "at_ms": 12260.246583,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-7",
+      "shape": 128,
+      "ticket": 8
+    },
+    {
+      "at_ms": 12262.375208,
+      "event": "reservation",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-128",
+      "shape": 128,
+      "ticket": 28
+    },
+    {
+      "at_ms": 12262.437417,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-128",
+      "shape": 128,
+      "ticket": 28
+    },
+    {
+      "at_ms": 12262.444542000001,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-3",
+      "shape": 128,
+      "ticket": 15
+    },
+    {
+      "at_ms": 12262.449332999999,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-5",
+      "shape": 128,
+      "ticket": 24
+    },
+    {
+      "at_ms": 12262.451292,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-2",
+      "shape": 128,
+      "ticket": 36
+    },
+    {
+      "at_ms": 12262.453333,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-7",
+      "shape": 128,
+      "ticket": 8
+    },
+    {
+      "at_ms": 12262.466708,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-128",
+      "shape": 128,
+      "ticket": 28
+    },
+    {
+      "at_ms": 12262.491458,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-1",
+      "shape": 128,
+      "ticket": 37
+    },
+    {
+      "at_ms": 12262.501083,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-128",
+      "shape": 128,
+      "ticket": 19
+    },
+    {
+      "at_ms": 12262.506708,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-0",
+      "shape": 128,
+      "ticket": 9
+    },
+    {
+      "at_ms": 12262.51975,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-4",
+      "shape": 128,
+      "ticket": 27
+    },
+    {
+      "at_ms": 12262.594042,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-6",
+      "shape": 128,
+      "ticket": 10
+    },
+    {
+      "at_ms": 12276.894125,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-3",
+      "shape": 256,
+      "ticket": 38
+    },
+    {
+      "at_ms": 12283.08575,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-2",
+      "shape": 256,
+      "ticket": 39
+    },
+    {
+      "at_ms": 12289.307792000001,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-7",
+      "shape": 256,
+      "ticket": 40
+    },
+    {
+      "at_ms": 12295.322750000001,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-5",
+      "shape": 256,
+      "ticket": 41
+    },
+    {
+      "at_ms": 12300.978582999998,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-1",
+      "shape": 256,
+      "ticket": 42
+    },
+    {
+      "at_ms": 12307.093375,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-0",
+      "shape": 256,
+      "ticket": 43
+    },
+    {
+      "at_ms": 12313.189083,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-4",
+      "shape": 256,
+      "ticket": 44
+    },
+    {
+      "at_ms": 12319.003875,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-6",
+      "shape": 256,
+      "ticket": 45
+    },
+    {
+      "at_ms": 18115.964792,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-128",
+      "shape": 128,
+      "ticket": 28
+    },
+    {
+      "at_ms": 18116.229083000002,
+      "event": "reservation",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-256",
+      "shape": 256,
+      "ticket": 2
+    },
+    {
+      "at_ms": 18116.278417,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-256",
+      "shape": 256,
+      "ticket": 2
+    },
+    {
+      "at_ms": 18116.279625,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/reranker-pool",
+      "shape": 128,
+      "ticket": 35
+    },
+    {
+      "at_ms": 18116.288957999997,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-256",
+      "shape": 256,
+      "ticket": 2
+    },
+    {
+      "at_ms": 18116.292917,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-128",
+      "shape": 128,
+      "ticket": 28
+    },
+    {
+      "at_ms": 24736.420208,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-256",
+      "shape": 256,
+      "ticket": 2
+    },
+    {
+      "at_ms": 24736.686542,
+      "event": "reservation",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-256",
+      "shape": 256,
+      "ticket": 5
+    },
+    {
+      "at_ms": 24736.772167000003,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-256",
+      "shape": 256,
+      "ticket": 5
+    },
+    {
+      "at_ms": 24736.775292000002,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-256",
+      "shape": 256,
+      "ticket": 2
+    },
+    {
+      "at_ms": 24736.777958000002,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-256",
+      "shape": 256,
+      "ticket": 5
+    },
+    {
+      "at_ms": 24736.784499999998,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-reranker-modernbert-base/admit-512",
+      "shape": 128,
+      "ticket": 3
+    },
+    {
+      "at_ms": 24760.276083,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/reranker-pool",
+      "shape": 512,
+      "ticket": 46
+    },
+    {
+      "at_ms": 30838.658124999998,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-256",
+      "shape": 256,
+      "ticket": 5
+    },
+    {
+      "at_ms": 30838.855042,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-reranker-modernbert-base/admit-512",
+      "shape": 128,
+      "ticket": 3
+    },
+    {
+      "at_ms": 30838.857708,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-reranker-modernbert-base/admit-512",
+      "shape": 128,
+      "ticket": 3
+    },
+    {
+      "at_ms": 30838.962042,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-256",
+      "shape": 256,
+      "ticket": 5
+    },
+    {
+      "at_ms": 30838.965458,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-7",
+      "shape": 256,
+      "ticket": 40
+    },
+    {
+      "at_ms": 30838.976542,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-3",
+      "shape": 256,
+      "ticket": 38
+    },
+    {
+      "at_ms": 30838.979583,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-2",
+      "shape": 256,
+      "ticket": 39
+    },
+    {
+      "at_ms": 30838.980292,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-5",
+      "shape": 256,
+      "ticket": 41
+    },
+    {
+      "at_ms": 30838.982417,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-1",
+      "shape": 256,
+      "ticket": 42
+    },
+    {
+      "at_ms": 30838.992458,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-4",
+      "shape": 256,
+      "ticket": 44
+    },
+    {
+      "at_ms": 30839.005833000003,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-6",
+      "shape": 256,
+      "ticket": 45
+    },
+    {
+      "at_ms": 30839.034542,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/embed-0",
+      "shape": 256,
+      "ticket": 43
+    },
+    {
+      "at_ms": 30848.156542,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-reranker-modernbert-base/admit-512",
+      "shape": 128,
+      "ticket": 3
+    },
+    {
+      "at_ms": 30848.162625,
+      "event": "eviction_ack",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-reranker-modernbert-base/admit-512",
+      "shape": 128,
+      "ticket": 3
+    },
+    {
+      "at_ms": 30848.553458000002,
+      "event": "reservation",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-512",
+      "shape": 512,
+      "ticket": 3
+    },
+    {
+      "at_ms": 30848.635917,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-512",
+      "shape": 512,
+      "ticket": 3
+    },
+    {
+      "at_ms": 30848.638167,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-512",
+      "shape": 512,
+      "ticket": 3
+    },
+    {
+      "at_ms": 30848.645417,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-modernbert-base/admit-512",
+      "shape": 256,
+      "ticket": 20
+    },
+    {
+      "at_ms": 40077.156375,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-512",
+      "shape": 512,
+      "ticket": 3
+    },
+    {
+      "at_ms": 40077.386750000005,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-modernbert-base/admit-512",
+      "shape": 256,
+      "ticket": 20
+    },
+    {
+      "at_ms": 40077.3905,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-modernbert-base/admit-512",
+      "shape": 256,
+      "ticket": 20
+    },
+    {
+      "at_ms": 40077.50975,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-512",
+      "shape": 512,
+      "ticket": 3
+    },
+    {
+      "at_ms": 40077.515458,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/reranker-pool",
+      "shape": 512,
+      "ticket": 46
+    },
+    {
+      "at_ms": 40088.217583000005,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-modernbert-base/admit-512",
+      "shape": 256,
+      "ticket": 20
+    },
+    {
+      "at_ms": 40088.225,
+      "event": "eviction_ack",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-modernbert-base/admit-512",
+      "shape": 256,
+      "ticket": 20
+    },
+    {
+      "at_ms": 40088.318291999996,
+      "event": "reservation",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-512",
+      "shape": 512,
+      "ticket": 20
+    },
+    {
+      "at_ms": 40088.395875,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-512",
+      "shape": 512,
+      "ticket": 20
+    },
+    {
+      "at_ms": 40088.398917,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-512",
+      "shape": 512,
+      "ticket": 20
+    },
+    {
+      "at_ms": 40088.40975,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "qwen3-reranker-0.6b/admit-128",
+      "shape": 256,
+      "ticket": 4
+    },
+    {
+      "at_ms": 40154.109,
+      "event": "queue_entry",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/reranker-pool",
+      "shape": 2048,
+      "ticket": 47
+    },
+    {
+      "at_ms": 50456.319749999995,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-512",
+      "shape": 512,
+      "ticket": 20
+    },
+    {
+      "at_ms": 50456.549125000005,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "qwen3-reranker-0.6b/admit-128",
+      "shape": 256,
+      "ticket": 4
+    },
+    {
+      "at_ms": 50456.552125,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "qwen3-reranker-0.6b/admit-128",
+      "shape": 256,
+      "ticket": 4
+    },
+    {
+      "at_ms": 50456.670957999995,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-512",
+      "shape": 512,
+      "ticket": 20
+    },
+    {
+      "at_ms": 50472.020667000004,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "qwen3-reranker-0.6b/admit-128",
+      "shape": 256,
+      "ticket": 4
+    },
+    {
+      "at_ms": 50472.024708,
+      "event": "eviction_ack",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "qwen3-reranker-0.6b/admit-128",
+      "shape": 256,
+      "ticket": 4
+    },
+    {
+      "at_ms": 50472.123833,
+      "event": "reservation",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-128",
+      "shape": 128,
+      "ticket": 4
+    },
+    {
+      "at_ms": 50472.212,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-128",
+      "shape": 128,
+      "ticket": 4
+    },
+    {
+      "at_ms": 50472.215958,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-128",
+      "shape": 128,
+      "ticket": 4
+    },
+    {
+      "at_ms": 50472.231125,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "qwen3-embedding-0.6b/admit-128",
+      "shape": 512,
+      "ticket": 13
+    },
+    {
+      "at_ms": 50472.233457999995,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "qwen3-embedding-0.6b/admit-128",
+      "shape": 512,
+      "ticket": 13
+    },
+    {
+      "at_ms": 50472.234292,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "qwen3-embedding-0.6b/admit-128",
+      "shape": 512,
+      "ticket": 13
+    },
+    {
+      "at_ms": 50488.628,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "qwen3-embedding-0.6b/admit-128",
+      "shape": 512,
+      "ticket": 13
+    },
+    {
+      "at_ms": 50488.632083,
+      "event": "eviction_ack",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "qwen3-embedding-0.6b/admit-128",
+      "shape": 512,
+      "ticket": 13
+    },
+    {
+      "at_ms": 66171.56079199999,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-128",
+      "shape": 128,
+      "ticket": 4
+    },
+    {
+      "at_ms": 66171.88025,
+      "event": "reservation",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-128",
+      "shape": 128,
+      "ticket": 13
+    },
+    {
+      "at_ms": 66171.969958,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-128",
+      "shape": 128,
+      "ticket": 13
+    },
+    {
+      "at_ms": 66171.978708,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-128",
+      "shape": 128,
+      "ticket": 13
+    },
+    {
+      "at_ms": 66171.99275,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-reranker-modernbert-base/admit-1024",
+      "shape": 512,
+      "ticket": 7
+    },
+    {
+      "at_ms": 66171.99429199999,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-reranker-modernbert-base/admit-1024",
+      "shape": 512,
+      "ticket": 7
+    },
+    {
+      "at_ms": 66171.995125,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-reranker-modernbert-base/admit-1024",
+      "shape": 512,
+      "ticket": 7
+    },
+    {
+      "at_ms": 66172.014917,
+      "event": "lease_grant",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-128",
+      "shape": 128,
+      "ticket": 4
+    },
+    {
+      "at_ms": 66187.280958,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-reranker-modernbert-base/admit-1024",
+      "shape": 512,
+      "ticket": 7
+    },
+    {
+      "at_ms": 66187.28575,
+      "event": "eviction_ack",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-reranker-modernbert-base/admit-1024",
+      "shape": 512,
+      "ticket": 7
+    },
+    {
+      "at_ms": 81682.933917,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-128",
+      "shape": 128,
+      "ticket": 13
+    },
+    {
+      "at_ms": 81683.27075000001,
+      "event": "reservation",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-1024",
+      "shape": 1024,
+      "ticket": 7
+    },
+    {
+      "at_ms": 81683.357875,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-1024",
+      "shape": 1024,
+      "ticket": 7
+    },
+    {
+      "at_ms": 81683.36137500001,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-1024",
+      "shape": 1024,
+      "ticket": 7
+    },
+    {
+      "at_ms": 81683.373833,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "gte-modernbert-base/admit-1024",
+      "shape": 128,
+      "ticket": 30
+    },
+    {
+      "at_ms": 81683.38124999999,
+      "event": "lease_grant",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-128",
+      "shape": 128,
+      "ticket": 13
+    },
+    {
+      "at_ms": 81683.398,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "gte-modernbert-base/admit-1024",
+      "shape": 128,
+      "ticket": 30
+    },
+    {
+      "at_ms": 81683.40154199999,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "gte-modernbert-base/admit-1024",
+      "shape": 128,
+      "ticket": 30
+    },
+    {
+      "at_ms": 81705.787625,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "gte-modernbert-base/admit-1024",
+      "shape": 128,
+      "ticket": 30
+    },
+    {
+      "at_ms": 81705.792,
+      "event": "eviction_ack",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "gte-modernbert-base/admit-1024",
+      "shape": 128,
+      "ticket": 30
+    },
+    {
+      "at_ms": 99467.92662500001,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-1024",
+      "shape": 1024,
+      "ticket": 7
+    },
+    {
+      "at_ms": 99468.25762500001,
+      "event": "reservation",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-1024",
+      "shape": 1024,
+      "ticket": 30
+    },
+    {
+      "at_ms": 99468.33095799999,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-1024",
+      "shape": 1024,
+      "ticket": 30
+    },
+    {
+      "at_ms": 99468.335375,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-1024",
+      "shape": 1024,
+      "ticket": 30
+    },
+    {
+      "at_ms": 99468.3445,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-reranker-0.6b/admit-256",
+      "shape": 128,
+      "ticket": 6
+    },
+    {
+      "at_ms": 99468.34566699999,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-reranker-0.6b/admit-256",
+      "shape": 128,
+      "ticket": 6
+    },
+    {
+      "at_ms": 99468.346292,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-reranker-0.6b/admit-256",
+      "shape": 128,
+      "ticket": 6
+    },
+    {
+      "at_ms": 99468.358333,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-1024",
+      "shape": 1024,
+      "ticket": 7
+    },
+    {
+      "at_ms": 99483.93575,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-reranker-0.6b/admit-256",
+      "shape": 128,
+      "ticket": 6
+    },
+    {
+      "at_ms": 99483.939458,
+      "event": "eviction_ack",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-reranker-0.6b/admit-256",
+      "shape": 128,
+      "ticket": 6
+    },
+    {
+      "at_ms": 121626.01854199999,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-1024",
+      "shape": 1024,
+      "ticket": 30
+    },
+    {
+      "at_ms": 121626.53749999999,
+      "event": "reservation",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-256",
+      "shape": 256,
+      "ticket": 6
+    },
+    {
+      "at_ms": 121626.621417,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-256",
+      "shape": 256,
+      "ticket": 6
+    },
+    {
+      "at_ms": 121626.626208,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-256",
+      "shape": 256,
+      "ticket": 6
+    },
+    {
+      "at_ms": 121626.639875,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "qwen3-embedding-0.6b/admit-256",
+      "shape": 1024,
+      "ticket": 17
+    },
+    {
+      "at_ms": 121626.641875,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "qwen3-embedding-0.6b/admit-256",
+      "shape": 1024,
+      "ticket": 17
+    },
+    {
+      "at_ms": 121626.64258300001,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "qwen3-embedding-0.6b/admit-256",
+      "shape": 1024,
+      "ticket": 17
+    },
+    {
+      "at_ms": 121626.87358300001,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-1024",
+      "shape": 1024,
+      "ticket": 30
+    },
+    {
+      "at_ms": 121649.640458,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "qwen3-embedding-0.6b/admit-256",
+      "shape": 1024,
+      "ticket": 17
+    },
+    {
+      "at_ms": 121649.64462499999,
+      "event": "eviction_ack",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "qwen3-embedding-0.6b/admit-256",
+      "shape": 1024,
+      "ticket": 17
+    },
+    {
+      "at_ms": 145725.564333,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-256",
+      "shape": 256,
+      "ticket": 6
+    },
+    {
+      "at_ms": 145725.920167,
+      "event": "reservation",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-256",
+      "shape": 256,
+      "ticket": 17
+    },
+    {
+      "at_ms": 145726.00116699998,
+      "event": "lease_grant",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-256",
+      "shape": 256,
+      "ticket": 6
+    },
+    {
+      "at_ms": 145726.06383300002,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-256",
+      "shape": 256,
+      "ticket": 17
+    },
+    {
+      "at_ms": 145726.067708,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-256",
+      "shape": 256,
+      "ticket": 17
+    },
+    {
+      "at_ms": 145726.077292,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-reranker-modernbert-base/admit-2048",
+      "shape": 1024,
+      "ticket": 32
+    },
+    {
+      "at_ms": 145726.079042,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-reranker-modernbert-base/admit-2048",
+      "shape": 1024,
+      "ticket": 32
+    },
+    {
+      "at_ms": 145726.079833,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-reranker-modernbert-base/admit-2048",
+      "shape": 1024,
+      "ticket": 32
+    },
+    {
+      "at_ms": 145748.09612499998,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-reranker-modernbert-base/admit-2048",
+      "shape": 1024,
+      "ticket": 32
+    },
+    {
+      "at_ms": 145748.10112500002,
+      "event": "eviction_ack",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-reranker-modernbert-base/admit-2048",
+      "shape": 1024,
+      "ticket": 32
+    },
+    {
+      "at_ms": 165382.568542,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-256",
+      "shape": 256,
+      "ticket": 17
+    },
+    {
+      "at_ms": 165383.08587500002,
+      "event": "reservation",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-2048",
+      "shape": 2048,
+      "ticket": 32
+    },
+    {
+      "at_ms": 165383.151292,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-2048",
+      "shape": 2048,
+      "ticket": 32
+    },
+    {
+      "at_ms": 165383.155333,
+      "event": "lease_grant",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-256",
+      "shape": 256,
+      "ticket": 17
+    },
+    {
+      "at_ms": 165383.169583,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-2048",
+      "shape": 2048,
+      "ticket": 32
+    },
+    {
+      "at_ms": 165383.183708,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "gte-modernbert-base/admit-2048",
+      "shape": 256,
+      "ticket": 34
+    },
+    {
+      "at_ms": 165383.186208,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "gte-modernbert-base/admit-2048",
+      "shape": 256,
+      "ticket": 34
+    },
+    {
+      "at_ms": 165383.187292,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "gte-modernbert-base/admit-2048",
+      "shape": 256,
+      "ticket": 34
+    },
+    {
+      "at_ms": 165405.42604199998,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "gte-modernbert-base/admit-2048",
+      "shape": 256,
+      "ticket": 34
+    },
+    {
+      "at_ms": 165405.430333,
+      "event": "eviction_ack",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "gte-modernbert-base/admit-2048",
+      "shape": 256,
+      "ticket": 34
+    },
+    {
+      "at_ms": 194467.101125,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-2048",
+      "shape": 2048,
+      "ticket": 32
+    },
+    {
+      "at_ms": 194467.444708,
+      "event": "reservation",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-2048",
+      "shape": 2048,
+      "ticket": 34
+    },
+    {
+      "at_ms": 194467.506458,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-2048",
+      "shape": 2048,
+      "ticket": 34
+    },
+    {
+      "at_ms": 194467.509458,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-2048",
+      "shape": 2048,
+      "ticket": 32
+    },
+    {
+      "at_ms": 194467.514333,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-2048",
+      "shape": 2048,
+      "ticket": 34
+    },
+    {
+      "at_ms": 194467.518417,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/reranker-pool",
+      "shape": 2048,
+      "ticket": 47
+    },
+    {
+      "at_ms": 194467.526208,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-reranker-0.6b/admit-512",
+      "shape": 256,
+      "ticket": 29
+    },
+    {
+      "at_ms": 194467.528625,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-reranker-0.6b/admit-512",
+      "shape": 256,
+      "ticket": 29
+    },
+    {
+      "at_ms": 194467.5295,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-reranker-0.6b/admit-512",
+      "shape": 256,
+      "ticket": 29
+    },
+    {
+      "at_ms": 194493.52008299998,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-reranker-0.6b/admit-512",
+      "shape": 256,
+      "ticket": 29
+    },
+    {
+      "at_ms": 194493.524,
+      "event": "eviction_ack",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-reranker-0.6b/admit-512",
+      "shape": 256,
+      "ticket": 29
+    },
+    {
+      "at_ms": 221456.075042,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-2048",
+      "shape": 2048,
+      "ticket": 34
+    },
+    {
+      "at_ms": 221456.446833,
+      "event": "reservation",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-512",
+      "shape": 512,
+      "ticket": 29
+    },
+    {
+      "at_ms": 221456.50658299998,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-512",
+      "shape": 512,
+      "ticket": 29
+    },
+    {
+      "at_ms": 221456.510958,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-512",
+      "shape": 512,
+      "ticket": 29
+    },
+    {
+      "at_ms": 221456.52512500001,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "qwen3-embedding-0.6b/admit-512",
+      "shape": 2048,
+      "ticket": 31
+    },
+    {
+      "at_ms": 221456.527,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "qwen3-embedding-0.6b/admit-512",
+      "shape": 2048,
+      "ticket": 31
+    },
+    {
+      "at_ms": 221456.527917,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "qwen3-embedding-0.6b/admit-512",
+      "shape": 2048,
+      "ticket": 31
+    },
+    {
+      "at_ms": 221456.53154199998,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-2048",
+      "shape": 2048,
+      "ticket": 34
+    },
+    {
+      "at_ms": 221491.64075,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "qwen3-embedding-0.6b/admit-512",
+      "shape": 2048,
+      "ticket": 31
+    },
+    {
+      "at_ms": 221491.645042,
+      "event": "eviction_ack",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "qwen3-embedding-0.6b/admit-512",
+      "shape": 2048,
+      "ticket": 31
+    },
+    {
+      "at_ms": 250158.373958,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-512",
+      "shape": 512,
+      "ticket": 29
+    },
+    {
+      "at_ms": 250158.641458,
+      "event": "reservation",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-512",
+      "shape": 512,
+      "ticket": 31
+    },
+    {
+      "at_ms": 250158.6895,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-512",
+      "shape": 512,
+      "ticket": 31
+    },
+    {
+      "at_ms": 250158.692958,
+      "event": "lease_grant",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-512",
+      "shape": 512,
+      "ticket": 29
+    },
+    {
+      "at_ms": 250158.719208,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-512",
+      "shape": 512,
+      "ticket": 31
+    },
+    {
+      "at_ms": 250158.73033299998,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "qwen3-embedding-0.6b/admit-1024",
+      "shape": 2048,
+      "ticket": 11
+    },
+    {
+      "at_ms": 250158.732167,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "qwen3-embedding-0.6b/admit-1024",
+      "shape": 2048,
+      "ticket": 11
+    },
+    {
+      "at_ms": 250158.733,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "qwen3-embedding-0.6b/admit-1024",
+      "shape": 2048,
+      "ticket": 11
+    },
+    {
+      "at_ms": 250174.462625,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "qwen3-embedding-0.6b/admit-1024",
+      "shape": 2048,
+      "ticket": 11
+    },
+    {
+      "at_ms": 250174.46675,
+      "event": "eviction_ack",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "qwen3-embedding-0.6b/admit-1024",
+      "shape": 2048,
+      "ticket": 11
+    },
+    {
+      "at_ms": 250174.541708,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-embedding-0.6b/admit-1024",
+      "shape": 512,
+      "ticket": 11
+    },
+    {
+      "at_ms": 250174.544583,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-embedding-0.6b/admit-1024",
+      "shape": 512,
+      "ticket": 11
+    },
+    {
+      "at_ms": 250174.547667,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-embedding-0.6b/admit-1024",
+      "shape": 512,
+      "ticket": 11
+    },
+    {
+      "at_ms": 250188.732125,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-embedding-0.6b/admit-1024",
+      "shape": 512,
+      "ticket": 11
+    },
+    {
+      "at_ms": 250188.736417,
+      "event": "eviction_ack",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-embedding-0.6b/admit-1024",
+      "shape": 512,
+      "ticket": 11
+    },
+    {
+      "at_ms": 277238.40191699995,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-512",
+      "shape": 512,
+      "ticket": 31
+    },
+    {
+      "at_ms": 277238.733417,
+      "event": "reservation",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-1024",
+      "shape": 1024,
+      "ticket": 11
+    },
+    {
+      "at_ms": 277238.782833,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-1024",
+      "shape": 1024,
+      "ticket": 11
+    },
+    {
+      "at_ms": 277238.78766699997,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-1024",
+      "shape": 1024,
+      "ticket": 11
+    },
+    {
+      "at_ms": 277238.790208,
+      "event": "lease_grant",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-512",
+      "shape": 512,
+      "ticket": 31
+    },
+    {
+      "at_ms": 277238.799917,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "qwen3-reranker-0.6b/admit-1024",
+      "shape": 128,
+      "ticket": 16
+    },
+    {
+      "at_ms": 277238.802625,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "qwen3-reranker-0.6b/admit-1024",
+      "shape": 128,
+      "ticket": 16
+    },
+    {
+      "at_ms": 277238.80350000004,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "qwen3-reranker-0.6b/admit-1024",
+      "shape": 128,
+      "ticket": 16
+    },
+    {
+      "at_ms": 277255.844542,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "qwen3-reranker-0.6b/admit-1024",
+      "shape": 128,
+      "ticket": 16
+    },
+    {
+      "at_ms": 277255.85258299997,
+      "event": "eviction_ack",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "qwen3-reranker-0.6b/admit-1024",
+      "shape": 128,
+      "ticket": 16
+    },
+    {
+      "at_ms": 309966.8055,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-1024",
+      "shape": 1024,
+      "ticket": 11
+    },
+    {
+      "at_ms": 309967.04712500004,
+      "event": "reservation",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-1024",
+      "shape": 1024,
+      "ticket": 16
+    },
+    {
+      "at_ms": 309967.086375,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-1024",
+      "shape": 1024,
+      "ticket": 16
+    },
+    {
+      "at_ms": 309967.08749999997,
+      "event": "lease_grant",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-1024",
+      "shape": 1024,
+      "ticket": 11
+    },
+    {
+      "at_ms": 309967.089625,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-1024",
+      "shape": 1024,
+      "ticket": 16
+    },
+    {
+      "at_ms": 309967.098375,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-reranker-0.6b/admit-2048",
+      "shape": 512,
+      "ticket": 1
+    },
+    {
+      "at_ms": 309967.099667,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-reranker-0.6b/admit-2048",
+      "shape": 512,
+      "ticket": 1
+    },
+    {
+      "at_ms": 309967.100333,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-reranker-0.6b/admit-2048",
+      "shape": 512,
+      "ticket": 1
+    },
+    {
+      "at_ms": 309985.297583,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-reranker-0.6b/admit-2048",
+      "shape": 512,
+      "ticket": 1
+    },
+    {
+      "at_ms": 309985.30179199995,
+      "event": "eviction_ack",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-reranker-0.6b/admit-2048",
+      "shape": 512,
+      "ticket": 1
+    },
+    {
+      "at_ms": 338992.309125,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-1024",
+      "shape": 1024,
+      "ticket": 16
+    },
+    {
+      "at_ms": 338992.60225,
+      "event": "reservation",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-2048",
+      "shape": 2048,
+      "ticket": 1
+    },
+    {
+      "at_ms": 338992.637708,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-2048",
+      "shape": 2048,
+      "ticket": 1
+    },
+    {
+      "at_ms": 338992.64825,
+      "event": "lease_grant",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-1024",
+      "shape": 1024,
+      "ticket": 16
+    },
+    {
+      "at_ms": 338992.649792,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-2048",
+      "shape": 2048,
+      "ticket": 1
+    },
+    {
+      "at_ms": 338992.657375,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-2048",
+      "shape": 1024,
+      "ticket": 33
+    },
+    {
+      "at_ms": 338992.65875,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-2048",
+      "shape": 1024,
+      "ticket": 33
+    },
+    {
+      "at_ms": 338992.659458,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-2048",
+      "shape": 1024,
+      "ticket": 33
+    },
+    {
+      "at_ms": 339004.181667,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-2048",
+      "shape": 1024,
+      "ticket": 33
+    },
+    {
+      "at_ms": 339004.1855,
+      "event": "eviction_ack",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-2048",
+      "shape": 1024,
+      "ticket": 33
+    },
+    {
+      "at_ms": 386443.970083,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-2048",
+      "shape": 2048,
+      "ticket": 1
+    },
+    {
+      "at_ms": 386444.235583,
+      "event": "reservation",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-2048",
+      "shape": 2048,
+      "ticket": 33
+    },
+    {
+      "at_ms": 386444.266542,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-2048",
+      "shape": 2048,
+      "ticket": 33
+    },
+    {
+      "at_ms": 386444.2695,
+      "event": "lease_grant",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-2048",
+      "shape": 2048,
+      "ticket": 1
+    },
+    {
+      "at_ms": 386444.271667,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-2048",
+      "shape": 2048,
+      "ticket": 33
+    },
+    {
+      "at_ms": 386444.28083299997,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "gte-modernbert-base/admit-4096",
+      "shape": 1024,
+      "ticket": 18
+    },
+    {
+      "at_ms": 386444.282167,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "gte-modernbert-base/admit-4096",
+      "shape": 1024,
+      "ticket": 18
+    },
+    {
+      "at_ms": 386444.28279200004,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "gte-modernbert-base/admit-4096",
+      "shape": 1024,
+      "ticket": 18
+    },
+    {
+      "at_ms": 386457.192917,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "gte-modernbert-base/admit-4096",
+      "shape": 1024,
+      "ticket": 18
+    },
+    {
+      "at_ms": 386457.197083,
+      "event": "eviction_ack",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "gte-modernbert-base/admit-4096",
+      "shape": 1024,
+      "ticket": 18
+    },
+    {
+      "at_ms": 435319.584792,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-2048",
+      "shape": 2048,
+      "ticket": 33
+    },
+    {
+      "at_ms": 435319.82129199995,
+      "event": "reservation",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-4096",
+      "shape": 4096,
+      "ticket": 18
+    },
+    {
+      "at_ms": 435319.8395,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-4096",
+      "shape": 4096,
+      "ticket": 18
+    },
+    {
+      "at_ms": 435319.849542,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-4096",
+      "shape": 4096,
+      "ticket": 18
+    },
+    {
+      "at_ms": 435319.851917,
+      "event": "lease_grant",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-2048",
+      "shape": 2048,
+      "ticket": 33
+    },
+    {
+      "at_ms": 480936.031792,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-4096",
+      "shape": 4096,
+      "ticket": 18
+    },
+    {
+      "at_ms": 480936.257792,
+      "event": "reservation",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-4096",
+      "shape": 4096,
+      "ticket": 25
+    },
+    {
+      "at_ms": 480936.282792,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-4096",
+      "shape": 4096,
+      "ticket": 25
+    },
+    {
+      "at_ms": 480936.284208,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-4096",
+      "shape": 4096,
+      "ticket": 18
+    },
+    {
+      "at_ms": 480936.28562499996,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-4096",
+      "shape": 4096,
+      "ticket": 25
+    },
+    {
+      "at_ms": 480936.29275,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-4096",
+      "shape": 2048,
+      "ticket": 12
+    },
+    {
+      "at_ms": 480936.294125,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-4096",
+      "shape": 2048,
+      "ticket": 12
+    },
+    {
+      "at_ms": 480936.294708,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-4096",
+      "shape": 2048,
+      "ticket": 12
+    },
+    {
+      "at_ms": 480948.61708299996,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-4096",
+      "shape": 2048,
+      "ticket": 12
+    },
+    {
+      "at_ms": 480948.620375,
+      "event": "eviction_ack",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-4096",
+      "shape": 2048,
+      "ticket": 12
+    },
+    {
+      "at_ms": 530221.629625,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-4096",
+      "shape": 4096,
+      "ticket": 25
+    },
+    {
+      "at_ms": 530221.928167,
+      "event": "reservation",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-4096",
+      "shape": 4096,
+      "ticket": 12
+    },
+    {
+      "at_ms": 530221.9528750001,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-4096",
+      "shape": 4096,
+      "ticket": 12
+    },
+    {
+      "at_ms": 530221.955,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-4096",
+      "shape": 4096,
+      "ticket": 25
+    },
+    {
+      "at_ms": 530221.958292,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-4096",
+      "shape": 4096,
+      "ticket": 12
+    },
+    {
+      "at_ms": 530221.976042,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-4096",
+      "shape": 2048,
+      "ticket": 23
+    },
+    {
+      "at_ms": 530221.97775,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-4096",
+      "shape": 2048,
+      "ticket": 23
+    },
+    {
+      "at_ms": 530221.9787499999,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-4096",
+      "shape": 2048,
+      "ticket": 23
+    },
+    {
+      "at_ms": 530242.599125,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-4096",
+      "shape": 2048,
+      "ticket": 23
+    },
+    {
+      "at_ms": 530242.6047919999,
+      "event": "eviction_ack",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-4096",
+      "shape": 2048,
+      "ticket": 23
+    },
+    {
+      "at_ms": 661544.230875,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-4096",
+      "shape": 4096,
+      "ticket": 12
+    },
+    {
+      "at_ms": 661544.558833,
+      "event": "reservation",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-4096",
+      "shape": 4096,
+      "ticket": 23
+    },
+    {
+      "at_ms": 661544.587542,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-4096",
+      "shape": 4096,
+      "ticket": 23
+    },
+    {
+      "at_ms": 661544.592375,
+      "event": "lease_grant",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-4096",
+      "shape": 4096,
+      "ticket": 12
+    },
+    {
+      "at_ms": 661544.63,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-4096",
+      "shape": 4096,
+      "ticket": 23
+    },
+    {
+      "at_ms": 661544.666875,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-reranker-modernbert-base/admit-8192",
+      "shape": 4096,
+      "ticket": 14
+    },
+    {
+      "at_ms": 661544.672625,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-reranker-modernbert-base/admit-8192",
+      "shape": 4096,
+      "ticket": 14
+    },
+    {
+      "at_ms": 661544.675792,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-reranker-modernbert-base/admit-8192",
+      "shape": 4096,
+      "ticket": 14
+    },
+    {
+      "at_ms": 661573.158625,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-reranker-modernbert-base/admit-8192",
+      "shape": 4096,
+      "ticket": 14
+    },
+    {
+      "at_ms": 661573.1672499999,
+      "event": "eviction_ack",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-reranker-modernbert-base/admit-8192",
+      "shape": 4096,
+      "ticket": 14
+    },
+    {
+      "at_ms": 780803.078708,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-4096",
+      "shape": 4096,
+      "ticket": 23
+    },
+    {
+      "at_ms": 780803.4642500001,
+      "event": "reservation",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-8192",
+      "shape": 8192,
+      "ticket": 14
+    },
+    {
+      "at_ms": 780803.505333,
+      "event": "lease_grant",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-4096",
+      "shape": 4096,
+      "ticket": 23
+    },
+    {
+      "at_ms": 780803.5096669999,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-8192",
+      "shape": 8192,
+      "ticket": 14
+    },
+    {
+      "at_ms": 780803.516542,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-8192",
+      "shape": 8192,
+      "ticket": 14
+    },
+    {
+      "at_ms": 780803.5308749999,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-modernbert-base/admit-8192",
+      "shape": 4096,
+      "ticket": 21
+    },
+    {
+      "at_ms": 902672.146667,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-8192",
+      "shape": 8192,
+      "ticket": 14
+    },
+    {
+      "at_ms": 902672.425833,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-modernbert-base/admit-8192",
+      "shape": 4096,
+      "ticket": 21
+    },
+    {
+      "at_ms": 902672.428875,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-modernbert-base/admit-8192",
+      "shape": 4096,
+      "ticket": 21
+    },
+    {
+      "at_ms": 902672.582125,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-reranker-modernbert-base/admit-8192",
+      "shape": 8192,
+      "ticket": 14
+    },
+    {
+      "at_ms": 902686.1466249999,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-modernbert-base/admit-8192",
+      "shape": 4096,
+      "ticket": 21
+    },
+    {
+      "at_ms": 902686.15025,
+      "event": "eviction_ack",
+      "model": "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de",
+      "request_id": "gte-modernbert-base/admit-8192",
+      "shape": 4096,
+      "ticket": 21
+    },
+    {
+      "at_ms": 902686.1927080001,
+      "event": "reservation",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-8192",
+      "shape": 8192,
+      "ticket": 21
+    },
+    {
+      "at_ms": 902686.213292,
+      "event": "stream_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-8192",
+      "shape": 8192,
+      "ticket": 21
+    },
+    {
+      "at_ms": 902686.2164169999,
+      "event": "rpc_start",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-8192",
+      "shape": 8192,
+      "ticket": 21
+    },
+    {
+      "at_ms": 902686.224875,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-8192",
+      "shape": 4096,
+      "ticket": 22
+    },
+    {
+      "at_ms": 902686.225917,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-8192",
+      "shape": 4096,
+      "ticket": 22
+    },
+    {
+      "at_ms": 902686.2267080001,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-8192",
+      "shape": 4096,
+      "ticket": 22
+    },
+    {
+      "at_ms": 902700.719792,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-8192",
+      "shape": 4096,
+      "ticket": 22
+    },
+    {
+      "at_ms": 902700.724333,
+      "event": "eviction_ack",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-8192",
+      "shape": 4096,
+      "ticket": 22
+    },
+    {
+      "at_ms": 1019573.172375,
+      "event": "rpc_end",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-8192",
+      "shape": 8192,
+      "ticket": 21
+    },
+    {
+      "at_ms": 1019573.6222079999,
+      "event": "reservation",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-8192",
+      "shape": 8192,
+      "ticket": 22
+    },
+    {
+      "at_ms": 1019573.649125,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-8192",
+      "shape": 8192,
+      "ticket": 22
+    },
+    {
+      "at_ms": 1019573.650792,
+      "event": "lease_grant",
+      "model": "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375",
+      "request_id": "gte-modernbert-base/admit-8192",
+      "shape": 8192,
+      "ticket": 21
+    },
+    {
+      "at_ms": 1019573.6555,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-8192",
+      "shape": 8192,
+      "ticket": 22
+    },
+    {
+      "at_ms": 1019573.672167,
+      "event": "eviction_dispatch",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-8192",
+      "shape": 4096,
+      "ticket": 26
+    },
+    {
+      "at_ms": 1019573.675167,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-8192",
+      "shape": 4096,
+      "ticket": 26
+    },
+    {
+      "at_ms": 1019573.6819999999,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-8192",
+      "shape": 4096,
+      "ticket": 26
+    },
+    {
+      "at_ms": 1019600.926875,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-8192",
+      "shape": 4096,
+      "ticket": 26
+    },
+    {
+      "at_ms": 1019600.962542,
+      "event": "eviction_ack",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-8192",
+      "shape": 4096,
+      "ticket": 26
+    },
+    {
+      "at_ms": 1296713.6338749998,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-8192",
+      "shape": 8192,
+      "ticket": 22
+    },
+    {
+      "at_ms": 1296714.127917,
+      "event": "reservation",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-8192",
+      "shape": 8192,
+      "ticket": 26
+    },
+    {
+      "at_ms": 1296714.155917,
+      "event": "stream_grant",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-8192",
+      "shape": 8192,
+      "ticket": 26
+    },
+    {
+      "at_ms": 1296714.172083,
+      "event": "lease_grant",
+      "model": "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959",
+      "request_id": "qwen3-reranker-0.6b/admit-8192",
+      "shape": 8192,
+      "ticket": 22
+    },
+    {
+      "at_ms": 1296714.210208,
+      "event": "rpc_start",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-8192",
+      "shape": 8192,
+      "ticket": 26
+    },
+    {
+      "at_ms": 1549890.064958,
+      "event": "rpc_end",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-8192",
+      "shape": 8192,
+      "ticket": 26
+    },
+    {
+      "at_ms": 1549890.457833,
+      "event": "lease_grant",
+      "model": "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db",
+      "request_id": "qwen3-embedding-0.6b/admit-8192",
+      "shape": 8192,
+      "ticket": 26
+    }
+  ],
+  "admission_wait_bound_ms": 2100000,
+  "admitted_count": 28,
+  "ane_lane_busy": {
+    "status": "covered_by_killed_holder_test"
+  },
+  "case": "residency_safety",
+  "compile_duration_ms_by_model": {
+    "gte-modernbert-base": {
+      "count": 7,
+      "max": 116886.95216700001,
+      "median": 22157.682041,
+      "min": 6101.879125,
+      "samples": [
+        {
+          "admitted": true,
+          "elapsed_ms": 6571.847834,
+          "shape": 128
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 6101.879125,
+          "shape": 256
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 10367.919625,
+          "shape": 512
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 22157.682041,
+          "shape": 1024
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 26988.559834,
+          "shape": 2048
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 45616.180958000004,
+          "shape": 4096
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 116886.95216700001,
+          "shape": 8192
+        }
+      ]
+    },
+    "gte-reranker-modernbert-base": {
+      "count": 7,
+      "max": 121868.609666,
+      "median": 17784.564041999998,
+      "min": 5853.501125,
+      "samples": [
+        {
+          "admitted": true,
+          "elapsed_ms": 5853.501125,
+          "shape": 128
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 6620.138125,
+          "shape": 256
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 9228.516582999999,
+          "shape": 512
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 17784.564041999998,
+          "shape": 1024
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 29083.944084,
+          "shape": 2048
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 49285.342833,
+          "shape": 4096
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 121868.609666,
+          "shape": 8192
+        }
+      ]
+    },
+    "qwen3-embedding-0.6b": {
+      "count": 7,
+      "max": 253175.877791,
+      "median": 32728.0165,
+      "min": 15510.948333,
+      "samples": [
+        {
+          "admitted": true,
+          "elapsed_ms": 15510.948333,
+          "shape": 128
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 19656.499666,
+          "shape": 256
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 27079.707333000002,
+          "shape": 512
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 32728.0165,
+          "shape": 1024
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 48875.313333,
+          "shape": 2048
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 119258.474833,
+          "shape": 4096
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 253175.877791,
+          "shape": 8192
+        }
+      ]
+    },
+    "qwen3-reranker-0.6b": {
+      "count": 7,
+      "max": 277139.952291,
+      "median": 29025.21875,
+      "min": 15699.343792,
+      "samples": [
+        {
+          "admitted": true,
+          "elapsed_ms": 15699.343792,
+          "shape": 128
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 24098.936958,
+          "shape": 256
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 28701.862208000002,
+          "shape": 512
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 29025.21875,
+          "shape": 1024
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 47451.319166,
+          "shape": 2048
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 131322.26675,
+          "shape": 4096
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 277139.952291,
+          "shape": 8192
+        }
+      ]
+    }
+  },
+  "completed_count": 37,
+  "evicted_count": 24,
+  "harness_profile": "release",
+  "kind": "development",
+  "leased_evict_count": 0,
+  "load_1_5_15_end": [
+    13.38,
+    14.09,
+    16.68
+  ],
+  "load_1_5_15_start": [
+    10.02,
+    18.66,
+    28.72
+  ],
+  "machine": {
+    "model_identifier": "Mac17,6"
+  },
+  "max_resident_per_model": 3,
+  "max_resident_total": 4,
+  "metal_ranking_check": {
+    "reason": "Metal rerank package/lane unavailable in isolated worktree; missing2048-rung parity fixture is a parity-crate follow-up",
+    "status": "skipped"
+  },
+  "no_ane_resources": {
+    "count": 0
+  },
+  "os": {
+    "build": "26C91",
+    "version": "27.3.1"
+  },
+  "request_count": 37,
+  "request_errors": [],
+  "request_wait_times": [
+    {
+      "admission_wait_ms": 115989.939916,
+      "model": "gte-modernbert-base",
+      "request_id": "admit-1024",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 115989.939916,
+          "shape": 1024
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 6626.661667,
+      "model": "gte-modernbert-base",
+      "request_id": "admit-128",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 6626.661667,
+          "shape": 128
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 215819.425417,
+      "model": "gte-modernbert-base",
+      "request_id": "admit-2048",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 215819.425417,
+          "shape": 2048
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 25204.759834,
+      "model": "gte-modernbert-base",
+      "request_id": "admit-256",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 25204.759834,
+          "shape": 256
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 475300.44375,
+      "model": "gte-modernbert-base",
+      "request_id": "admit-4096",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 475300.44375,
+          "shape": 4096
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 44820.725833,
+      "model": "gte-modernbert-base",
+      "request_id": "admit-512",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 44820.725833,
+          "shape": 512
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 1013937.7030000001,
+      "model": "gte-modernbert-base",
+      "request_id": "admit-8192",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 1013937.7030000001,
+          "shape": 8192
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 25158.881374999997,
+      "model": "gte-modernbert-base",
+      "request_id": "embed-0",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 6626.9169999999995,
+          "shape": 128
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 18531.964375,
+          "shape": 256
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 25162.39625,
+      "model": "gte-modernbert-base",
+      "request_id": "embed-1",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 6624.368292,
+          "shape": 128
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 18538.027958000002,
+          "shape": 256
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 25181.085957000003,
+      "model": "gte-modernbert-base",
+      "request_id": "embed-2",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 6625.164666,
+          "shape": 128
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 18555.921291000002,
+          "shape": 256
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 25188.742083,
+      "model": "gte-modernbert-base",
+      "request_id": "embed-3",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 6626.614125,
+          "shape": 128
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 18562.127958,
+          "shape": 256
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 25151.411125000002,
+      "model": "gte-modernbert-base",
+      "request_id": "embed-4",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 6625.591625,
+          "shape": 128
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 18525.8195,
+          "shape": 256
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 25169.215249,
+      "model": "gte-modernbert-base",
+      "request_id": "embed-5",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 6625.532833,
+          "shape": 128
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 18543.682416,
+          "shape": 256
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 25146.958542000004,
+      "model": "gte-modernbert-base",
+      "request_id": "embed-6",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 6626.943875,
+          "shape": 128
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 18520.014667000003,
+          "shape": 256
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 25176.542167,
+      "model": "gte-modernbert-base",
+      "request_id": "embed-7",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 6626.857916999999,
+          "shape": 128
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 18549.68425,
+          "shape": 256
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 93834.1515,
+      "model": "gte-reranker-modernbert-base",
+      "request_id": "admit-1024",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 93834.1515,
+          "shape": 1024
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 12479.363083,
+      "model": "gte-reranker-modernbert-base",
+      "request_id": "admit-128",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 12479.363083,
+          "shape": 128
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 188830.56987500002,
+      "model": "gte-reranker-modernbert-base",
+      "request_id": "admit-2048",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 188830.56987500002,
+          "shape": 2048
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 19103.261499999997,
+      "model": "gte-reranker-modernbert-base",
+      "request_id": "admit-256",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 19103.261499999997,
+          "shape": 256
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 524585.030292,
+      "model": "gte-reranker-modernbert-base",
+      "request_id": "admit-4096",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 524585.030292,
+          "shape": 4096
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 34444.0065,
+      "model": "gte-reranker-modernbert-base",
+      "request_id": "admit-512",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 34444.0065,
+          "shape": 512
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 897036.917417,
+      "model": "gte-reranker-modernbert-base",
+      "request_id": "admit-8192",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 897036.917417,
+          "shape": 8192
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 182109.73629099998,
+      "model": "gte-reranker-modernbert-base",
+      "request_id": "reranker-pool",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 12479.042249999999,
+          "shape": 128
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 15317.256791,
+          "shape": 512
+        },
+        {
+          "admitted": true,
+          "elapsed_ms": 154313.43725,
+          "shape": 2048
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 304331.469583,
+      "model": "qwen3-embedding-0.6b",
+      "request_id": "admit-1024",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 304331.469583,
+          "shape": 1024
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 76047.71891699999,
+      "model": "qwen3-embedding-0.6b",
+      "request_id": "admit-128",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 76047.71891699999,
+          "shape": 128
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 429682.74624999997,
+      "model": "qwen3-embedding-0.6b",
+      "request_id": "admit-2048",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 429682.74624999997,
+          "shape": 2048
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 159747.32445800002,
+      "model": "qwen3-embedding-0.6b",
+      "request_id": "admit-256",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 159747.32445800002,
+          "shape": 256
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 775167.483584,
+      "model": "qwen3-embedding-0.6b",
+      "request_id": "admit-4096",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 775167.483584,
+          "shape": 4096
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 271601.857083,
+      "model": "qwen3-embedding-0.6b",
+      "request_id": "admit-512",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 271601.857083,
+          "shape": 512
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 1544253.5311250002,
+      "model": "qwen3-embedding-0.6b",
+      "request_id": "admit-8192",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 1544253.5311250002,
+          "shape": 8192
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 333356.810709,
+      "model": "qwen3-reranker-0.6b",
+      "request_id": "admit-1024",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 333356.810709,
+          "shape": 1024
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 60537.813667,
+      "model": "qwen3-reranker-0.6b",
+      "request_id": "admit-128",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 60537.813667,
+          "shape": 128
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 380810.765166,
+      "model": "qwen3-reranker-0.6b",
+      "request_id": "admit-2048",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 380810.765166,
+          "shape": 2048
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 140091.7985,
+      "model": "qwen3-reranker-0.6b",
+      "request_id": "admit-256",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 140091.7985,
+          "shape": 256
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 655908.958,
+      "model": "qwen3-reranker-0.6b",
+      "request_id": "admit-4096",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 655908.958,
+          "shape": 4096
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 244521.78075,
+      "model": "qwen3-reranker-0.6b",
+      "request_id": "admit-512",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 244521.78075,
+          "shape": 512
+        }
+      ]
+    },
+    {
+      "admission_wait_ms": 1291078.158292,
+      "model": "qwen3-reranker-0.6b",
+      "request_id": "admit-8192",
+      "waits": [
+        {
+          "admitted": true,
+          "elapsed_ms": 1291078.158292,
+          "shape": 8192
+        }
+      ]
+    }
+  ],
+  "reranker_pool_check": {
+    "byte_identical_repeats": "passed",
+    "finite": "passed",
+    "scores_by_rung": [
+      {
+        "score": 0.964268684387207,
+        "shape": 128
+      },
+      {
+        "score": 0.9540659785270691,
+        "shape": 512
+      },
+      {
+        "score": 0.9632432460784912,
+        "shape": 2048
+      }
+    ]
+  },
+  "sample_count": 52,
+  "samples": [
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        128
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        128
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        128
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128,
+        256
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        128,
+        256
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128,
+        256
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        256
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128,
+        256
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        256
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128,
+        256,
+        512
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        256
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128,
+        512
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        256,
+        512
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128,
+        512
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        512
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128,
+        512
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        512
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        128
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        512
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        128
+      ]
+    },
+    {
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128
+      ],
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        128
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        128
+      ]
+    },
+    {
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128
+      ],
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        128
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        128
+      ]
+    },
+    {
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128,
+        1024
+      ],
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        128
+      ]
+    },
+    {
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128,
+        1024
+      ],
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        128
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        1024
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128,
+        1024
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        1024
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128,
+        1024
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        1024
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        256
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        1024
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        256
+      ]
+    },
+    {
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128
+      ],
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        256
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        256
+      ]
+    },
+    {
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128
+      ],
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        256
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        256
+      ]
+    },
+    {
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128,
+        2048
+      ],
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        256
+      ]
+    },
+    {
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128,
+        2048
+      ],
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        256
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        2048
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128,
+        2048
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        2048
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128,
+        2048
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        2048
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        512
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        2048
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        512
+      ]
+    },
+    {
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128
+      ],
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        512
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        512
+      ]
+    },
+    {
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128
+      ],
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        512
+      ]
+    },
+    {
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        128
+      ],
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        512
+      ]
+    },
+    {
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        512,
+        1024
+      ]
+    },
+    {
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        512,
+        1024
+      ]
+    },
+    {
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        1024
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        1024
+      ]
+    },
+    {
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        1024
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        1024
+      ]
+    },
+    {
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        1024,
+        2048
+      ]
+    },
+    {
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        1024,
+        2048
+      ]
+    },
+    {
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        2048
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        2048
+      ]
+    },
+    {
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        2048
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        2048
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        4096
+      ],
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        2048
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        2048
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        4096
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        4096
+      ],
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        2048
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        4096
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        4096
+      ],
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        2048
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        4096
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        4096
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        4096
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        4096
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        4096
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        4096
+      ]
+    },
+    {
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        4096
+      ],
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        4096
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        4096
+      ]
+    },
+    {
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        4096
+      ],
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        4096
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        4096
+      ]
+    },
+    {
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        4096,
+        8192
+      ],
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        4096
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        4096
+      ]
+    },
+    {
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        8192
+      ],
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        4096
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        4096
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        8192
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        8192
+      ],
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        4096
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        8192
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        8192
+      ],
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        4096
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        8192
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        8192
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        8192
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        8192
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        8192
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        8192
+      ]
+    },
+    {
+      "ane-direct:gte-modernbert-base.ane-direct-worker:sha256:8a31e3d67a89412b4314136f5ec3489a46dacf438480010139c7d6c2dc045375": [
+        8192
+      ],
+      "ane-direct:gte-reranker-modernbert-base.ane-direct-worker:sha256:2ecb952868e28ed5a45c3f5c057e0f6d46df384ba540e1f05113462fd0d6a1de": [
+        8192
+      ],
+      "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:sha256:1af6d091d7d5f21a998af0f438333d9af051c82af8b27bd2439c60efa09bd5db": [
+        8192
+      ],
+      "ane-direct:qwen3-reranker-0.6b.ane-direct-worker:sha256:cc02357cfc81a92562b251914bed5c8d3960b7edf4814ee73de9f21611e22959": [
+        8192
+      ]
+    }
+  ],
+  "schema": 2,
+  "shape_not_admitted_count": 0,
+  "source_commit": "920e7bceda435a5732f707664286df392bc57a29",
+  "wall_time_ms": 1549890.512083
+}
