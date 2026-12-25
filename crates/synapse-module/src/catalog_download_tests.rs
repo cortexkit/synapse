@@ -353,10 +353,11 @@ async fn a_model_larger_than_the_free_space_is_refused_before_anything_is_fetche
 #[tokio::test]
 async fn a_network_error_names_the_file_the_server_and_the_cause() {
     let mut fixture = Fixture::start("download-cause", |_, _, _| Serve::All).await;
-    // A port that was free a moment ago refuses the connection.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    // A socket that never listens refuses connections, and keeps its port from the
+    // servers of other tests.
+    let closed = tokio::net::TcpSocket::new_v4().unwrap();
+    closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let address = closed.local_addr().unwrap();
-    drop(closed);
     let runtime = Arc::get_mut(&mut Arc::get_mut(&mut fixture.state).unwrap().runtime).unwrap();
     runtime.hf_endpoint = format!("http://{address}");
     let job = fixture.download(GTE, "one").await;
