@@ -115,4 +115,5 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 metal = "0.29"
 
 [build-dependencies]
+cortexkit-windows-program-info = { workspace = true }
 synapse-build-stamp = { path = "../synapse-build-stamp" }

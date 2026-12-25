@@ -121,6 +121,7 @@ cortexkit-lease = "0.1.2"
 cortexkit-store = "0.5.5"
 cortexkit-store-types = "0.2.3"
 cortexkit-log = "0.3.8"
-cortexkit-tls = "0.1.0"
+cortexkit-tls = "0.1.3"
+cortexkit-windows-program-info = "0.1"
 tracing = "0.1"
 

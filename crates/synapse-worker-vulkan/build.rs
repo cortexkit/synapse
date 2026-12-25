@@ -57,6 +57,11 @@ fn verify_spirv(bytes: &[u8]) {
 }
 
 fn main() {
+    cortexkit_windows_program_info::embed(&cortexkit_windows_program_info::Program {
+        file: "ck-synapse-worker-vulkan",
+        description: "Local AI Engine (Vulkan)",
+        version: env!("CARGO_PKG_VERSION"),
+    });
     let manifest_path = PathBuf::from("../../bench/parity/models.json");
     println!("cargo:rerun-if-changed={}", manifest_path.display());
     println!("cargo:rerun-if-env-changed=VULKAN_SDK");

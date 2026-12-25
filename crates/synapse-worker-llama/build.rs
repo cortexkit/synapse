@@ -1,7 +1,11 @@
 fn main() {
-    // Backend selection is supplied by Cargo, not by package source files.
-    // Avoid rerunning this validation when an unrelated test or doc changes.
-    println!("cargo:rerun-if-changed=build.rs");
+    // This also keeps Cargo from running the script again when an unrelated test or
+    // doc changes. Cargo supplies the backend selection.
+    cortexkit_windows_program_info::embed(&cortexkit_windows_program_info::Program {
+        file: "ck-synapse-worker-llama",
+        description: "Local AI Engine (text generation)",
+        version: env!("CARGO_PKG_VERSION"),
+    });
     let backends = [
         ("cpu", std::env::var_os("CARGO_FEATURE_CPU").is_some()),
         ("cuda", std::env::var_os("CARGO_FEATURE_CUDA").is_some()),

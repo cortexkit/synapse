@@ -1,7 +1,11 @@
 fn main() {
-    // The non-MSVC branches have no external inputs. An explicit watch keeps
-    // Cargo from falling back to watching every file in this package.
-    println!("cargo:rerun-if-changed=build.rs");
+    // This also watches build.rs, which keeps Cargo from falling back to watching
+    // every file in this package where the script has no other inputs.
+    cortexkit_windows_program_info::embed(&cortexkit_windows_program_info::Program {
+        file: "ck-synapse-worker-cuda",
+        description: "Local AI Engine (NVIDIA)",
+        version: env!("CARGO_PKG_VERSION"),
+    });
     if std::env::var_os("CARGO_FEATURE_CUDA").is_some()
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
     {

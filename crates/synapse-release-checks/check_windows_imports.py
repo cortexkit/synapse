@@ -2,7 +2,8 @@
 """Check that release programs start on every supported Windows computer.
 
 Programs may import only DLLs that Windows includes. ZIPs may carry only the
-NVIDIA DLLs the CUDA worker loads.
+NVIDIA DLLs the CUDA worker loads. Each of our programs carries the name that
+Windows shows for it, as each crate's build.rs sets it.
 """
 
 import hashlib
@@ -44,6 +45,26 @@ NVIDIA_RUNTIME = {
     "cublas64_13.dll": "537d278122e2621d7202653cf873a9b8b872fac37122cb9d36246ded33c53e03",
     "cublasLt64_13.dll": "b37233a1e3516a41d27dcea49595fd1cbaff979b65c80da69935cb59d0d23f5b",
 }
+
+
+# What the Task Manager and the firewall's question show in place of the file name.
+PROGRAM_NAMES = {
+    "ck-synapse.exe": "Local AI Engine",
+    "ck-synapse-worker-cuda.exe": "Local AI Engine (NVIDIA)",
+    "ck-synapse-worker-llama.exe": "Local AI Engine (text generation)",
+    "ck-synapse-worker-vulkan.exe": "Local AI Engine (Vulkan)",
+}
+
+
+def shown_name(data):
+    """The FileDescription in a program's version information, or None. The
+    information holds it as UTF-16: the key, a zero, padding, the value, a zero."""
+    key = "FileDescription\0".encode("utf-16-le")
+    start = data.find(key)
+    if start < 0:
+        return None
+    value = data[start + len(key):start + len(key) + 512].decode("utf-16-le", "replace")
+    return value.lstrip("\0").split("\0")[0]
 
 
 class PEImage:
@@ -152,6 +173,11 @@ def check_image(stream, location, name):
         print(f"{location}: delay imports: {', '.join(delay) or '(none)'}")
         expected = NVIDIA_RUNTIME.get(name)
         pinned_nvidia = expected is not None and hashlib.sha256(data).hexdigest() == expected
+        if name in PROGRAM_NAMES:
+            shown = shown_name(data)
+            print(f"{location}: shown as {shown}")
+            if shown != PROGRAM_NAMES[name]:
+                raise ValueError(f"Windows would show {shown!r}, not {PROGRAM_NAMES[name]!r}")
     forbidden = [module for module in direct + delay if is_non_inbox_runtime(module)]
     if pinned_nvidia:
         print(f"{location}: pinned NVIDIA redistributable")

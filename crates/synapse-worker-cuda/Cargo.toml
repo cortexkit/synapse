@@ -27,3 +27,6 @@ synapse-speech = { path = "../synapse-speech" }
 
 [dev-dependencies]
 synapse-parity = { path = "../../bench/parity", default-features = false }
+
+[build-dependencies]
+cortexkit-windows-program-info = { workspace = true }

@@ -39,6 +39,7 @@ llama-cpp-2 = { version = "0.1.151", default-features = false, features = ["comm
 llama-cpp-sys-2 = { version = "0.1.151", features = ["common"] }
 
 [build-dependencies]
+cortexkit-windows-program-info = { workspace = true }
 cc = "1"
 
 [dev-dependencies]

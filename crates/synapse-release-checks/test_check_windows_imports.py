@@ -82,6 +82,17 @@ class WindowsImportsTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("delay import nvblas64_13.dll", error)
 
+    def test_our_programs_carry_the_name_that_windows_shows(self):
+        path = self.root / "ck-synapse-worker-cuda.exe"
+        path.write_bytes(pe_image())
+        status, _, error = self.run_gate(path)
+        self.assertEqual(status, 1)
+        self.assertIn("Windows would show None, not 'Local AI Engine (NVIDIA)'", error)
+        for shown, expected in (("Local AI Engine", 1), ("Local AI Engine (NVIDIA)", 0)):
+            with self.subTest(shown=shown):
+                path.write_bytes(pe_image() + f"FileDescription\0\0{shown}\0".encode("utf-16-le"))
+                self.assertEqual(self.run_gate(path)[0], expected)
+
     def test_archive_refuses_dlls_we_do_not_ship(self):
         path = self.root / "release.zip"
         for name, expected in (("cublas64_13.dll", 0), ("nvblas64_13.dll", 1)):
