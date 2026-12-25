@@ -6,8 +6,8 @@ use subc_client_rs::SubcConsumer;
 use subc_protocol::BindIdentity;
 
 use crate::{
-    call, emit_output, ensure_no_error_envelope, human_bytes, response_error, CommandOutput,
-    EngineAway,
+    call, emit_output, ensure_no_error_envelope, human_bytes, print_line, print_note,
+    response_error, CommandOutput, EngineAway,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -28,7 +28,7 @@ pub(super) async fn run(
             POLL_INTERVAL,
             |line| {
                 if !raw_json && line != last_progress {
-                    eprintln!("{catalog_id}: {line}");
+                    print_note(format_args!("{catalog_id}: {line}"));
                     last_progress = line;
                 }
             },
@@ -43,10 +43,12 @@ pub(super) async fn run(
                 if !raw_json {
                     let lanes = installed_lanes(consumer, identity, catalog_id).await;
                     match lanes {
-                        Ok(lanes) => println!("{catalog_id} is installed; lanes: {lanes}"),
-                        Err(error) => {
-                            println!("{catalog_id} is installed; could not list lanes: {error:#}")
+                        Ok(lanes) => {
+                            print_line(format_args!("{catalog_id} is installed; lanes: {lanes}"))
                         }
+                        Err(error) => print_line(format_args!(
+                            "{catalog_id} is installed; could not list lanes: {error:#}"
+                        )),
                     }
                 }
                 Ok(())

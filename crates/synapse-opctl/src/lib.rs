@@ -17,6 +17,10 @@ use subc_protocol::{BindIdentity, RouteTarget};
 mod embed_batch;
 mod model_cancel;
 mod model_download;
+mod output;
+
+pub use output::print_line;
+use output::print_note;
 
 const MODULE_ID: &str = "synapse";
 const DEFAULT_COMPONENTS: usize = 8;
@@ -431,13 +435,13 @@ fn format_call_error(error: CallError) -> anyhow::Error {
 
 fn emit_output(output: &CommandOutput, raw_json: bool) -> Result<()> {
     if raw_json {
-        println!("{}", serde_json::to_string(&output.json_value())?);
+        print_line(serde_json::to_string(&output.json_value())?);
         return Ok(());
     }
     if let Some(components) = output.embedding_components {
         print_embedding_view(output.primary(), components);
     } else {
-        println!("{}", serde_json::to_string_pretty(&output.json_value())?);
+        print_line(serde_json::to_string_pretty(&output.json_value())?);
     }
     Ok(())
 }
@@ -609,12 +613,12 @@ fn render_models_remove(response: &Value) -> String {
 async fn models_list_view(consumer: &SubcConsumer, identity: &BindIdentity) -> Result<()> {
     let mut catalog = call(consumer, identity, "models.catalog", json!({})).await?;
     if response_error(catalog.primary()).is_some() {
-        println!("{}", serde_json::to_string_pretty(&catalog.json_value())?);
+        print_line(serde_json::to_string_pretty(&catalog.json_value())?);
         return ensure_no_error_envelope(&catalog);
     }
     let list = call(consumer, identity, "models.list", json!({})).await?;
     if response_error(list.primary()).is_some() {
-        println!("{}", serde_json::to_string_pretty(&list.json_value())?);
+        print_line(serde_json::to_string_pretty(&list.json_value())?);
         return ensure_no_error_envelope(&list);
     }
     let models = catalog.responses[0]
@@ -627,7 +631,7 @@ async fn models_list_view(consumer: &SubcConsumer, identity: &BindIdentity) -> R
             model["download"] = status.primary()["result"].clone();
         }
     }
-    println!("{}", render_models_list(catalog.primary(), list.primary()));
+    print_line(render_models_list(catalog.primary(), list.primary()));
     ensure_no_error_envelope(&catalog)?;
     ensure_no_error_envelope(&list)
 }
@@ -645,9 +649,9 @@ async fn models_remove_view(
     )
     .await?;
     if response_error(output.primary()).is_some() {
-        println!("{}", serde_json::to_string_pretty(&output.json_value())?);
+        print_line(serde_json::to_string_pretty(&output.json_value())?);
     } else {
-        println!("{}", render_models_remove(output.primary()));
+        print_line(render_models_remove(output.primary()));
     }
     ensure_no_error_envelope(&output)
 }
@@ -655,23 +659,20 @@ async fn models_remove_view(
 fn print_embedding_view(response: &Value, components: usize) {
     let result = response.get("result").unwrap_or(response);
     if let Some(view) = embed_batch::job_view(response) {
-        println!("{view}");
+        print_line(view);
         return;
     }
     if response_error(response).is_some() || result.get("vectors").is_none() {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(response).unwrap_or_else(|_| response.to_string())
-        );
+        print_line(serde_json::to_string_pretty(response).unwrap_or_else(|_| response.to_string()));
         return;
     }
 
-    println!(
+    print_line(format_args!(
         "fingerprint={} table_epoch={} dims={}",
         display_field(result.get("fingerprint")),
         display_field(result.get("table_epoch")),
         display_field(result.get("dims"))
-    );
+    ));
     if let Some(vectors) = result.get("vectors").and_then(Value::as_array) {
         for item in vectors {
             let shown = item
@@ -686,7 +687,7 @@ fn print_embedding_view(response: &Value, components: usize) {
                         .join(", ")
                 })
                 .unwrap_or_default();
-            println!(
+            print_line(format_args!(
                 "id={} content_sha256={} vector[0..{}]=[{}]",
                 display_field(item.get("id")),
                 display_field(item.get("content_sha256")),
@@ -697,7 +698,7 @@ fn print_embedding_view(response: &Value, components: usize) {
                         .unwrap_or(0)
                 ),
                 shown
-            );
+            ));
         }
     }
 }
@@ -880,9 +881,7 @@ fn verify_embedding_response(response: &Value, submitted: &[SubmittedItem]) -> R
                     "embedding response item '{id}' diverged: content_sha256 differs from submitted_sha256 but truncation disclosure was not set"
                 );
             }
-            eprintln!(
-                "embedding response item '{id}' truncated (submitted_sha256={submitted_echo}, content_sha256={content_echo})"
-            );
+            print_note(format_args!("embedding response item '{id}' truncated (submitted_sha256={submitted_echo}, content_sha256={content_echo})"));
         } else if let Some(disclosure) = disclosures.and_then(|d| d.get(index)) {
             let is_truncated = disclosure
                 .get("truncated")

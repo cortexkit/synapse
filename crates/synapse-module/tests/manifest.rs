@@ -54,3 +54,21 @@ fn manifest_cli_reports_provenance_from_the_compiled_tree() {
         }
     }
 }
+
+#[test]
+fn a_reader_that_stops_early_is_no_crash() {
+    let scratch = std::env::temp_dir().join(format!("synapse-reader-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).expect("create isolated probe directory");
+    let binary = synapse_core::dev_binary::ckdev_binary(env!("CARGO_BIN_EXE_ck-synapse"), &scratch)
+        .expect("publish the module under a development name");
+    let (reader, writer) = std::io::pipe().expect("open a pipe");
+    drop(reader);
+    let output = Command::new(binary)
+        .arg("--manifest")
+        .stdout(writer)
+        .output()
+        .expect("run the module manifest probe");
+    let _ = std::fs::remove_dir_all(&scratch);
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success() && said.is_empty(), "{said}");
+}

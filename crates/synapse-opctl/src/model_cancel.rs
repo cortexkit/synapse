@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use subc_client_rs::SubcConsumer;
 use subc_protocol::BindIdentity;
 
-use crate::{call, emit_output, ensure_no_error_envelope, CommandOutput};
+use crate::{call, emit_output, ensure_no_error_envelope, print_line, CommandOutput};
 
 pub(super) async fn run(
     consumer: &SubcConsumer,
@@ -20,7 +20,7 @@ pub(super) async fn run(
     if raw_json {
         return emit_output(&output, true);
     }
-    println!("{message}");
+    print_line(message);
     Ok(())
 }
 

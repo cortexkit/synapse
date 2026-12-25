@@ -4,7 +4,7 @@ use anyhow::Result;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::{response_error, CommandOutput, SubmittedItem};
+use crate::{print_note, response_error, CommandOutput, SubmittedItem};
 
 /// Keys tried before a conflict is reported.
 const KEYS: usize = 4;
@@ -36,7 +36,7 @@ pub(super) async fn submit(
         let output = request(params.clone()).await?;
         if let Some(wait) = short_wait(&output).filter(|_| since.elapsed() < LOAD_LIMIT) {
             if !told {
-                eprintln!("{model} isn't ready yet; waiting for it");
+                print_note(format_args!("{model} isn't ready yet; waiting for it"));
                 told = true;
             }
             tokio::time::sleep(wait).await;

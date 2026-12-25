@@ -7,7 +7,7 @@ use std::{
 };
 
 use clap::{CommandFactory, FromArgMatches};
-use synapse_opctl::Cli;
+use synapse_opctl::{print_line, Cli};
 
 const RESTORE_USAGE: &str = "usage: ck-synapse restore-import <scratch-db> [--into <store-dir>]";
 const SERVE_USAGE: &str = "usage: ck-synapse --subc <connection-file> | --version | --manifest | --check-backend [--json] | doctor ... | certify ... | restore-import ...";
@@ -50,7 +50,7 @@ fn run(arguments: Vec<OsString>) {
     }
 
     if arguments.iter().any(|argument| argument == "--manifest") {
-        println!("{}", synapse_module::manifest_json());
+        print_line(synapse_module::manifest_json());
         return;
     }
 
@@ -134,8 +134,8 @@ async fn run_module_command_async(arguments: Vec<OsString>) {
             .expect("certification command task panicked")
             {
                 Ok(report) => match report.as_str() {
-                    Some(source) => println!("{source}"),
-                    None => println!("{report}"),
+                    Some(source) => print_line(source),
+                    None => print_line(report),
                 },
                 Err(error) => {
                     eprintln!("{error}");
@@ -154,9 +154,8 @@ async fn run_module_command_async(arguments: Vec<OsString>) {
     match parse_restore_import(&arguments) {
         Ok(Some((capture, store_directory))) => {
             match synapse_module::restore_import(&capture, store_directory.as_deref()) {
-                Ok(report) => println!(
-                    "{}",
-                    serde_json::to_string(&report).expect("restore report is serializable")
+                Ok(report) => print_line(
+                    serde_json::to_string(&report).expect("restore report is serializable"),
                 ),
                 Err(error) => {
                     eprintln!("restore import failed: {error}");
