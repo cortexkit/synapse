@@ -451,6 +451,7 @@ mod enabled {
             })
         }
 
+        #[allow(clippy::too_many_arguments)]
         pub fn forward(
             &mut self,
             hidden_states: &[u16],
@@ -536,6 +537,7 @@ mod enabled {
             })
         }
 
+        #[allow(clippy::too_many_arguments)]
         pub fn forward(
             &mut self,
             hidden_states: &mut [f32],
@@ -633,6 +635,7 @@ mod enabled {
         /// First call uploads the layer weights and the embedding table, then
         /// the caller drops its host copies. Every later call passes null
         /// pointers for the upload payloads and the flags as 0.
+        #[allow(clippy::too_many_arguments)]
         pub fn forward(
             &mut self,
             token_ids: &[u32],

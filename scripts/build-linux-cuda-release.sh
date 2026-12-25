@@ -25,7 +25,7 @@ bootstrap="https://static.rust-lang.org/rustup/archive/1.28.2/$RUST_TARGET/rustu
   curl --fail --silent --show-error --location --retry 3 "$bootstrap.sha256" -o rustup-init.sha256
   sha256sum --check rustup-init.sha256
   chmod +x rustup-init
-  ./rustup-init -y --profile minimal --default-toolchain "$CUDA_RUST_VERSION" --no-modify-path
+  ./rustup-init -y --profile minimal --component clippy --default-toolchain "$CUDA_RUST_VERSION" --no-modify-path
 )
 export PATH="$CARGO_HOME/bin:$PATH"
 
@@ -42,5 +42,8 @@ nvcc --version
 cargo --version
 cargo build --release --locked --target "$RUST_TARGET" -p synapse-worker-cuda \
   --features cuda --bin ck-synapse-worker-cuda
+# No other job has nvcc, so nothing else checks the code behind the CUDA feature.
+cargo clippy --release --locked --target "$RUST_TARGET" -p synapse-engine-cuda -p synapse-worker-cuda \
+  --features synapse-worker-cuda/cuda --all-targets -- -D warnings
 install -m 755 -o "$HOST_UID" -g "$HOST_GID" \
   "$CARGO_TARGET_DIR/$RUST_TARGET/release/ck-synapse-worker-cuda" /out/ck-synapse-worker-cuda

@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -258,7 +258,7 @@ pub struct OwnedCudaEmbedEngine {
     family: ModelFamily,
     dtype: StorageDType,
     graphs: bool,
-    models: HashMap<String, Arc<Mutex<LoadedFamily>>>,
+    models: HashMap<String, Mutex<LoadedFamily>>,
     next_model: u64,
 }
 
@@ -435,8 +435,7 @@ impl OwnedCudaEmbedEngine {
         };
         let model_id = format!("owned-cuda:{}:{}", self.family.as_str(), self.next_model);
         self.next_model += 1;
-        self.models
-            .insert(model_id.clone(), Arc::new(Mutex::new(loaded)));
+        self.models.insert(model_id.clone(), Mutex::new(loaded));
         Ok(LoadedModel { model_id })
     }
 }
