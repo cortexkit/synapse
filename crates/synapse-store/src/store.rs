@@ -1,13 +1,13 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
+    collections::BTreeSet,
+    path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
 };
 
 use crate::sqlite_integer::{row_optional_u64, row_u64, sql_i64};
 use cortexkit_store::{open_sqlite, Migration, SqliteStore, StoreError};
-use cortexkit_store_types::{StorageBackend, StorageDescriptor};
-use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
+use cortexkit_store_types::StorageDescriptor;
+use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -66,15 +66,6 @@ pub const RECLAIM_FREELIST_MIN_BYTES: u64 = 64 * 1024 * 1024;
 /// file size. VACUUM is reserved for stores where at least 50% of allocated space
 /// consists of empty freelist pages.
 pub const RECLAIM_FREELIST_PAGE_RATIO_DIVISOR: u64 = 2;
-
-#[cfg(test)]
-thread_local! {
-    /// Lets a test interrupt a restore right after the named table is
-    /// cleared, to prove the reset rolls back as one transaction. Release
-    /// builds have no such hook.
-    static FAIL_RESTORE_AFTER_TABLE: std::cell::Cell<Option<&'static str>> =
-        const { std::cell::Cell::new(None) };
-}
 
 /// Newest schema version this binary can migrate a store to.
 ///
@@ -914,75 +905,6 @@ const MIGRATIONS: &[Migration] = &[
 
 static JOB_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-// This independent inventory makes omission from the reset policy a
-// refusal instead of silently narrowing the restore contract.
-const RESTORE_APPLICATION_TABLES: &[&str] = &[
-    "catalog_file_verifications",
-    "catalog_install_members",
-    "catalog_installs",
-    "catalog_self_checks",
-    "download_acquisitions",
-    "download_key_bindings",
-    "jobs",
-    "media_jobs",
-    "media_objects",
-    "media_observation_pages",
-    "models",
-    "profile_rotation_events",
-    "profile_state",
-    "checkpoints",
-    "result_pages",
-];
-
-// All jobs, including terminal rows, are discarded so restored request keys
-// cannot point at result pages or checkpoints from an older execution world.
-// Result/model/artifact/URL caches are also cleared rather than imported; every
-// consumer already treats their absence as a cache miss. Catalog install
-// records and self-check rows are cleared the same way: the blobs stay in the
-// content-addressed cache, so the next `models.download` reuses them without
-// network I/O and the self-check reruns on first use. `module_meta` is the
-// one cache kept from the live store because its generation and table epoch
-// fence concurrent writers and must never regress to captured values.
-const RESTORE_CLEAR_TABLES: &[&str] = &[
-    "media_observation_pages",
-    "media_jobs",
-    "media_objects",
-    "checkpoints",
-    "result_pages",
-    "download_key_bindings",
-    "download_acquisitions",
-    "jobs",
-    "catalog_file_verifications",
-    "catalog_install_members",
-    "catalog_installs",
-    "catalog_self_checks",
-    "profile_rotation_events",
-    "profile_state",
-    "models",
-];
-
-// `self_check_run_seq` stays with the live store for the same reason as
-// `module_meta`. Each self-check run takes the next value as its generation,
-// and a completion is written only if its row still carries that generation.
-// Moving the counter back to a captured value would hand out generations
-// already used, so a stale completion could match a newer run's row.
-const RESTORE_LIVE_ONLY_TABLES: &[&str] = &[
-    // Publication history and diagnostic generations belong to the live store,
-    // not a captured database snapshot. Startup compares findings after restore.
-    "event_outbox",
-    "findings_state",
-    "module_meta",
-    "self_check_run_seq",
-    "cortexkit_fence",
-    "cortexkit_owner",
-    "cortexkit_schema_version",
-];
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RestoreImportReport {
-    pub imported_rows: BTreeMap<String, u64>,
-}
-
 #[derive(Debug, Error)]
 pub enum SynapseStoreError {
     #[error("synapse store: {0}")]
@@ -1006,59 +928,10 @@ pub enum SynapseStoreError {
     CertRowsRebuildFailed(String),
     #[error("profile state corruption: {0}")]
     ProfileStateCorrupt(String),
-    #[error("restore import refused: {0}")]
-    RestoreRefused(String),
 }
 
 pub struct SynapseStore {
     pub(crate) store: SqliteStore,
-}
-
-fn sqlite_path(descriptor: &StorageDescriptor) -> Result<PathBuf, SynapseStoreError> {
-    match &descriptor.backend {
-        StorageBackend::Sqlite { path } => Ok(PathBuf::from(path)),
-        _ => Err(SynapseStoreError::RestoreRefused(
-            "restore import requires a SQLite live store".to_string(),
-        )),
-    }
-}
-
-fn validate_restore_table_set(
-    connection: &rusqlite::Connection,
-    schema: &str,
-) -> rusqlite::Result<()> {
-    let expected = RESTORE_APPLICATION_TABLES
-        .iter()
-        .copied()
-        .chain(
-            RESTORE_LIVE_ONLY_TABLES
-                .iter()
-                .copied()
-                .filter(|table| *table != "cortexkit_fence"),
-        )
-        .collect::<BTreeSet<_>>();
-
-    // `schema` is selected only by this module, never from CLI input.
-    let mut statement = connection.prepare(&format!(
-        "SELECT name FROM {schema}.sqlite_master \
-         WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
-    ))?;
-    let actual = statement
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<Result<BTreeSet<_>, _>>()?;
-    let expected = expected
-        .into_iter()
-        .map(str::to_string)
-        .collect::<BTreeSet<_>>();
-    let mut expected_with_fence = expected.clone();
-    expected_with_fence.insert("cortexkit_fence".to_string());
-    if actual != expected && actual != expected_with_fence {
-        return Err(rusqlite::Error::InvalidParameterName(format!(
-            "restore table contract mismatch in {schema}: expected {expected:?} \
-             with optional cortexkit_fence, found {actual:?}"
-        )));
-    }
-    Ok(())
 }
 
 impl SynapseStore {
@@ -1084,116 +957,6 @@ impl SynapseStore {
     /// Modules that own their tables' SQL beside the feature, such as media jobs, access SQLite through this handle.
     pub fn sqlite(&self) -> &SqliteStore {
         &self.store
-    }
-
-    /// Import only durable operator intent from an Engram scratch database.
-    ///
-    /// Opening the capture first applies this binary's normal forward migrations
-    /// and preserves the typed refusal for captures written by a newer schema.
-    /// The target must be unserved; opening its store takes the same lease used
-    /// by the module before any live row is changed.
-    pub fn restore_from_capture(
-        live_descriptor: &StorageDescriptor,
-        capture_path: &Path,
-    ) -> Result<RestoreImportReport, SynapseStoreError> {
-        let metadata = std::fs::metadata(capture_path).map_err(|error| {
-            SynapseStoreError::RestoreRefused(format!(
-                "capture '{}' is not readable: {error}",
-                capture_path.display()
-            ))
-        })?;
-        if !metadata.is_file() {
-            return Err(SynapseStoreError::RestoreRefused(format!(
-                "capture '{}' is not a regular file",
-                capture_path.display()
-            )));
-        }
-
-        let live_path = sqlite_path(live_descriptor)?;
-        if live_path.exists()
-            && std::fs::canonicalize(capture_path).ok() == std::fs::canonicalize(&live_path).ok()
-        {
-            return Err(SynapseStoreError::RestoreRefused(
-                "capture and live store resolve to the same file".to_string(),
-            ));
-        }
-
-        let capture_descriptor = StorageDescriptor {
-            backend: StorageBackend::Sqlite {
-                path: capture_path.to_string_lossy().into_owned(),
-            },
-            ..live_descriptor.clone()
-        };
-        let migrated_capture = Self::open(&capture_descriptor)?;
-        drop(migrated_capture);
-
-        let live = Self::open(live_descriptor).map_err(|error| match error {
-            SynapseStoreError::Store(StoreError::Lease(lease)) => {
-                SynapseStoreError::RestoreRefused(format!(
-                    "target store lease for '{}' is held; stop the module before restore: {lease}",
-                    live_path.display()
-                ))
-            }
-            other => other,
-        })?;
-        live.import_migrated_capture(capture_path)
-    }
-
-    fn import_migrated_capture(
-        &self,
-        capture_path: &Path,
-    ) -> Result<RestoreImportReport, SynapseStoreError> {
-        let capture_path = capture_path.to_string_lossy().into_owned();
-        let report = self.store.with_conn(|connection| {
-            connection.execute(
-                "ATTACH DATABASE ?1 AS restore_capture",
-                params![capture_path],
-            )?;
-            let foreign_keys_enabled: bool =
-                connection.query_row("PRAGMA foreign_keys", [], |row| {
-                    row.get::<_, i64>(0).map(|value| value != 0)
-                })?;
-            if foreign_keys_enabled {
-                connection.pragma_update(None, "foreign_keys", false)?;
-            }
-
-            let operation = (|| {
-                validate_restore_table_set(connection, "main")?;
-                validate_restore_table_set(connection, "restore_capture")?;
-                let transaction = rusqlite::Transaction::new_unchecked(
-                    connection,
-                    TransactionBehavior::Immediate,
-                )?;
-
-                for table in RESTORE_CLEAR_TABLES {
-                    transaction.execute(&format!("DELETE FROM \"{table}\""), [])?;
-                    #[cfg(test)]
-                    if FAIL_RESTORE_AFTER_TABLE.with(std::cell::Cell::get) == Some(*table) {
-                        return Err(rusqlite::Error::InvalidParameterName(format!(
-                            "simulated restore interruption after {table}"
-                        )));
-                    }
-                }
-
-                transaction.commit()?;
-                Ok(RestoreImportReport {
-                    imported_rows: BTreeMap::new(),
-                })
-            })();
-
-            let detach = connection.execute_batch("DETACH DATABASE restore_capture");
-            let restore_foreign_keys = if foreign_keys_enabled {
-                connection.pragma_update(None, "foreign_keys", true)
-            } else {
-                Ok(())
-            };
-            let cleanup = detach.and(restore_foreign_keys);
-            match (operation, cleanup) {
-                (Ok(report), Ok(())) => Ok(report),
-                (Err(error), _) | (_, Err(error)) => Err(error),
-            }
-        })?;
-        Ok(report)
     }
 
     pub fn open(descriptor: &StorageDescriptor) -> Result<Self, SynapseStoreError> {

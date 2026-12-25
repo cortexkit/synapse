@@ -73,7 +73,7 @@ mod tests {
             parse(&args(&["certify", "validate", "checkout"])).unwrap(),
             Some(Command::Validate { .. })
         ));
-        assert_eq!(parse(&args(&["restore-import"])).unwrap(), None);
+        assert_eq!(parse(&args(&["--subc"])).unwrap(), None);
     }
     #[test]
     fn run_is_not_a_shipped_command() {

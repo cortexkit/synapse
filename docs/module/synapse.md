@@ -201,7 +201,7 @@ On the Neural Engine, each new input size is compiled the first time it is used.
 
 If `XDG_DATA_HOME` is set, it replaces `~/.local/share` on Linux, and on macOS for everything except downloaded models.
 
-- **The store** is included in CortexKit backups. It holds job records and the results of embedding jobs, including the ids that the caller gave its texts. It never holds the texts themselves, recordings or transcripts.
+- **The store** is left out of CortexKit backups, because it describes only this computer. After a move to a new computer, download the models there again. The store holds job records and the results of embedding jobs, including the ids that the caller gave its texts. It never holds the texts themselves, recordings or transcripts.
 - **Logs** are left out of backups.
 - **Recordings and transcripts** are the audio you send for transcription and the text that comes out. The folder is owner-only: mode 0700 with 0600 files on Linux and macOS, and your user's private application-data permissions on Windows. Both are kept only briefly. An unfinished upload is deleted an hour after its last data arrives, or from 10 minutes on if a new recording needs the space. A recording and its transcript are deleted about an hour after the recording was sent, or after its job ends or its transcript is last read, whichever is later. A recording can go sooner once it is transcribed, if a new one needs the space. Recordings and transcripts are never included in backups.
 

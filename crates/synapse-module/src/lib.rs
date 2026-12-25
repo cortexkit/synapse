@@ -58,7 +58,7 @@ pub use synapse_store as store;
 #[cfg(test)]
 mod test_binaries;
 pub use store::{
-    RestoreImportReport, SynapseStore, SynapseStoreError, RECLAIM_FREELIST_MIN_BYTES,
+    SynapseStore, SynapseStoreError, RECLAIM_FREELIST_MIN_BYTES,
     RECLAIM_FREELIST_PAGE_RATIO_DIVISOR,
 };
 mod certify_observations;
@@ -578,7 +578,7 @@ fn now_ms() -> u64 {
 mod startup;
 #[cfg(test)]
 use startup::*;
-pub use startup::{restore_import, run_from_env, ModuleError};
+pub use startup::{run_from_env, ModuleError};
 mod module_config;
 use module_config::*;
 mod admission;

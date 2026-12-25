@@ -19,29 +19,6 @@ pub(crate) enum Singleton {
     Held(#[allow(dead_code)] SynapseSingletonLease),
 }
 
-/// Restore the owner-approved trust set from an Engram scratch database.
-///
-/// An explicit directory supports isolated drills. Production callers omit it
-/// so the target is resolved by the same storage path function used when a
-/// daemon acknowledgment does not provide a descriptor at module boot.
-pub fn restore_import(
-    capture_path: &Path,
-    store_directory: Option<&Path>,
-) -> Result<RestoreImportReport, ModuleError> {
-    let descriptor = match store_directory {
-        Some(directory) => StorageDescriptor {
-            module_id: DEFAULT_MODULE_ID.to_string(),
-            storage_namespace: "default".to_string(),
-            isolation: Isolation::Module,
-            backend: StorageBackend::Sqlite {
-                path: directory.join("store.db").to_string_lossy().into_owned(),
-            },
-        },
-        None => resolve_storage_descriptor(&None, DEFAULT_MODULE_ID)?,
-    };
-    SynapseStore::restore_from_capture(&descriptor, capture_path).map_err(ModuleError::Store)
-}
-
 pub async fn run_from_env() -> Result<(), ModuleError> {
     // This is the process's first read of the launch nonce, and it happens
     // before anything is spawned: the SDK reads the nonce pipe the daemon left

@@ -1,17 +1,27 @@
+use std::path::PathBuf;
+
+use cortexkit_store_types::{StorageBackend, StorageDescriptor};
 use rusqlite::{params, Connection};
 use serde_json::json;
 
 use super::{
-    open_sqlite, sqlite_path,
+    open_sqlite,
     tests::{table_count, temp_descriptor},
-    JobAdmission, StoreError, SynapseStore, SynapseStoreError, MIGRATIONS, NAMESPACE,
+    JobAdmission, SynapseStore, MIGRATIONS, NAMESPACE,
 };
+
+fn sqlite_path(descriptor: &StorageDescriptor) -> PathBuf {
+    match &descriptor.backend {
+        StorageBackend::Sqlite { path } => path.into(),
+        other => panic!("not a SQLite store: {other:?}"),
+    }
+}
 
 const LEGACY_SCHEMA: u32 = 19;
 const LEGACY_APPLIED_AT: i64 = 1_700_000_000;
 
-fn create_ownerless_store(descriptor: &cortexkit_store_types::StorageDescriptor) -> Connection {
-    let path = sqlite_path(descriptor).unwrap();
+fn create_ownerless_store(descriptor: &StorageDescriptor) -> Connection {
+    let path = sqlite_path(descriptor);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut conn = Connection::open(path).unwrap();
     conn.execute_batch(
@@ -158,60 +168,9 @@ fn ownerless_v19_store_keeps_migrations_and_jobs_across_upgrade_and_reopen() {
 }
 
 #[test]
-fn restore_import_claims_an_ownerless_legacy_capture() {
-    let (capture_root, capture_descriptor) = temp_descriptor("sqlite-restore-legacy");
-    drop(create_ownerless_store(&capture_descriptor));
-
-    let (live_root, live_descriptor) = temp_descriptor("sqlite-restore-live");
-    let report = SynapseStore::restore_from_capture(
-        &live_descriptor,
-        &sqlite_path(&capture_descriptor).unwrap(),
-    )
-    .unwrap();
-    assert!(report.imported_rows.is_empty());
-    let capture = SynapseStore::open(&capture_descriptor).unwrap();
-    assert_owner_and_legacy_ledger(&capture);
-    drop(capture);
-    std::fs::remove_dir_all(live_root).unwrap();
-    std::fs::remove_dir_all(capture_root).unwrap();
-}
-
-#[test]
-fn restore_import_refuses_a_foreign_capture_owner_before_touching_live_store() {
-    let (capture_root, mut capture_descriptor) = temp_descriptor("sqlite-restore-foreign-owner");
-    capture_descriptor.storage_namespace = "other".into();
-    drop(SynapseStore::open(&capture_descriptor).unwrap());
-    let (live_root, live_descriptor) = temp_descriptor("sqlite-restore-untouched");
-    let error = SynapseStore::restore_from_capture(
-        &live_descriptor,
-        &sqlite_path(&capture_descriptor).unwrap(),
-    )
-    .unwrap_err();
-    assert!(
-        matches!(
-            &error,
-            SynapseStoreError::Store(StoreError::OwnershipMismatch {
-                recorded_module_id,
-                recorded_storage_namespace,
-                requested_module_id,
-                requested_storage_namespace,
-            }) if recorded_module_id == "synapse" && recorded_storage_namespace == "other"
-                && requested_module_id == "synapse" && requested_storage_namespace == "default"
-        ),
-        "{error}"
-    );
-    assert!(error.to_string().contains("database ownership mismatch"));
-    assert!(
-        !live_root.exists(),
-        "restore opened the live store on refusal"
-    );
-    std::fs::remove_dir_all(capture_root).unwrap();
-}
-
-#[test]
 fn upgrade_erases_stored_texts_transcripts_and_vector_copies_from_the_file() {
     let (root, descriptor) = temp_descriptor("sqlite-private-payloads");
-    let path = sqlite_path(&descriptor).unwrap();
+    let path = sqlite_path(&descriptor);
     // Larger than a page, so each value also fills pages of its own.
     let secret = |name: &str| format!("private {name} ").repeat(1_000);
     let holds = |name: &str| {

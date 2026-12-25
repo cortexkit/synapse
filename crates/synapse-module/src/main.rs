@@ -2,15 +2,13 @@
 
 use std::{
     ffi::{OsStr, OsString},
-    path::PathBuf,
     process::ExitCode,
 };
 
 use clap::{CommandFactory, FromArgMatches};
 use synapse_opctl::{print_line, Cli};
 
-const RESTORE_USAGE: &str = "usage: ck-synapse restore-import <scratch-db> [--into <store-dir>]";
-const SERVE_USAGE: &str = "usage: ck-synapse --subc <connection-file> | --version | --manifest | --check-backend [--json] | doctor ... | certify ... | restore-import ...";
+const SERVE_USAGE: &str = "usage: ck-synapse --subc <connection-file> | --version | --manifest | --check-backend [--json] | doctor ... | certify ...";
 const CK_DOMAIN: &str = "Local AI Engine: models, Neural Engine pause and status";
 
 fn main() -> ExitCode {
@@ -151,38 +149,19 @@ async fn run_module_command_async(arguments: Vec<OsString>) {
         }
     }
 
-    match parse_restore_import(&arguments) {
-        Ok(Some((capture, store_directory))) => {
-            match synapse_module::restore_import(&capture, store_directory.as_deref()) {
-                Ok(report) => print_line(
-                    serde_json::to_string(&report).expect("restore report is serializable"),
-                ),
-                Err(error) => {
-                    eprintln!("restore import failed: {error}");
-                    std::process::exit(1);
-                }
-            }
+    // Serving starts logging, writes the backup catalog and takes the
+    // machine-wide singleton lock, so it runs only for the exact launch
+    // the daemon makes. Other invocations are refused before any of
+    // those side effects.
+    if !is_serve_launch(&arguments) {
+        eprint!("{}", serve_usage_command().render_help());
+        std::process::exit(2);
+    }
+    if let Err(error) = synapse_module::run_from_env().await {
+        if matches!(error, synapse_module::ModuleError::SingletonHeld(_)) {
+            std::process::exit(1);
         }
-        Ok(None) => {
-            // Serving starts logging, writes the backup catalog and takes the
-            // machine-wide singleton lock, so it runs only for the exact launch
-            // the daemon makes. Other invocations are refused before any of
-            // those side effects.
-            if !is_serve_launch(&arguments) {
-                eprint!("{}", serve_usage_command().render_help());
-                std::process::exit(2);
-            }
-            if let Err(error) = synapse_module::run_from_env().await {
-                if matches!(error, synapse_module::ModuleError::SingletonHeld(_)) {
-                    std::process::exit(1);
-                }
-                panic!("synapse module failed: {error}");
-            }
-        }
-        Err(error) => {
-            eprintln!("{error}");
-            std::process::exit(2);
-        }
+        panic!("synapse module failed: {error}");
     }
 }
 
@@ -190,41 +169,6 @@ async fn run_module_command_async(arguments: Vec<OsString>) {
 /// nothing else serves.
 fn is_serve_launch(arguments: &[OsString]) -> bool {
     matches!(arguments, [flag, path] if flag == "--subc" && !path.to_string_lossy().starts_with('-'))
-}
-
-fn parse_restore_import(
-    arguments: &[OsString],
-) -> Result<Option<(PathBuf, Option<PathBuf>)>, String> {
-    let Some(command) = arguments.first() else {
-        return Ok(None);
-    };
-    if command != "restore-import" {
-        return Ok(None);
-    }
-    let Some(capture) = arguments.get(1) else {
-        return Err(RESTORE_USAGE.to_string());
-    };
-    if capture.to_string_lossy().starts_with('-') {
-        return Err(RESTORE_USAGE.to_string());
-    }
-
-    let mut store_directory = None;
-    let mut index = 2;
-    while index < arguments.len() {
-        if arguments[index] != "--into" || store_directory.is_some() {
-            return Err(RESTORE_USAGE.to_string());
-        }
-        let Some(directory) = arguments.get(index + 1) else {
-            return Err(RESTORE_USAGE.to_string());
-        };
-        if directory.to_string_lossy().starts_with('-') {
-            return Err(RESTORE_USAGE.to_string());
-        }
-        store_directory = Some(PathBuf::from(directory));
-        index += 2;
-    }
-
-    Ok(Some((PathBuf::from(capture), store_directory)))
 }
 
 #[cfg(test)]
@@ -240,7 +184,6 @@ mod tests {
             assert!(synapse_certify::command::parse(&arguments)
                 .unwrap()
                 .is_some());
-            assert_eq!(parse_restore_import(&arguments).unwrap(), None);
         }
         assert!(synapse_certify::command::parse(&["certify".into()]).is_err());
     }
@@ -261,49 +204,6 @@ mod tests {
             ],
         ] {
             assert!(!is_serve_launch(&arguments), "{arguments:?}");
-        }
-    }
-
-    #[test]
-    fn restore_import_accepts_canonical_and_explicit_target_shapes() {
-        assert_eq!(
-            parse_restore_import(&["restore-import".into(), "/tmp/capture.db".into()]).unwrap(),
-            Some((PathBuf::from("/tmp/capture.db"), None))
-        );
-        assert_eq!(
-            parse_restore_import(&[
-                "restore-import".into(),
-                "/tmp/capture.db".into(),
-                "--into".into(),
-                "/tmp/target".into(),
-            ])
-            .unwrap(),
-            Some((
-                PathBuf::from("/tmp/capture.db"),
-                Some(PathBuf::from("/tmp/target"))
-            ))
-        );
-    }
-
-    #[test]
-    fn restore_import_rejects_incomplete_or_extra_arguments() {
-        for arguments in [
-            vec!["restore-import".into()],
-            vec![
-                "restore-import".into(),
-                "/tmp/capture.db".into(),
-                "--into".into(),
-            ],
-            vec![
-                "restore-import".into(),
-                "/tmp/capture.db".into(),
-                "extra".into(),
-            ],
-        ] {
-            assert_eq!(
-                parse_restore_import(&arguments),
-                Err(RESTORE_USAGE.to_string())
-            );
         }
     }
 }

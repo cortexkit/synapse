@@ -86,9 +86,6 @@ impl SynapseStore {
         let current_hash = profile.revisioned_hash();
         let current_snapshot_json = serde_json::to_string(profile)?;
         let activation = self.store.with_conn_fenced(|tx| {
-            // Restore import clears the machine profile. Recreate the singleton
-            // on first observation rather than use the captured machine identity.
-            tx.execute("INSERT OR IGNORE INTO profile_state (id) VALUES (0)", [])?;
             let persisted = tx.query_row(
                 "SELECT snapshot_json, revisioned_machine_profile_hash,
                          profile_activation_epoch, previous_revisioned_machine_profile_hash,
