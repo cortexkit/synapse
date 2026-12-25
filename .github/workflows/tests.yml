@@ -241,7 +241,7 @@ jobs:
           if [ "${{ matrix.name }}" = "windows" ]; then profile="--release"; fi
           # skeleton_e2e is gated behind the e2e feature so the push path does
           # not build it.
-          cargo nextest run --locked -p synapse-module --features test-support,e2e $profile --retries 0 -E 'binary(skeleton_e2e)' --no-capture
+          cargo nextest run --locked -p synapse-module --features test-support,e2e $profile --retries 0 --no-fail-fast -E 'binary(skeleton_e2e)' --no-capture
 
   linux-llama-cuda-manual:
     if: github.event_name == 'workflow_dispatch'
