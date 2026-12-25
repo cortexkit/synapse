@@ -1,16 +1,23 @@
-# Synapse
+# Local AI Engine (Synapse)
 
 > [!WARNING]
-> **Alpha.** Synapse is in early development and is not yet released for general use.
-> Breaking changes will happen between versions, including changes to its settings,
-> stored data and interfaces. Pin an exact version if you depend on it.
+> **Alpha.** The Local AI Engine is part of the CortexKit alpha, which is open to
+> everybody. It works, but expect rough edges and changes between versions.
 
-Synapse is a local inference service on the subc bus. It provides embedding,
-reranking, batch speech-to-text and small-model generation through the `synapse` module, with explicit
-model installation, stable numerical identity, bounded scheduling and durable
-result pages. Owned engines and supervised workers isolate inference from the
-management surface. Modules needing hosted inference call providers directly.
-A missing local backend produces a typed refusal, not an automatic CPU fallback.
+The Local AI Engine is the part of [CortexKit](https://cortexkit.io) that runs AI
+models on your own computer's GPU, with Metal, CUDA or Vulkan on macOS, Linux and
+Windows. It turns text into vectors and ranks passages, so that other modules can
+search by meaning, and it transcribes recordings. Your texts and recordings don't
+leave the computer for that. A model is downloaded only when you ask for it, and
+without a supported GPU the engine says so instead of falling back to the CPU.
+
+CortexKit installs it for you: run `ck setup`, or `ck upgrade` if you already have
+CortexKit. [What it does and how to use it](https://docs.cortexkit.io/synapse/) is on
+the docs site; the rest of this page is for people who work on the code.
+
+In the code, the engine is the `synapse` module of the CortexKit service, and its
+program is `ck-synapse`. Engines run inside it or in supervised worker processes.
+Modules that need a hosted model call its provider themselves.
 
 ## Workspace crates
 
@@ -40,7 +47,7 @@ matrix determine supported backends and published assets.
 
 ## Manage local models
 
-With Synapse running, use `ck synapse` on Linux, macOS, or Windows:
+With the engine running, use `ck synapse` on Linux, macOS, or Windows:
 
 ```sh
 ck synapse models list
