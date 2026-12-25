@@ -663,8 +663,8 @@ jobs:
           set -euo pipefail
           protocol=$(awk '/^name = "subc-protocol"$/{getline; gsub(/[\"]/,""); print $3}' Cargo.lock)
           # Synapse reads no project identity from routes and declares bind-no-project/v1.
-          # CortexKit core 0.25.36 is the oldest core whose setup knows this
-          # release's files: it installs the macOS app, places NVIDIA's libraries
+          # CortexKit core 0.25.37 is the oldest core that can install this release:
+          # it recognises the macOS app as CortexKit's own, places NVIDIA's libraries
           # beside the Linux CUDA worker, and downloads the CUDA packages only on
           # computers with NVIDIA's driver. It ships subc-protocol 0.40.x and
           # accepts modules built with 0.39.x.
@@ -683,7 +683,7 @@ jobs:
           source = open("crates/synapse-store/src/store.rs").read()
           versions = [int(v) for v in re.findall(r"^        version: (\d+),$", source, re.M)]
           assert versions == list(range(1, len(versions) + 1)), versions
-          manifest = {"requires_core": "0.25.36", "stores": {"store.db": versions[-1]}}
+          manifest = {"requires_core": "0.25.37", "stores": {"store.db": versions[-1]}}
           with open("dist/release-manifest.json", "w") as out:
               json.dump(manifest, out, indent=2)
               out.write("\n")
