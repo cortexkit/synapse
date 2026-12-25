@@ -132,6 +132,9 @@ pub(crate) fn manifest(module_id: &str) -> ModuleManifest {
         // A Lucide icon name; the desktop draws it beside the module in Settings.
         .icon("cpu")
         .expect("the icon is a valid Lucide name")
+        // Synapse runs only code that it ships; models are data. Without this
+        // statement the daemon doesn't recognise a release as CortexKit's own.
+        .hosts_third_party_code(false)
         .role_declarations(BTreeMap::from([(
             "media-provider/v1".into(),
             media.as_object().expect("media declaration").clone(),
