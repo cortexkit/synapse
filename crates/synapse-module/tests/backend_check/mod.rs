@@ -125,8 +125,10 @@ async fn backend_check_matches_models_catalog_with_sibling_probe_workers() {
             let mut projected = json!({
                 "backend": row["backend"], "runnable": row["runnable"], "reason": row["reason"]
             });
-            if let Some(experimental) = row.get("experimental") {
-                projected["experimental"] = experimental.clone();
+            for optional in ["experimental", "reason_details"] {
+                if let Some(value) = row.get(optional) {
+                    projected[optional] = value.clone();
+                }
             }
             projected
         })
