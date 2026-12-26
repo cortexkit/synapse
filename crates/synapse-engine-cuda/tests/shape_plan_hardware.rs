@@ -8,11 +8,15 @@
 //! seen in the first, so an unbounded cache would keep five more arenas
 //! resident and used memory would rise by far more than the slack allowed.
 //!
-//! Every length is embedded twice in a row: the first call misses the cache
-//! and is served from the plan's first forward, the second hits the cached
-//! plan; both must return bit-identical vectors. Each model runs once with
-//! CUDA graph replay on and once with it off, and the two runs must also
-//! agree bit for bit.
+//! Every length is embedded three times in a row, because the engine takes
+//! another path each time: the first use builds the plan and runs it without a
+//! graph, the second runs it once more, captures the graph and checks a replay,
+//! the third is served by the replay. All three must return bit-identical
+//! vectors. Each model runs once with CUDA graph replay on and once with it
+//! off, and the two runs must also agree bit for bit.
+//!
+//! A last test runs one long row among short ones in a single batch and checks
+//! that the short rows aren't padded to the long one's length.
 //!
 //! Ignored by default. Run them on an NVIDIA machine with a build that has the
 //! `cuda` feature, pointing each variable at a converted owned-cuda package
@@ -28,7 +32,7 @@
 //! Optional variables for narrowing down a failure:
 //!
 //! - `SYNAPSE_CUDA_PLAN_LENGTHS=513,1025` runs exactly these lengths, in
-//!   order, once each (miss then hit), instead of the two default cycles.
+//!   order, three times each, instead of the two default cycles.
 //!   The memory-growth assertion needs the two default cycles, so it is
 //!   skipped; used memory is still printed.
 //! - `SYNAPSE_CUDA_PLAN_GRAPHS=on|off|both` (default `both`) picks which graph
@@ -40,7 +44,7 @@
 //!   bytes instead of the zeroed pages a fresh process usually gets. A
 //!   forward that reads memory nothing wrote then changes its result.
 
-use synapse_core::{EmbedEngine, LoadedModel, RuntimeConfig, ValidatedArtifact};
+use synapse_core::{EmbedEngine, LoadedModel, RuntimeConfig, TokenBatch, ValidatedArtifact};
 use synapse_engine_cuda::manifest::Profile;
 use synapse_engine_cuda::{ModelFamily, OwnedCudaEmbedEngine};
 
@@ -54,6 +58,10 @@ const LENGTHS: [usize; 5] = [512, 1024, 2048, 3072, 4096];
 /// allocator granularity and cuBLASLt workspace choice. Five extra retained
 /// ModernBERT plans at these lengths would add well over a gigabyte.
 const SLACK_BYTES: u64 = 256 << 20;
+
+/// Least cosine between a row's vector from a padded batch and the expected
+/// one, as in the CUDA worker's parity test.
+const MINIMUM_COSINE: f32 = 0.999;
 
 #[test]
 #[ignore = "needs an NVIDIA GPU, --features cuda and SYNAPSE_CUDA_PLAN_MODERNBERT_PACKAGE"]
@@ -96,7 +104,7 @@ fn check_family(profile_id: &str, family: ModelFamily, package_var: &str) {
 
 /// Loads the model through the production profile path, runs the lengths and
 /// returns each length's vector in order. Asserts the memory bound (default
-/// cycles only) and the miss/hit identity along the way.
+/// cycles only) and the identity of a length's three uses along the way.
 fn drive(
     profile_id: &str,
     family: ModelFamily,
@@ -176,9 +184,9 @@ const AFTER_EVICTIONS: [usize; 6] = [512, 1024, 2048, 3072, 4096, 513];
 
 /// Embeds the last length of the list in a newly loaded engine first, as the
 /// reference, then runs the whole list in a second engine and requires the
-/// last length's result (its cache miss and its cache hit) to equal the
-/// reference bit for bit. With graph replay on, a failure of the engine's own
-/// capture check surfaces as a panic carrying the engine's diagnosis.
+/// last length's result (each of its three uses) to equal the reference bit
+/// for bit. With graph replay on, a failure of the engine's own capture check
+/// surfaces as a panic carrying the engine's diagnosis.
 #[test]
 #[ignore = "needs an NVIDIA GPU, --features cuda and SYNAPSE_CUDA_PLAN_QWEN3_PACKAGE"]
 fn qwen3_shape_after_evictions_matches_a_fresh_engine() {
@@ -222,8 +230,8 @@ fn graph_modes() -> Vec<bool> {
     }
 }
 
-/// Embeds each length twice (a cache miss, then a hit) and returns the device
-/// memory in use afterwards.
+/// Embeds each length three times and returns the device memory in use
+/// afterwards. All three answers must be bit-identical.
 fn run_lengths(
     engine: &OwnedCudaEmbedEngine,
     model: &LoadedModel,
@@ -232,21 +240,99 @@ fn run_lengths(
     vectors: &mut Vec<(usize, Vec<f32>)>,
 ) -> u64 {
     for &length in lengths {
-        let ids = token_ids(length);
-        let miss = engine
-            .embed_one(model, ids.clone())
-            .unwrap_or_else(|error| panic!("length {length} graphs={graphs} miss: {error:?}"));
-        let hit = engine
-            .embed_one(model, ids)
-            .unwrap_or_else(|error| panic!("length {length} graphs={graphs} hit: {error:?}"));
-        assert!(
-            same_bits(&miss, &hit),
-            "length {length} graphs={graphs}: the shape-miss result differs from the cached-plan result"
-        );
-        println!("length {length} graphs={graphs}: miss and hit bit-identical");
-        vectors.push((length, miss));
+        let embed = |use_name: &str| {
+            engine
+                .embed_one(model, token_ids(length))
+                .unwrap_or_else(|error| {
+                    panic!("length {length} graphs={graphs} {use_name}: {error:?}")
+                })
+        };
+        let first = embed("first use");
+        for use_name in ["second use", "third use"] {
+            assert!(
+                same_bits(&first, &embed(use_name)),
+                "length {length} graphs={graphs}: the {use_name} differs from the first"
+            );
+        }
+        println!("length {length} graphs={graphs}: three uses bit-identical");
+        vectors.push((length, first));
     }
     device_used_bytes()
+}
+
+/// Rows of the skewed batch: one of `LONG` tokens at position `LONG_ROW`, the
+/// others of `SHORT` tokens.
+const ROWS: usize = 16;
+const LONG: usize = 4096;
+const LONG_ROW: usize = 6;
+const SHORT: usize = 40;
+
+/// Attention scores of the whole skewed batch if every row were padded to the
+/// longest: rows x 16 heads x length squared in f16, which is 8 GiB.
+const PADDED_SCORE_BYTES: u64 = (ROWS * 16 * LONG * LONG * 2) as u64;
+
+/// A long row among short ones must not make the engine pad all of them to its
+/// length. The engine keeps the plans of its last two shapes, so the memory of
+/// a padded forward would still be in use after the call.
+#[test]
+#[ignore = "needs an NVIDIA GPU, --features cuda and SYNAPSE_CUDA_PLAN_QWEN3_PACKAGE"]
+fn qwen3_skewed_batch_matches_each_row_alone_in_bounded_memory() {
+    let profile_id = "qwen3-embedding-0.6b.owned-cuda";
+    let package_var = "SYNAPSE_CUDA_PLAN_QWEN3_PACKAGE";
+    let package = std::env::var(package_var)
+        .unwrap_or_else(|_| panic!("set {package_var} to the converted {profile_id} package path"));
+    // Each row starts elsewhere in the token sequence, so no two rows are alike
+    // and swapped answers get noticed.
+    let rows: Vec<Vec<u32>> = (0..ROWS)
+        .map(|row| {
+            let length = if row == LONG_ROW { LONG } else { SHORT };
+            token_ids(row * SHORT + length).split_off(row * SHORT)
+        })
+        .collect();
+    for graphs in graph_modes() {
+        let (mut engine, model) = load_engine(profile_id, ModelFamily::Qwen3, &package, graphs);
+        // The first forward uploads the weights, which aren't part of the rise.
+        engine
+            .embed_one(&model, token_ids(SHORT))
+            .unwrap_or_else(|error| panic!("warm-up graphs={graphs}: {error:?}"));
+        let before = device_used_bytes();
+        let batch = TokenBatch {
+            items: rows.clone(),
+        };
+        let together = engine
+            .embed_batch(&model, batch)
+            .unwrap_or_else(|error| panic!("skewed batch graphs={graphs}: {error:?}"));
+        let rise = device_used_bytes().saturating_sub(before);
+        println!(
+            "skewed batch graphs={graphs}: device memory rose by {} MiB",
+            rise >> 20
+        );
+        assert!(
+            rise < PADDED_SCORE_BYTES / 4,
+            "graphs={graphs}: the skewed batch took {rise} bytes of device memory"
+        );
+        assert_eq!(together.len(), ROWS);
+        for (row, (ids, in_batch)) in rows.iter().zip(&together).enumerate() {
+            let alone = engine
+                .embed_one(&model, ids.clone())
+                .unwrap_or_else(|error| panic!("row {row} alone graphs={graphs}: {error:?}"));
+            if row == LONG_ROW {
+                // This row ran alone in the batch too, in the same shape.
+                assert!(
+                    same_bits(in_batch, &alone),
+                    "graphs={graphs}: the long row differs"
+                );
+            }
+            // Both vectors have length one, so their dot product is the cosine.
+            assert_eq!(in_batch.len(), alone.len());
+            let cosine: f32 = in_batch.iter().zip(&alone).map(|(a, b)| a * b).sum();
+            assert!(
+                cosine >= MINIMUM_COSINE,
+                "graphs={graphs}: row {row} in the batch and alone have cosine {cosine}"
+            );
+        }
+        engine.unload(&model);
+    }
 }
 
 fn lengths_override() -> Option<Vec<usize>> {

@@ -434,6 +434,12 @@ impl ModernBertModel {
         ensure!(real_batch > 0 && sequences.iter().all(|ids| !ids.is_empty()));
         let seq = sequences.iter().map(Vec::len).max().unwrap_or(1);
         ensure!(seq <= self.max_position_embeddings);
+        let pooling = self
+            .profile
+            .as_ref()
+            .map_or("cls", |p| p.model["grammar"]["pooling"].as_str().unwrap());
+        let positions = readout_positions(pooling, sequences)?;
+        let states_per_row = if positions.is_some() { 1 } else { seq };
         let mut hidden = vec![0.0; real_batch * seq * self.hidden];
         let (_, mask, _) = pad_batch(sequences, self.pad_token_id)?;
         for (row, ids) in sequences.iter().enumerate() {
@@ -454,9 +460,11 @@ impl ModernBertModel {
             &vec![0.0; self.hidden],
             self.epsilon,
         );
+        let mut output = vec![0.0; real_batch * states_per_row * self.hidden];
         context.forward(
-            &mut hidden,
+            &hidden,
             &mask,
+            positions.as_deref(),
             real_batch,
             seq,
             self.hidden,
@@ -468,19 +476,17 @@ impl ModernBertModel {
             self.local_attention / 2,
             &self.layers,
             &self.final_norm,
+            &mut output,
         )?;
         let mut vectors = Vec::with_capacity(real_batch);
-        for row in 0..real_batch {
-            let offset = row * seq * self.hidden;
-            let mut vector = if let Some(profile) = &self.profile {
-                pool_hidden(
-                    &hidden[offset..offset + seq * self.hidden],
-                    &mask[row * seq..(row + 1) * seq],
-                    self.hidden,
-                    profile.model["grammar"]["pooling"].as_str().unwrap(),
-                )?
+        for (row, states) in output
+            .chunks_exact(states_per_row * self.hidden)
+            .enumerate()
+        {
+            let mut vector = if positions.is_some() {
+                states.to_vec()
             } else {
-                hidden[offset..offset + self.hidden].to_vec()
+                masked_mean(states, &mask[row * seq..(row + 1) * seq], self.hidden)?
             };
             if let Some(head) = &self.head {
                 vector = vec![head.score(&vector, self.epsilon)];
@@ -608,7 +614,12 @@ impl Qwen3Model {
         ensure!(token_ids
             .iter()
             .all(|&token| (token as usize) < self.vocab_size));
-        let mut hidden = vec![0.0f32; real_batch * seq * self.hidden];
+        let pooling = self.profile.as_ref().map_or("last_non_pad", |p| {
+            p.model["grammar"]["pooling"].as_str().unwrap()
+        });
+        let positions = readout_positions(pooling, sequences)?;
+        let states_per_row = if positions.is_some() { 1 } else { seq };
+        let mut output = vec![0.0f32; real_batch * states_per_row * self.hidden];
         let upload = !self.weights_uploaded;
         // The CUDA worker wants the table as f16; encode once here so the
         // upload path is a plain memcpy and the f32 table can be freed.
@@ -620,6 +631,7 @@ impl Qwen3Model {
         context.forward(
             &token_ids,
             &mask,
+            positions.as_deref(),
             real_batch,
             seq,
             self.hidden,
@@ -633,7 +645,7 @@ impl Qwen3Model {
             upload.then_some(self.final_norm.as_slice()),
             embeddings_f16.as_deref(),
             self.vocab_size,
-            &mut hidden,
+            &mut output,
         )?;
         if upload {
             // CUDA now owns every weight; release the ~2.2 GB of host f32.
@@ -648,21 +660,14 @@ impl Qwen3Model {
             self.weights_uploaded = true;
         }
         let mut vectors = Vec::with_capacity(real_batch);
-        for row in 0..real_batch {
-            let last = (0..seq)
-                .rev()
-                .find(|&position| mask[row * seq + position] != 0)
-                .unwrap_or(0);
-            let offset = (row * seq + last) * self.hidden;
-            let mut vector = if let Some(profile) = &self.profile {
-                pool_hidden(
-                    &hidden[row * seq * self.hidden..(row + 1) * seq * self.hidden],
-                    &mask[row * seq..(row + 1) * seq],
-                    self.hidden,
-                    profile.model["grammar"]["pooling"].as_str().unwrap(),
-                )?
+        for (row, states) in output
+            .chunks_exact(states_per_row * self.hidden)
+            .enumerate()
+        {
+            let mut vector = if positions.is_some() {
+                states.to_vec()
             } else {
-                hidden[offset..offset + self.hidden].to_vec()
+                masked_mean(states, &mask[row * seq..(row + 1) * seq], self.hidden)?
             };
             if let Some((yes, no)) = &self.readout {
                 vector = vec![yes_no_score(&vector, yes, no)];
@@ -904,7 +909,25 @@ fn erf(x: f32) -> f32 {
             * t
             * (-x * x).exp())
 }
-fn pool_hidden(hidden: &[f32], mask: &[u8], width: usize, pooling: &str) -> Result<Vec<f32>> {
+/// The one position of each sequence whose hidden state the pooling reads, or
+/// `None` if the pooling needs the states of all positions. Sequences are padded
+/// on the right, so the last real position is the sequence's own last token.
+fn readout_positions(pooling: &str, sequences: &[Vec<u32>]) -> Result<Option<Vec<u32>>> {
+    match pooling {
+        "cls" => Ok(Some(vec![0; sequences.len()])),
+        "last_non_pad" => sequences
+            .iter()
+            .map(|ids| {
+                let last = ids.len().checked_sub(1).context("empty sequence")?;
+                Ok(u32::try_from(last)?)
+            })
+            .collect::<Result<Vec<_>>>()
+            .map(Some),
+        "masked_mean" => Ok(None),
+        _ => bail!("unsupported manifest pooling {pooling}"),
+    }
+}
+fn masked_mean(hidden: &[f32], mask: &[u8], width: usize) -> Result<Vec<f32>> {
     ensure!(hidden.len() == mask.len() * width);
     let valid: Vec<_> = mask
         .iter()
@@ -912,38 +935,39 @@ fn pool_hidden(hidden: &[f32], mask: &[u8], width: usize, pooling: &str) -> Resu
         .filter_map(|(i, m)| (*m != 0).then_some(i))
         .collect();
     ensure!(!valid.is_empty(), "sequence contains only padding");
-    match pooling {
-        "cls" => Ok(hidden[..width].to_vec()),
-        "last_non_pad" => {
-            let i = *valid.last().unwrap();
-            Ok(hidden[i * width..(i + 1) * width].to_vec())
+    let mut out = vec![0.0; width];
+    for &i in &valid {
+        for (j, v) in out.iter_mut().enumerate() {
+            *v += hidden[i * width + j] / valid.len() as f32;
         }
-        "masked_mean" => {
-            let mut out = vec![0.0; width];
-            for &i in &valid {
-                for (j, v) in out.iter_mut().enumerate() {
-                    *v += hidden[i * width + j] / valid.len() as f32;
-                }
-            }
-            Ok(out)
-        }
-        _ => bail!("unsupported manifest pooling {pooling}"),
     }
+    Ok(out)
 }
 
 #[cfg(test)]
 mod readout_tests {
     use super::*;
     #[test]
-    fn masked_pooling_ignores_padding_states() {
+    fn masked_mean_ignores_padding_states() {
         assert_eq!(
-            pool_hidden(&[2., 4., 6., 8., 100., 200.], &[1, 1, 0], 2, "masked_mean").unwrap(),
+            masked_mean(&[2., 4., 6., 8., 100., 200.], &[1, 1, 0], 2).unwrap(),
             vec![4., 6.]
         );
+    }
+    #[test]
+    fn single_state_poolings_name_one_real_position_per_sequence() {
+        // The first sequence ends with a real token that has the padding id.
+        let sequences = [vec![10, 151643], vec![20, 21, 22]];
         assert_eq!(
-            pool_hidden(&[2., 4., 6., 8., 100., 200.], &[1, 1, 0], 2, "last_non_pad").unwrap(),
-            vec![6., 8.]
+            readout_positions("last_non_pad", &sequences).unwrap(),
+            Some(vec![1, 2])
         );
+        assert_eq!(
+            readout_positions("cls", &sequences).unwrap(),
+            Some(vec![0, 0])
+        );
+        assert_eq!(readout_positions("masked_mean", &sequences).unwrap(), None);
+        assert!(readout_positions("max", &sequences).is_err());
     }
     #[test]
     fn qwen_readout_is_two_way_and_stable() {
@@ -985,7 +1009,7 @@ mod padding_tests {
         assert_eq!(ids, vec![10, 151643, 151643, 20, 21, 22]);
         assert_eq!(mask, vec![1, 1, 0, 1, 1, 1]);
         assert_eq!(
-            pool_hidden(&[2., 4., 100.], &mask[..3], 1, "masked_mean").unwrap(),
+            masked_mean(&[2., 4., 100.], &mask[..3], 1).unwrap(),
             vec![3.]
         );
     }

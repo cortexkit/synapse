@@ -438,6 +438,22 @@ struct StageProfile {
     }
 };
 
+// Queues the copy of a finished batch x seq x hidden output to the host. With
+// `positions` only the row at positions[index] of each sequence is copied, one
+// after another, so the host receives batch x hidden values; null copies all
+// rows. The host has the values once the caller has waited for `stream`.
+inline void queue_output_copy(const float *output, const uint32_t *positions, int batch, int seq, int hidden, float *host_output, cudaStream_t stream) {
+    if (!positions) {
+        size_t bytes = static_cast<size_t>(batch) * seq * hidden * sizeof(float);
+        FAMILY_CUDA_CHECK(cudaMemcpyAsync(host_output, output, bytes, cudaMemcpyDeviceToHost, stream));
+        return;
+    }
+    for (size_t index = 0; index < static_cast<size_t>(batch); ++index) {
+        const float *row = output + (index * seq + positions[index]) * hidden;
+        FAMILY_CUDA_CHECK(cudaMemcpyAsync(host_output + index * hidden, row, hidden * sizeof(float), cudaMemcpyDeviceToHost, stream));
+    }
+}
+
 inline std::string shape_key(int batch, int seq) {
     return std::to_string(batch) + "x" + std::to_string(seq);
 }

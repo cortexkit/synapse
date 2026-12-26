@@ -228,6 +228,8 @@ struct ShapePlan {
     half *q = nullptr, *k = nullptr, *v = nullptr, *scores = nullptr, *attention = nullptr;
     half *context_rows = nullptr, *projected = nullptr, *gate = nullptr, *up = nullptr, *activated = nullptr;
     MatmulPlan hq, hkv, qh, hi, ih, qk, pv;
+    // Set by capture_and_verify. A plan in the cache has them only after one
+    // replay matched the uncaptured forward.
     cudaGraph_t graph = nullptr;
     cudaGraphExec_t graph_exec = nullptr;
 
@@ -235,9 +237,11 @@ struct ShapePlan {
     ShapePlan(QwenContext *owner, int b, int s, int h, int qh_count, int kvh, int hd, int inter, int layers, float eps, float theta);
     ~ShapePlan();
     void compute(StageProfile *profile = nullptr);
-    void initialize_and_verify(const uint32_t *host_ids, const uint8_t *host_mask, float *host_output);
+    void upload(const uint32_t *host_ids, const uint8_t *host_mask);
+    void first_run(const uint32_t *host_ids, const uint8_t *host_mask, const uint32_t *positions, float *host_output);
+    void capture_and_verify(const uint32_t *host_ids, const uint8_t *host_mask, const uint32_t *positions, float *host_output);
     void append_repeat_diagnosis(std::ostringstream &message, const uint32_t *host_ids, const uint8_t *host_mask, const std::vector<float> &uncaptured, const std::vector<float> &captured);
-    void run(const uint32_t *host_ids, const uint8_t *host_mask, float *host_output);
+    void run(const uint32_t *host_ids, const uint8_t *host_mask, const uint32_t *positions, float *host_output, StageProfile *profile = nullptr);
 };
 
 struct QwenContext {
@@ -474,89 +478,82 @@ void ShapePlan::compute(StageProfile *profile) {
     FAMILY_CUDA_CHECK(cudaGetLastError());
 }
 
-// Runs the first forward for a newly built plan and writes its result to
-// host_output, so a shape miss serves this request without a further run.
-// With graph replay enabled it also captures the graph and requires one replay
-// to match the uncaptured result bit for bit; with replay disabled no graph is
-// captured, because run() would never launch it.
-void ShapePlan::initialize_and_verify(const uint32_t *host_ids, const uint8_t *host_mask, float *host_output) {
-    // Logged before the first forward so the GEMM choices for a shape are on
-    // record even when the capture check below rejects it.
+// Serves the request that a new plan was built for and logs the plan. It
+// doesn't capture a graph: many lengths come only once, and a capture with its
+// check costs a second forward that only later requests of the shape repay.
+void ShapePlan::first_run(const uint32_t *host_ids, const uint8_t *host_mask, const uint32_t *positions, float *host_output) {
+    // Logged before the forward so the GEMM choices for a shape are on record
+    // even when the forward fails.
     const MatmulPlan *matmuls[] = {&hq, &hkv, &qh, &hi, &ih, &qk, &pv};
     for (const MatmulPlan *plan : matmuls) std::fprintf(stderr, "CUDA Qwen3 algo %dx%d %s: id=%d split_k=%d reduction=%u workspace=%zu\n", batch, seq, plan->name.c_str(), plan->algorithm_id, plan->split_k, plan->reduction_scheme, plan->workspace_bytes);
-    size_t ids_bytes = static_cast<size_t>(batch) * seq * sizeof(uint32_t);
-    size_t mask_bytes = static_cast<size_t>(batch) * seq;
-    FAMILY_CUDA_CHECK(cudaMemcpyAsync(token_ids.pointer, host_ids, ids_bytes, cudaMemcpyHostToDevice, context->stream));
-    FAMILY_CUDA_CHECK(cudaMemcpyAsync(mask.pointer, host_mask, mask_bytes, cudaMemcpyHostToDevice, context->stream));
     StageProfile profile;
-    compute(&profile);
-    FAMILY_CUDA_CHECK(cudaStreamSynchronize(context->stream));
+    run(host_ids, host_mask, positions, host_output, &profile);
     std::unordered_map<std::string, double> stage_ms = profile.collect();
-    std::vector<float> uncaptured(output.count);
-    FAMILY_CUDA_CHECK(cudaMemcpy(uncaptured.data(), output.pointer, output.count * sizeof(float), cudaMemcpyDeviceToHost));
-    if (context->graphs_enabled) {
-        FAMILY_CUDA_CHECK(cudaStreamBeginCapture(context->stream, cudaStreamCaptureModeThreadLocal));
-        compute();
-        FAMILY_CUDA_CHECK(cudaStreamEndCapture(context->stream, &graph));
-        FAMILY_CUDA_CHECK(cudaGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
-        FAMILY_CUDA_CHECK(cudaMemcpyAsync(token_ids.pointer, host_ids, ids_bytes, cudaMemcpyHostToDevice, context->stream));
-        FAMILY_CUDA_CHECK(cudaMemcpyAsync(mask.pointer, host_mask, mask_bytes, cudaMemcpyHostToDevice, context->stream));
-        FAMILY_CUDA_CHECK(cudaGraphLaunch(graph_exec, context->stream));
-        FAMILY_CUDA_CHECK(cudaStreamSynchronize(context->stream));
-        std::vector<float> captured(output.count);
-        FAMILY_CUDA_CHECK(cudaMemcpy(captured.data(), output.pointer, output.count * sizeof(float), cudaMemcpyDeviceToHost));
-        if (std::memcmp(uncaptured.data(), captured.data(), output.count * sizeof(float)) != 0) {
-            // Report how far apart the two runs are and how many values differ:
-            // a few last-bit differences point at reduction order, while large
-            // or non-finite values point at reads of memory nothing wrote.
-            float maximum = 0.0f;
-            size_t maximum_index = 0, differing = 0, non_finite = 0, first_index = output.count;
-            for (size_t index = 0; index < output.count; ++index) {
-                if (std::memcmp(&uncaptured[index], &captured[index], sizeof(float)) == 0) continue;
-                ++differing;
-                if (first_index == output.count) first_index = index;
-                float difference = std::abs(uncaptured[index] - captured[index]);
-                if (!std::isfinite(difference)) {
-                    ++non_finite;
-                } else if (difference > maximum) {
-                    maximum = difference;
-                    maximum_index = index;
-                }
-            }
-            std::ostringstream message;
-            message << "Qwen3 captured output differs from uncaptured output; differing=" << differing << "/" << output.count
-                    << " non_finite=" << non_finite << " first_index=" << first_index << " first_row=" << first_index / hidden
-                    << " max_abs=" << maximum << " index=" << maximum_index
-                    << " uncaptured=" << uncaptured[maximum_index] << " captured=" << captured[maximum_index];
-            append_repeat_diagnosis(message, host_ids, host_mask, uncaptured, captured);
-            throw std::runtime_error(message.str());
-        }
-    }
-    std::memcpy(host_output, uncaptured.data(), output.count * sizeof(float));
-    std::fprintf(stderr, "CUDA Qwen3 shape %dx%d: arena=%zu workspace=%zu captured_exact=%s launches=%d gqa=two-group-strided kv_repeat_bytes=0 stage_projection_mlp_gemm=%.3fms stage_attention_gemm=%.3fms stage_score_softmax=%.3fms stage_pointwise_layout=%.3fms stage_final_norm_output=%.3fms\n", batch, seq, arena_bytes, workspace.count, context->graphs_enabled ? "true" : "not_captured", layer_count * (15 + 2 * (query_heads / kv_heads)) + 2, stage_ms["projection_mlp_gemm"], stage_ms["attention_gemm"], stage_ms["score_softmax"], stage_ms["pointwise_layout"], stage_ms["final_norm_output"]);
+    std::fprintf(stderr, "CUDA Qwen3 shape %dx%d: arena=%zu workspace=%zu captured_exact=not_captured launches=%d gqa=two-group-strided kv_repeat_bytes=0 stage_projection_mlp_gemm=%.3fms stage_attention_gemm=%.3fms stage_score_softmax=%.3fms stage_pointwise_layout=%.3fms stage_final_norm_output=%.3fms\n", batch, seq, arena_bytes, workspace.count, layer_count * (15 + 2 * (query_heads / kv_heads)) + 2, stage_ms["projection_mlp_gemm"], stage_ms["attention_gemm"], stage_ms["score_softmax"], stage_ms["pointwise_layout"], stage_ms["final_norm_output"]);
 }
 
-// Only called after the first uncaptured forward and the first graph replay
-// disagreed. Runs each mode once more on the same inputs and appends which
-// results agree, so the error shows which run is the odd one out:
-// - only uncaptured #1 disagrees: the plan's very first forward saw state that
-//   later forwards do not (for example memory not yet written);
+// Serves one request with an uncaptured forward, then captures the graph and
+// requires one replay to match that forward's whole output bit for bit. If it
+// throws, the plan holds an unverified graph and has to be destroyed.
+void ShapePlan::capture_and_verify(const uint32_t *host_ids, const uint8_t *host_mask, const uint32_t *positions, float *host_output) {
+    run(host_ids, host_mask, positions, host_output);
+    std::vector<float> uncaptured(output.count);
+    FAMILY_CUDA_CHECK(cudaMemcpy(uncaptured.data(), output.pointer, output.count * sizeof(float), cudaMemcpyDeviceToHost));
+    FAMILY_CUDA_CHECK(cudaStreamBeginCapture(context->stream, cudaStreamCaptureModeThreadLocal));
+    compute();
+    FAMILY_CUDA_CHECK(cudaStreamEndCapture(context->stream, &graph));
+    FAMILY_CUDA_CHECK(cudaGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+    upload(host_ids, host_mask);
+    FAMILY_CUDA_CHECK(cudaGraphLaunch(graph_exec, context->stream));
+    FAMILY_CUDA_CHECK(cudaStreamSynchronize(context->stream));
+    std::vector<float> captured(output.count);
+    FAMILY_CUDA_CHECK(cudaMemcpy(captured.data(), output.pointer, output.count * sizeof(float), cudaMemcpyDeviceToHost));
+    if (std::memcmp(uncaptured.data(), captured.data(), output.count * sizeof(float)) != 0) {
+        // Report how far apart the two runs are and how many values differ:
+        // a few last-bit differences point at reduction order, while large
+        // or non-finite values point at reads of memory nothing wrote.
+        float maximum = 0.0f;
+        size_t maximum_index = 0, differing = 0, non_finite = 0, first_index = output.count;
+        for (size_t index = 0; index < output.count; ++index) {
+            if (std::memcmp(&uncaptured[index], &captured[index], sizeof(float)) == 0) continue;
+            ++differing;
+            if (first_index == output.count) first_index = index;
+            float difference = std::abs(uncaptured[index] - captured[index]);
+            if (!std::isfinite(difference)) {
+                ++non_finite;
+            } else if (difference > maximum) {
+                maximum = difference;
+                maximum_index = index;
+            }
+        }
+        std::ostringstream message;
+        message << "Qwen3 captured output differs from uncaptured output; differing=" << differing << "/" << output.count
+                << " non_finite=" << non_finite << " first_index=" << first_index << " first_row=" << first_index / hidden
+                << " max_abs=" << maximum << " index=" << maximum_index
+                << " uncaptured=" << uncaptured[maximum_index] << " captured=" << captured[maximum_index];
+        append_repeat_diagnosis(message, host_ids, host_mask, uncaptured, captured);
+        throw std::runtime_error(message.str());
+    }
+    std::fprintf(stderr, "CUDA Qwen3 shape %dx%d: captured_exact=true\n", batch, seq);
+}
+
+// Only called after the uncaptured forward of capture_and_verify and the first
+// graph replay disagreed. Runs each mode once more on the same inputs and
+// appends which results agree, so the error shows which run is the odd one out:
+// - only uncaptured #1 disagrees: that forward saw state that later forwards do
+//   not (for example memory not yet written);
 // - each mode repeats itself but the two modes differ: stream execution and
 //   graph replay compute different things;
 // - a mode does not repeat itself: the forward is not deterministic.
 void ShapePlan::append_repeat_diagnosis(std::ostringstream &message, const uint32_t *host_ids, const uint8_t *host_mask, const std::vector<float> &uncaptured, const std::vector<float> &captured) {
-    size_t ids_bytes = static_cast<size_t>(batch) * seq * sizeof(uint32_t);
-    size_t mask_bytes = static_cast<size_t>(batch) * seq;
     size_t output_bytes = output.count * sizeof(float);
     try {
         std::vector<float> uncaptured_again(output.count), captured_again(output.count);
-        FAMILY_CUDA_CHECK(cudaMemcpyAsync(token_ids.pointer, host_ids, ids_bytes, cudaMemcpyHostToDevice, context->stream));
-        FAMILY_CUDA_CHECK(cudaMemcpyAsync(mask.pointer, host_mask, mask_bytes, cudaMemcpyHostToDevice, context->stream));
+        upload(host_ids, host_mask);
         compute();
         FAMILY_CUDA_CHECK(cudaStreamSynchronize(context->stream));
         FAMILY_CUDA_CHECK(cudaMemcpy(uncaptured_again.data(), output.pointer, output_bytes, cudaMemcpyDeviceToHost));
-        FAMILY_CUDA_CHECK(cudaMemcpyAsync(token_ids.pointer, host_ids, ids_bytes, cudaMemcpyHostToDevice, context->stream));
-        FAMILY_CUDA_CHECK(cudaMemcpyAsync(mask.pointer, host_mask, mask_bytes, cudaMemcpyHostToDevice, context->stream));
+        upload(host_ids, host_mask);
         FAMILY_CUDA_CHECK(cudaGraphLaunch(graph_exec, context->stream));
         FAMILY_CUDA_CHECK(cudaStreamSynchronize(context->stream));
         FAMILY_CUDA_CHECK(cudaMemcpy(captured_again.data(), output.pointer, output_bytes, cudaMemcpyDeviceToHost));
@@ -572,14 +569,19 @@ void ShapePlan::append_repeat_diagnosis(std::ostringstream &message, const uint3
     }
 }
 
-void ShapePlan::run(const uint32_t *host_ids, const uint8_t *host_mask, float *host_output) {
+void ShapePlan::upload(const uint32_t *host_ids, const uint8_t *host_mask) {
     size_t ids_bytes = static_cast<size_t>(batch) * seq * sizeof(uint32_t);
     size_t mask_bytes = static_cast<size_t>(batch) * seq;
     FAMILY_CUDA_CHECK(cudaMemcpyAsync(token_ids.pointer, host_ids, ids_bytes, cudaMemcpyHostToDevice, context->stream));
     FAMILY_CUDA_CHECK(cudaMemcpyAsync(mask.pointer, host_mask, mask_bytes, cudaMemcpyHostToDevice, context->stream));
-    if (context->graphs_enabled) FAMILY_CUDA_CHECK(cudaGraphLaunch(graph_exec, context->stream));
-    else compute();
-    FAMILY_CUDA_CHECK(cudaMemcpyAsync(host_output, output.pointer, output.count * sizeof(float), cudaMemcpyDeviceToHost, context->stream));
+}
+
+// Serves one request, by graph replay once the plan has a verified graph.
+void ShapePlan::run(const uint32_t *host_ids, const uint8_t *host_mask, const uint32_t *positions, float *host_output, StageProfile *profile) {
+    upload(host_ids, host_mask);
+    if (graph_exec) FAMILY_CUDA_CHECK(cudaGraphLaunch(graph_exec, context->stream));
+    else compute(profile);
+    queue_output_copy(output.pointer, positions, batch, seq, hidden, host_output, context->stream);
     FAMILY_CUDA_CHECK(cudaStreamSynchronize(context->stream));
 }
 
@@ -620,6 +622,7 @@ int32_t synapse_cuda_qwen3_forward(
     uint64_t vocab_size,
     int32_t upload_weights,
     int32_t upload_embeddings,
+    const uint32_t *positions,
     float *output
 ) {
     try {
@@ -641,14 +644,23 @@ int32_t synapse_cuda_qwen3_forward(
                 context->plans.erase(victim);
             }
             auto plan = std::make_unique<ShapePlan>(context, batch, seq, hidden, query_heads, kv_heads, head_dim, intermediate, layer_count, epsilon, rope_theta);
-            // The first forward already produced this request's output, so the
-            // plan is cached only once it has succeeded.
-            plan->initialize_and_verify(token_ids, attention_mask, output);
+            // The plan is cached only once its first forward has succeeded.
+            plan->first_run(token_ids, attention_mask, positions, output);
             context->plans.emplace(key, std::move(plan));
             context->touch_plan(key);
             return 0;
         }
-        found->second->run(token_ids, attention_mask, output);
+        if (context->graphs_enabled && !found->second->graph_exec) {
+            // Second use. The plan is out of the cache during the check, so a
+            // graph that fails it is destroyed and can't serve a later request.
+            std::unique_ptr<ShapePlan> plan = std::move(found->second);
+            context->plans.erase(found);
+            context->plan_lru.remove(key);
+            plan->capture_and_verify(token_ids, attention_mask, positions, output);
+            context->plans.emplace(key, std::move(plan));
+        } else {
+            found->second->run(token_ids, attention_mask, positions, output);
+        }
         context->touch_plan(key);
         return 0;
     } catch (const std::exception &error) {

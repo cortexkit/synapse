@@ -435,11 +435,14 @@ mod enabled {
             })
         }
 
+        /// `positions` names the one hidden state per sequence to return;
+        /// `None` returns the states of all padded positions.
         #[allow(clippy::too_many_arguments)]
         pub fn forward(
             &mut self,
-            hidden_states: &mut [f32],
+            hidden_states: &[f32],
             attention_mask: &[u8],
+            positions: Option<&[u32]>,
             batch: usize,
             seq: usize,
             hidden: usize,
@@ -451,11 +454,13 @@ mod enabled {
             local_half_window: usize,
             layers: &[ModernBertLayer],
             final_norm: &[f32],
+            output: &mut [f32],
         ) -> Result<()> {
             self.binding.bind()?;
             ensure!(hidden_states.len() == batch * seq * hidden);
             ensure!(attention_mask.len() == batch * seq);
             ensure!(final_norm.len() == hidden);
+            ensure!(output.len() == output_states(positions, batch, seq)? * hidden);
             let params = layers
                 .iter()
                 .map(|layer| ModernBertLayerParams {
@@ -493,7 +498,8 @@ mod enabled {
                     attention_mask.as_ptr(),
                     params.as_ptr(),
                     final_norm.as_ptr(),
-                    hidden_states.as_mut_ptr(),
+                    positions.map_or(std::ptr::null(), <[u32]>::as_ptr),
+                    output.as_mut_ptr(),
                 )
             };
             check_status(status)
@@ -533,11 +539,15 @@ mod enabled {
         /// First call uploads the layer weights and the embedding table, then
         /// the caller drops its host copies. Every later call passes null
         /// pointers for the upload payloads and the flags as 0.
+        ///
+        /// `positions` names the one hidden state per sequence to return;
+        /// `None` returns the states of all padded positions.
         #[allow(clippy::too_many_arguments)]
         pub fn forward(
             &mut self,
             token_ids: &[u32],
             attention_mask: &[u8],
+            positions: Option<&[u32]>,
             batch: usize,
             seq: usize,
             hidden: usize,
@@ -556,7 +566,7 @@ mod enabled {
             self.binding.bind()?;
             ensure!(token_ids.len() == batch * seq);
             ensure!(attention_mask.len() == batch * seq);
-            ensure!(output.len() == batch * seq * hidden);
+            ensure!(output.len() == output_states(positions, batch, seq)? * hidden);
             let params = match layers {
                 Some(layers) => {
                     ensure!(
@@ -617,6 +627,7 @@ mod enabled {
                     vocab_size as u64,
                     i32::from(!params.is_empty()),
                     i32::from(embeddings.is_some()),
+                    positions.map_or(std::ptr::null(), <[u32]>::as_ptr),
                     output.as_mut_ptr(),
                 )
             };
@@ -636,6 +647,18 @@ mod enabled {
             Precision::F32 => 0,
             Precision::F16 => 1,
         }
+    }
+
+    /// The number of hidden states a forward returns: one per sequence at the
+    /// given positions, or without positions one for every padded position.
+    fn output_states(positions: Option<&[u32]>, batch: usize, seq: usize) -> Result<usize> {
+        let Some(positions) = positions else {
+            return Ok(batch * seq);
+        };
+        ensure!(positions.len() == batch);
+        // The native side reads device memory at these positions unchecked.
+        ensure!(positions.iter().all(|&position| (position as usize) < seq));
+        Ok(batch)
     }
 
     fn check_status(status: i32) -> Result<()> {
@@ -722,6 +745,7 @@ mod enabled {
             attention_mask: *const u8,
             layers: *const ModernBertLayerParams,
             final_norm: *const f32,
+            positions: *const u32,
             output: *mut f32,
         ) -> i32;
         fn synapse_cuda_qwen3_context_new(graphs_enabled: i32) -> *mut c_void;
@@ -746,6 +770,7 @@ mod enabled {
             vocab_size: u64,
             upload_weights: i32,
             upload_embeddings: i32,
+            positions: *const u32,
             output: *mut f32,
         ) -> i32;
         fn synapse_cuda_last_error() -> *const c_char;
@@ -784,8 +809,9 @@ mod enabled {
         #[allow(clippy::too_many_arguments)]
         pub fn forward(
             &mut self,
-            _hidden_states: &mut [f32],
+            _hidden_states: &[f32],
             _attention_mask: &[u8],
+            _positions: Option<&[u32]>,
             _batch: usize,
             _seq: usize,
             _hidden: usize,
@@ -797,6 +823,7 @@ mod enabled {
             _local_half_window: usize,
             _layers: &[ModernBertLayer],
             _final_norm: &[f32],
+            _output: &mut [f32],
         ) -> Result<()> {
             bail!("owned CUDA is unavailable in this build")
         }
@@ -812,6 +839,7 @@ mod enabled {
             &mut self,
             _token_ids: &[u32],
             _attention_mask: &[u8],
+            _positions: Option<&[u32]>,
             _batch: usize,
             _seq: usize,
             _hidden: usize,

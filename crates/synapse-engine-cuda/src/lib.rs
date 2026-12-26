@@ -447,12 +447,12 @@ impl EmbedEngine for OwnedCudaEmbedEngine {
                 "owned-cuda model mutex was poisoned",
             )
         })?;
-        match &mut *entry {
+        embed_in_groups(batch.items, |rows| match &mut *entry {
             LoadedFamily::GteModernBert { model, context } => {
-                model.embed(context, &batch.items, precision(self.dtype))
+                model.embed(context, rows, precision(self.dtype))
             }
-            LoadedFamily::Qwen3 { model, context } => model.embed(context, &batch.items),
-        }
+            LoadedFamily::Qwen3 { model, context } => model.embed(context, rows),
+        })
         .map_err(|error| Self::cuda_error(EngineErrorStage::Inference, &error))
     }
 
@@ -466,6 +466,69 @@ impl EmbedEngine for OwnedCudaEmbedEngine {
     fn unload(&mut self, model: &LoadedModel) {
         self.models.remove(&model.model_id);
     }
+}
+
+/// The most padded attention cells (rows x longest length squared) that one
+/// forward of several rows may have: those of a single 4,096-token row. Their
+/// scores take 512 MiB with 16 heads in f16. 16 rows of 1,024 tokens and 64 rows
+/// of 512 just fit.
+const MAX_PADDED_CELLS: usize = 4096 * 4096;
+
+/// Cuts a batch into the groups of rows that run together, as positions in the
+/// caller's batch.
+///
+/// Every row of a forward is padded to its longest one, and attention needs
+/// memory for the square of that length per row. One long text among short ones
+/// would make all of them cost as much as itself, so rows of similar length
+/// share a group. A single row always gets its forward, whatever its length.
+fn forward_groups(lengths: &[usize]) -> Vec<Vec<usize>> {
+    let mut positions: Vec<usize> = (0..lengths.len()).collect();
+    // Stable, so rows of equal length stay in the caller's order.
+    positions.sort_by_key(|&position| std::cmp::Reverse(lengths[position]));
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for position in positions {
+        match groups.last_mut() {
+            // The group's first row is its longest.
+            Some(group) if (group.len() + 1) * lengths[group[0]].pow(2) <= MAX_PADDED_CELLS => {
+                group.push(position);
+            }
+            _ => groups.push(vec![position]),
+        }
+    }
+    groups
+}
+
+/// Runs `forward` once per group of `items` and returns the answers in the
+/// caller's order. The first group that fails ends the call.
+fn embed_in_groups(
+    mut items: Vec<TokenIds>,
+    mut forward: impl FnMut(&[TokenIds]) -> anyhow::Result<Vectors>,
+) -> anyhow::Result<Vectors> {
+    let lengths: Vec<usize> = items.iter().map(Vec::len).collect();
+    let groups = forward_groups(&lengths);
+    if groups.len() == 1 {
+        // Not sorted by length: a matrix product may round a row differently at
+        // another place in the batch, and stored vectors came from this order.
+        return forward(&items);
+    }
+    let mut answers = vec![Vec::new(); items.len()];
+    for group in groups {
+        let rows: Vec<TokenIds> = group
+            .iter()
+            .map(|&position| std::mem::take(&mut items[position]))
+            .collect();
+        let vectors = forward(&rows)?;
+        anyhow::ensure!(
+            vectors.len() == rows.len(),
+            "owned-cuda returned {} vectors for {} rows",
+            vectors.len(),
+            rows.len()
+        );
+        for (position, vector) in group.into_iter().zip(vectors) {
+            answers[position] = vector;
+        }
+    }
+    Ok(answers)
 }
 
 pub(crate) fn encode_f16_bits(values: &[f32]) -> Vec<u16> {
@@ -583,6 +646,81 @@ mod tests {
             gte_f32.build_flags["storage_dtype"]
         );
         assert_eq!(gte.engine, "owned-cuda");
+    }
+
+    #[test]
+    fn one_long_row_among_short_ones_runs_alone() {
+        let mut lengths = vec![40; 16];
+        lengths[5] = 4096;
+        let short = (0..16).filter(|&position| position != 5).collect();
+        assert_eq!(forward_groups(&lengths), [vec![5], short]);
+    }
+
+    #[test]
+    fn batches_up_to_the_padded_bound_stay_whole() {
+        for (rows, length) in [(1, 4096), (16, 1024), (64, 512)] {
+            let whole: Vec<usize> = (0..rows).collect();
+            assert_eq!(forward_groups(&vec![length; rows]), [whole]);
+            let split = forward_groups(&vec![length; rows + 1]);
+            assert_eq!(split.iter().map(Vec::len).collect::<Vec<_>>(), [rows, 1]);
+        }
+    }
+
+    #[test]
+    fn a_row_above_the_padded_bound_still_runs() {
+        assert_eq!(forward_groups(&[8192]), [[0]]);
+        assert_eq!(forward_groups(&[7, 8192, 7]), [vec![1], vec![0, 2]]);
+    }
+
+    /// A stand-in for the model: each row's answer names its first token and
+    /// the padded length and row count of the forward it ran in.
+    fn traced(rows: &[TokenIds]) -> anyhow::Result<Vectors> {
+        let longest = rows.iter().map(Vec::len).max().unwrap();
+        Ok(rows
+            .iter()
+            .map(|ids| vec![ids[0] as f32, longest as f32, rows.len() as f32])
+            .collect())
+    }
+
+    #[test]
+    fn answers_of_a_split_batch_return_in_the_callers_order() {
+        let items = [40, 4096, 30, 3000, 40]
+            .iter()
+            .zip(1..)
+            .map(|(&length, first)| vec![first; length])
+            .collect();
+        assert_eq!(
+            embed_in_groups(items, traced).unwrap(),
+            [
+                [1., 40., 3.],
+                [2., 4096., 1.],
+                [3., 40., 3.],
+                [4., 3000., 1.],
+                [5., 40., 3.],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_batch_that_stays_whole_reaches_the_model_in_the_callers_row_order() {
+        let items = vec![vec![1; 3], vec![2; 9], vec![3; 5]];
+        let mut seen = Vec::new();
+        embed_in_groups(items.clone(), |rows| {
+            seen.push(rows.to_vec());
+            traced(rows)
+        })
+        .unwrap();
+        assert_eq!(seen, [items]);
+    }
+
+    #[test]
+    fn one_failed_group_fails_the_whole_batch() {
+        let items = vec![vec![1; 40], vec![2; 4096]];
+        let result = embed_in_groups(items, |rows| {
+            anyhow::ensure!(rows[0].len() == 4096, "short group failed");
+            traced(rows)
+        });
+        assert_eq!(result.unwrap_err().to_string(), "short group failed");
     }
 
     #[cfg(not(all(feature = "cuda", not(target_os = "macos"))))]

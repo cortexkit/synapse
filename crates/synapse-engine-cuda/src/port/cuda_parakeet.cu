@@ -35,6 +35,10 @@ struct Buffer : DeviceAllocation<float> {
 };
 thread_local std::string error;
 constexpr int H = 1024, D = 640, HEADS = 8, HD = 128, TILE = 128;
+// Working memory of one decode step, in floats. A prediction needs two blocks of
+// 4*D, a joint its input of D and the 8198 logits. The steps take turns, so one
+// block serves both; allocating anew would cost four device calls per step.
+constexpr int SCRATCH = std::max(8*D, D+8198);
 
 __global__ void bias(float *x, const float *b, int n, int width, bool relu) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -163,7 +167,7 @@ struct Context {
     size_t peak=0;
     ParakeetAllocationMeter meter;
     std::unordered_map<std::string,Buffer> weights;
-    Buffer hidden{meter}, pos{meter}, projected{meter}, h{meter}, cell{meter}, predictor{meter};
+    Buffer hidden{meter}, pos{meter}, projected{meter}, h{meter}, cell{meter}, predictor{meter}, scratch{meter};
     Context() {
         FAMILY_CUDA_CHECK(cudaGetDevice(&device));
         FAMILY_CUBLAS_CHECK(cublasCreate(&blas));
@@ -226,9 +230,9 @@ extern "C" size_t synapse_parakeet_workspace(size_t mel_rows, size_t valid, size
     const size_t attention = (8*rung-1)*H + 2*TILE*HD + TILE*(3*rung-1);
     const size_t convolution = 6*rung*H;
     const size_t projection = valid*D;
-    // Prediction and joint scratch alternate; only the projected audio and
-    // predictor state survive between those steps.
-    const size_t decode = projection + 5*D + std::max(8*D, D+8198);
+    // The projected audio, the predictor state and the shared scratch live
+    // until the end of the recording.
+    const size_t decode = projection + 5*D + SCRATCH;
     return sizeof(float) * std::max(encoder + std::max({subsampling, feedforward,
         attention, convolution, projection}), decode);
 }
@@ -241,7 +245,7 @@ extern "C" int synapse_parakeet_free_bytes(void *p, size_t *free) {
         // They are not reusable input to this request, so release them before
         // measuring free memory rather than charging them to both requests.
         c.hidden.reset(); c.pos.reset(); c.projected.reset();
-        c.h.reset(); c.cell.reset(); c.predictor.reset();
+        c.h.reset(); c.cell.reset(); c.predictor.reset(); c.scratch.reset();
         size_t total;
         FAMILY_CUDA_CHECK(cudaMemGetInfo(free, &total));
     });
@@ -345,13 +349,13 @@ extern "C" int synapse_parakeet_finish(void *p,float *encoder){
 }
 
 static void predict(Context &c,int token){
-    Buffer a(c.meter,4*D),b(c.meter,4*D);
+    float *a=c.scratch.pointer,*b=a+4*D;
     const float *input=c.w("decoder.embedding.weight")+token*D;
     for(int layer=0;layer<2;++layer){
         std::string base="decoder.lstm.",suffix="_l"+std::to_string(layer);
-        c.multiply(input,a.pointer,base+"weight_ih"+suffix,1,D,4*D);
-        c.multiply(c.h.pointer+layer*D,b.pointer,base+"weight_hh"+suffix,1,D,4*D);
-        lstm_update<<<(D+255)/256,256>>>(c.h.pointer+layer*D,c.cell.pointer+layer*D,a.pointer,b.pointer,
+        c.multiply(input,a,base+"weight_ih"+suffix,1,D,4*D);
+        c.multiply(c.h.pointer+layer*D,b,base+"weight_hh"+suffix,1,D,4*D);
+        lstm_update<<<(D+255)/256,256>>>(c.h.pointer+layer*D,c.cell.pointer+layer*D,a,b,
             c.w(base+"bias_ih"+suffix),c.w(base+"bias_hh"+suffix));
         input=c.h.pointer+layer*D;
     }
@@ -359,18 +363,20 @@ static void predict(Context &c,int token){
 }
 extern "C" int synapse_parakeet_predict(void *p,int token,int reset){
     return guard([&]{ auto &c=*static_cast<Context*>(p);c.bind();
-        if(reset){ c.h.allocate(2*D);c.cell.allocate(2*D);c.predictor.allocate(D);
+        if(reset){ c.h.allocate(2*D);c.cell.allocate(2*D);c.predictor.allocate(D);c.scratch.allocate(SCRATCH);
+            // The decode steps allocate nothing, so device memory is read once here.
+            c.memory();
             FAMILY_CUDA_CHECK(cudaMemset(c.h.pointer,0,2*D*sizeof(float)));
             FAMILY_CUDA_CHECK(cudaMemset(c.cell.pointer,0,2*D*sizeof(float))); }
-        predict(c,token);c.sync();c.memory(); });
+        predict(c,token);c.sync(); });
 }
 extern "C" int synapse_parakeet_joint(void *p,int frame,float *logits){
     return guard([&]{ auto &c=*static_cast<Context*>(p);c.bind();
         if(frame<0 || frame>=c.valid) throw std::runtime_error("invalid encoder frame");
-        Buffer input(c.meter,D),out(c.meter,8198);
-        joint_input<<<(D+255)/256,256>>>(c.projected.pointer,c.predictor.pointer,input.pointer,frame);
-        c.linear(input.pointer,out.pointer,"joint.head",1,D,8198,true);
-        FAMILY_CUDA_CHECK(cudaMemcpy(logits,out.pointer,8198*sizeof(float),cudaMemcpyDeviceToHost));c.memory(); });
+        float *input=c.scratch.pointer,*out=input+D;
+        joint_input<<<(D+255)/256,256>>>(c.projected.pointer,c.predictor.pointer,input,frame);
+        c.linear(input,out,"joint.head",1,D,8198,true);
+        FAMILY_CUDA_CHECK(cudaMemcpy(logits,out,8198*sizeof(float),cudaMemcpyDeviceToHost)); });
 }
 extern "C" size_t synapse_parakeet_peak(void *p){return static_cast<Context*>(p)->peak;}
 extern "C" size_t synapse_parakeet_request_peak(void *p){return static_cast<Context*>(p)->meter.peak;}
