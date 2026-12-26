@@ -417,26 +417,32 @@ pub(crate) fn catalog_lane_backend_reason(
         });
     }
     let reading = runtime.backends.model_reading(&backend.backend, &entry.id);
+    if let Some(floor) = backend.min_physical_memory_bytes {
+        let observed = reading
+            .as_ref()
+            .and_then(|r| r["observed"]["physical_memory_bytes"].as_u64());
+        if let Some(actual) = observed.or_else(physical_memory_bytes) {
+            if actual < floor {
+                return Some(CatalogLaneRefusal {
+                    code: "device_below_floor",
+                    details: format!(
+                        "physical memory bytes {actual} below this lane's {floor} floor"
+                    ),
+                });
+            }
+        } else if platform == synapse_core::Platform::MacOs {
+            return Some(CatalogLaneRefusal {
+                code: "probe_failed",
+                details: "missing physical memory reading".into(),
+            });
+        }
+    }
     if let Some(refusal) = reading.as_ref().and_then(model_refusal) {
         return Some(refusal);
     }
-    if let Some(asr) = &backend.asr {
-        let Some(companion) = runtime.release_catalog.entry(&asr.companion) else {
-            return Some(CatalogLaneRefusal {
-                code: "probe_failed",
-                details: "missing Parakeet companion".into(),
-            });
-        };
-        let Some(companion_backend) = companion.backend(&backend.backend) else {
-            return Some(CatalogLaneRefusal {
-                code: "probe_failed",
-                details: "missing same-backend Parakeet companion".into(),
-            });
-        };
-        return catalog_lane_backend_reason(runtime, companion, companion_backend, platform);
-    }
-    if reading.as_ref().is_some_and(|r| r["required"].is_object()) {
-        // The worker has compared this model's need with the GPU itself.
+    if backend.asr.is_some() || reading.as_ref().is_some_and(|r| r["required"].is_object()) {
+        // Qwen3-ASR's workers enforce their own floor. Don't substitute a
+        // different model's profile when the probe reports only a backend result.
         return None;
     }
     // The backend's probe accepts any GPU that can serve the smallest search
@@ -461,6 +467,39 @@ pub(crate) fn catalog_lane_backend_reason(
     };
     let observed = reading.map_or(Value::Null, |reading| reading["observed"].clone());
     profile_floor_reason(profile.profile(), &observed)
+}
+
+fn physical_memory_bytes() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        static BYTES: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+        *BYTES.get_or_init(|| {
+            let output = std::process::Command::new("/usr/sbin/sysctl")
+                .args(["-n", "hw.memsize"])
+                .output()
+                .ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            std::str::from_utf8(&output.stdout)
+                .ok()?
+                .trim()
+                .parse()
+                .ok()
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+pub(crate) fn default_speech_backend<'a>(
+    runtime: &RuntimeState,
+    entry: &'a catalog::CatalogEntry,
+) -> Option<&'a catalog::CatalogBackend> {
+    entry.backends.iter().find(|backend| {
+        catalog_lane_backend_reason(runtime, entry, backend, synapse_core::Platform::current())
+            .is_none()
+    })
 }
 
 #[cfg(test)]
@@ -570,16 +609,6 @@ pub(crate) fn catalog_entry_complete(
         if !catalog_install_complete(state, entry, &backend.backend)? {
             return Ok(false);
         }
-        if let Some(asr) = &backend.asr {
-            let companion = state
-                .runtime
-                .release_catalog
-                .entry(&asr.companion)
-                .ok_or_else(|| catalog_unknown(&asr.companion))?;
-            if !catalog_install_complete(state, companion, &backend.backend)? {
-                return Ok(false);
-            }
-        }
     }
     Ok(true)
 }
@@ -655,6 +684,10 @@ pub(crate) async fn models_catalog(state: Arc<ModuleState>, params: Value) -> Ha
                 "not_installed"
             };
             let mut backends = Vec::new();
+            let default = (entry.task == "transcribe")
+                .then(|| default_speech_backend(&state.runtime, entry))
+                .flatten();
+            let mut default_speed = None;
             for b in &entry.backends {
                 let installed = installs.current(entry, &b.backend);
                 let check = if installed {
@@ -679,11 +712,28 @@ pub(crate) async fn models_catalog(state: Arc<ModuleState>, params: Value) -> Ha
                 if let Some(duration) = b.effective_max_duration_ms() {
                     row["max_duration_ms"] = json!(duration);
                 }
+                if installed && entry.task == "transcribe" {
+                    let lane = catalog_transcribe_lane(entry, b)?;
+                    if let Some(speed) = transcribe_self_check::seconds_per_minute(&state, &lane)? {
+                        row["seconds_per_minute"] = json!(speed);
+                        if default.is_some_and(|backend| std::ptr::eq(backend, b)) {
+                            default_speed = Some(speed);
+                        }
+                    }
+                }
                 backends.push(row);
             }
-            let download_bytes =
-                crate::catalog_downloads::catalog_download_bytes(&state, entry, &runnable)?;
-            let mut row = json!({"id":entry.id,"task":entry.task,"name":entry.name,"description":entry.description,"default_for_task":entry.default_for_task,"upstream":entry.upstream,"manifest_digest":entry.manifest_digest(),"download_bytes":download_bytes,"install_state":install_state,"backends":backends});
+            let download_bytes = entry.download_bytes(&runnable);
+            let mut row = json!({"id":entry.id,"task":entry.task,"name":entry.name,"publisher":entry.publisher,"description":entry.description,"default_for_task":entry.default_for_task,"upstream":entry.upstream,"manifest_digest":entry.manifest_digest(),"download_bytes":download_bytes,"install_state":install_state,"backends":backends});
+            if let Some(languages) = &entry.languages {
+                row["languages"] = json!(languages);
+            }
+            if let Some(note) = &entry.note {
+                row["note"] = json!(note);
+            }
+            if let Some(speed) = default_speed {
+                row["seconds_per_minute"] = json!(speed);
+            }
             if let Some(job) = state
                 .store
                 .active_download_job(&catalog_request_digest(entry))

@@ -74,6 +74,9 @@ pub(crate) struct CatalogEntry {
     pub task: String,
     pub name: String,
     pub description: String,
+    pub publisher: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub languages: Option<Vec<String>>,
     pub default_for_task: bool,
@@ -155,6 +158,8 @@ pub(crate) struct CatalogBackend {
     /// the numerical profile. This does not describe model or installed bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certified_max_duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_physical_memory_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pooling: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -860,6 +865,16 @@ fn validate_profile_files(entry: &CatalogEntry) -> Result<(), CatalogError> {
 }
 
 fn validate_backend(id: &str, task: &str, row: &CatalogBackend) -> Result<(), CatalogError> {
+    if let Some(bytes) = row.min_physical_memory_bytes {
+        if bytes == 0 || task != "transcribe" || !matches!(row.backend.as_str(), "metal" | "ane") {
+            return Err(CatalogError::InvalidBackendField {
+                id: id.into(),
+                backend: row.backend.clone(),
+                field: "min_physical_memory_bytes",
+                value: bytes.to_string(),
+            });
+        }
+    }
     if row.asr.is_some() || row.family.as_deref() == Some("qwen3-asr") {
         return qwen_asr::validate_backend(id, task, row);
     }
@@ -1846,6 +1861,7 @@ mod tests {
                     "task": "embed",
                     "name": "Fixture Embed",
                     "description": "An embedding fixture.",
+                    "publisher": "Example",
                     "default_for_task": true,
                     "upstream": {"hf_repo": "fixture/embed", "revision": "a".repeat(40)},
                     "files": [
@@ -1868,6 +1884,7 @@ mod tests {
                     "task": "rerank",
                     "name": "Fixture Rerank",
                     "description": "A reranking fixture.",
+                    "publisher": "Example",
                     "default_for_task": true,
                     "upstream": {"hf_repo": "fixture/rerank", "revision": "b".repeat(40)},
                     "files": [

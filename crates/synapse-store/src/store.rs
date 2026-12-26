@@ -918,6 +918,10 @@ const MIGRATIONS: &[Migration] = &[
             CREATE INDEX media_objects_retained ON media_objects(state, retained_ms);
         "#,
     },
+    Migration {
+        version: 24,
+        statements: "ALTER TABLE catalog_self_checks ADD COLUMN seconds_per_minute REAL;",
+    },
 ];
 
 static JOB_COUNTER: AtomicU64 = AtomicU64::new(0);

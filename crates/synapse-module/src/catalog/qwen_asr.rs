@@ -201,22 +201,35 @@ pub(super) fn validate_companions(
     catalog: &Catalog,
     entry: &CatalogEntry,
 ) -> Result<(), CatalogError> {
+    if entry.backends.iter().any(|backend| backend.asr.is_some()) {
+        let valid = entry.languages.as_ref().is_some_and(|languages| {
+            !languages.is_empty()
+                && languages.iter().all(|language| {
+                    synapse_speech::qwen::LANGUAGES
+                        .iter()
+                        .any(|(code, _)| *code == language)
+                })
+        });
+        if !valid {
+            return Err(CatalogError::SelfCheckShape {
+                id: entry.id.clone(),
+                reason: "languages must list known Qwen3-ASR language codes".into(),
+            });
+        }
+    }
     for backend in &entry.backends {
         let Some(asr) = &backend.asr else { continue };
         let compatible = catalog
             .entry(&asr.companion)
-            .filter(|entry| entry.task == "transcribe" && entry.default_for_task)
+            .filter(|entry| entry.task == "transcribe")
             .and_then(|entry| entry.backend(&backend.backend))
-            .is_some_and(|companion| {
-                companion.family.as_deref() == Some("parakeet-tdt")
-                    && companion.effective_max_duration_ms() >= backend.effective_max_duration_ms()
-            });
+            .is_some_and(|companion| companion.family.as_deref() == Some("parakeet-tdt"));
         if !compatible {
             return Err(CatalogError::InvalidBackendField {
                 id: entry.id.clone(),
                 backend: backend.backend.clone(),
                 field: "companion",
-                value: "expected a Parakeet lane of the same backend covering the ASR duration"
+                value: "expected a Parakeet lane of the same backend for optional word times"
                     .into(),
             });
         }

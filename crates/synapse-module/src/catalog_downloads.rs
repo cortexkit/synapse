@@ -205,7 +205,7 @@ pub(crate) fn admit_catalog_download(
             })
             .map(|b| b.backend.as_str())
             .collect::<Vec<_>>();
-        job_params["download_bytes"] = json!(catalog_download_bytes(state, entry, &runnable)?);
+        job_params["download_bytes"] = json!(entry.download_bytes(&runnable));
     }
     state
         .store
@@ -400,48 +400,6 @@ pub(crate) async fn catalog_download_blocking<T: Send + 'static>(
         )
     })?
 }
-// Select companions by the primary lane's backend, not by the companion's
-// default backend order (which can include ANE on Apple platforms).
-pub(crate) fn download_targets<'a>(
-    state: &'a ModuleState,
-    entry: &'a catalog::CatalogEntry,
-    runnable: &[&str],
-) -> Result<Vec<(&'a catalog::CatalogEntry, String)>, WireOperationError> {
-    let mut targets = Vec::new();
-    for &backend in runnable {
-        targets.push((entry, backend.into()));
-        if let Some(asr) = entry.backend(backend).and_then(|b| b.asr.as_ref()) {
-            let companion = state
-                .runtime
-                .release_catalog
-                .entry(&asr.companion)
-                .ok_or_else(|| catalog_unknown(&asr.companion))?;
-            if !crate::catalog_runtime::catalog_install_complete(state, companion, backend)? {
-                targets.push((companion, backend.into()));
-            }
-        }
-    }
-    Ok(targets)
-}
-
-pub(crate) fn catalog_download_bytes(
-    state: &ModuleState,
-    entry: &catalog::CatalogEntry,
-    runnable: &[&str],
-) -> Result<u64, WireOperationError> {
-    if !entry.backends.iter().any(|b| b.asr.is_some()) {
-        return Ok(entry.download_bytes(runnable));
-    }
-    let targets = download_targets(state, entry, runnable)?;
-    let mut seen = BTreeSet::new();
-    Ok(targets
-        .iter()
-        .flat_map(|(entry, backend)| entry.backend_named_files(backend))
-        .filter(|(_, file)| seen.insert(&file.sha256))
-        .map(|(_, file)| file.size_bytes)
-        .sum())
-}
-
 pub(crate) fn catalog_blob_referenced(
     tx: &rusqlite::Transaction<'_>,
     digest: &str,

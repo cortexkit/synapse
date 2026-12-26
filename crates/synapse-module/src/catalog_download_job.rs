@@ -198,13 +198,13 @@ fn plan_download(
     let mut installs = Vec::new();
     let mut files = Vec::new();
     let mut planned = BTreeSet::new();
-    for (target, backend) in download_targets(state, entry, &runnable)? {
-        let members = target
-            .backend_named_files(&backend)
+    for backend in runnable {
+        let members = entry
+            .backend_named_files(backend)
             .map(|(_, file)| {
                 if planned.insert(file.sha256.clone()) {
                     files.push(PlannedFile {
-                        upstream: target.upstream.clone(),
+                        upstream: entry.upstream.clone(),
                         file: file.clone(),
                         counted: false,
                     });
@@ -216,9 +216,9 @@ fn plan_download(
             })
             .collect();
         installs.push(store::CatalogInstallRecord {
-            catalog_id: target.id.clone(),
-            manifest_digest: target.manifest_digest(),
-            backend,
+            catalog_id: entry.id.clone(),
+            manifest_digest: entry.manifest_digest(),
+            backend: backend.into(),
             members,
         });
     }
@@ -585,22 +585,12 @@ fn job_entry<'a>(state: &'a ModuleState, record: &JobRecord) -> Option<&'a catal
         .entry(record.params_json.as_ref()?["catalog_id"].as_str()?)
 }
 
-/// Every file a download job may want: those of its model for all backends,
-/// and those of the model it depends on.
+/// Every file a download job may want across the model's backends.
 fn job_files(state: &ModuleState, record: &JobRecord) -> BTreeSet<String> {
     let Some(entry) = job_entry(state, record) else {
         return BTreeSet::new();
     };
-    let companions = entry
-        .backends
-        .iter()
-        .filter_map(|backend| backend.asr.as_ref())
-        .filter_map(|asr| state.runtime.release_catalog.entry(&asr.companion));
-    std::iter::once(entry)
-        .chain(companions)
-        .flat_map(|entry| &entry.files)
-        .map(|file| file.sha256.clone())
-        .collect()
+    entry.files.iter().map(|file| file.sha256.clone()).collect()
 }
 
 fn files_of_active_downloads(state: &ModuleState) -> Result<BTreeSet<String>, SynapseStoreError> {

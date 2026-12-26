@@ -174,8 +174,7 @@ fn in_use(
     )
 }
 
-/// Refuses for what waiting ten seconds won't change: a running download, or an
-/// installed model that can't work without this one.
+/// A running download must finish or be cancelled before removal.
 fn refuse_lasting_holders(
     state: &ModuleState,
     entry: &catalog::CatalogEntry,
@@ -195,36 +194,6 @@ fn refuse_lasting_holders(
                 entry.id
             ),
         ));
-    }
-    for dependent in &state.runtime.release_catalog.models {
-        let lanes = dependent
-            .backends
-            .iter()
-            .filter(|backend| {
-                backend
-                    .asr
-                    .as_ref()
-                    .is_some_and(|asr| asr.companion == entry.id)
-            })
-            .collect::<Vec<_>>();
-        if lanes.is_empty() {
-            continue;
-        }
-        let mut installed = false;
-        for backend in lanes {
-            installed |= catalog_installed(state, dependent, &backend.backend)?;
-        }
-        // An unfinished download may rely on the copy that is installed now.
-        if installed || download(dependent)?.is_some() {
-            return Err(in_use(
-                entry,
-                vec![json!({"kind":"installed_model","model_id":dependent.id})],
-                format!(
-                    "{0} can't be removed while {1} is installed, because {1} takes its word times from it; remove {1} first",
-                    entry.id, dependent.id
-                ),
-            ));
-        }
     }
     Ok(())
 }

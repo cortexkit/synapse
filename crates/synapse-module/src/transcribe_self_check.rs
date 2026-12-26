@@ -1,6 +1,65 @@
 use super::*;
 use transcribe_host::{TranscribeHost, TranscribeHostError};
 
+const SAMPLES_PER_SECOND: usize = 16_000;
+
+/// Both speech engines hear the same minute, independent of user recordings.
+pub(crate) fn measurement_pcm() -> Vec<f32> {
+    const CLIP: &[u8] = include_bytes!(
+        "../../../bench/parity/fixtures/parakeet-tdt-0.6b-v3/self-check/speech-clean.wav"
+    );
+    let clip = synapse_speech::decode_wav(CLIP)
+        .and_then(|wav| wav.into_samples_16khz())
+        .unwrap_or_default();
+    clip.into_iter()
+        .cycle()
+        .take(60 * SAMPLES_PER_SECOND)
+        .collect()
+}
+
+/// First use can compile GPU programs or prepare a new shape. Report only
+/// the steady-state run, and omit the measurement if either attempt refuses.
+pub(crate) fn measure_second_run<E>(mut run: impl FnMut() -> Result<(), E>) -> Option<Duration> {
+    run().ok()?;
+    let start = Instant::now();
+    run().ok()?;
+    Some(start.elapsed())
+}
+
+fn measure_parakeet(host: &mut TranscribeHost) -> Option<Duration> {
+    let pcm = measurement_pcm();
+    let recordings = pcm
+        .chunks(30 * SAMPLES_PER_SECOND)
+        .map(|samples| transcribe_host::Recording::decode(pcm16_wav(samples)))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    if recordings.len() != 2 {
+        return None;
+    }
+    measure_second_run(|| {
+        for recording in &recordings {
+            host.transcribe_self_check(recording, |_| {})?;
+        }
+        Ok::<(), TranscribeHostError>(())
+    })
+}
+
+fn pcm16_wav(samples: &[f32]) -> Vec<u8> {
+    let data_bytes = (samples.len() * 2) as u32;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    wav.extend_from_slice(&(SAMPLES_PER_SECOND as u32).to_le_bytes());
+    wav.extend_from_slice(&(2 * SAMPLES_PER_SECOND as u32).to_le_bytes());
+    wav.extend_from_slice(b"\x02\0\x10\0data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    wav.reserve(data_bytes as usize);
+    for sample in samples {
+        wav.extend_from_slice(&((*sample * 32768.0) as i16).to_le_bytes());
+    }
+    wav
+}
+
 #[derive(Clone)]
 pub(crate) struct Lane {
     pub catalog_id: String,
@@ -99,6 +158,17 @@ pub(crate) fn wall_ms(state: &ModuleState, lane: &Lane) -> Result<Option<u64>, W
     }).map_err(catalog_store_error)
 }
 
+pub(crate) fn seconds_per_minute(
+    state: &ModuleState,
+    lane: &Lane,
+) -> Result<Option<f64>, WireOperationError> {
+    use rusqlite::OptionalExtension;
+    let (id, _) = key(state, lane)?;
+    state.store.sqlite().with_conn(|conn| {
+        conn.query_row("SELECT seconds_per_minute FROM catalog_self_checks WHERE check_id=?1 AND state='passed'", [&id], |r| r.get(0)).optional().map(Option::flatten)
+    }).map_err(catalog_store_error)
+}
+
 fn ensure_using(
     state: &ModuleState,
     lane: &Lane,
@@ -109,7 +179,7 @@ fn ensure_using(
     )
         -> synapse_certify::Result<Vec<synapse_certify::self_check::speech::Case>>,
 ) -> Result<TranscribeHost, WireOperationError> {
-    ensure_direct(
+    ensure_direct_measured(
         state,
         lane,
         || references(&lane.profile),
@@ -174,6 +244,7 @@ fn ensure_using(
             }
             Ok((start.elapsed(), mismatch))
         },
+        measure_parakeet,
     )
 }
 
@@ -184,12 +255,28 @@ pub(crate) fn ensure_direct<T, C>(
     lane: &Lane,
     references: impl FnOnce() -> synapse_certify::Result<C>,
     load: impl FnOnce() -> Result<T, WireOperationError>,
+    phase: impl FnMut(&'static str),
+    check: impl FnOnce(
+        &mut T,
+        &C,
+        &mut dyn FnMut(&'static str),
+    ) -> Result<(Duration, Option<String>), WireOperationError>,
+) -> Result<T, WireOperationError> {
+    ensure_direct_measured(state, lane, references, load, phase, check, |_| None)
+}
+
+pub(crate) fn ensure_direct_measured<T, C>(
+    state: &ModuleState,
+    lane: &Lane,
+    references: impl FnOnce() -> synapse_certify::Result<C>,
+    load: impl FnOnce() -> Result<T, WireOperationError>,
     mut phase: impl FnMut(&'static str),
     check: impl FnOnce(
         &mut T,
         &C,
         &mut dyn FnMut(&'static str),
     ) -> Result<(Duration, Option<String>), WireOperationError>,
+    measure: impl FnOnce(&mut T) -> Option<Duration>,
 ) -> Result<T, WireOperationError> {
     let model_id = catalog::lane_id(&lane.catalog_id, &lane.backend);
     let _guard = catalog_lane_lock(&state.runtime, &model_id).blocking_lock_owned();
@@ -223,6 +310,7 @@ pub(crate) fn ensure_direct<T, C>(
         }
     };
     let mut elapsed_ms = None;
+    let mut seconds_per_minute = None;
     let execution = (|| {
         phase("loading");
         let mut host = load()?;
@@ -231,6 +319,10 @@ pub(crate) fn ensure_direct<T, C>(
         }
         let (elapsed, mismatch) = check(&mut host, &references, &mut phase)?;
         elapsed_ms = Some(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
+        if mismatch.is_none() {
+            seconds_per_minute =
+                measure(&mut host).map(|d| (d.as_secs_f64() * 10.0).round() / 10.0);
+        }
         Ok((host, mismatch))
     })();
     match execution {
@@ -242,7 +334,7 @@ pub(crate) fn ensure_direct<T, C>(
             };
             if let Some(generation) = generation {
                 state.store.sqlite().with_conn_fenced(|tx| {
-                    tx.execute("UPDATE catalog_self_checks SET self_check_wall_ms=?3 WHERE check_id=?1 AND generation=?2 AND state='running'", rusqlite::params![id,crate::sqlite_integer::sql_i64(generation)?,elapsed_ms.map(crate::sqlite_integer::sql_i64).transpose()?])?;
+                    tx.execute("UPDATE catalog_self_checks SET self_check_wall_ms=?3, seconds_per_minute=?4 WHERE check_id=?1 AND generation=?2 AND state='running'", rusqlite::params![id,crate::sqlite_integer::sql_i64(generation)?,elapsed_ms.map(crate::sqlite_integer::sql_i64).transpose()?,seconds_per_minute])?;
                     Ok(())
                 }).map_err(catalog_store_error)?;
                 if !catalog_complete_check(state, &id, generation, status, mismatch.as_deref())? {

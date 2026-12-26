@@ -5,6 +5,7 @@
       "id": "gte-modernbert-base",
       "task": "embed",
       "name": "GTE ModernBERT Base",
+      "publisher": "Alibaba",
       "description": "General-purpose English text embedding model with an 8192-token context and 768-dimension vectors.",
       "default_for_task": false,
       "upstream": {
@@ -113,6 +114,7 @@
       "id": "gte-reranker-modernbert-base",
       "task": "rerank",
       "name": "GTE Reranker ModernBERT Base",
+      "publisher": "Alibaba",
       "description": "Cross-encoder reranker that scores query and passage pairs, built on ModernBERT with an 8192-token context.",
       "default_for_task": true,
       "upstream": {
@@ -224,6 +226,7 @@
       "id": "qwen3-embedding-0.6b",
       "task": "embed",
       "name": "Qwen3 Embedding 0.6B",
+      "publisher": "Qwen (Alibaba)",
       "description": "Multilingual text embedding model with an 8192-token context and 1024-dimension vectors.",
       "default_for_task": true,
       "upstream": {
@@ -332,6 +335,7 @@
       "id": "qwen3-reranker-0.6b",
       "task": "rerank",
       "name": "Qwen3 Reranker 0.6B",
+      "publisher": "Qwen (Alibaba)",
       "description": "Multilingual reranker that scores query and passage pairs with an 8192-token context on the Neural Engine.",
       "default_for_task": false,
       "upstream": {
@@ -394,7 +398,9 @@
       "id": "parakeet-tdt-0.6b-v3",
       "task": "transcribe",
       "name": "Parakeet TDT 0.6B v3",
+      "publisher": "NVIDIA",
       "description": "Batch speech transcription in 25 European languages with word timestamps.",
+      "note": "Lighter and faster. Knows 25 European languages. It doesn’t notice any other language and writes wrong text then.",
       "languages": ["bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv", "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk"],
       "default_for_task": true,
       "upstream": {
@@ -422,6 +428,7 @@
         {
           "backend": "metal", "engine": "owned-metal",
           "profile": "parakeet-tdt-0.6b-v3.owned-metal",
+          "min_physical_memory_bytes": 8589934592,
           "family": "parakeet-tdt", "dtype": "f32", "execution": "explicit",
           "max_duration_ms": 600000,
           "fingerprint": "a9fd8c153e040e61e457d4c8e40b942e2d91310501c9ec56510c994db319dcf6"
@@ -429,6 +436,7 @@
         {
           "backend": "ane", "engine": "ane-direct-worker",
           "profile": "parakeet-tdt-0.6b-v3.ane-direct-worker",
+          "min_physical_memory_bytes": 8589934592,
           "family": "parakeet-tdt", "dtype": "f16", "execution": "supervised",
           "max_duration_ms": 600000,
           "certified_max_duration_ms": 81850,
@@ -454,7 +462,10 @@
       "id": "qwen3-asr-1.7b",
       "task": "transcribe",
       "name": "Qwen3-ASR 1.7B",
+      "publisher": "Qwen (Alibaba)",
       "description": "Batch speech transcription with an optional list of names or terms.",
+      "note": "Recognizes the language itself and gets names right more often. Needs more memory.",
+      "languages": ["cs", "da", "nl", "en", "fi", "fr", "de", "el", "hu", "it", "pl", "pt", "ro", "ru", "es", "sv", "tr", "zh", "yue", "ja", "ko", "ar", "hi", "vi", "th", "id", "ms"],
       "default_for_task": false,
       "upstream": {
         "hf_repo": "Qwen/Qwen3-ASR-1.7B",
@@ -475,6 +486,7 @@
       "backends": [
         {
           "backend": "metal", "engine": "owned-metal", "profile": "qwen3-asr-1.7b.owned-metal",
+          "min_physical_memory_bytes": 17179869184,
           "family": "qwen3-asr", "dtype": "q8_0", "execution": "explicit", "max_duration_ms": 600000,
           "asr": {
             "revision": "qwen3-asr-metal-v2", "companion": "parakeet-tdt-0.6b-v3",
