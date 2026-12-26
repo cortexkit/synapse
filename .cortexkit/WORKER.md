@@ -1,7 +1,8 @@
 # Worker build and test guidance
 
 Work from the repository root and use `Cargo.lock` with `--locked`. Keep changes
-package-scoped while iterating; run only one heavy native build at a time.
+package-scoped while iterating; jobs on
+different build servers may run side by side.
 Rust 1.89 or newer is required. Apple Metal crates need the full Xcode toolchain;
 Command Line Tools alone do not supply `metal`/`metallib`. Hardware tests need their
 actual platform, pinned model files and any explicit opt-in described by the test.
