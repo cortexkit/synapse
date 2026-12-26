@@ -112,7 +112,7 @@ fn catalog_rerank_host_timing() {
             let (_typed, manifest) = uncached_profile(black_box(id));
             let slug = manifest["profiles"][id]["model"].as_str().unwrap();
             let pairs = reference_pairs(&tokenizer, &manifest["models"][slug], query, &candidates);
-            catalog_sequence_ceiling(&pairs).unwrap();
+            catalog_sequence_ceiling(0, &pairs).unwrap();
             black_box(pairs);
             black_box(tokenize_rerank_reply(&tokenizer, &params).unwrap());
         });
@@ -124,9 +124,9 @@ fn catalog_rerank_host_timing() {
                 query,
                 &candidates,
                 id == MODERNBERT_RERANK,
+                true,
             )
             .unwrap();
-            catalog_sequence_ceiling(&prepared.ids).unwrap();
             black_box(prepared.ids);
             if let Some(request) = prepared.rerank_request {
                 black_box(reused_rerank_disclosures(&tokenizer, &request).unwrap());
@@ -136,6 +136,40 @@ fn catalog_rerank_host_timing() {
             }
         });
         println!("{id} 20-candidate host preflight and reply tokens: {rerank_before:.3} -> {rerank_after:.3} us/request");
+    }
+}
+
+/// Long inputs are tokenized a few at a time. Their order, their number and the
+/// input that a refusal names don't depend on the groups.
+#[test]
+fn a_refusal_names_the_input_and_not_its_place_in_a_group() {
+    const MAX: usize = ENCODE_GROUP_BYTES;
+    assert_eq!(
+        encode_groups([3, 4, MAX, 5, MAX - 5].into_iter()),
+        [0..2, 2..3, 3..5]
+    );
+    // One unknown word, so it's long and still a single token.
+    let word = "x".repeat(MAX / 2 + 1);
+    let too_long = "a ".repeat(8193);
+    for (id, query) in [
+        ("qwen3-embedding-0.6b", None),
+        ("gte-reranker-modernbert-base", Some("a")),
+    ] {
+        let (root, state) = catalog_request_tests::installed_catalog_boundary_state(id, "metal");
+        let lane = format!("{id}-metal");
+        let tokens = |texts: &[&str]| {
+            preflight_catalog_sequences(&state, Some(&lane), None, None, query, texts)
+        };
+        let accepted = tokens(&[&word, &word, "a"]).ok().unwrap();
+        assert_eq!(accepted.ids.len(), 3, "{id}");
+        assert_eq!(accepted.ids[0], accepted.ids[1], "{id}");
+        assert_ne!(accepted.ids[1], accepted.ids[2], "{id}");
+        let error = tokens(&[&word, &word, "a", &too_long]).err().unwrap();
+        assert_eq!(error.code, "sequence_too_long", "{id}");
+        assert_eq!(error.details.unwrap()["item_id"], "3", "{id}");
+        drop(accepted);
+        drop(state);
+        let _ = fs::remove_dir_all(root);
     }
 }
 
@@ -208,7 +242,7 @@ fn catalog_batch_matches_per_text_ids_counts_and_disclosures() {
                 .unwrap();
             let modernbert = id == MODERNBERT_RERANK;
             let prepared =
-                tokenize_rerank_pairs(&tokenizer, Some(profile), query, &texts, modernbert)
+                tokenize_rerank_pairs(&tokenizer, Some(profile), query, &texts, modernbert, true)
                     .unwrap();
             assert_eq!(
                 prepared.ids,

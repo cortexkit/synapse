@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use super::*;
 
 #[cfg(test)]
@@ -56,12 +58,34 @@ pub(super) struct CatalogSequences {
     pub rerank_request: Option<RerankRequest>,
 }
 
-fn catalog_sequence_ceiling(sequences: &[Vec<u32>]) -> Result<(), WireOperationError> {
-    if let Some((index, ids)) = sequences
-        .iter()
-        .enumerate()
-        .find(|(_, ids)| ids.len() > 8192)
-    {
+/// How much text is tokenized at a time. The tokenizer's own answer takes about a
+/// hundred bytes per token, of which only the id is kept.
+const ENCODE_GROUP_BYTES: usize = 1024 * 1024;
+
+/// Cuts inputs of these lengths into groups of at most `ENCODE_GROUP_BYTES`, in
+/// order. A longer input is a group of its own.
+fn encode_groups(lengths: impl Iterator<Item = usize>) -> Vec<Range<usize>> {
+    let mut groups: Vec<Range<usize>> = Vec::new();
+    let mut bytes = 0;
+    for (index, length) in lengths.enumerate() {
+        bytes += length;
+        match groups.last_mut() {
+            Some(group) if bytes <= ENCODE_GROUP_BYTES => group.end = index + 1,
+            _ => {
+                groups.push(index..index + 1);
+                bytes = length;
+            }
+        }
+    }
+    groups
+}
+
+/// Checks the lengths of `sequences`, the first of which is input `first`.
+fn catalog_sequence_ceiling(
+    first: usize,
+    sequences: &[Vec<u32>],
+) -> Result<(), WireOperationError> {
+    if let Some((index, ids)) = (first..).zip(sequences).find(|(_, ids)| ids.len() > 8192) {
         return Err(WireOperationError::from_stable(
             StableError::sequence_too_long(ids.len(), 8192, Some(&index.to_string())),
             "composed input exceeds the catalog lane's context limit",
@@ -136,36 +160,45 @@ pub(super) fn preflight_catalog_sequences(
         .map(CatalogProfile::load)
         .transpose()
         .map_err(|error| artifact_invalid_error(error.to_string()))?;
-    let prepared = if let Some(query) = query {
-        tokenize_rerank_pairs(
+    if let Some(query) = query {
+        return tokenize_rerank_pairs(
             &tokenizer,
             profile,
             query,
             texts,
             entry.id == "gte-reranker-modernbert-base",
-        )?
+            true,
+        );
+    }
+    let terminal = if backend.family.as_deref() == Some("qwen3-0.6b") {
+        let embed_profile = CatalogProfile::load("qwen3-embedding-0.6b.owned-metal")
+            .map_err(|error| artifact_invalid_error(error.to_string()))?;
+        let id = embed_profile.model()["grammar"]["terminal_tokens"][0]["id"]
+            .as_u64()
+            .expect("manifest EOS");
+        Some(id as u32)
     } else {
-        let mut ids = encode_catalog_batch(&tokenizer, texts, true)?;
-        if backend.family.as_deref() == Some("qwen3-0.6b") {
-            let embed_profile = CatalogProfile::load("qwen3-embedding-0.6b.owned-metal")
-                .map_err(|error| artifact_invalid_error(error.to_string()))?;
-            let terminal = embed_profile.model()["grammar"]["terminal_tokens"][0]["id"]
-                .as_u64()
-                .expect("manifest EOS") as u32;
-            for ids in &mut ids {
+        None
+    };
+    let mut ids = Vec::with_capacity(texts.len());
+    for group in encode_groups(texts.iter().map(|text| text.len())) {
+        let first = group.start;
+        let mut encoded = encode_catalog_batch(&tokenizer, &texts[group], true)?;
+        if let Some(terminal) = terminal {
+            for ids in &mut encoded {
                 if ids.last() != Some(&terminal) {
                     ids.push(terminal);
                 }
             }
         }
-        CatalogSequences {
-            _tokenizer: tokenizer,
-            ids,
-            rerank_request: None,
-        }
-    };
-    catalog_sequence_ceiling(&prepared.ids)?;
-    Ok(prepared)
+        catalog_sequence_ceiling(first, &encoded)?;
+        ids.append(&mut encoded);
+    }
+    Ok(CatalogSequences {
+        _tokenizer: tokenizer,
+        ids,
+        rerank_request: None,
+    })
 }
 
 pub(super) fn encode_catalog_batch(
@@ -261,7 +294,7 @@ pub(super) fn compose_catalog_embed(
             tokenized.disclosures[index].effective_tokens = count;
         }
     }
-    catalog_sequence_ceiling(&tokenized.batch.items)
+    catalog_sequence_ceiling(0, &tokenized.batch.items)
 }
 
 pub(super) fn owned_rerank_pairs(
@@ -277,11 +310,15 @@ pub(super) fn owned_rerank_pairs(
         return Ok(None);
     }
     let candidates = candidates.iter().map(String::as_str).collect::<Vec<_>>();
-    let pairs = tokenize_rerank_pairs(&model.tokenizer, catalog, query, &candidates, false)?.ids;
-    if catalog.is_some() {
-        catalog_sequence_ceiling(&pairs)?;
-    }
-    Ok(Some(pairs))
+    let pairs = tokenize_rerank_pairs(
+        &model.tokenizer,
+        catalog,
+        query,
+        &candidates,
+        false,
+        catalog.is_some(),
+    )?;
+    Ok(Some(pairs.ids))
 }
 
 // For this pinned tokenizer, the pair post-processor only adds special tokens;
@@ -332,13 +369,19 @@ pub(super) fn tokenize_rerank_reply(
     ))
 }
 
+/// With `ceiling`, the first pair that is too long for a catalog lane is refused.
+/// Each pair repeats the query, so a long text given as the query would grow with
+/// the number of candidates if all pairs were built before the first is checked.
 pub(super) fn tokenize_rerank_pairs(
     tokenizer: &Arc<SanitizedTokenizer>,
     catalog: Option<&CatalogProfile>,
     query: &str,
     candidates: &[&str],
     reuse_modernbert: bool,
+    ceiling: bool,
 ) -> Result<CatalogSequences, WireOperationError> {
+    let groups = encode_groups(candidates.iter().map(|text| query.len() + text.len()));
+    let mut ids = Vec::with_capacity(candidates.len());
     if let Some(catalog) = catalog {
         if catalog.model()["grammar"]["kind"] == "template" {
             let template = &catalog.model()["grammar"]["template"];
@@ -360,21 +403,21 @@ pub(super) fn tokenize_rerank_pairs(
                     .as_str()
                     .expect("template instruction"),
             );
-            let bodies: Vec<_> = candidates
-                .iter()
-                .map(|candidate| format!("{head}{query}{middle}{candidate}{end}"))
-                .collect();
-            // Tokenization across template boundaries can change the standalone counts.
-            // Keep each body intact and leave reply counts to the bare-text path.
-            let ids = encode_catalog_batch(tokenizer, &text_refs(&bodies), false)?
-                .into_iter()
-                .map(|body| {
-                    let mut ids = prefix.clone();
-                    ids.extend(body);
-                    ids.extend_from_slice(&suffix);
-                    ids
-                })
-                .collect();
+            for group in groups {
+                let first = group.start;
+                // Tokenization across template boundaries can change the standalone counts.
+                // Keep each body intact and leave reply counts to the bare-text path.
+                let bodies: Vec<_> = candidates[group]
+                    .iter()
+                    .map(|candidate| format!("{head}{query}{middle}{candidate}{end}"))
+                    .collect();
+                for body in encode_catalog_batch(tokenizer, &text_refs(&bodies), false)? {
+                    ids.push([prefix.as_slice(), &body, &suffix].concat());
+                }
+                if ceiling {
+                    catalog_sequence_ceiling(first, &ids[first..])?;
+                }
+            }
             return Ok(CatalogSequences {
                 _tokenizer: Arc::clone(tokenizer),
                 ids,
@@ -382,20 +425,23 @@ pub(super) fn tokenize_rerank_pairs(
             });
         }
     }
-    let inputs = candidates
-        .iter()
-        .map(|candidate| (query, *candidate))
-        .collect::<Vec<_>>();
-    let encodings = tokenizer
-        .tokenizer()
-        .encode_batch(inputs, true)
-        .map_err(|error| {
-            artifact_invalid_error(format!("encode owned-metal rerank pairs: {error}"))
-        })?;
-    let rerank_request =
-        if reuse_modernbert && tokenizer.sanitized_sha256() == MODERNBERT_PAIR_TOKENIZER {
-            let mut raw = RerankRequest::default();
-            for (index, encoding) in encodings.iter().enumerate() {
+    let mut rerank_request = (reuse_modernbert
+        && tokenizer.sanitized_sha256() == MODERNBERT_PAIR_TOKENIZER)
+        .then(RerankRequest::default);
+    for group in groups {
+        let first = group.start;
+        let inputs = candidates[group]
+            .iter()
+            .map(|candidate| (query, *candidate))
+            .collect::<Vec<_>>();
+        let encodings = tokenizer
+            .tokenizer()
+            .encode_batch(inputs, true)
+            .map_err(|error| {
+                artifact_invalid_error(format!("encode owned-metal rerank pairs: {error}"))
+            })?;
+        if let Some(raw) = &mut rerank_request {
+            for (index, encoding) in (first..).zip(&encodings) {
                 let mut candidate = Vec::new();
                 for (&id, sequence) in encoding.get_ids().iter().zip(encoding.get_sequence_ids()) {
                     match sequence {
@@ -406,14 +452,12 @@ pub(super) fn tokenize_rerank_pairs(
                 }
                 raw.candidates.push(candidate);
             }
-            Some(raw)
-        } else {
-            None
-        };
-    let ids = encodings
-        .into_iter()
-        .map(|encoding| encoding.get_ids().to_vec())
-        .collect::<Vec<_>>();
+        }
+        ids.extend(encodings.iter().map(|encoding| encoding.get_ids().to_vec()));
+        if ceiling {
+            catalog_sequence_ceiling(first, &ids[first..])?;
+        }
+    }
     if ids.iter().any(Vec::is_empty) {
         return Err(artifact_invalid_error(
             "owned-metal rerank pair tokenization produced an empty sequence",
