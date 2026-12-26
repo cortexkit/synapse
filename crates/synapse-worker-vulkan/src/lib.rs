@@ -12,6 +12,8 @@ pub mod runtime;
 mod speech_batch_policy;
 #[cfg(any(feature = "vulkan", test))]
 mod speech_memory;
+#[cfg(any(feature = "vulkan", test))]
+mod staging;
 pub mod transcribe;
 #[cfg(feature = "vulkan")]
 mod transcribe_gemv;

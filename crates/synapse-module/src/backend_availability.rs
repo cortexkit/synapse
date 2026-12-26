@@ -25,8 +25,8 @@ fn engine_of(backend: &str) -> &'static str {
         .expect("only checked backends are looked at")
 }
 
-/// What one look at a backend found: the worker's hardware reading, or why the
-/// backend can't be used.
+/// What one look at a backend found: the worker's answer to the hardware check,
+/// or why the backend can't be used.
 pub(crate) type BackendLook = Result<Option<Value>, BackendRefusal>;
 
 #[derive(Default)]
@@ -38,7 +38,10 @@ pub(crate) struct BackendAvailability {
 struct Known {
     runnable: BTreeSet<String>,
     refusals: BTreeMap<String, BackendRefusal>,
-    observed: BTreeMap<String, Value>,
+    /// Each usable backend's last answer to the hardware check: `observed` for
+    /// the whole computer, and under `models` one entry per model if the worker
+    /// chooses a GPU for each.
+    answers: BTreeMap<String, Value>,
     looks: BTreeMap<&'static str, Look>,
 }
 
@@ -50,7 +53,7 @@ struct Look {
 impl BackendAvailability {
     pub(crate) fn detect() -> Self {
         let (runnable, refusals) = detected_catalog_backends();
-        let observed = catalog_floor_observations(&runnable);
+        let answers = catalog_floor_answers(&runnable);
         let finished = Instant::now();
         Self {
             known: RwLock::new(Known {
@@ -59,7 +62,7 @@ impl BackendAvailability {
                 looks: CHECKED
                     .into_iter()
                     .filter(|(backend, _)| {
-                        refusals.contains_key(*backend) || observed.contains_key(*backend)
+                        refusals.contains_key(*backend) || answers.contains_key(*backend)
                     })
                     .map(|(backend, _)| {
                         let running = false;
@@ -68,7 +71,7 @@ impl BackendAvailability {
                     .collect(),
                 runnable,
                 refusals,
-                observed,
+                answers,
             }),
         }
     }
@@ -86,26 +89,45 @@ impl BackendAvailability {
         backend_reason(&known.runnable, &known.refusals, backend, platform)
     }
 
-    /// The hardware reading of a usable backend's worker.
-    pub(crate) fn observed(&self, backend: &str) -> Option<Value> {
-        self.read().observed.get(backend).cloned()
+    /// What the worker of a usable backend said about one model: the GPU that
+    /// the model would load on (`observed`), what it needs (`required`), and
+    /// `code` if no GPU has that. A worker that names no models leaves only
+    /// `observed`, the same for all of them.
+    pub(crate) fn model_reading(&self, backend: &str, model: &str) -> Option<Value> {
+        let known = self.read();
+        let answer = known.answers.get(backend)?;
+        let entry = &answer["models"][model];
+        Some(if entry.is_object() {
+            entry.clone()
+        } else {
+            json!({"observed": answer["observed"]})
+        })
     }
 
-    /// The GPU and driver release that a backend runs on, for the self-check
-    /// key: a new driver can cure a model that failed and break one that
-    /// passed. `None` if the backend's worker didn't name both, and always on
-    /// Apple hardware, where the driver is part of the operating system.
-    pub(crate) fn gpu_driver(&self, backend: &str) -> Option<Value> {
+    /// The GPU and driver release that a model runs on, for the self-check key:
+    /// a new driver can cure a model that failed and break one that passed.
+    /// `None` if the backend's worker didn't name both, and always on Apple
+    /// hardware, where the driver is part of the operating system.
+    pub(crate) fn gpu_driver(&self, backend: &str, model: &str) -> Option<Value> {
         if !CHECKED.iter().any(|(checked, _)| *checked == backend) {
             return None;
         }
+        driver_of(&self.model_reading(backend, model)?["observed"])
+    }
+
+    /// The GPUs and drivers that any model of the backend runs on.
+    fn gpu_drivers(&self, backend: &str) -> Vec<Option<Value>> {
         let known = self.read();
-        let observed = known.observed.get(backend)?;
-        let field = |name: &str| observed[name].as_str().filter(|text| !text.is_empty());
-        Some(json!({
-            "device_name": field("device_name")?,
-            "driver_version": field("driver_version")?,
-        }))
+        let Some(answer) = known.answers.get(backend) else {
+            return Vec::new();
+        };
+        match answer["models"].as_object() {
+            Some(models) => models
+                .values()
+                .map(|entry| driver_of(&entry["observed"]))
+                .collect(),
+            None => vec![driver_of(&answer["observed"])],
+        }
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, Known> {
@@ -144,10 +166,10 @@ impl BackendAvailability {
     }
 
     /// Record a look that [`BackendAvailability::begin_due`] started. `None`
-    /// keeps the last result. Returns whether the backend became usable or its
-    /// GPU driver changed.
+    /// keeps the last result. Returns whether the backend became usable or the
+    /// GPU or driver of one of its models changed.
     fn finish(&self, backend: &'static str, look: Option<BackendLook>, now: Instant) -> bool {
-        let driver_before = self.gpu_driver(backend);
+        let drivers_before = self.gpu_drivers(backend);
         let became_usable = {
             let mut known = self.write();
             known.looks.insert(
@@ -159,15 +181,15 @@ impl BackendAvailability {
             );
             let usable_before = known.runnable.contains(backend);
             match look {
-                Some(Ok(observed)) => {
+                Some(Ok(answer)) => {
                     known.refusals.remove(backend);
                     known.runnable.insert(backend.into());
                     // A second look is only for the driver. If it couldn't name
                     // one this time, that doesn't mean the driver changed.
                     let names_driver =
-                        |observed: &Value| observed["driver_version"].as_str().is_some();
-                    if let Some(observed) = observed.filter(|o| !usable_before || names_driver(o)) {
-                        known.observed.insert(backend.into(), observed);
+                        |answer: &Value| answer["observed"]["driver_version"].as_str().is_some();
+                    if let Some(answer) = answer.filter(|a| !usable_before || names_driver(a)) {
+                        known.answers.insert(backend.into(), answer);
                     }
                     !usable_before
                 }
@@ -181,7 +203,7 @@ impl BackendAvailability {
                 None => false,
             }
         };
-        became_usable || self.gpu_driver(backend) != driver_before
+        became_usable || self.gpu_drivers(backend) != drivers_before
     }
 
     #[cfg(test)]
@@ -196,13 +218,27 @@ impl BackendAvailability {
 
     #[cfg(test)]
     pub(crate) fn set_observed(&self, backend: &str, observed: Value) {
-        self.write().observed.insert(backend.into(), observed);
+        self.set_answer(backend, json!({"observed": observed}));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_answer(&self, backend: &str, answer: Value) {
+        self.write().answers.insert(backend.into(), answer);
     }
 
     #[cfg(test)]
     pub(crate) fn set_refusals(&self, refusals: BTreeMap<String, BackendRefusal>) {
         self.write().refusals = refusals;
     }
+}
+
+/// The GPU and its driver release, if the hardware check named both.
+fn driver_of(observed: &Value) -> Option<Value> {
+    let field = |name: &str| observed[name].as_str().filter(|text| !text.is_empty());
+    Some(json!({
+        "device_name": field("device_name")?,
+        "driver_version": field("driver_version")?,
+    }))
 }
 
 /// Look again, in the background, at backends whose last refusal is old
@@ -340,10 +376,13 @@ mod tests {
         let start = Instant::now();
         let after = |seconds| start + Duration::from_secs(seconds);
         let reading = |driver: &str| json!({"device_name": "Test GPU", "driver_version": driver});
+        let found = |driver: &str| Some(Ok(Some(json!({"observed": reading(driver)}))));
+        let gpu_driver =
+            |backends: &BackendAvailability| backends.gpu_driver("cuda", "gte-modernbert-base");
         let backends = availability(start, &[("cuda", "probe_failed")]);
         backends.begin_due(after(60));
-        assert!(backends.finish("cuda", Some(Ok(Some(reading("580.1")))), after(60)));
-        assert_eq!(backends.gpu_driver("cuda"), Some(reading("580.1")));
+        assert!(backends.finish("cuda", found("580.1"), after(60)));
+        assert_eq!(gpu_driver(&backends), Some(reading("580.1")));
 
         assert_eq!(backends.begin_due(after(660)), ["cuda"]);
         assert!(!backends.finish("cuda", Some(Err(refused("probe_failed"))), after(660)));
@@ -352,13 +391,13 @@ mod tests {
             "a failed look must not take a usable backend away"
         );
         backends.begin_due(after(1260));
-        assert!(!backends.finish("cuda", Some(Ok(Some(reading("580.1")))), after(1260)));
+        assert!(!backends.finish("cuda", found("580.1"), after(1260)));
         backends.begin_due(after(1860));
-        assert!(backends.finish("cuda", Some(Ok(Some(reading("580.2")))), after(1860)));
-        assert_eq!(backends.gpu_driver("cuda"), Some(reading("580.2")));
+        assert!(backends.finish("cuda", found("580.2"), after(1860)));
+        assert_eq!(gpu_driver(&backends), Some(reading("580.2")));
         backends.set_observed("vulkan", json!({"device_name": "Test GPU"}));
         assert_eq!(
-            backends.gpu_driver("vulkan"),
+            backends.gpu_driver("vulkan", "gte-modernbert-base"),
             None,
             "a driver that isn't known must leave the self-check key as it is"
         );

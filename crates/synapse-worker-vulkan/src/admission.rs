@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use synapse_parity::manifest::{Lane, Manifest, Operation, Profile};
 use synapse_parity::vulkan::{vulkan_floors, FLOOR_SEQUENCES};
@@ -48,6 +50,30 @@ pub fn search_requirements(manifest: &Manifest) -> Result<SearchRequirements, St
             min_device_local_bytes: largest(|floor| floor.min_device_local_bytes),
         },
     })
+}
+
+/// What each model needs that this worker can load, by the model's name.
+pub fn model_requirements(manifest: &Manifest) -> Result<BTreeMap<String, Required>, String> {
+    let models = manifest
+        .profiles
+        .values()
+        .filter(|profile| profile.lane == Lane::OwnedVulkan)
+        .map(|profile| {
+            requirements(manifest, &profile.model).map(|required| (profile.model.clone(), required))
+        })
+        .collect::<Result<BTreeMap<_, _>, String>>()?;
+    // The manifest has no floor for Qwen3-ASR. Its LOAD asks for the longest
+    // recording that it accepts, so that's what the GPU must have room for.
+    #[cfg(feature = "vulkan")]
+    let models = {
+        let mut models = models;
+        models.insert(
+            "qwen3-asr-1.7b".into(),
+            crate::runtime::asr::requirements(crate::asr::request::MAX_DURATION_MS),
+        );
+        models
+    };
+    Ok(models)
 }
 
 fn floors(manifest: &Manifest, wanted: impl Fn(&Profile) -> bool) -> Result<Vec<Required>, String> {
@@ -170,6 +196,44 @@ pub struct Probe {
     pub code: Option<String>,
     pub required: Required,
     pub observed: Option<Adapter>,
+    /// The same question for each model by itself; empty if only one was asked about.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, ModelProbe>,
+}
+
+/// The GPU that LOAD would choose for one model. If none fits, `code` is the
+/// reason and `observed` the GPU that LOAD looks at first.
+#[derive(Debug, Serialize)]
+pub struct ModelProbe {
+    pub code: Option<String>,
+    pub required: Required,
+    pub observed: Option<ModelAdapter>,
+}
+
+/// The fields of [`Adapter`] that the module reads for a single model.
+#[derive(Debug, Serialize)]
+pub struct ModelAdapter {
+    pub device_name: String,
+    pub driver_version: String,
+    /// Only the largest heap: a model lies in one.
+    pub device_local_heaps: Vec<u64>,
+    pub max_storage_buffer_range: u64,
+}
+
+impl From<Adapter> for ModelAdapter {
+    fn from(adapter: Adapter) -> Self {
+        Self {
+            device_name: adapter.device_name,
+            driver_version: adapter.driver_version,
+            device_local_heaps: adapter
+                .device_local_heaps
+                .into_iter()
+                .max()
+                .into_iter()
+                .collect(),
+            max_storage_buffer_range: adapter.max_storage_buffer_range,
+        }
+    }
 }
 
 impl Probe {
@@ -193,12 +257,14 @@ pub fn probe(required: Required, lookup: impl FnOnce() -> Result<Vec<Adapter>, S
                     code: None,
                     required,
                     observed: Some(device),
+                    models: BTreeMap::new(),
                 },
                 Err(code) => Probe {
                     status: "refused",
                     code: Some(code),
                     required,
                     observed: first,
+                    models: BTreeMap::new(),
                 },
             }
         }
@@ -207,29 +273,48 @@ pub fn probe(required: Required, lookup: impl FnOnce() -> Result<Vec<Adapter>, S
             code: Some(code),
             required,
             observed: None,
+            models: BTreeMap::new(),
         },
     }
 }
 
 /// The check without a model: can this computer serve any search model through
 /// Vulkan? With several GPUs it reports the one that serves the most, so that a
-/// small discrete GPU doesn't hide a larger integrated one.
+/// small discrete GPU doesn't hide a larger integrated one. LOAD chooses a GPU
+/// for its model alone, so the answer also names that one for each of `models`.
 pub fn probe_backend(
     required: SearchRequirements,
+    models: BTreeMap<String, Required>,
     lookup: impl FnOnce() -> Result<Vec<Adapter>, String>,
 ) -> Probe {
-    let devices = match lookup() {
-        Ok(devices) => devices,
-        Err(code) => return probe(required.smallest, || Err(code)),
-    };
-    match select(devices.clone(), required.all) {
+    let devices = lookup();
+    let models = models
+        .into_iter()
+        .map(|(model, required)| {
+            let found = probe(required, || devices.clone());
+            let found = ModelProbe {
+                code: found.code,
+                required,
+                observed: found.observed.map(ModelAdapter::from),
+            };
+            (model, found)
+        })
+        .collect();
+    let serves_all = devices
+        .clone()
+        .and_then(|devices| select(devices, required.all));
+    match serves_all {
         Ok(device) => Probe {
             status: "ok",
             code: None,
             required: required.smallest,
             observed: Some(device),
+            models,
         },
-        Err(_) => probe(required.smallest, || Ok(devices)),
+        Err(_) => Probe {
+            models,
+            ..probe(required.smallest, || devices)
+        },
     }
 }
 
@@ -348,7 +433,7 @@ mod tests {
         assert!(required.smallest.min_device_local_bytes < required.all.min_device_local_bytes);
         let mut small = device();
         small.device_local_heaps = vec![1 << 30];
-        let found = probe_backend(required, || Ok(vec![small.clone()]));
+        let found = probe_backend(required, BTreeMap::new(), || Ok(vec![small.clone()]));
         assert_eq!((found.status, found.exit_code()), ("ok", 0));
         // It is still too small for the largest search model.
         assert_eq!(
@@ -358,13 +443,48 @@ mod tests {
         let mut integrated = device();
         integrated.index = 1;
         integrated.discrete = false;
-        let found = probe_backend(required, || Ok(vec![small.clone(), integrated]));
+        let found = probe_backend(required, BTreeMap::new(), || {
+            Ok(vec![small.clone(), integrated])
+        });
         assert_eq!(found.observed.unwrap().index, 1);
         // A software renderer with any amount of memory stays refused.
         small.cpu = true;
         small.device_local_heaps = vec![u64::MAX];
-        let found = probe_backend(required, || Ok(vec![small]));
+        let found = probe_backend(required, BTreeMap::new(), || Ok(vec![small]));
         assert_eq!(found.code.as_deref(), Some("vulkan_software_device"));
+    }
+    #[test]
+    fn each_model_names_the_gpu_that_would_load_it() {
+        let manifest = crate::manifest();
+        let mut discrete = device();
+        discrete.device_name = "Discrete".into();
+        discrete.device_local_heaps = vec![1 << 30];
+        let mut integrated = device();
+        integrated.index = 1;
+        integrated.discrete = false;
+        integrated.device_name = "Integrated".into();
+        integrated.device_local_heaps = vec![1 << 28, 4 << 30];
+        let found = probe_backend(
+            search_requirements(manifest).unwrap(),
+            model_requirements(manifest).unwrap(),
+            || Ok(vec![integrated, discrete]),
+        );
+        for (model, gpu, heap) in [
+            ("gte-modernbert-base", "Discrete", 1u64 << 30),
+            ("qwen3-embedding-0.6b", "Integrated", 4 << 30),
+            ("parakeet-tdt-0.6b-v3", "Integrated", 4 << 30),
+        ] {
+            let found = &found.models[model];
+            let observed = found.observed.as_ref().unwrap();
+            assert_eq!(found.code, None, "{model}");
+            assert_eq!(observed.device_name, gpu, "{model}");
+            assert_eq!(observed.device_local_heaps, [heap], "{model}");
+        }
+        let asr = found.models.get("qwen3-asr-1.7b");
+        assert_eq!(
+            asr.map(|found| found.code.as_deref()),
+            cfg!(feature = "vulkan").then_some(Some("vulkan_insufficient_memory"))
+        );
     }
     #[test]
     fn cooperative_requires_both_api_and_extension() {

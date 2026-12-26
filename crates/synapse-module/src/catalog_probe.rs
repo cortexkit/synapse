@@ -15,7 +15,8 @@ use std::{
 use serde_json::Value;
 
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
-const STDOUT_LIMIT: u64 = 4096;
+/// The Vulkan worker's hardware check has an entry for each model.
+pub(crate) const STDOUT_LIMIT: u64 = 16 * 1024;
 /// How long a caller waits for a killed probe to end.
 const KILL_GRACE: Duration = Duration::from_secs(1);
 
@@ -326,7 +327,7 @@ pub(crate) fn floor_result(output: ProbeOutput) -> Result<Value, BackendRefusal>
 }
 
 /// The reason and the sentence for a worker's refusal code.
-fn refusal(code: &str) -> BackendRefusal {
+pub(crate) fn refusal(code: &str) -> BackendRefusal {
     let (kind, detail) = code.split_once(':').unwrap_or((code, ""));
     let details = match kind {
         "cuda_driver_mismatch" => {

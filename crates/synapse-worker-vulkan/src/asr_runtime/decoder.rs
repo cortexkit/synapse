@@ -276,10 +276,7 @@ impl Decoder<'_> {
         }
         self.gpu
             .top_two(VOCAB, (m, "logits"), (m, "candidates"), (m, "top"))?;
-        self.gpu.flush()?;
-        let mut top = [0; 16];
-        m.read("top", &mut top)?;
-        position(top)
+        position(self.gpu.flush_and_read((m, "top"))?)
     }
 
     fn linear(&mut self, name: &str, p: Params, input: &str, output: &str) -> Result<()> {

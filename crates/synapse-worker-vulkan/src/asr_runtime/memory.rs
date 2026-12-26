@@ -6,7 +6,7 @@ use std::{
 use anyhow::{ensure, Context, Result};
 use synapse_parity::vulkan::aligned_bytes;
 
-use super::super::{vk, Arena, Device, PlannedBuffer};
+use super::super::{upload::Uploads, vk, Arena, Device, PlannedBuffer};
 use crate::asr::artifacts::Package;
 
 const ARENA_LIMIT: u64 = 96 * 1024 * 1024;
@@ -86,7 +86,7 @@ impl Memory {
         self.arena(name)?.descriptor(name)
     }
 
-    fn arena(&self, name: &str) -> Result<&Arena> {
+    pub(super) fn arena(&self, name: &str) -> Result<&Arena> {
         Ok(&self.arenas[*self
             .names
             .get(name)
@@ -94,11 +94,11 @@ impl Memory {
     }
 
     pub fn write(&self, name: &str, offset: u64, bytes: &mut [u8]) -> Result<()> {
-        self.arena(name)?.transfer_at(name, offset, bytes, true)
+        self.arena(name)?.write_at(name, offset, bytes)
     }
 
     pub fn read(&self, name: &str, bytes: &mut [u8]) -> Result<()> {
-        self.arena(name)?.transfer(name, bytes, false)
+        self.arena(name)?.read(name, bytes)
     }
 
     pub fn device_bytes(&self) -> u64 {
@@ -183,16 +183,19 @@ pub(super) fn upload(
     )?
     .allocate()?;
     let mut window = vec![0; UPLOAD_WINDOW];
+    let mut card = Uploads::default();
     for upload in uploads {
+        let arena = memory.arena(&upload.name)?;
         package.file.seek(SeekFrom::Start(upload.offset))?;
         let mut offset = 0;
         while offset < upload.bytes {
             let size = (upload.bytes - offset).min(UPLOAD_WINDOW as u64) as usize;
             let bytes = &mut window[..size];
             package.file.read_exact(bytes)?;
-            memory.write(&upload.name, offset, bytes)?;
+            card.write(arena, &upload.name, offset, bytes)?;
             offset += size as u64;
         }
     }
+    card.finish()?;
     Ok(memory)
 }

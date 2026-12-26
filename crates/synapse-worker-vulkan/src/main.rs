@@ -3,7 +3,10 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use clap::Parser;
 use synapse_worker_vulkan::{
-    admission::{probe, probe_backend, requirements, search_requirements, Required},
+    admission::{
+        model_requirements, probe, probe_backend, requirements, search_requirements, Probe,
+        Required,
+    },
     protocol, KERNEL_REVISION, MANIFEST_DIGEST, SHADER_SET,
 };
 
@@ -68,10 +71,16 @@ fn main() -> Result<()> {
         let result = match args.model.as_deref() {
             Some(model) => requirements(manifest, model)
                 .map(|required| probe(required, synapse_worker_vulkan::enumerate)),
-            None => search_requirements(manifest)
-                .map(|required| probe_backend(required, synapse_worker_vulkan::enumerate)),
+            None => search_requirements(manifest).and_then(|required| {
+                let models = model_requirements(manifest)?;
+                Ok(probe_backend(
+                    required,
+                    models,
+                    synapse_worker_vulkan::enumerate,
+                ))
+            }),
         }
-        .unwrap_or_else(|code| synapse_worker_vulkan::admission::Probe {
+        .unwrap_or_else(|code| Probe {
             status: "refused",
             code: Some(code),
             required: Required {
@@ -79,6 +88,7 @@ fn main() -> Result<()> {
                 min_device_local_bytes: 0,
             },
             observed: None,
+            models: Default::default(),
         });
         println!("{}", serde_json::to_string(&result)?);
         std::process::exit(result.exit_code());

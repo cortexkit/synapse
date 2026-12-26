@@ -25,7 +25,7 @@ pub(super) fn key(state: &ModuleState, lane: &Lane) -> Result<(String, Value), W
         "backend": lane.backend, "fingerprint": lane.fingerprint,
         "engine_identity": lane.engine_identity, "os_build": state.machine_profile.os_build,
         "fixture_revision": revision});
-    add_gpu_driver(state, &lane.backend, &mut key);
+    add_gpu_driver(state, &lane.backend, &lane.catalog_id, &mut key);
     Ok((self_check_key_id(&key).map_err(catalog_store_error)?, key))
 }
 

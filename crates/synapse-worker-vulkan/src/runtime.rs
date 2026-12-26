@@ -21,6 +21,7 @@ use crate::{
     admission::{Adapter, Required},
     driver_failure::{first_with_room, QueueWaitFailed},
     speech_batch_policy::{SpeechBatchPolicy, SPEECH_BATCH_CAPACITY},
+    staging::{fill_words, padded},
     Padded, SHADERS,
 };
 
@@ -214,6 +215,10 @@ pub mod asr;
 mod speech_decode;
 #[path = "transcribe_runtime.rs"]
 pub mod transcribe;
+#[path = "upload.rs"]
+mod upload;
+
+use upload::{HostBuffer, Uploads};
 
 /// Which physical device `Device::with_instance` opens.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -650,6 +655,17 @@ impl Device {
         Ok(elapsed)
     }
 
+    fn copy_buffer(
+        self: &Arc<Self>,
+        source: vk::Buffer,
+        target: vk::Buffer,
+        region: vk::BufferCopy,
+    ) -> Result<()> {
+        self.submit(|command| unsafe {
+            self.raw.cmd_copy_buffer(command, source, target, &[region]);
+        })
+    }
+
     fn speech_heap_budget(&self) -> Option<(u64, u64)> {
         if !self.memory_budget_available {
             return None;
@@ -681,23 +697,6 @@ impl Device {
             },
             allocate,
         )
-    }
-}
-
-struct TransferBuffer {
-    device: Arc<Device>,
-    buffer: vk::Buffer,
-    memory: vk::DeviceMemory,
-}
-impl Drop for TransferBuffer {
-    fn drop(&mut self) {
-        if self.device.retirement_unknown() {
-            return;
-        }
-        unsafe {
-            self.device.raw.destroy_buffer(self.buffer, None);
-            self.device.raw.free_memory(self.memory, None);
-        }
     }
 }
 
@@ -814,135 +813,73 @@ impl Arena {
             .offset(offset)
             .range(range))
     }
-    fn transfer(&self, name: &str, destination: &mut [u8], upload: bool) -> Result<()> {
-        self.transfer_at(name, 0, destination, upload)
+    fn transfer(&self, name: &str, data: &mut [u8], upload: bool) -> Result<()> {
+        if upload {
+            self.write_at(name, 0, data)
+        } else {
+            self.read(name, data)
+        }
     }
 
-    fn transfer_at(
-        &self,
-        name: &str,
-        byte_offset: u64,
-        destination: &mut [u8],
-        upload: bool,
-    ) -> Result<()> {
+    /// The arena offset of `bytes` bytes that start `byte_offset` bytes into the
+    /// named buffer, if they fit into it.
+    fn place(&self, name: &str, byte_offset: u64, bytes: usize) -> Result<u64> {
         let &(offset, capacity) = self.slices.get(name).context("unknown buffer")?;
         ensure!(
             byte_offset.is_multiple_of(4)
                 && byte_offset <= capacity
-                && destination.len() as u64 <= capacity - byte_offset,
+                && bytes as u64 <= capacity - byte_offset,
             "buffer capacity exceeded"
         );
-        let offset = offset + byte_offset;
-        let original_len = destination.len();
-        let mut padded = destination.to_vec();
-        padded.resize(original_len.div_ceil(4) * 4, 0);
-        let bytes = padded.as_mut_slice();
-        let device = &self.device;
-        if self.mapped {
-            unsafe {
-                let pointer = device.raw.map_memory(
-                    self.memory,
-                    0,
-                    self.driver_bytes,
-                    vk::MemoryMapFlags::empty(),
-                )?;
-                let pointer = pointer.cast::<u8>().add(offset as usize);
-                if upload {
-                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer, bytes.len());
-                } else {
-                    std::ptr::copy_nonoverlapping(pointer, destination.as_mut_ptr(), original_len);
-                }
-                device.raw.unmap_memory(self.memory);
-            }
-            return Ok(());
-        }
-        let info = vk::BufferCreateInfo::default()
-            .size(bytes.len() as u64)
-            .usage(vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST);
-        let buffer = unsafe { device.raw.create_buffer(&info, None) }?;
-        let req = unsafe { device.raw.get_buffer_memory_requirements(buffer) };
-        let mut staging = TransferBuffer {
-            device: device.clone(),
-            buffer,
-            memory: vk::DeviceMemory::null(),
-        };
-        let props = unsafe {
-            device
-                .instance
-                .raw
-                .get_physical_device_memory_properties(device.physical)
-        };
-        let index = props.memory_types[..props.memory_type_count as usize]
-            .iter()
-            .enumerate()
-            .find(|(i, m)| {
-                req.memory_type_bits & (1 << i) != 0
-                    && !m
-                        .property_flags
-                        .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
-                    && m.property_flags.contains(
-                        vk::MemoryPropertyFlags::HOST_VISIBLE
-                            | vk::MemoryPropertyFlags::HOST_COHERENT,
-                    )
-            })
-            .context("no host transfer memory")?
-            .0 as u32;
-        let memory = unsafe {
-            device.raw.allocate_memory(
-                &vk::MemoryAllocateInfo::default()
-                    .allocation_size(req.size)
-                    .memory_type_index(index),
-                None,
-            )
-        }?;
-        staging.memory = memory;
-        #[cfg(test)]
-        if req.size >= speech_timing::LARGE_BUFFER {
-            speech_timing::report_allocation(&props, name, "staging", req.size, index);
-        }
+        Ok(offset + byte_offset)
+    }
+
+    /// Lets `access` use a part of an arena that the host can map.
+    fn with_mapped(&self, offset: u64, bytes: usize, access: impl FnOnce(&mut [u8])) -> Result<()> {
+        let raw = &self.device.raw;
+        // SAFETY: `place` checked the range, buffers start at aligned offsets, so
+        // the padding of a last word stays inside the arena, and each submission
+        // is waited for, so the GPU doesn't use the memory at the same time.
         unsafe {
-            device.raw.bind_buffer_memory(buffer, memory, 0)?;
+            let pointer = raw.map_memory(
+                self.memory,
+                0,
+                self.driver_bytes,
+                vk::MemoryMapFlags::empty(),
+            )?;
+            let start = pointer.cast::<u8>().add(offset as usize);
+            access(std::slice::from_raw_parts_mut(start, bytes));
+            raw.unmap_memory(self.memory);
         }
-        if upload {
-            unsafe {
-                let pointer =
-                    device
-                        .raw
-                        .map_memory(memory, 0, req.size, vk::MemoryMapFlags::empty())?;
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer.cast(), bytes.len());
-                device.raw.unmap_memory(memory);
-            }
+        Ok(())
+    }
+
+    fn write_at(&self, name: &str, byte_offset: u64, bytes: &[u8]) -> Result<()> {
+        let offset = self.place(name, byte_offset, bytes.len())?;
+        let size = padded(bytes.len());
+        if self.mapped {
+            return self.with_mapped(offset, size, |words| fill_words(words, bytes));
         }
-        device.submit(|command| unsafe {
-            let (source, target, source_offset, target_offset) = if upload {
-                (buffer, self.buffer, 0, offset)
-            } else {
-                (self.buffer, buffer, offset, 0)
-            };
-            device.raw.cmd_copy_buffer(
-                command,
-                source,
-                target,
-                &[vk::BufferCopy::default()
-                    .src_offset(source_offset)
-                    .dst_offset(target_offset)
-                    .size(bytes.len() as u64)],
-            );
-        })?;
-        if !upload {
-            unsafe {
-                let pointer =
-                    device
-                        .raw
-                        .map_memory(memory, 0, req.size, vk::MemoryMapFlags::empty())?;
-                std::ptr::copy_nonoverlapping(pointer.cast(), bytes.as_mut_ptr(), bytes.len());
-                device.raw.unmap_memory(memory);
-            }
+        let mut host = HostBuffer::new(&self.device, size)?;
+        fill_words(host.as_mut(), bytes);
+        let region = vk::BufferCopy::default()
+            .dst_offset(offset)
+            .size(size as u64);
+        self.device.copy_buffer(host.buffer, self.buffer, region)
+    }
+
+    fn read(&self, name: &str, bytes: &mut [u8]) -> Result<()> {
+        let offset = self.place(name, 0, bytes.len())?;
+        if self.mapped {
+            return self.with_mapped(offset, bytes.len(), |data| bytes.copy_from_slice(data));
         }
-        drop(staging);
-        if !upload {
-            destination.copy_from_slice(&padded[..original_len]);
-        }
+        let size = padded(bytes.len());
+        let mut host = HostBuffer::new(&self.device, size)?;
+        let region = vk::BufferCopy::default()
+            .src_offset(offset)
+            .size(size as u64);
+        self.device.copy_buffer(self.buffer, host.buffer, region)?;
+        bytes.copy_from_slice(&host.as_mut()[..bytes.len()]);
         Ok(())
     }
 
@@ -1565,10 +1502,12 @@ impl Engine {
                     .and_modify(|slice| *slice = large);
             }
         }
+        let mut uploads = Uploads::default();
         for (name, tensor) in &header.tensors {
-            let mut bytes = data[tensor.data_offsets.0..tensor.data_offsets.1].to_vec();
-            arena.transfer(&format!("weight:{name}"), &mut bytes, true)?;
+            let bytes = &data[tensor.data_offsets.0..tensor.data_offsets.1];
+            uploads.write(&arena, &format!("weight:{name}"), 0, bytes)?;
         }
+        uploads.finish()?;
         eprintln!(
             "{}",
             serde_json::json!({"vulkan_load_report": {"requested_device_local_bytes":arena.requested_bytes,"driver_memory_requirements_size":arena.driver_bytes,"allocations":1,"heap_index":arena.device.heap_index}})

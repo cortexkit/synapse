@@ -33,8 +33,7 @@ mod slot_wait;
 pub mod tls;
 pub use backend_check::check_backend;
 use backend_check::{
-    backend_reason, catalog_floor_observations, detected_catalog_backends,
-    resolve_worker_binary_sibling,
+    backend_reason, catalog_floor_answers, detected_catalog_backends, resolve_worker_binary_sibling,
 };
 mod settings;
 mod shared_tokenizers;

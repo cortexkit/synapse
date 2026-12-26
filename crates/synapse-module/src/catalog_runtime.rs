@@ -374,6 +374,31 @@ pub(crate) fn profile_floor_reason(
     None
 }
 
+/// Why a model can't be served, if its entry in the worker's hardware check says
+/// that it fits no GPU.
+fn model_refusal(reading: &Value) -> Option<CatalogLaneRefusal> {
+    let code = reading["code"].as_str()?;
+    let required = &reading["required"];
+    // Too little memory is reported with both numbers.
+    let too_small = (code == "vulkan_insufficient_memory").then(|| {
+        profile_floor_reason(
+            &json!({
+                "lane": "owned-vulkan",
+                "vulkan_min_device_local_bytes": required["min_device_local_bytes"],
+                "vulkan_min_storage_buffer_range": required["min_storage_buffer_range"],
+            }),
+            &reading["observed"],
+        )
+    });
+    Some(too_small.flatten().unwrap_or_else(|| {
+        let refusal = catalog_probe::refusal(code);
+        CatalogLaneRefusal {
+            code: refusal.reason,
+            details: refusal.details,
+        }
+    }))
+}
+
 pub(crate) fn catalog_lane_backend_reason(
     runtime: &RuntimeState,
     entry: &catalog::CatalogEntry,
@@ -385,6 +410,10 @@ pub(crate) fn catalog_lane_backend_reason(
             code: refusal.reason,
             details: refusal.details,
         });
+    }
+    let reading = runtime.backends.model_reading(&backend.backend, &entry.id);
+    if let Some(refusal) = reading.as_ref().and_then(model_refusal) {
+        return Some(refusal);
     }
     if let Some(asr) = &backend.asr {
         let Some(companion) = runtime.release_catalog.entry(&asr.companion) else {
@@ -401,12 +430,15 @@ pub(crate) fn catalog_lane_backend_reason(
         };
         return catalog_lane_backend_reason(runtime, companion, companion_backend, platform);
     }
-    let observed = runtime.backends.observed(&backend.backend);
+    if reading.as_ref().is_some_and(|r| r["required"].is_object()) {
+        // The worker has compared this model's need with the GPU itself.
+        return None;
+    }
     // The backend's probe accepts any GPU that can serve the smallest search
     // model, so each larger model is held to its own need here. The probe
     // applies the CUDA floor itself, because all search models share it.
     let has_own_floor = match backend.backend.as_str() {
-        "vulkan" => entry.task == "transcribe" || observed.is_some(),
+        "vulkan" => entry.task == "transcribe" || reading.is_some(),
         "cuda" => entry.task == "transcribe",
         _ => false,
     };
@@ -422,7 +454,8 @@ pub(crate) fn catalog_lane_backend_reason(
             })
         }
     };
-    profile_floor_reason(profile.profile(), &observed.unwrap_or(Value::Null))
+    let observed = reading.map_or(Value::Null, |reading| reading["observed"].clone());
+    profile_floor_reason(profile.profile(), &observed)
 }
 
 #[cfg(test)]

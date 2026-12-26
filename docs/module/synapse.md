@@ -131,7 +131,7 @@ On a Mac, the engine needs macOS 15 or newer.
 
 Arm64 GPU backends on Linux and Windows ship as experimental: we haven't tested them on reference hardware yet. Each model still compares its results with known ones on your computer before it serves (see [Self-checks](#self-checks)).
 
-CUDA needs an NVIDIA GPU with compute capability 7.5 or newer and a driver that supports CUDA 13.0 or newer, which means driver 580 or newer. Vulkan needs a hardware GPU from a supported vendor; software renderers are refused. Each model's Vulkan backend needs its own amount of GPU memory, so a small GPU can run `gte-modernbert-base` and still be refused for a larger model. The speech model's CUDA and Vulkan lanes have their own, separate minimum device requirements.
+CUDA needs an NVIDIA GPU with compute capability 7.5 or newer and a driver that supports CUDA 13.0 or newer, which means driver 580 or newer. Vulkan needs a hardware GPU from a supported vendor; software renderers are refused. Each model's Vulkan backend needs its own amount of GPU memory, so a small GPU can run `gte-modernbert-base` and still be refused for a larger model. If a computer has more than one GPU, each model runs through Vulkan on the first one that has enough memory for it, and a separate graphics card comes before one that is part of the processor. The speech models' CUDA and Vulkan lanes have their own, separate minimum device requirements. Through Vulkan, `qwen3-asr-1.7b` is offered only if the GPU has room for a 10-minute recording, which takes more than 6 GB.
 
 CUDA also needs NVIDIA's CUDA 13 math libraries (cuBLAS). The download for NVIDIA
 GPUs includes them, about 400 MB (510 MB for Arm64). The driver is the only thing you

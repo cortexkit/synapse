@@ -188,28 +188,27 @@ pub(super) fn look(backend: &str, engine: &str, usable: bool) -> BackendLook {
         catalog_probe::keep_probes(&worker, probes.into_inner());
     }
     found?;
-    Ok(floor_observation(&worker))
+    Ok(floor_answer(&worker))
 }
 
-/// The hardware reading in the worker's last floor probe, if that passed.
-fn floor_observation(worker: &Path) -> Option<Value> {
+/// The worker's last hardware check, if that passed.
+fn floor_answer(worker: &Path) -> Option<Value> {
     let output = catalog_probe::cached_probe(worker, ProbeKind::Floor).ok()?;
-    let envelope = catalog_probe::floor_result(output).ok()?;
-    Some(envelope["observed"].clone())
+    catalog_probe::floor_result(output).ok()
 }
 
-pub(super) fn catalog_floor_observations(runnable: &BTreeSet<String>) -> BTreeMap<String, Value> {
-    let mut observed = BTreeMap::new();
+pub(super) fn catalog_floor_answers(runnable: &BTreeSet<String>) -> BTreeMap<String, Value> {
+    let mut answers = BTreeMap::new();
     for (backend, engine) in [("cuda", CUDA_WORKER_ENGINE), ("vulkan", "owned-vulkan")] {
         if !runnable.contains(backend) {
             continue;
         }
-        let reading = resolve_catalog_worker(engine).and_then(|worker| floor_observation(&worker));
-        if let Some(reading) = reading {
-            observed.insert(backend.into(), reading);
+        let answer = resolve_catalog_worker(engine).and_then(|worker| floor_answer(&worker));
+        if let Some(answer) = answer {
+            answers.insert(backend.into(), answer);
         }
     }
-    observed
+    answers
 }
 
 fn detect_backends(

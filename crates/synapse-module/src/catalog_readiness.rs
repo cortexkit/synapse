@@ -225,11 +225,12 @@ pub(crate) fn self_check_key_id(key: &Value) -> Result<String, String> {
     Ok(sha256_hex(catalog::jcs(key)?.as_bytes()))
 }
 
-/// Add the GPU and its driver release to a self-check key. A key without them
-/// stays byte for byte what it was before drivers counted, so an installed model
-/// whose driver isn't known, or that needs none, isn't checked again for that.
-pub(crate) fn add_gpu_driver(state: &ModuleState, backend: &str, key: &mut Value) {
-    if let Some(gpu_driver) = state.runtime.backends.gpu_driver(backend) {
+/// Add the GPU that a model runs on and its driver release to a self-check key.
+/// A key without them stays byte for byte what it was before drivers counted, so
+/// an installed model whose driver isn't known, or that needs none, isn't checked
+/// again for that.
+pub(crate) fn add_gpu_driver(state: &ModuleState, backend: &str, model: &str, key: &mut Value) {
+    if let Some(gpu_driver) = state.runtime.backends.gpu_driver(backend, model) {
         key["gpu_driver"] = gpu_driver;
     }
 }
@@ -275,7 +276,7 @@ pub(crate) fn catalog_self_check_key(
             .to_string()
     };
     let mut key = json!({"catalog_id":entry.id,"manifest_digest":entry.manifest_digest(),"backend":backend.backend,"fingerprint":backend.fingerprint,"engine_identity":identity,"os_build":state.machine_profile.os_build,"fixture_revision":fixture_revision});
-    add_gpu_driver(state, &backend.backend, &mut key);
+    add_gpu_driver(state, &backend.backend, &entry.id, &mut key);
     Ok((self_check_key_id(&key).map_err(catalog_store_error)?, key))
 }
 pub(crate) fn catalog_self_check_projection(
@@ -609,11 +610,10 @@ fn preload_check_key(
     let catalog = CatalogProfile::load(profile)
         .map_err(|error| profile_preload_check_error(profile, &error.to_string()))?;
     let mut key = json!({"catalog_id": model_id, "manifest_digest": catalog.typed.manifest_digest(), "backend": catalog.profile()["lane"], "fingerprint": fingerprint.0, "engine_identity": engine_identity, "os_build": state.machine_profile.os_build, "fixture_revision": seal});
-    if let Some(backend) = catalog.profile()["lane"]
-        .as_str()
-        .and_then(|lane| lane.strip_prefix("owned-"))
-    {
-        add_gpu_driver(state, backend, &mut key);
+    let field = |name: &str| catalog.profile()[name].as_str();
+    if let (Some(lane), Some(model)) = (field("lane"), field("model")) {
+        let backend = lane.strip_prefix("owned-").unwrap_or(lane);
+        add_gpu_driver(state, backend, model, &mut key);
     }
     Ok((self_check_key_id(&key).map_err(catalog_store_error)?, key))
 }

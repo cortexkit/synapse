@@ -364,7 +364,7 @@ fn detection_contract_fixture() {
         json!({"stdout":"malformed"}),
         json!({"exit":2,"envelope":{"status":"refused","code":"cuda_no_driver"}}),
         json!({"exit":7}),
-        json!({"stdout":"x".repeat(4097)}),
+        json!({"stdout":"x".repeat(catalog_probe::STDOUT_LIMIT as usize + 1)}),
         json!({"envelope":{"status":"ok","code":null,"required":{},"observed":{"driver_api":13030,"compute_capability":{}}}}),
     ] {
         let stub = Stub::new(json!({"version":version("cuda"),"floor":behavior}));
@@ -465,9 +465,8 @@ fn each_probe_kind_is_deadlined_killed_reaped_and_stdout_capped() {
             "the probe child must start before its deadline expires"
         );
         stub.assert_reaped(logs[0]["pid"].as_u64().unwrap() as u32);
-        let big = Stub::new(
-            json!({"version":{"stdout":"x".repeat(4097)},"floor":{"stdout":"x".repeat(4097)}}),
-        );
+        let text = "x".repeat(catalog_probe::STDOUT_LIMIT as usize + 1);
+        let big = Stub::new(json!({"version":{"stdout":text},"floor":{"stdout":text}}));
         assert_eq!(
             run_probe(big.command().arg(kind), Duration::from_secs(2))
                 .unwrap_err()
@@ -779,7 +778,10 @@ async fn late_driver_fixture() {
     assert_eq!(refusal("cuda"), None);
     assert_eq!(cuda.counts(), (2, 2));
     assert_eq!(
-        state.runtime.backends.gpu_driver("cuda"),
+        state
+            .runtime
+            .backends
+            .gpu_driver("cuda", "gte-modernbert-base"),
         Some(json!({"device_name": "Test GPU", "driver_version": "580.88"}))
     );
     // Loading a CUDA model reads the new result too.

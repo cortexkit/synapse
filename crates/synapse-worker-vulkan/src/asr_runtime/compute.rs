@@ -5,7 +5,7 @@ use std::{
 
 use anyhow::{ensure, Result};
 
-use super::super::{compute_pipeline, vk, Device};
+use super::super::{compute_pipeline, upload::HostBuffer, vk, Device};
 use super::{
     decoder::{HEAD, HEADS, KV_HEADS, SPLIT_KEYS},
     memory::Memory,
@@ -121,6 +121,8 @@ pub(super) struct Compute {
     pipelines: [vk::Pipeline; NAMES.len()],
     pending: Vec<Dispatch>,
     pending_work: u64,
+    /// Where `flush_and_read` copies to if the host can't map the source.
+    readback: Option<HostBuffer>,
     pace: Pace,
     phase: Phase,
 }
@@ -156,6 +158,7 @@ impl Compute {
             pipelines: [vk::Pipeline::null(); NAMES.len()],
             pending: Vec::with_capacity(MAX_DISPATCHES),
             pending_work: 0,
+            readback: None,
             pace: Pace::default(),
             phase: Phase::start(),
         };
@@ -432,6 +435,51 @@ impl Compute {
     }
 
     pub fn flush(&mut self) -> Result<()> {
+        self.submit(|_, _| {})
+    }
+
+    /// Runs what is pending and reads the start of a buffer that the last dispatch
+    /// wrote. If the host can't map that memory, the same submission also copies
+    /// the bytes to host memory: with a second one, the host would wait twice for
+    /// every decoded token.
+    pub fn flush_and_read(&mut self, (memory, name): Buffer<'_>) -> Result<[u8; 16]> {
+        let mut bytes = [0; 16];
+        let arena = memory.arena(name)?;
+        if arena.mapped || self.pending.is_empty() {
+            self.flush()?;
+            memory.read(name, &mut bytes)?;
+            return Ok(bytes);
+        }
+        let mut host = match self.readback.take() {
+            Some(host) => host,
+            None => HostBuffer::new(&self.device, bytes.len())?,
+        };
+        let (source, target) = (arena.buffer, host.buffer);
+        let region = vk::BufferCopy::default()
+            .src_offset(arena.place(name, 0, bytes.len())?)
+            .size(bytes.len() as u64);
+        self.submit(|raw, command| unsafe {
+            raw.cmd_copy_buffer(command, source, target, &[region]);
+            raw.cmd_pipeline_barrier(
+                command,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::HOST,
+                vk::DependencyFlags::empty(),
+                &[vk::MemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .dst_access_mask(vk::AccessFlags::HOST_READ)],
+                &[],
+                &[],
+            );
+        })?;
+        bytes.copy_from_slice(host.as_mut());
+        self.readback = Some(host);
+        Ok(bytes)
+    }
+
+    /// Submits what is pending, if anything, and waits for it. `after` records
+    /// commands that see the results of all dispatches.
+    fn submit(&mut self, after: impl FnOnce(&ash::Device, vk::CommandBuffer)) -> Result<()> {
         if self.pending.is_empty() {
             return Ok(());
         }
@@ -518,6 +566,7 @@ impl Compute {
                 &[],
                 &[],
             );
+            after(raw, command);
         };
         let result = device.submit_timed(record, true);
         if let Ok(elapsed) = result {

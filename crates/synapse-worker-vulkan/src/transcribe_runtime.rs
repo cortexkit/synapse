@@ -2,8 +2,8 @@
 //! runs on the host; its predictor and joint run on the GPU when the device
 //! supports that decoder, and on the host otherwise.
 use super::{
-    speech_decode::GpuJoint, Arena, Params, Prepared, SpeechBatch, SPEECH_GEMM_BIAS,
-    SPEECH_GEMM_THREE, SPEECH_SCORE_OP,
+    speech_decode::GpuJoint, upload::Uploads, Arena, Params, Prepared, SpeechBatch,
+    SPEECH_GEMM_BIAS, SPEECH_GEMM_THREE, SPEECH_SCORE_OP,
 };
 use crate::transcribe::{self, joint::HostJoint, TILE};
 use anyhow::{ensure, Result};
@@ -76,10 +76,12 @@ impl Engine {
         let arena = prepared
             .device
             .with_speech_budget(arena.driver_bytes, || arena.allocate(memory_type_bits))?;
+        let mut uploads = Uploads::default();
         for (name, tensor) in &header.tensors {
-            let mut bytes = data[tensor.data_offsets.0..tensor.data_offsets.1].to_vec();
-            arena.transfer(&format!("weight:{name}"), &mut bytes, true)?;
+            let bytes = &data[tensor.data_offsets.0..tensor.data_offsets.1];
+            uploads.write(&arena, &format!("weight:{name}"), 0, bytes)?;
         }
+        uploads.finish()?;
         // The host decoder needs its own f32 copy of the decoder weights, so
         // it is only loaded when the GPU decoder is unavailable.
         let (decoder, host_reason) = match GpuJoint::new(&arena) {

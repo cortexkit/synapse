@@ -349,6 +349,77 @@ async fn catalog_transcribe_vulkan_floor_refuses_download_and_hides_installed_la
     fs::remove_dir_all(root).unwrap();
 }
 
+/// A laptop whose discrete GPU has room for the small models only: each model is
+/// judged by the GPU that it would load on.
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn each_model_is_offered_and_checked_for_the_gpu_it_would_load_on() {
+    let (root, state) = isolated_catalog_state("a-gpu-per-model", false);
+    let backends = &state.runtime.backends;
+    backends.set_runnable(["vulkan"]);
+    let install_driver = |integrated_driver: &str| {
+        let gpu = |name: &str, driver: &str, bytes: u64| {
+            json!({"device_name": name, "driver_version": driver,
+                "device_local_heaps": [bytes], "max_storage_buffer_range": u32::MAX})
+        };
+        let discrete = gpu("Discrete", "1", 1 << 30);
+        let integrated = gpu("Integrated", integrated_driver, 4 << 30);
+        let entry = |code: Value, bytes: u64, observed: &Value| {
+            json!({"code": code, "observed": observed, "required": {
+                "min_device_local_bytes": bytes, "min_storage_buffer_range": 134_217_728}})
+        };
+        backends.set_answer(
+            "vulkan",
+            json!({"status": "ok", "code": null, "observed": integrated, "models": {
+                "gte-modernbert-base": entry(Value::Null, 563_911_424, &discrete),
+                "qwen3-embedding-0.6b": entry(Value::Null, 1_764_145_408, &integrated),
+                SPEECH: entry(Value::Null, 3_276_015_104, &integrated),
+                "qwen3-asr-1.7b":
+                    entry(json!("vulkan_insufficient_memory"), 6_000_000_000, &discrete),
+            }}),
+        );
+    };
+    install_driver("1");
+
+    let catalog = response_result(
+        models_catalog(state.clone(), json!({"runnable_here": true})).await,
+        "models.catalog",
+    );
+    let runnable: Vec<_> = catalog["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert!(runnable.contains(&SPEECH), "{runnable:?}");
+    assert!(!runnable.contains(&"qwen3-asr-1.7b"), "{runnable:?}");
+    let refused = response_result(
+        models_download(state.clone(), json!({"catalog_id": "qwen3-asr-1.7b"})).await,
+        "models.download",
+    );
+    assert_eq!(refused["error"]["code"], "backend_unavailable");
+    let rows = refused["error"]["details"]["backends"].as_array().unwrap();
+    let vulkan = rows.iter().find(|row| row["backend"] == "vulkan").unwrap();
+    assert_eq!(vulkan["reason"], "device_below_floor");
+    assert_eq!(
+        vulkan["reason_details"],
+        "device-local memory bytes 1073741824 below this lane's 6000000000 floor"
+    );
+
+    let check = |model: &str| {
+        let entry = state.runtime.release_catalog.entry(model).unwrap();
+        catalog_self_check_key(&state, entry, entry.backend("vulkan").unwrap())
+            .unwrap()
+            .0
+    };
+    let before = (check("gte-modernbert-base"), check("qwen3-embedding-0.6b"));
+    install_driver("2");
+    assert_eq!(check("gte-modernbert-base"), before.0);
+    assert_ne!(check("qwen3-embedding-0.6b"), before.1);
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn catalog_transcribe_floors_use_manifest_values_and_require_observations() {
     for lane in ["owned-cuda", "owned-vulkan"] {

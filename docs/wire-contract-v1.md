@@ -1042,7 +1042,11 @@ the module restarts. A refused one is probed again in the background when a
 `role.describe` arrives: 60 seconds after a `probe_failed`, 10 minutes after any
 other reason. The request that starts a probe is answered from the last result.
 A backend's probe accepts a GPU that can serve its smallest search model; a lane
-that needs more is refused by itself as `device_below_floor`.
+that needs more is refused by itself as `device_below_floor`. A Vulkan lane is
+judged by the GPU that it would load on: the first one, discrete GPUs before
+integrated ones, that has what this model needs. `qwen3-asr-1.7b-vulkan` needs
+room for the longest recording it accepts, and its Parakeet companion must be
+runnable, too.
 There is no CPU fallback.
 
 A catalog id selects the first runnable backend in catalog order that is installed,
@@ -1053,7 +1057,8 @@ another backend when loading or failed, nor a pinned one when uninstalled. Servi
 files only, lazily loads and runs self-check, never network I/O. The self-check key is
 catalog id, manifest digest, backend, fingerprint, engine identity, OS build and
 fixture revision, and for CUDA and Vulkan lanes also `gpu_driver
-{device_name, driver_version}` if the backend's probe named both. Key changes reset it to pending; persisted numerical failure
+{device_name, driver_version}` of the GPU that the lane loads on, if the
+backend's probe named both. Key changes reset it to pending; persisted numerical failure
 refuses without rerunning. Remove and redownload also permits a new check.
 
 Worker quarantine is a catalog serving error:

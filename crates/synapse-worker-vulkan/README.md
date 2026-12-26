@@ -38,6 +38,9 @@ ck-synapse-worker-vulkan --probe-floor
 ck-synapse-worker-vulkan --probe-floor --model qwen3-embedding-0.6b
 ```
 
+`--probe-floor` names one GPU for the whole computer and, under `models`, the GPU
+that each model would load on, with that model's needs.
+
 The build checks the SDK path and compiler version. All owned shaders use
 `-O` and a fixed target environment: Vulkan 1.2 for plain and attention kernels,
 Vulkan 1.3 for cooperative matrices; speech uses Vulkan 1.2. Embedded SPIR-V is checked for source/debug
