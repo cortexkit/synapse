@@ -299,8 +299,8 @@ the wire finishes first. If the worker refuses a prewarm admission, the
 prewarm ends with a WARN line and the worker is not restarted; an admission
 with an unknown outcome restarts it, as any admission does. Each worker is
 prewarmed once. The end is
-logged once at INFO, `direct-ANE prewarm finished` (or `cancelled`), with the
-fields `lane`, `loaded` (the rungs admitted), `loaded_from_cache` and
+logged once at INFO, `direct-ANE prewarm ended`, with the fields `outcome`
+(`finished` or `cancelled`), `lane`, `loaded` (the rungs admitted), `loaded_from_cache` and
 `compiled` (how many of those rungs), `already_resident`,
 `skipped_for_budget`, `failed` and `total_ms`.
 

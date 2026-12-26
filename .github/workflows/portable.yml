@@ -57,6 +57,11 @@ jobs:
         run: |
           crates="$SYNAPSE_CRATES"
           cargo clippy --locked $crates --all-targets -- -D warnings
+      - name: log sentences for problem reports
+        if: inputs.platform == 'linux'
+        working-directory: synapse
+        shell: bash
+        run: scripts/log-manifest.sh
 
   nextest:
     name: nextest (${{ matrix.partition }})

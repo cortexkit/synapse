@@ -1,11 +1,13 @@
 #!/bin/sh
 # Formatting drift reached CI three times from merges that were tested but not
-# linted, so the push itself checks it. It runs here and not on the build
-# server, where a push could wait minutes for a free slot. train-push.sh pushes
-# every commit twice: to a branch for CI, then to master.
+# linted, so the push itself checks it. It runs here and not on the build server,
+# where a push could wait minutes for a free slot. train-push.sh pushes every
+# commit twice: to a branch for CI, then to master. The list of log sentences is
+# checked here for the same reason: any change to a log call can make it stale.
 set -e
 cd "$(git rev-parse --show-toplevel)"
 if ! cargo fmt --check; then
   echo "pre-push: cargo fmt --check failed. Run 'cargo fmt', commit, then push." >&2
   exit 1
 fi
+scripts/log-manifest.sh --if-installed >&2

@@ -35,6 +35,9 @@ bash scripts/public-banlist-check.sh
 bash scripts/check-cortexkit-layout.sh
 ```
 
+After a change to a log call, run `scripts/log-manifest.sh --write` and commit the
+list it writes. `ck doctor` puts only log lines from that list into a problem report.
+
 The feature-off GPU worker builds supply the library's refusal fixtures, not
 hardware execution. Apple Metal builds need the full Xcode toolchain; verify `xcrun --find metal`
 before building those crates. Linux tests prove portable behavior, not Apple

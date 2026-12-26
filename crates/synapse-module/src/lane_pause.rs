@@ -358,7 +358,7 @@ fn drain_failed(runtime: &RuntimeState, error: &WireOperationError) -> bool {
     let mut current = runtime.lane_pause.current.lock().expect("pause state");
     let pause = current.as_mut().expect("active pause");
     tracing::warn!(lane_id = ?pause.drain_lane, stage = pause.drain_stage,
-        code = %error.code, message = %error.message, "Neural Engine pause drain failed");
+        code = %error.code, error = %error.message, "Neural Engine pause drain failed");
     pause.phase = "drain_failed";
     pause.drain_error = Some(json!({"lane_id":pause.drain_lane,"stage":pause.drain_stage,
         "code":error.code,"message":error.message}));

@@ -470,7 +470,7 @@ impl Prewarm {
             failed = ?self.failed,
             total_ms = u64::try_from(now.saturating_duration_since(self.started).as_millis())
                 .unwrap_or(u64::MAX),
-            "direct-ANE prewarm {outcome}"
+            "direct-ANE prewarm ended"
         );
     }
 }
