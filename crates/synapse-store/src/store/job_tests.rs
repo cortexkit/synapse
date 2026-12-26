@@ -253,6 +253,9 @@ fn the_last_page_and_the_end_of_a_job_are_stored_together() {
     commit().unwrap();
     assert_eq!(record().state, JOB_STATE_DONE);
     assert_eq!(record().page_count, 1);
+    let event = store.next_event().unwrap().unwrap();
+    let event: serde_json::Value = serde_json::from_str(&event.body).unwrap();
+    assert_eq!(event["job_state"], JOB_STATE_DONE);
     drop(store);
     let _ = std::fs::remove_dir_all(root);
 }

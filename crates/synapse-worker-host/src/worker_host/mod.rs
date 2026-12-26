@@ -675,9 +675,9 @@ impl WorkerEngine {
     where
         F: Fn(&WorkerRequest, Option<&[u8]>) -> (WorkerResponse, Option<Vec<u8>>) + Send + 'static,
     {
-        self.runtime().block_on(async {
-            test_support::attach_mock_worker(&mut self.lock_host().unwrap(), respond);
-        });
+        // Not `block_on`: an async test calls this on a thread that drives its runtime.
+        let _runtime = self.runtime().enter();
+        test_support::attach_mock_worker(&mut self.lock_host().unwrap(), respond);
     }
 
     #[cfg(all(unix, any(test, feature = "test-support")))]
@@ -687,9 +687,8 @@ impl WorkerEngine {
             + Send
             + 'static,
     {
-        self.runtime().block_on(async {
-            test_support::attach_mock_worker_frames(&mut self.lock_host().unwrap(), respond);
-        });
+        let _runtime = self.runtime().enter();
+        test_support::attach_mock_worker_frames(&mut self.lock_host().unwrap(), respond);
     }
 
     pub fn embed_batch_with_job(

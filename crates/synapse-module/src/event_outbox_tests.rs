@@ -459,6 +459,7 @@ async fn publisher_orders_retries_claim_checks_and_prunes_sent_and_unsent_after_
     sql(&store,"INSERT INTO event_outbox(event_id,subject,body,created_at) VALUES ('third','event.synapse.findings_changed.v1','{\"event_id\":\"third\",\"generation\":2,\"worst_severity\":\"warn\"}',30),('first','event.synapse.job_page.v1','{\"page\":0}',10),('second','event.synapse.download_state.v1','{\"state\":\"queued\"}',20);");
     let attempts = Arc::new(Mutex::new(Vec::new()));
     let refuse = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let started = tokio::time::Instant::now();
     let task = tokio::spawn(drain(
         store.clone(),
         FakeBus {
@@ -466,7 +467,7 @@ async fn publisher_orders_retries_claim_checks_and_prunes_sent_and_unsent_after_
             refuse: refuse.clone(),
             refuse_first: true,
         },
-        Clock::new(100000),
+        move || 100_000 + started.elapsed().as_millis() as u64,
     ));
     tokio::task::yield_now().await;
     assert_eq!(attempts.lock().unwrap().len(), 1);
@@ -522,6 +523,37 @@ async fn publisher_orders_retries_claim_checks_and_prunes_sent_and_unsent_after_
         "a week ends both published history and events no bus ever took"
     );
     assert_eq!(store.next_event().unwrap().unwrap().event_id, "recent");
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A computer that sleeps for days: the time of day goes on, waiting times don't.
+#[tokio::test(start_paused = true)]
+async fn an_event_sent_after_a_long_sleep_is_dated_after_it() {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+    let (root, store) = fixture("outbox-sleep");
+    let wall = Arc::new(AtomicU64::new(100_000));
+    let clock = wall.clone();
+    let bus = FakeBus {
+        attempts: Arc::default(),
+        refuse: Arc::new(AtomicBool::new(false)),
+        refuse_first: false,
+    };
+    let read = move || clock.load(Ordering::SeqCst);
+    let task = tokio::spawn(drain(store.clone(), bus, read));
+    tokio::task::yield_now().await;
+    let woke = wall.fetch_add(6 * DAY_MS, Ordering::SeqCst) + 6 * DAY_MS;
+    store
+        .record_findings_digest("digest", "warn", woke)
+        .unwrap();
+    tokio::time::advance(IDLE_POLL).await;
+    tokio::task::yield_now().await;
+    assert!(store.next_event().unwrap().is_none(), "sent");
+    store.prune_events(woke + 6 * DAY_MS).unwrap();
+    assert_eq!(count(&store, "event_outbox"), 1);
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     drop(store);

@@ -1,5 +1,6 @@
 use super::jobs::{
     expire_jobs_tx, job_by_id_tx, new_job_id, purge_retained_jobs_tx, row_to_job, JOB_SELECT_SQL,
+    RETENTION_OVER_SQL,
 };
 use super::*;
 
@@ -577,7 +578,16 @@ impl SynapseStore {
             let Some(cleanup) =
                 end_download_job_tx(tx, job_id, state, error_bytes.as_deref(), now_ms, cache)?
             else {
-                return Ok(DownloadTransition::Unchanged(download_job_tx(tx, job_id)?));
+                // Unknown once its retention is over, as for every other reader.
+                let over: bool = tx.query_row(
+                    &format!(
+                        "SELECT EXISTS(SELECT 1 FROM jobs WHERE job_id = ?2 AND {RETENTION_OVER_SQL})"
+                    ),
+                    params![sql_i64(now_ms)?, job_id],
+                    |row| row.get(0),
+                )?;
+                let job = download_job_tx(tx, job_id)?.filter(|_| !over);
+                return Ok(DownloadTransition::Unchanged(job));
             };
             Ok(DownloadTransition::Applied {
                 record: job_by_id_tx(tx, job_id)?.expect("ended download job is readable"),

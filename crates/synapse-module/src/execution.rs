@@ -100,6 +100,27 @@ pub(crate) fn direct_ane_permit_source(
     })
 }
 
+/// A caller that waits for an execution permit. It stops counting when it gets
+/// one, gives up, or goes away.
+struct Waiter<'a>(&'a Mutex<InlineExecutionStats>);
+
+impl<'a> Waiter<'a> {
+    fn join(stats: &'a Mutex<InlineExecutionStats>) -> Self {
+        if let Ok(mut stats) = stats.lock() {
+            stats.waiters = stats.waiters.saturating_add(1);
+        }
+        Self(stats)
+    }
+}
+
+impl Drop for Waiter<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut stats) = self.0.lock() {
+            stats.waiters = stats.waiters.saturating_sub(1);
+        }
+    }
+}
+
 async fn acquire_execution_permit_from(
     execution: Arc<Semaphore>,
     turnstile: &Turnstile,
@@ -107,9 +128,7 @@ async fn acquire_execution_permit_from(
     execution_stats: Arc<Mutex<InlineExecutionStats>>,
     deadline: Option<tokio::time::Instant>,
 ) -> Result<InlineExecutionPermit, WireOperationError> {
-    if let Ok(mut stats) = execution_stats.lock() {
-        stats.waiters = stats.waiters.saturating_add(1);
-    }
+    let waiter = Waiter::join(&execution_stats);
     let started = Instant::now();
     let acquired = turnstile.wait(class, execution.acquire_owned());
     let permit_result = match deadline {
@@ -119,6 +138,7 @@ async fn acquire_execution_permit_from(
         }
         None => Ok(acquired.await),
     };
+    drop(waiter);
     let wait_ms = started.elapsed().as_secs_f64() * 1_000.0;
     match permit_result {
         Ok(Ok(permit)) => {
@@ -128,7 +148,6 @@ async fn acquire_execution_permit_from(
                     "inline execution statistics are unavailable",
                 )
             })?;
-            stats.waiters = stats.waiters.saturating_sub(1);
             stats.in_flight = stats.in_flight.saturating_add(1);
             if stats.wait_samples_ms.len() == EXECUTION_WAIT_SAMPLE_LIMIT {
                 stats.wait_samples_ms.pop_front();
@@ -139,24 +158,14 @@ async fn acquire_execution_permit_from(
                 stats: Arc::clone(&execution_stats),
             })
         }
-        Err(_) => {
-            if let Ok(mut stats) = execution_stats.lock() {
-                stats.waiters = stats.waiters.saturating_sub(1);
-            }
-            Err(WireOperationError::from_stable(
-                StableError::deadline_exceeded(),
-                "deadline exceeded waiting for inline execution permit",
-            ))
-        }
-        Ok(Err(_)) => {
-            if let Ok(mut stats) = execution_stats.lock() {
-                stats.waiters = stats.waiters.saturating_sub(1);
-            }
-            Err(WireOperationError::from_stable(
-                StableError::queue_full(Some(100)),
-                "inline embedding executor is closed",
-            ))
-        }
+        Err(_) => Err(WireOperationError::from_stable(
+            StableError::deadline_exceeded(),
+            "deadline exceeded waiting for inline execution permit",
+        )),
+        Ok(Err(_)) => Err(WireOperationError::from_stable(
+            StableError::queue_full(Some(100)),
+            "inline embedding executor is closed",
+        )),
     }
 }
 

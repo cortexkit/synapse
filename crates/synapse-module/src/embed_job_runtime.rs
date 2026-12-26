@@ -692,6 +692,17 @@ fn job_status_payload(state: &ModuleState, record: &JobRecord) -> Value {
     payload
 }
 
+/// A reader has come to the end of a finished job, so its results are kept only
+/// for as long as a lost reply may need them.
+fn keep_read_result_shortly(state: &ModuleState, record: &JobRecord) {
+    let until = now_ms().saturating_add(READ_RESULT_KEPT_MS);
+    if let Err(error) = state.store.keep_job_until(&record.job_id, until) {
+        // The results then stay as long as unread ones.
+        tracing::warn!(target: "jobs", job_id = %record.job_id, %error,
+            "could not shorten the time for which a read result is kept");
+    }
+}
+
 pub(crate) async fn embed_result(state: Arc<ModuleState>, params: Value) -> HandlerOutcome {
     let params: EmbedResultParams = match serde_json::from_value(params) {
         Ok(params) => params,
@@ -709,15 +720,6 @@ pub(crate) async fn embed_result(state: Arc<ModuleState>, params: Value) -> Hand
     };
 
     let requested_page = params.page.unwrap_or(0);
-    let last_page = record.page_count.saturating_sub(1);
-    if record.state == JOB_STATE_DONE && (last_page..=record.page_count).contains(&requested_page) {
-        let until = now_ms().saturating_add(READ_RESULT_KEPT_MS);
-        if let Err(error) = state.store.keep_job_until(&record.job_id, until) {
-            // The results then stay as long as unread ones.
-            tracing::warn!(target: "jobs", job_id = %record.job_id, %error,
-                "could not shorten the time for which a read result is kept");
-        }
-    }
     if requested_page < record.page_count {
         let bytes = match state.store.get_job_page(&record.job_id, requested_page) {
             Ok(Some(bytes)) => bytes,
@@ -728,6 +730,9 @@ pub(crate) async fn embed_result(state: Arc<ModuleState>, params: Value) -> Hand
             Ok(value) => value,
             Err(error) => return channel_error("store_failure", error.to_string()),
         };
+        if record.state == JOB_STATE_DONE && requested_page + 1 == record.page_count {
+            keep_read_result_shortly(&state, &record);
+        }
         if let Value::Object(map) = &mut value {
             map.insert("job_id".to_string(), Value::String(record.job_id.clone()));
             map.insert(
@@ -757,6 +762,7 @@ pub(crate) async fn embed_result(state: Arc<ModuleState>, params: Value) -> Hand
         // A reader that took the last page while the job was still running asks
         // for this one next, and has to learn that there is nothing more.
         JOB_STATE_DONE if requested_page == record.page_count => {
+            keep_read_result_shortly(&state, &record);
             result_outcome(job_status_payload(&state, &record))
         }
         JOB_STATE_DONE => channel_error(

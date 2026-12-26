@@ -446,11 +446,14 @@ impl ModelCache {
                 break;
             }
             let pass = self.gc_all(module_id, now_ms, grace_ms)?;
-            let progress = pass.iter().any(|outcome| {
-                matches!(
-                    outcome,
-                    CacheGcOutcome::Marked { .. } | CacheGcOutcome::Deleted { .. }
-                )
+            // A mark helps only if another pass at the same time can delete the
+            // file; with a waiting time that is up to a later call.
+            let progress = pass.iter().any(|outcome| match outcome {
+                CacheGcOutcome::Deleted { .. } => true,
+                CacheGcOutcome::Marked {
+                    delete_after_ms, ..
+                } => *delete_after_ms <= now_ms,
+                CacheGcOutcome::Kept { .. } => false,
             });
             outcomes.extend(pass);
             if !progress {
@@ -872,6 +875,8 @@ mod tests {
     fn gc_to_watermark_runs_mark_and_delete_passes() {
         let (cache, meta) = ingest_fixture("watermark-gc", b"0123456789", None);
         assert_eq!(cache.total_blob_bytes().unwrap(), 10);
+        let marked = cache.gc_to_watermark("synapse", 50, 60_000, 0).unwrap();
+        assert_eq!(marked.len(), 1, "nothing to delete before the wait is over");
         let outcomes = cache
             .gc_to_watermark("synapse", 50, 0, 0)
             .expect("watermark gc");

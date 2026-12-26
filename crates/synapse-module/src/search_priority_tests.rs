@@ -196,6 +196,8 @@ async fn bulk_waiters_that_go_away_block_nobody() {
         callers.finish_oldest().await;
         callers.finish_oldest().await;
         assert_eq!(callers.started, ["search", "patient bulk"], "{place:?}");
+        let waiters = runtime.execution_stats.lock().unwrap().waiters;
+        assert_eq!(waiters, 0, "{place:?}");
     }
 }
 

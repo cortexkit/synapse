@@ -140,41 +140,24 @@ impl EventBus for FleetBus {
     }
 }
 
-struct Clock {
-    epoch_ms: u64,
-    started: tokio::time::Instant,
-}
-
-impl Clock {
-    fn new(epoch_ms: u64) -> Self {
-        Self {
-            epoch_ms,
-            started: tokio::time::Instant::now(),
-        }
-    }
-    fn now(&self) -> u64 {
-        self.epoch_ms
-            .saturating_add(self.started.elapsed().as_millis() as u64)
-    }
-}
-
 // Rows reach the outbox inside the fact writers' own store transactions (migration
 // 18's triggers, and embed page commits), so nothing wakes the publisher directly. It
 // polls one indexed row once a second when idle and drains back to back while rows
 // wait. Pruning runs at most once a minute, so an idle module does no store writes.
 const IDLE_POLL: Duration = Duration::from_secs(1);
-const PRUNE_EVERY_MS: u64 = 60_000;
+const PRUNE_EVERY: Duration = Duration::from_secs(60);
 
-async fn drain(store: Arc<SynapseStore>, mut bus: impl EventBus, clock: Clock) {
+/// `wall_ms` is the time of day. Everything stored is dated by it, because the
+/// clock behind the waiting times stands still while the computer sleeps.
+async fn drain(store: Arc<SynapseStore>, mut bus: impl EventBus, wall_ms: impl Fn() -> u64) {
     let mut outage = false;
     let mut backoff = Duration::from_millis(250);
-    let mut last_prune: Option<u64> = None;
+    let mut last_prune: Option<tokio::time::Instant> = None;
     loop {
         let result = async {
-            let now = clock.now();
-            if last_prune.is_none_or(|at| now.saturating_sub(at) >= PRUNE_EVERY_MS) {
-                store.prune_events(now).map_err(|e| e.to_string())?;
-                last_prune = Some(now);
+            if last_prune.is_none_or(|at| at.elapsed() >= PRUNE_EVERY) {
+                store.prune_events(wall_ms()).map_err(|e| e.to_string())?;
+                last_prune = Some(tokio::time::Instant::now());
             }
             if let Some(event) = store.next_event().map_err(|e| e.to_string())? {
                 let duplicate = tokio::time::timeout(
@@ -185,7 +168,7 @@ async fn drain(store: Arc<SynapseStore>, mut bus: impl EventBus, clock: Clock) {
                 .map_err(|_| "bus publish timed out".to_string())??;
                 tracing::debug!(event_id=%event.event_id, duplicate, "outbox event acknowledged");
                 store
-                    .mark_event_published(&event.event_id, clock.now())
+                    .mark_event_published(&event.event_id, wall_ms())
                     .map_err(|e| e.to_string())?;
                 Ok(true)
             } else {
@@ -232,7 +215,7 @@ pub(super) fn start(
         module_id: state.module_id.clone(),
     };
     tracing::info!(target: "lifecycle", "event publisher started");
-    tokio::spawn(drain(state.store.clone(), bus, Clock::new(crate::now_ms())));
+    tokio::spawn(drain(state.store.clone(), bus, crate::now_ms));
 }
 
 #[cfg(test)]

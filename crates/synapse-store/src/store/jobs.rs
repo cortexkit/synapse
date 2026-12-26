@@ -202,7 +202,8 @@ impl SynapseStore {
         now_ms: u64,
     ) -> Result<(), SynapseStoreError> {
         self.store.with_conn_fenced(|tx| {
-            commit_page_tx(tx, job_id, page_no, page_json, item_ids, sql_i64(now_ms)?)
+            let now_ms = sql_i64(now_ms)?;
+            commit_page_tx(tx, job_id, page_no, page_json, item_ids, false, now_ms)
         })?;
         Ok(())
     }
@@ -223,7 +224,7 @@ impl SynapseStore {
             let now_ms = sql_i64(now_ms)?;
             // This refuses the page of a job that has ended, so the job is
             // still active when it is marked done.
-            commit_page_tx(tx, job_id, page_no, page_json, item_ids, now_ms)?;
+            commit_page_tx(tx, job_id, page_no, page_json, item_ids, true, now_ms)?;
             finish_job_tx(tx, job_id, &result_bytes, now_ms).map(drop)
         })?;
         Ok(())
@@ -427,12 +428,15 @@ fn attached_job_tx(
     })
 }
 
+/// Appends a page to an active job. `last` says that the caller ends the job in
+/// the same transaction, so nobody sees this page in any other state.
 fn commit_page_tx(
     tx: &rusqlite::Transaction<'_>,
     job_id: &str,
     page_no: u32,
     page_json: &[u8],
     item_ids: &[String],
+    last: bool,
     now_ms: i64,
 ) -> rusqlite::Result<()> {
     if item_ids.is_empty() {
@@ -467,7 +471,8 @@ fn commit_page_tx(
     )?;
     if kind == "embed.batch" {
         // Page rows carry no unique job id, so enqueue here rather than in a page trigger.
-        crate::event_outbox::enqueue_job_page(tx, job_id, page_no, &state, now_ms)?;
+        let state = if last { JOB_STATE_DONE } else { &state };
+        crate::event_outbox::enqueue_job_page(tx, job_id, page_no, state, now_ms)?;
     }
     let mut checkpoint = tx.prepare(
         "INSERT INTO checkpoints (
@@ -572,7 +577,7 @@ fn expire_jobs_where_tx(
 /// Holds for a job that is no longer kept, with the current time as `?1`.
 /// A failed download with files left for the next request stays until those
 /// files are taken over or deleted: its end time says when that is due.
-const RETENTION_OVER_SQL: &str = "terminal_at_ms IS NOT NULL
+pub(super) const RETENTION_OVER_SQL: &str = "terminal_at_ms IS NOT NULL
            AND terminal_at_ms + result_retention_ttl_ms <= ?1
            AND NOT EXISTS (
                SELECT 1 FROM download_acquisitions a WHERE a.job_id = jobs.job_id
