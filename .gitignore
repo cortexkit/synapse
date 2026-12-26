@@ -11,7 +11,6 @@ bench/data/*.jsonl
 # CortexKit layout: see WORKSPACE.md "Where files go"
 /.cortexkit/*
 !/.cortexkit/release-notes/
-!/.cortexkit/skills/
 !/.cortexkit/rules/
 !/.cortexkit/WORKER.md
 # Anchored to the top level on purpose: this excludes the operator's calibration

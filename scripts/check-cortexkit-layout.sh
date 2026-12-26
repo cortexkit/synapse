@@ -2,7 +2,7 @@
 # Nothing under .cortexkit/ may be tracked except the allowed folders and files.
 #
 # The fleet layout keeps internal material (design notes, investigations, tool state)
-# under .cortexkit/, ignored by git, and tracks only release-notes/, skills/, rules/,
+# under .cortexkit/, ignored by git, and tracks only release-notes/, rules/,
 # WORKER.md and top-level project settings files (.cortexkit/<module>.jsonc, which the
 # daemon reads as project settings) there. The check lists every tracked path under
 # .cortexkit/ and refuses any outside that list. Listing only tracked files that are also
@@ -36,7 +36,7 @@ fi
 disallowed=""
 while IFS= read -r path; do
   case "$path" in
-    ""|.cortexkit/release-notes/*|.cortexkit/skills/*|.cortexkit/rules/*|.cortexkit/WORKER.md) ;;
+    ""|.cortexkit/release-notes/*|.cortexkit/rules/*|.cortexkit/WORKER.md) ;;
     *)
       # A project settings file sits directly under .cortexkit/ and is named after
       # its module, the same pattern the fleet's allowlist uses.

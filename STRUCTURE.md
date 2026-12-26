@@ -33,7 +33,8 @@ crates/                     production Rust crates
 docs/                       public architecture, contracts and operator guides
   evidence/certification/   public machine-readable certification records
 scripts/                    gate, train landing, CI watch, path and layout checks, packaging
-.cortexkit/                 tracked: WORKER.md (worker guide) and skills/; the rest is ignored,
+.agents/skills/             agent skills, such as the one for direct Neural Engine kernels
+.cortexkit/                 tracked: WORKER.md (worker guide); the rest is ignored,
                             including internal-docs/ (designs, investigations, audits, research)
 .github/workflows/          tests.yml (push CI, calling portable.yml), release-candidate.yml,
                             release.yml, design-gate.yml
