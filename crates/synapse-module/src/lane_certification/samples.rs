@@ -3,6 +3,8 @@ use crate::{catalog_lane_tests::install_record, catalog_runtime_tests::isolated_
 
 const MODEL: &str = "gte-modernbert-base";
 const LANE: &str = "gte-modernbert-base-vulkan";
+/// Names a folder that gets the new samples, because the build server keeps the
+/// sources read-only.
 const REGENERATE: &str = "SYNAPSE_REGENERATE_EXPERIMENTAL_LANE_SAMPLES";
 
 async fn responses(os_arch: &str) -> [(Value, Value); 2] {
@@ -52,12 +54,13 @@ fn check_sample(name: &str, request: &Value, response: &Value) {
     let text = format!(
         "{{\n  \"name\": \"{name}\",\n  \"request\": {request},\n  \"response\": {response}\n}}\n"
     );
-    if env::var(REGENERATE).as_deref() == Ok("1") {
-        fs::write(&path, text).unwrap();
+    if let Some(folder) = env::var_os(REGENERATE) {
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(Path::new(&folder).join(format!("{name}.json")), text).unwrap();
     } else {
         assert!(
             fs::read(&path).ok().as_deref() == Some(text.as_bytes()),
-            "{} is missing or stale; rerun with {REGENERATE}=1",
+            "{} is missing or stale; rerun with {REGENERATE}=<folder>",
             path.display()
         );
     }

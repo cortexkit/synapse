@@ -476,10 +476,11 @@ fn physical_memory_bytes() -> Option<u64> {
     {
         static BYTES: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
         *BYTES.get_or_init(|| {
-            let output = std::process::Command::new("/usr/sbin/sysctl")
-                .args(["-n", "hw.memsize"])
-                .output()
-                .ok()?;
+            let output =
+                synapse_core::without_launch_nonce(std::process::Command::new("/usr/sbin/sysctl"))
+                    .args(["-n", "hw.memsize"])
+                    .output()
+                    .ok()?;
             if !output.status.success() {
                 return None;
             }

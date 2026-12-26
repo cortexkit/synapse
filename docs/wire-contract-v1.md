@@ -856,8 +856,8 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   id that `model.status` and `models.download.cancel` take.
   Catalog values and pinned upstream revisions come from the compiled document.
   Transcribe model rows also carry `languages` (language codes) and a `note` for
-  display. Each speech backend reports its certified `max_duration_ms` and, when
-  measured on this computer under its current self-check key, `seconds_per_minute`.
+  display. Each speech backend reports the longest recording it takes as `max_duration_ms`
+  and, when measured on this computer under its current self-check key, `seconds_per_minute`.
   This number is rounded to one decimal place and is omitted until measured.
   The model row repeats the speed of the backend a job gets when it does not
   name one, if that backend has been measured. Token limits are not part

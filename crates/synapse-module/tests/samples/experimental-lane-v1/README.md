@@ -8,5 +8,5 @@ x64 omits `experimental` and keeps the same fingerprint.
 To regenerate these samples on Linux or Windows, run:
 
 ```sh
-SYNAPSE_REGENERATE_EXPERIMENTAL_LANE_SAMPLES=1 cargo test --locked -p synapse-module --lib experimental_lane_wire_samples_keep_the_certified_lanes_fingerprint
+SYNAPSE_REGENERATE_EXPERIMENTAL_LANE_SAMPLES="$PWD/target/new-samples" cargo test --locked -p synapse-module --lib experimental_lane_wire_samples_keep_the_certified_lanes_fingerprint
 ```

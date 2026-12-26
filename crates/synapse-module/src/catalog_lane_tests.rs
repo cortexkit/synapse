@@ -276,7 +276,8 @@ async fn catalog_transcribe_list_and_catalog_publish_duration_not_token_advice()
         .iter()
         .find(|row| row["model_id"] == format!("{SPEECH}-ane"))
         .unwrap();
-    assert_eq!(ane["max_duration_ms"], 81_850);
+    // Its engine is tested for less in one pass, but gets longer ones in pieces.
+    assert_eq!(ane["max_duration_ms"], 600_000);
     for field in [
         "max_tokens",
         "max_tokens_source",
@@ -590,7 +591,8 @@ async fn catalog_transcribe_models_download_installs_checksum_pinned_files_witho
         "model.status",
     );
     assert_eq!(status["task"], "transcribe");
-    assert_eq!(status["state"], "unloaded");
+    // The check in the background after the install found stand-ins for the files.
+    assert_eq!(status["state"], "failed");
     assert_eq!(
         status["fingerprint"],
         entry.backend("metal").unwrap().fingerprint

@@ -2084,6 +2084,8 @@ mod tests {
                     let mut id = entry.id.as_str();
                     match field {
                         "backend" => {
+                            // Only Apple's backends may name one.
+                            row.min_physical_memory_bytes = None;
                             row.backend = if row.backend == "metal" {
                                 "cuda"
                             } else {
