@@ -410,7 +410,8 @@ mod enabled {
     fn text(buffer: &[c_char]) -> String {
         let bytes: Vec<u8> = buffer
             .iter()
-            .map(|&c| c as u8)
+            // `c_char` is signed on x64 and unsigned on Arm.
+            .flat_map(|c| c.to_ne_bytes())
             .take_while(|&byte| byte != 0)
             .collect();
         String::from_utf8_lossy(&bytes).trim().to_owned()
