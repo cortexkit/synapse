@@ -39,9 +39,9 @@ pub(super) fn runnable(
 /// that later steps need.
 ///
 /// A request handler asks this once, before it does anything with a model, and
-/// every later step names the chosen lane. A download that finishes in between changes which
-/// lane is the default; a second choice could then answer the tokens of one
-/// model with another.
+/// every later step names the chosen lane. A download that finishes in between
+/// changes which lane is the default; a second choice could then answer the
+/// tokens of one model with another.
 pub(super) fn chosen_lane(
     state: &ModuleState,
     model: Option<&str>,

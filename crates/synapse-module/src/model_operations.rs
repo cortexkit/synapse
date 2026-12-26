@@ -714,7 +714,8 @@ pub(crate) async fn load_catalog_model_task(
         }
         Err(error) => {
             let error = if is_catalog {
-                // A resting worker says itself when it can be asked again.
+                // A worker that is given a rest after repeated crashes can only
+                // be asked again when the rest is over; its error says when.
                 let wait = error.retry_after_ms.unwrap_or(250);
                 WireOperationError {
                     details: error.details,

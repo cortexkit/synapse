@@ -30,8 +30,8 @@ pub(crate) fn execution_deadline(record: &JobRecord) -> tokio::time::Instant {
 }
 
 /// The most text that all queued and running embedding jobs may hold together.
-/// A message carries at most a quarter of it, so there is room for any single
-/// job when nothing else waits.
+/// The CortexKit service delivers requests of at most a quarter of it, so there
+/// is room for any single job when nothing else waits.
 pub(crate) const JOB_TEXT_BYTES: u64 = 256 * 1024 * 1024;
 
 /// How many bytes of text the jobs hold that have not ended yet. A job keeps its
