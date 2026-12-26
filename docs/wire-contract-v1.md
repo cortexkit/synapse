@@ -33,7 +33,8 @@ Download statuses are flat inside `result`.
 - Per-item fields on embed responses: `real_token_counts`,
   `truncation_disclosures` (`submitted_tokens`, `effective_tokens`, `truncated`),
   and `vectors` with `id`, `vector`, `content_sha256`, and `submitted_sha256`
-  (see Divergence detector below).
+  (see Divergence detector below). A vector holds f32 numbers, each written with
+  only the digits that tell it from every other f32; read them as f32.
 
 ## 2. Errors (stable codes, typed recovery)
 
@@ -782,8 +783,9 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
     BY ID, never by position. A job that has not finished within
     `jobs.execution_ttl_ms` (default 24 h) ends `failed_transient` with `deadline_exceeded`. Pages
     survive restart until `jobs.result_retention_ttl_ms` (default 24 h) after
-    the job ends; then `embed.result` is channel-level `invalid_request`
-    (unknown or expired job_id). `request_key` makes resubmission idempotent: the
+    the job ends, or until 10 minutes after the last page of a done job was
+    fetched, whichever comes first; then `embed.result` is channel-level
+    `invalid_request` (unknown or expired job_id). `request_key` makes resubmission idempotent: the
     same key and digest attach to or resume the same work; a different digest is
     `idempotency_conflict`. After a terminal restart failure, a fresh attempt
     keeps prior committed pages readable and resumes by item id.

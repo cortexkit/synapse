@@ -3,9 +3,61 @@ use super::*;
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct EmbedVector {
     pub(crate) id: String,
+    #[serde(serialize_with = "short_numbers")]
     pub(crate) vector: Vec<f32>,
     pub(crate) content_sha256: String,
     pub(crate) submitted_sha256: String,
+}
+
+/// Writes each number with only the digits that tell its f32 from all others.
+/// JSON values hold f64, and an f32 widened to f64 has about twice as many
+/// digits, which would double every reply and every stored page for nothing.
+fn short_numbers<S: serde::Serializer>(vector: &[f32], serializer: S) -> Result<S::Ok, S::Error> {
+    use std::fmt::Write;
+
+    let mut digits = String::new();
+    serializer.collect_seq(vector.iter().map(|&number| {
+        digits.clear();
+        write!(digits, "{number}").expect("writing to a string");
+        digits.parse::<f64>().unwrap_or(f64::from(number))
+    }))
+}
+
+#[cfg(test)]
+mod number_tests {
+    use super::*;
+
+    #[test]
+    fn a_vector_is_written_short_and_reads_back_as_the_same_f32() {
+        let mut state = 0x9e37_79b9_u32;
+        let mut vector = vec![0.021_165_038, -0.003_040_838, 1.0, -0.0, f32::MIN_POSITIVE];
+        while vector.len() < 100_000 {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let number = f32::from_bits(state);
+            if number.is_finite() {
+                vector.push(number);
+            }
+        }
+        let row = EmbedVector {
+            id: "a".into(),
+            vector: vector.clone(),
+            content_sha256: String::new(),
+            submitted_sha256: String::new(),
+        };
+        let direct = serde_json::to_string(&row).unwrap();
+        assert!(direct.contains("[0.021165038,-0.003040838,1.0,-0.0,"));
+        // A reply is built as a JSON value, a stored page as text. Both have to
+        // carry the same numbers.
+        for text in [direct, json!(row).to_string()] {
+            let reply = serde_json::from_str::<Value>(&text).unwrap();
+            let numbers = reply["vector"].as_array().unwrap();
+            assert_eq!(numbers.len(), vector.len());
+            for (number, sent) in numbers.iter().zip(&vector) {
+                let read = number.as_f64().unwrap() as f32;
+                assert_eq!(read.to_bits(), sent.to_bits(), "{number} for {sent:e}");
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]

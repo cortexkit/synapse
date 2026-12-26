@@ -3,6 +3,11 @@ use super::*;
 pub(crate) const DEFAULT_ENGINE_BATCH_TOKEN_BUDGET: u64 = 3_072;
 pub(crate) const MAX_ENGINE_BATCH_ITEMS: usize = 8;
 
+/// How long a finished job is kept once its caller has fetched the last page.
+/// Until then it could still lose the reply and ask again. The vectors of a large
+/// batch take a gigabyte, and nobody else needs them.
+const READ_RESULT_KEPT_MS: u64 = 10 * 60 * 1_000;
+
 /// Wait advised when the queued jobs hold as much as they may.
 const JOB_ROOM_RETRY_MS: u64 = 5_000;
 
@@ -513,15 +518,13 @@ impl<'a> JobPages<'a> {
     fn push(&mut self, row: &JobRow, vector: Vec<f32>) -> Result<(), WireOperationError> {
         let limit = self.state.runtime.jobs.result_page_bytes;
         self.dims = vector.len() as u32;
-        // Through a JSON value, because that spells the numbers as inline
-        // replies do; writing an f32 directly gives other digits.
-        let vector = json!(EmbedVector {
+        let vector = serde_json::to_string(&EmbedVector {
             id: row.id.clone(),
             vector,
             content_sha256: sha256_text(&row.text),
             submitted_sha256: row.submitted_sha256.clone(),
         })
-        .to_string();
+        .expect("a vector row serializes");
         let tokens = row.real_tokens.to_string();
         let disclosure = json!(row.disclosure).to_string();
         let row_bytes = vector.len() + tokens.len() + disclosure.len();
@@ -706,6 +709,14 @@ pub(crate) async fn embed_result(state: Arc<ModuleState>, params: Value) -> Hand
     };
 
     let requested_page = params.page.unwrap_or(0);
+    if record.state == JOB_STATE_DONE && requested_page.saturating_add(1) >= record.page_count {
+        let until = now_ms().saturating_add(READ_RESULT_KEPT_MS);
+        if let Err(error) = state.store.keep_job_until(&record.job_id, until) {
+            // The results then stay as long as unread ones.
+            tracing::warn!(target: "jobs", job_id = %record.job_id, %error,
+                "could not shorten the time for which a read result is kept");
+        }
+    }
     if requested_page < record.page_count {
         let bytes = match state.store.get_job_page(&record.job_id, requested_page) {
             Ok(Some(bytes)) => bytes,

@@ -317,6 +317,19 @@ impl SynapseStore {
         })?)
     }
 
+    /// Ends the retention of a finished job at `until_ms`, unless it ends sooner
+    /// anyway.
+    pub fn keep_job_until(&self, job_id: &str, until_ms: u64) -> Result<(), SynapseStoreError> {
+        self.store.with_conn_fenced(|tx| {
+            tx.execute(
+                "UPDATE jobs SET result_retention_ttl_ms = max(?2 - terminal_at_ms, 0)
+                 WHERE job_id = ?1 AND terminal_at_ms + result_retention_ttl_ms > ?2",
+                params![job_id, sql_i64(until_ms)?],
+            )
+        })?;
+        Ok(())
+    }
+
     /// The job as a caller may see it now. A job whose retention is over is
     /// unknown from that moment, whether or not a purge has deleted it yet, so
     /// reading one job needs no sweep over all of them.

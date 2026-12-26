@@ -274,3 +274,23 @@ fn a_job_is_unknown_once_its_retention_is_over_even_before_a_purge() {
     drop(store);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn a_finished_job_can_only_be_kept_shorter_and_an_open_one_not_at_all() {
+    let (root, descriptor) = temp_descriptor("retention-shortened");
+    let store = SynapseStore::open(&descriptor).unwrap();
+    let generation = store.next_module_generation().unwrap();
+    let job = admit(&store, "key", "digest", generation, 1_000, 10_000, 500);
+    let job_id = job.record().job_id.clone();
+    store.keep_job_until(&job_id, 1_500).unwrap();
+    let done = serde_json::json!({"state": "done"});
+    assert!(store.finish_job(&job_id, &done, 2_000).unwrap());
+    assert!(store.get_job_at(&job_id, 2_499).unwrap().is_some());
+    for until in [2_300, 2_400] {
+        store.keep_job_until(&job_id, until).unwrap();
+        assert!(store.get_job_at(&job_id, 2_299).unwrap().is_some());
+        assert!(store.get_job_at(&job_id, 2_300).unwrap().is_none());
+    }
+    drop(store);
+    let _ = std::fs::remove_dir_all(root);
+}

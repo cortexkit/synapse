@@ -329,7 +329,7 @@ Run time limit (ms). How long a background job may run.
 
 ### `/jobs/result_retention_ttl_ms`
 
-Result retention (ms). How long the results of a finished job are kept for the caller to read. Finished model-download records are kept for the same time.
+Result retention (ms). How long the results of a finished job are kept for the caller to read. Results that were read to the end are deleted earlier, 10 minutes after that. Finished model-download records are kept for this time.
 
 - Type: whole number (milliseconds), 0 or more
 - Default: `86400000` (24 hours)
