@@ -211,8 +211,8 @@ message. A failed download carries `error` beside `state` in its flat status.
   when it unloads a speech model that is idle or whose memory is needed.
   Caller-deadline expiry on live work neither strikes nor clears; its eventual
   detached serving success does.
-  Don't send the same request more than twice after this code or after a route
-  that ended while it ran: its own text may be the cause, and on Metal, which
+  Don't send the same request more than twice after this code, or after the
+  connection to the module was lost while it ran: its own text may be the cause, and on Metal, which
   runs inside the module, each crash ends the whole engine. Send the texts in
   smaller groups to find the one, and leave that one out.
 - `model_loading` — transient, `retry_after_ms: 250`, safe to retry. Inline
@@ -977,7 +977,7 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
     `rows` is the advised request-row cap and `token_budget` is the corresponding
     aggregate token cap across an entire batch. Neither is above `inline_budget`, so a
     batch within both is answered directly and never becomes a job, unless a limit is
-    set to 0. The field is omitted when an engine has no measured policy.
+    set to 0. The field is omitted for engines without a recommended batch size.
   - `max_tokens` (positive integer) — the per-row token ceiling the lane will accept.
     Sourced from what the module actually enforces at request time (the largest loaded
     bucket on bucketed lanes such as ANE and Metal, or catalog config when unloaded).
