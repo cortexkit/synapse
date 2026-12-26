@@ -49,7 +49,7 @@ class E2eOutputTests(unittest.TestCase):
         self.env = dict(os.environ)
         self.env.update(
             PATH=f"{self.root}{os.pathsep}{os.environ['PATH']}",
-            SYNAPSE_TEST_CRATES="-p synapse-module -p synapse-worker-llama",
+            SYNAPSE_CRATES="-p synapse-module -p synapse-worker-llama",
         )
         self.env.pop("FAKE_STATUS", None)
 

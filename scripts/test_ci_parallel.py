@@ -135,10 +135,8 @@ class ParallelCiTests(unittest.TestCase):
                     "synapse-opctl", "synapse-engine-cuda",
                     "synapse-worker-cuda", "synapse-worker-vulkan"]
         expected_crates = list(itertools.chain.from_iterable(("-p", p) for p in packages))
-        self.assertEqual(PORTABLE["env"]["SYNAPSE_TEST_CRATES"].split(), expected_crates)
-        clippy_packages = [p for p in packages if p != "synapse-opctl"]
-        self.assertEqual(PORTABLE["env"]["SYNAPSE_CRATES"].split(),
-                         list(itertools.chain.from_iterable(("-p", p) for p in clippy_packages)))
+        # Clippy and the tests read the same list, so no crate gets only one of them.
+        self.assertEqual(PORTABLE["env"]["SYNAPSE_CRATES"].split(), expected_crates)
         for platform, partition in (("linux", "2/4"), ("windows", "1/1")):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
@@ -152,7 +150,7 @@ class ParallelCiTests(unittest.TestCase):
                 result = subprocess.run(
                     ["bash", "-e", "-o", "pipefail", "-c", script], cwd=root,
                     env=dict(os.environ, PATH=f"{root}{os.pathsep}{os.environ['PATH']}",
-                             SYNAPSE_TEST_CRATES=PORTABLE["env"]["SYNAPSE_TEST_CRATES"]),
+                             SYNAPSE_CRATES=PORTABLE["env"]["SYNAPSE_CRATES"]),
                     text=True, capture_output=True,
                 )
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
