@@ -2,7 +2,9 @@
 //! to a file in the media-audio folder, beside its recording, and not into the
 //! store. The store keeps the file's size, hash and lifetime as an object row,
 //! so quota, expiry and cleanup treat it like a recording.
-use super::persistence::{check_deadline, db, directory, failure, is_object_id, mutate, new_id};
+use super::persistence::{
+    check_deadline, db, directory, failure, is_object_id, mutate, new_id, Room,
+};
 use super::*;
 use crate::sqlite_integer::sql_i64;
 
@@ -199,7 +201,7 @@ impl Outcome {
 
     /// Stores the outcome in one transaction. Returns `false`, changing
     /// nothing, when the job had already ended or no longer exists.
-    fn commit(&self, state: &ModuleState, id: &str) -> Answer<bool> {
+    fn commit(&self, state: &ModuleState, id: &str, room: &Room) -> Answer<bool> {
         let now = clock_ms(state);
         let retained = now.saturating_add(RETENTION_MS);
         mutate(state, |t| {
@@ -219,6 +221,7 @@ impl Outcome {
                 }
             }
             if let Some(file) = &self.file {
+                room.take(t)?;
                 t.execute("INSERT INTO media_objects(id,owner,mime,bytes,sha256,state,received,retained_ms,kind) VALUES(?1,?2,'application/json',?3,?4,'committed',?3,?5,'result')",params![file.id,owner,sql_i64(file.bytes)?,file.sha256,sql_i64(retained)?])?;
             }
             t.execute(
@@ -285,14 +288,19 @@ fn try_record(state: &ModuleState, id: &str, outcome: &mut Outcome) -> Answer<bo
     // A short transcript is worth more than an exact quota: only a result too
     // large for one message can be refused for lack of space.
     let bytes = outcome.file.as_ref().map_or(0, |file| file.bytes);
+    let mut room = Room::default();
     if bytes > cortexkit_role_media::MESSAGE_MAX as u64 {
-        match persistence::make_room(state, bytes) {
+        match persistence::find_room(state, bytes) {
             Err(full) if full.0["code"] == "queue_full" => {
                 outcome.discard(state);
                 *outcome = Outcome::failed(full);
             }
-            room => room?,
+            found => room = found?,
         }
     }
-    outcome.commit(state, id)
+    let recorded = outcome.commit(state, id, &room)?;
+    if recorded {
+        room.delete_files(state);
+    }
+    Ok(recorded)
 }

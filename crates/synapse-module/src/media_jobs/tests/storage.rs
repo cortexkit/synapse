@@ -82,6 +82,75 @@ async fn media_full_storage_gives_up_recordings_of_finished_jobs_oldest_first() 
     cleanup(root, state).await;
 }
 
+#[tokio::test]
+async fn media_recording_that_cannot_be_recorded_costs_nobody_another_one() {
+    let (root, state) = fixture("media-pressure-refused", true);
+    let start = now_ms();
+    let mut kept = Vec::new();
+    for n in 0..4 {
+        set_clock(&state, start + n);
+        kept.push(finished_quarter(&state, &format!("job-{n}")).await.1);
+    }
+    let folder = persistence::directory(&state).unwrap();
+    let files = || -> Vec<bool> {
+        let kept = kept.iter().map(|object| folder.join(object).is_file());
+        kept.collect()
+    };
+    let sql = |sql: &str| {
+        let store = state.store.sqlite();
+        store.with_conn(|c| c.execute_batch(sql)).unwrap();
+    };
+    sql("CREATE TRIGGER disk_full BEFORE INSERT ON media_objects \
+         BEGIN SELECT RAISE(ABORT,'database or disk is full'); END;");
+    let upload = begin(&state, UPLOAD_MAX).await.unwrap_err();
+    assert_eq!(upload.0["code"], "store_failure");
+    let submit = call(&state, "bob", "media.submit", request("inline")).await;
+    assert_eq!(submit.unwrap_err().0["code"], "store_failure");
+    assert_eq!(files(), [true; 4]);
+    for object in &kept {
+        let read = json!({"object_id":object,"offset":0,"length":1});
+        call(&state, "alice", "media.read", read).await.unwrap();
+    }
+    sql("DROP TRIGGER disk_full;");
+
+    // The four results take some bytes, too.
+    begin(&state, UPLOAD_MAX - 4096).await.unwrap();
+    assert_eq!(files(), [false, true, true, true]);
+    cleanup(root, state).await;
+}
+
+#[tokio::test]
+async fn media_recording_that_cannot_be_deleted_yet_costs_no_second_one() {
+    let (root, state) = fixture("media-pressure-stuck", true);
+    let start = now_ms();
+    set_clock(&state, start);
+    let mut uploads = Vec::new();
+    for _ in 0..4 {
+        uploads.push(begin(&state, UPLOAD_MAX).await.unwrap()["upload_id"].clone());
+    }
+    // A folder can't be removed like a file. It stands in for a recording that
+    // a virus scanner holds open on Windows.
+    let folder = persistence::directory(&state).unwrap();
+    let stuck = folder.join(uploads[0].as_str().unwrap());
+    fs::remove_file(&stuck).unwrap();
+    fs::create_dir(&stuck).unwrap();
+    set_clock(&state, start + UPLOAD_IDLE_MS);
+    begin(&state, UPLOAD_MAX).await.unwrap();
+    let mut states = Vec::new();
+    for upload in &uploads {
+        states.push(upload_state(&state, upload).await);
+    }
+    assert_eq!(states, ["gone", "open", "open", "open"]);
+    assert!(stuck.exists());
+
+    // Maintenance deletes it as soon as that works.
+    fs::remove_dir(&stuck).unwrap();
+    fs::write(&stuck, b"recording").unwrap();
+    maintain(&state);
+    assert!(!stuck.exists());
+    cleanup(root, state).await;
+}
+
 async fn upload_state(state: &Arc<ModuleState>, upload: &Value) -> Value {
     let params = json!({"upload_id":upload});
     let status = call(state, "alice", "media.upload_status", params).await;

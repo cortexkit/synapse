@@ -57,7 +57,8 @@ fn file_name(kind: &str, id: &str) -> String {
         id.to_owned()
     }
 }
-/// Files no row refers to that could not be deleted yet.
+/// Files no row refers to that could not be deleted yet. They count against the
+/// storage limit until they are gone.
 pub(super) type Leftovers = Mutex<BTreeSet<OsString>>;
 
 fn try_remove(state: &ModuleState, name: &OsStr) -> std::io::Result<()> {
@@ -83,20 +84,6 @@ pub(super) fn retry_leftovers(state: &ModuleState) {
     let mut leftovers = state.runtime.media.leftovers.lock().unwrap();
     leftovers.retain(|name| try_remove(state, name).is_err());
 }
-/// Deletes an object's file and marks its row gone. If the file can't be
-/// deleted, the row stays charged against the quota for a later try.
-fn delete_object(state: &ModuleState, kind: &str, id: &str) -> Answer<bool> {
-    if let Err(error) = try_remove(state, OsStr::new(&file_name(kind, id))) {
-        tracing::warn!(object_id = %id, %error,
-            "a speech file could not be deleted; a later sweep tries again");
-        return Ok(false);
-    }
-    mutate(state, |t| {
-        t.execute("UPDATE media_objects SET state='gone' WHERE id=?1", [id])?;
-        Ok(())
-    })?;
-    Ok(true)
-}
 
 /// Whether a queued or running job still needs object `o`.
 const IN_USE: &str =
@@ -115,24 +102,53 @@ fn missing_room(state: &ModuleState, bytes: u64) -> Answer<u64> {
             |r| row_u64(r, 0),
         )
     })?;
-    Ok(reserved.saturating_add(bytes).saturating_sub(STORAGE_MAX))
+    let folder = directory(state)?;
+    let undeleted: u64 = {
+        let leftovers = state.runtime.media.leftovers.lock().unwrap();
+        let size = |name: &OsString| fs::metadata(folder.join(name)).map_or(0, |file| file.len());
+        leftovers.iter().map(size).sum()
+    };
+    Ok(reserved
+        .saturating_add(undeleted)
+        .saturating_add(bytes)
+        .saturating_sub(STORAGE_MAX))
 }
-/// Checks that `bytes` more fit into the storage limit, or can be made to fit.
-/// Returns how many bytes are missing for that and which recordings can be given
-/// up. Those of finished jobs come first, the longest unused first: their result
-/// is stored, and a repeated submit compares hashes, so nothing needs the audio
-/// any more. After those come uploads that have been silent for
-/// `UPLOAD_IDLE_MS`, the longest silent first. Refuses if all of them together
-/// wouldn't make enough room. This deletes only what has expired.
-pub(super) fn find_room(state: &ModuleState, bytes: u64) -> Answer<(u64, Vec<(String, u64)>)> {
+/// The recordings that a new object takes the place of. Their rows end in the
+/// transaction that records the new object, and only after it their files are
+/// deleted. So a request that is refused or can't be recorded costs nobody a
+/// recording, and a crash in between leaves only files that the next start
+/// deletes.
+#[derive(Debug, Default)]
+pub(super) struct Room(Vec<String>);
+impl Room {
+    pub(super) fn take(&self, t: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+        for id in &self.0 {
+            t.execute("UPDATE media_objects SET state='gone' WHERE id=?1", [id])?;
+        }
+        Ok(())
+    }
+    pub(super) fn delete_files(self, state: &ModuleState) {
+        for id in self.0 {
+            remove_file(state, file_name("audio", &id));
+        }
+    }
+}
+/// Finds room for `bytes` more within the storage limit. Returns the recordings
+/// to give up for that, no more than needed. Those of finished jobs come first,
+/// the longest unused first: their result is stored, and a repeated submit
+/// compares hashes, so nothing needs the audio any more. After those come uploads
+/// that have been silent for `UPLOAD_IDLE_MS`, the longest silent first. Refuses
+/// if all of them together wouldn't make enough room. This deletes only what has
+/// expired. Call under the media gate, and hold it until the room is used.
+pub(super) fn find_room(state: &ModuleState, bytes: u64) -> Answer<Room> {
     if missing_room(state, bytes)? == 0 {
-        return Ok((0, Vec::new()));
+        return Ok(Room::default());
     }
     let now = clock_ms(state);
     sweep(state, now)?;
-    let missing = missing_room(state, bytes)?;
+    let mut missing = missing_room(state, bytes)?;
     if missing == 0 {
-        return Ok((0, Vec::new()));
+        return Ok(Room::default());
     }
     let expendable: Vec<(String, u64)> = db(state, |c| {
         let mut q = c.prepare(&format!(
@@ -149,27 +165,15 @@ pub(super) fn find_room(state: &ModuleState, bytes: u64) -> Answer<(u64, Vec<(St
             .collect();
         rows
     })?;
-    if expendable.iter().map(|(_, size)| size).sum::<u64>() < missing {
-        return Err(no_room(state, now)?);
-    }
-    Ok((missing, expendable))
-}
-/// Makes `bytes` more fit into the storage limit, as `find_room` describes it. It
-/// deletes no more than the new recording needs.
-pub(super) fn make_room(state: &ModuleState, bytes: u64) -> Answer<()> {
-    let (mut missing, expendable) = find_room(state, bytes)?;
+    let mut room = Room::default();
     for (id, size) in expendable {
+        room.0.push(id);
+        missing = missing.saturating_sub(size);
         if missing == 0 {
-            break;
-        }
-        if delete_object(state, "audio", &id)? {
-            missing = missing.saturating_sub(size);
+            return Ok(room);
         }
     }
-    if missing > 0 {
-        return Err(no_room(state, clock_ms(state))?);
-    }
-    Ok(())
+    Err(no_room(state, now)?)
 }
 /// An open upload's row holds the end of its hour, counted from its last data.
 /// Uploads that end by this time have been silent for `UPLOAD_IDLE_MS`.
@@ -268,10 +272,11 @@ pub(super) fn upload_begin(state: &ModuleState, owner: &str, p: Value) -> Answer
     if p.bytes > UPLOAD_MAX {
         return Err(fault("input_too_large", Some("audio")));
     }
-    make_room(state, p.bytes)?;
+    let room = find_room(state, p.bytes)?;
     let id = new_id(state)?;
     create(state, &id, &[])?;
     let result = mutate(state, |t| {
+        room.take(t)?;
         t.execute("INSERT INTO media_objects(id,owner,mime,bytes,sha256,state,retained_ms) VALUES(?1,?2,?3,?4,?5,'open',?6)",params![id,owner,p.mime,sql_i64(p.bytes)?,p.sha256,sql_i64(clock_ms(state).saturating_add(RETENTION_MS))?])?;
         Ok(())
     });
@@ -279,6 +284,7 @@ pub(super) fn upload_begin(state: &ModuleState, owner: &str, p: Value) -> Answer
         remove_file(state, &id);
     }
     result?;
+    room.delete_files(state);
     Ok(json!({"upload_id":id}))
 }
 /// The lock of one upload. Its appends and its commit write and read the file
@@ -555,8 +561,8 @@ pub(super) fn check_lane_capacity(state: &ModuleState, lane: &str) -> Answer<()>
     }
 }
 /// Records the job, and for inline audio the object staged by `stage`. Only a
-/// valid recording gets here, so only now older ones are deleted to make room
-/// for it. Call under the media gate.
+/// valid recording gets here, so only now older ones make room for it. Call
+/// under the media gate.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn admit(
     state: &ModuleState,
@@ -568,9 +574,11 @@ pub(super) fn admit(
     staged: Option<&str>,
 ) -> Answer<String> {
     let new_object = staged.is_some();
-    if new_object {
-        make_room(state, audio.bytes)?;
-    }
+    let room = if new_object {
+        find_room(state, audio.bytes)?
+    } else {
+        Room::default()
+    };
     let id = new_id(state)?;
     let object_id = match staged {
         Some(id) => id.to_owned(),
@@ -579,6 +587,7 @@ pub(super) fn admit(
     let now = clock_ms(state);
     mutate(state, |t| {
         if new_object {
+            room.take(t)?;
             t.execute("INSERT INTO media_objects(id,owner,mime,bytes,sha256,state,received,retained_ms) VALUES(?1,?2,?3,?4,?5,'committed',?4,?6)",params![object_id,owner,audio.mime,sql_i64(audio.bytes)?,audio.sha256,sql_i64(now.saturating_add(RETENTION_MS))?])?;
         }
         t.execute("INSERT INTO media_jobs(id,owner,client_id,binding,lane,object_id,state,accepted_ms,deadline_ms,retained_ms) VALUES(?1,?2,?3,?4,?5,?6,'queued',?7,?8,?9)",params![id,owner,request.client_job_id,binding.to_string(),lane,object_id,sql_i64(now)?,request.deadline_ms.map(|d|sql_i64(now.saturating_add(d))).transpose()?,sql_i64(now.saturating_add(RETENTION_MS))?])?;
@@ -588,6 +597,7 @@ pub(super) fn admit(
         )?;
         Ok(())
     })?;
+    room.delete_files(state);
     Ok(id)
 }
 
@@ -734,20 +744,17 @@ pub(super) fn observation(state: &ModuleState, owner: &str, p: Value) -> Answer<
 /// minute, and before a new recording is refused for lack of room.
 pub(super) fn sweep(state: &ModuleState, now: u64) -> Answer<()> {
     expire_deadlines(state, now)?;
-    let expired: Vec<(String, String)> = db(state, |c| {
-        let mut q=c.prepare(&format!("SELECT kind,id FROM media_objects o WHERE state IN ('open','committed') AND retained_ms<=?1 AND NOT {IN_USE}"))?;
-        let rows = q
-            .query_map([sql_i64(now)?], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect();
-        rows
-    })?;
-    for (kind, id) in expired {
-        // A file that can't be deleted must not stop housekeeping for other
-        // rows or fail other calls.
-        delete_object(state, &kind, &id)?;
-    }
     let tombstone_cutoff = now.saturating_sub(TOMBSTONE_MS);
-    mutate(state, |t| {
+    let expired: Vec<(String, String)> = mutate(state, |t| {
+        let expired = {
+            let mut q = t.prepare(&format!(
+                "UPDATE media_objects AS o SET state='gone'
+                 WHERE state IN ('open','committed') AND retained_ms<=?1 AND NOT {IN_USE}
+                 RETURNING kind,id"
+            ))?;
+            let rows = q.query_map([sql_i64(now)?], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
         t.execute("DELETE FROM media_observation_pages WHERE job_id IN (SELECT id FROM media_jobs WHERE expired=0 AND state NOT IN ('queued','running') AND retained_ms<=?1)",[sql_i64(now)?])?;
         // An expired job keeps only its replay binding and id, so a replay
         // inside the tombstone window still returns the original id.
@@ -761,8 +768,12 @@ pub(super) fn sweep(state: &ModuleState, now: u64) -> Answer<()> {
         // Gone objects keep their row for the same window, so a lost upload
         // still answers upload_gone rather than unknown_upload until then.
         t.execute("DELETE FROM media_objects WHERE state='gone' AND retained_ms<=?1 AND NOT EXISTS(SELECT 1 FROM media_jobs WHERE object_id=media_objects.id)",[sql_i64(tombstone_cutoff)?])?;
-        Ok(())
-    })
+        Ok(expired)
+    })?;
+    for (kind, id) in expired {
+        remove_file(state, file_name(&kind, &id));
+    }
+    Ok(())
 }
 pub(super) fn recover(state: &ModuleState) -> Answer<()> {
     let root = directory(state)?;

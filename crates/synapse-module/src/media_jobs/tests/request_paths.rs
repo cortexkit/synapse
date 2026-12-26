@@ -256,10 +256,12 @@ async fn media_unremovable_expired_audio_does_not_block_other_calls() {
             )
         })
         .unwrap();
-    // The stuck object stays charged and is retried later; the rest of the
-    // sweep still ran.
-    assert_eq!(object_state, "committed");
-    assert!(expired);
+    assert_eq!(object_state, "gone");
+    assert!(expired, "the rest of the sweep still ran");
+    // The file still counts against the storage limit, and maintenance tries
+    // again to delete it.
+    let leftovers = state.runtime.media.leftovers.lock().unwrap().clone();
+    assert_eq!(leftovers, BTreeSet::from([object.into()]));
     cleanup(root, state).await;
 }
 
