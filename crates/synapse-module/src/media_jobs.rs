@@ -734,6 +734,13 @@ fn admit_submission(state: &Arc<ModuleState>, owner: &str, params: Value) -> Ans
     {
         return Err(invalid("decision_id"));
     }
+    if request
+        .agent_id
+        .as_ref()
+        .is_some_and(|v| v.chars().count() > 256)
+    {
+        return Err(invalid("agent_id"));
+    }
     let (entry, backend, lane, guard, lease) = {
         let _disk = state.runtime.catalog_disk.lock().expect("catalog disk");
         let (entry, backend) = select(state, &request.model)?;

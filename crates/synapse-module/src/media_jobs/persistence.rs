@@ -533,11 +533,21 @@ pub(super) fn active_deadline(
     })
 }
 
+/// The members in which a repeated submit must equal the first one.
+const BOUND: [&str; 6] = [
+    "kind",
+    "input",
+    "model",
+    "decision_id",
+    "deadline_ms",
+    "agent_id",
+];
+
 pub(super) fn binding(p: &Value) -> Value {
     let mut result = json!({});
     // Hash each request member independently so replays can name the first
     // changed field without persisting inline recordings in the backup store.
-    for key in ["kind", "input", "model", "decision_id", "deadline_ms"] {
+    for key in BOUND {
         result[key] = json!(format!(
             "{:x}",
             Sha256::digest(serde_json::to_vec(&p[key]).expect("JSON member"))
@@ -573,8 +583,9 @@ pub(super) fn replay(
         return Ok(None);
     }
     let old: Value = serde_json::from_str(&old).map_err(internal)?;
-    for key in ["kind", "input", "model", "decision_id", "deadline_ms"] {
-        if old[key] != binding[key] {
+    for key in BOUND {
+        // A job from before an update may lack a member that is bound since.
+        if old.get(key).is_some_and(|old| *old != binding[key]) {
             return Err(fault("client_job_id_reuse", Some(key)));
         }
     }

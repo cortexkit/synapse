@@ -195,7 +195,7 @@ async fn media_asr_published_transcribe_conformance_report() {
 }
 
 async fn run_transcribe_conformance(model: &'static str) {
-    use crate::media_jobs::asr::tests::{asr_fixture, heard_speech, preload_companion};
+    use crate::media_jobs::asr::tests::asr_fixture;
     use cortexkit_role_media_conformance::checks::{CASES, STREAM_REALTIME_CASES};
     let mut counts = [0; 3];
     for &name in CASES
@@ -203,9 +203,6 @@ async fn run_transcribe_conformance(model: &'static str) {
         .filter(|name| !STREAM_REALTIME_CASES.contains(name))
     {
         let (root, state) = asr_fixture(&format!("{model}-{name}"), true);
-        if model == catalog::qwen_asr::MODEL {
-            preload_companion(&state, heard_speech).await;
-        }
         let subject = LocalSubject::new(state.clone(), model);
         let outcome = cortexkit_role_media_conformance::run_case(&subject, name).await;
         println!("MEDIA_CONFORMANCE {model} {name}: {outcome:?}");
@@ -225,5 +222,5 @@ async fn run_transcribe_conformance(model: &'static str) {
         "MEDIA_CONFORMANCE totals: passed={}, not_applicable={}, failed={}",
         counts[0], counts[1], counts[2]
     );
-    assert_eq!(counts, [20, 26, 0], "pinned kit applicability changed");
+    assert_eq!(counts, [20, 40, 0], "pinned kit applicability changed");
 }

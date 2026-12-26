@@ -661,7 +661,14 @@ async fn media_replay_is_principal_scoped_and_checks_raw_members_before_validati
         .unwrap()["job_id"]
         .clone();
     assert_eq!(done(&state, id.as_str().unwrap()).await["status"], "done");
-    for field in ["kind", "input", "model", "decision_id", "deadline_ms"] {
+    for field in [
+        "kind",
+        "input",
+        "model",
+        "decision_id",
+        "deadline_ms",
+        "agent_id",
+    ] {
         let mut changed = p.clone();
         changed[field] = json!({"invalid":"even malformed reused members must not start work"});
         let e = call(&state, "alice", "media.submit", changed)

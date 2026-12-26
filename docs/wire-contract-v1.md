@@ -312,7 +312,7 @@ The management registry in this snapshot is `embed.query`, `embed.batch`,
 
 ### Local batch transcription (`media-provider/v1`)
 
-This surface follows `cortexkit-role-media` 0.1.11. Successful RESPONSE bodies
+This surface follows `cortexkit-role-media` 0.3.3. Successful RESPONSE bodies
 are exactly `{result: answer}`; ERROR bodies are `{code, message, detail}` with
 `detail.class` (`permanent` or `transient`). Local transcription needs neither
 a vault credential nor a host binding and writes no usage or price record.
@@ -330,11 +330,13 @@ all of these operations with `flow_scope_refused`.
   en, es, et, fi, fr, hr, hu, it, lt, lv, mt, nl, pl, pt, ro, ru, sk, sl, sv, uk.
   Only Qwen3-ASR declares `bias_limit`.
 - **media.submit** {client_job_id, kind: "transcribe", model, input: {audio,
-  language?, bias?}, decision_id?, deadline_ms?} — mutate; returns `{job_id}`.
+  language?, bias?}, decision_id?, deadline_ms?, agent_id?} — mutate; returns `{job_id}`.
   `client_job_id` is 1–128 Unicode scalar values and is scoped to the principal.
   Replaying equal decoded JSON returns the original id, including after failure
-  or restart, without new work. A changed `kind`, `input`, `model`, `decision_id`
-  or `deadline_ms` refuses with `client_job_id_reuse {field}`, in that order.
+  or restart, without new work. A changed `kind`, `input`, `model`,
+  `decision_id`, `deadline_ms` or `agent_id` refuses with
+  `client_job_id_reuse {field}`, in that order. `agent_id`, at most 256 scalar
+  values, has no other effect: local jobs write no usage record that could name it.
   Refused submissions remember nothing. An undeclared audio MIME refuses permanent
   `unsupported {field: "input.audio.mime"}`. Language matching ignores case and
   accepts a hint extending a declared tag at a subtag boundary (`en-GB` matches
