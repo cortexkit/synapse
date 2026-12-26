@@ -162,39 +162,46 @@ fn companion_failure(mut error: Fault, id: &str) -> Fault {
 }
 
 impl Companion {
+    /// `text` is the job's own Qwen3-ASR lane. The job holds it, but its model
+    /// rests until this pass is over.
     fn transcribe(
         mut self,
         state: &ModuleState,
         audio: &Recording,
+        text: &mut Lane,
+        text_lane: &str,
     ) -> Answer<synapse_speech::Transcript> {
         let lane = &self.id;
         let result = (|| {
             check_self_check(state, &self.entry, &self.backend)?;
             self.cached.check_available(lane)?;
             let check = catalog_transcribe_lane(&self.entry, &self.backend).map_err(wire)?;
-            ensure_host(state, &self.entry, &self.backend, &check, &mut self.cached)
-                .map_err(wire)?;
-            let host = self.cached.host.as_ref().expect("loaded companion");
-            // Timing comes from Parakeet's decoded words. The intermediate
-            // encoder and decoder outputs used for certification aren't needed.
-            let result = host.transcribe_self_check(audio, |progress| {
-                tracing::trace!(target: "media", lane_id = lane, ?progress, "speech engine progress");
-            }).map_err(|error| {
-                if let Some(refusal) = worker_error::transcribe_worker_memory_error(&error) {
-                    return wire(refusal);
-                }
-                if let Some(retry) = host.quarantine_retry_after_ms() {
-                    return quarantined(lane, retry);
-                }
-                if let Some(refusal) = transcribe_host::in_process_memory_refusal(&error) {
-                    return wire(refusal);
-                }
-                tracing::warn!(target: "media", lane_id = lane, %error, "speech companion failed");
-                match error {
-                    transcribe_host::TranscribeHostError::Audio(_) => invalid("audio"),
-                    _ => fault("engine_crashed", None),
-                }
-            })?;
+            let step = || {
+                ensure_host(state, &self.entry, &self.backend, &check, &mut self.cached)
+                    .map_err(wire)?;
+                let host = self.cached.host.as_ref().expect("loaded companion");
+                // Timing comes from Parakeet's decoded words. The intermediate
+                // encoder and decoder outputs used for certification aren't needed.
+                host.transcribe_self_check(audio, |progress| {
+                    tracing::trace!(target: "media", lane_id = lane, ?progress, "speech engine progress");
+                }).map_err(|error| {
+                    if let Some(refusal) = worker_error::transcribe_worker_memory_error(&error) {
+                        return wire(refusal);
+                    }
+                    if let Some(retry) = host.quarantine_retry_after_ms() {
+                        return quarantined(lane, retry);
+                    }
+                    if let Some(refusal) = transcribe_host::in_process_memory_refusal(&error) {
+                        return wire(refusal);
+                    }
+                    tracing::warn!(target: "media", lane_id = lane, %error, "speech companion failed");
+                    match error {
+                        transcribe_host::TranscribeHostError::Audio(_) => invalid("audio"),
+                        _ => fault("engine_crashed", None),
+                    }
+                })
+            };
+            let result = pair::with_room(step, || text.make_room(&state.runtime, text_lane))?;
             tracing::trace!(target: "media", lane_id = lane, longest_progress_interval_ms = result.timing.longest_ms(), "speech engine progress summary");
             if !result.transcript.no_speech && result.transcript.words.is_empty() {
                 return Err(fault("engine_empty_result", None));
@@ -220,8 +227,11 @@ pub(super) fn run(
         duration_ms,
         _permit,
     } = pass;
+    // The worker may have begun its rest after repeated crashes while this job
+    // waited. Then the companion's pass would be for nothing.
+    cached.check_available(&backend.lane_id(&entry.id))?;
     let companion_id = companion.id.clone();
-    let timing = companion.transcribe(state, audio)?;
+    let timing = companion.transcribe(state, audio, cached, &backend.lane_id(&entry.id))?;
     #[cfg(test)]
     if !timing.no_speech {
         // The published media conformance tests script complete results,
@@ -271,11 +281,10 @@ pub(super) fn observe(
     command: catalog::qwen_asr::host::ObservationCommand,
     duration: u64,
 ) -> Answer<Value> {
-    if cached.asr.is_none() {
-        if !matches!(command, catalog::qwen_asr::host::ObservationCommand::Load) {
-            return Err(fault("model_not_loaded", None));
-        }
-        cached.asr = Some(catalog::qwen_asr::ensure_host(state, entry, backend).map_err(wire)?);
+    if matches!(command, catalog::qwen_asr::host::ObservationCommand::Load) {
+        ensure_asr(state, entry, backend, &mut cached).map_err(wire)?;
+    } else if cached.asr.is_none() {
+        return Err(fault("model_not_loaded", None));
     }
     cached
         .asr
@@ -285,7 +294,63 @@ pub(super) fn observe(
         .map_err(wire)
 }
 
+/// Loads the lane's engine through its self-check unless one is cached that
+/// passed the current one.
+fn ensure_asr(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: &catalog::CatalogBackend,
+    cached: &mut Lane,
+) -> Result<(), WireOperationError> {
+    let lane = catalog_transcribe_lane(entry, backend)?;
+    let (check, _) = transcribe_self_check::key(state, &lane)?;
+    cached.retire_outdated(&state.runtime, &backend.lane_id(&entry.id), &check);
+    if cached.asr.is_none() {
+        cached.asr = Some(catalog::qwen_asr::ensure_host(state, entry, backend)?);
+        cached.passed = Some(check);
+    }
+    Ok(())
+}
+
+/// Runs the lane's self-check if it is still needed: a recording may have
+/// loaded the engine, and so checked it, while this waited for the lane.
+pub(super) fn revalidate(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: &catalog::CatalogBackend,
+    cached: &mut Lane,
+) -> Result<(), WireOperationError> {
+    if cached.asr.is_some() {
+        return ensure_asr(state, entry, backend, cached);
+    }
+    if catalog_self_check_projection(state, entry, backend)?["state"] == "passed" {
+        return Ok(());
+    }
+    ensure_asr(state, entry, backend, cached)?;
+    // Nobody asked for this large model yet, so it doesn't stay in memory.
+    cached.release(&state.runtime, &backend.lane_id(&entry.id));
+    Ok(())
+}
+
 fn transcribe(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: &catalog::CatalogBackend,
+    audio: &Recording,
+    cached: &mut Lane,
+    options: &Options,
+    lane: &str,
+) -> Answer<qwen::ParsedTranscript> {
+    pair::with_room(
+        || transcribe_once(state, entry, backend, audio, cached, options, lane),
+        || {
+            residency::companion_lane(&state.runtime, backend)
+                .is_some_and(|resting| pair::unload_resting(state, &resting))
+        },
+    )
+}
+
+fn transcribe_once(
     state: &ModuleState,
     entry: &catalog::CatalogEntry,
     backend: &catalog::CatalogBackend,
@@ -318,18 +383,16 @@ fn transcribe(
             .map_err(error);
         }
     }
-    if cached.asr.is_none() {
-        cached.asr = Some(catalog::qwen_asr::ensure_host(state, entry, backend).map_err(wire)?);
-    }
-    cached
-        .asr
-        .as_mut()
-        .expect("loaded Qwen3-ASR host")
-        .transcribe_samples(
-            audio.samples_16khz(),
-            &options.terms,
-            options.language.as_deref(),
-            lane,
-        )
-        .map_err(error)
+    ensure_asr(state, entry, backend, cached).map_err(wire)?;
+    let host = cached.asr.as_mut().expect("loaded Qwen3-ASR host");
+    let result = host.transcribe_samples(
+        audio.samples_16khz(),
+        &options.terms,
+        options.language.as_deref(),
+        lane,
+    );
+    result.map_err(|e| match host.quarantine_retry_after_ms() {
+        Some(retry) => quarantined(lane, retry),
+        None => error(e),
+    })
 }

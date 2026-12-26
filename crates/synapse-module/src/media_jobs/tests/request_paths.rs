@@ -458,3 +458,93 @@ async fn media_deadline_ends_the_job_that_is_asked_for() {
     drop(busy);
     cleanup(root, state).await;
 }
+
+#[tokio::test]
+async fn media_job_whose_engine_panics_ends_as_failed() {
+    let (root, state) = fixture("media-panic", true);
+    *state.runtime.media.runner.lock().unwrap() =
+        Some(Arc::new(|_, _| panic!("the test's engine panics")));
+    let id = call(&state, "alice", "media.submit", request("panics"))
+        .await
+        .unwrap()["job_id"]
+        .clone();
+    let status = done(&state, id.as_str().unwrap()).await;
+    assert_eq!(status["status"], "failed");
+    assert_eq!(status["failure"]["code"], "engine_crashed");
+    assert_eq!(status["failure"]["class"], "transient");
+    cleanup(root, state).await;
+}
+
+/// Only Linux and Windows have drivers of their own, so this names the lane
+/// instead of asking for one that runs here.
+#[test]
+fn a_loaded_speech_model_checks_itself_again_after_a_new_gpu_driver() {
+    let (root, state) = fixture("media-new-driver", true);
+    let entry = state.runtime.release_catalog.entry(MODEL).unwrap();
+    let backend = entry.backend("cuda").unwrap();
+    let install_driver = |release: &str| {
+        state.runtime.backends.set_observed(
+            "cuda",
+            json!({"device_name": "Test GPU", "driver_version": release}),
+        );
+    };
+    install_driver("580.1");
+    let lane = catalog_transcribe_lane(entry, backend).unwrap();
+    transcribe_self_check::ensure_direct(
+        &state,
+        &lane,
+        || Ok(()),
+        || Ok(()),
+        |_| {},
+        |_, _, _| Ok((Duration::from_millis(37), None)),
+    )
+    .unwrap();
+    let loads = Arc::new(AtomicUsize::new(0));
+    let profile =
+        transcribe_host::TranscribeProfile::pinned(backend.profile.as_deref().unwrap()).unwrap();
+    *state.runtime.media.loader.lock().unwrap() = Some(Arc::new({
+        let loads = loads.clone();
+        move |_| {
+            loads.fetch_add(1, Ordering::SeqCst);
+            // Hears silence in everything, which no self-check accepts.
+            Ok(transcribe_host::TranscribeHost::in_process_for_test(
+                profile.clone(),
+                |request| {
+                    Ok(synapse_core::TranscribeOutput {
+                        valid_encoder_frames: request.valid_mel_frames.div_ceil(8),
+                        ..Default::default()
+                    })
+                },
+            ))
+        }
+    }));
+    let recording = Recording::decode(audio()).unwrap();
+    let mut cached = Lane::default();
+    let mut transcribe = || run(&state, entry, backend, &recording, &mut cached, false);
+    transcribe().unwrap();
+    transcribe().unwrap();
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
+
+    install_driver("580.2");
+    assert_eq!(transcribe().unwrap_err().0["code"], "self_check_failed");
+    assert_eq!(loads.load(Ordering::SeqCst), 2);
+    let check = transcribe_self_check::projection(&state, &lane).unwrap();
+    assert_eq!(check["state"], "failed");
+    *state.runtime.media.loader.lock().unwrap() = None;
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_remembered_speech_refusal_tells_the_time_that_is_left() {
+    let mut refusal = fault("engine_crashed", None);
+    refusal.0["detail"]["retry_after_ms"] = json!(30_000);
+    let mut lane = Lane {
+        // Remembered 20 seconds ago.
+        retry: Some((Instant::now() + Duration::from_secs(10), refusal)),
+        ..Lane::default()
+    };
+    let error = lane.check_available("lane").unwrap_err();
+    let left = error.0["detail"]["retry_after_ms"].as_u64().unwrap();
+    assert!((1..=10_000).contains(&left), "{left}");
+}

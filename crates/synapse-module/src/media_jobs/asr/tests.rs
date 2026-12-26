@@ -445,3 +445,146 @@ async fn media_asr_duration_refusal_precedes_both_engines() {
     assert_eq!(status["failure"]["detail"]["max_duration_ms"], cap);
     cleanup(root, state).await;
 }
+
+/// An engine whose worker process never starts.
+#[cfg(unix)]
+fn stand_in(rests: bool) -> host::Host {
+    let worker =
+        worker_host::WorkerEngine::new(worker_host::WorkerHostConfig::new("unused", "unused"))
+            .unwrap();
+    let model = worker.insert_loaded_model_for_test("asr".into(), 0, 0, None);
+    if rests {
+        worker.quarantine_transcribe_for_test(&model);
+    }
+    host::Host::worker_for_test(worker, model)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn media_asr_startup_check_leaves_a_model_alone_that_a_recording_loaded_meanwhile() {
+    let (root, state) = asr_fixture("media-asr-recheck", true);
+    let (entry, backend) = select(&state, ASR).unwrap();
+    let lane = backend.lane_id(&entry.id);
+    let check = catalog_self_check_key(&state, &entry, &backend).unwrap().0;
+    let mut recording = lane_cache(&state.runtime, &lane).lock_owned().await;
+    let recheck = revalidate_catalog_lane(state.clone(), entry, backend);
+    let (checked, ()) = tokio::join!(recheck, async {
+        // The first poll of the check left it waiting for the lane.
+        recording.asr = Some(stand_in(false));
+        recording.passed = Some(check);
+        set_lane_state(&state.runtime, &lane, ModelRuntimeState::Ready);
+        drop(recording);
+    });
+    // These files can't be loaded, so a second engine would have failed.
+    checked.unwrap();
+    let left = lane_state(&state.runtime, &lane);
+    assert!(matches!(left, ModelRuntimeState::Ready), "{left:?}");
+    assert!(lane_cache(&state.runtime, &lane).lock().await.asr.is_some());
+    unload(&state.runtime, None, false, ()).await.unwrap();
+    cleanup(root, state).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn media_asr_worker_that_rests_refuses_new_and_waiting_recordings() {
+    let (root, state) = asr_fixture("media-asr-rest", true);
+    preload_companion(&state, |_| panic!("a refused recording needs no timing")).await;
+    let (entry, backend) = select(&state, ASR).unwrap();
+    let lane = backend.lane_id(&entry.id);
+    let mut busy = lane_cache(&state.runtime, &lane).lock_owned().await;
+    let waiting = call(&state, "alice", "media.submit", asr_request("waiting"))
+        .await
+        .unwrap();
+    busy.asr = Some(stand_in(true));
+    drop(busy);
+    let status = done(&state, waiting["job_id"].as_str().unwrap()).await;
+    assert_eq!(status["failure"]["code"], "engine_crashed", "{status}");
+    assert_eq!(status["failure"]["detail"]["quarantined"], true);
+    assert_eq!(status["failure"]["detail"]["lane_id"], lane);
+
+    // Submits look at the rest only while no job holds the lane.
+    drop(lane_cache(&state.runtime, &lane).lock().await);
+    let refusal = call(&state, "alice", "media.submit", asr_request("new"))
+        .await
+        .unwrap_err();
+    assert_eq!(refusal.0["code"], "engine_crashed");
+    assert_eq!(refusal.0["detail"]["quarantined"], true);
+    assert!(refusal.0["detail"]["retry_after_ms"].as_u64().unwrap() > 60_000);
+    unload(&state.runtime, None, false, ()).await.unwrap();
+    cleanup(root, state).await;
+}
+
+#[tokio::test]
+async fn media_asr_without_gpu_memory_for_both_models_unloads_a_resting_companion() {
+    let (root, state) = asr_fixture("media-asr-takes-turns", true);
+    let (entry, backend) = companion_backend(&state);
+    let companion = backend.lane_id(&entry.id);
+    let unloads = Arc::new(AtomicUsize::new(0));
+    let profile = TranscribeProfile::pinned(backend.profile.as_deref().unwrap()).unwrap();
+    let host = TranscribeHost::in_process_for_test(profile, heard_speech);
+    lane_cache(&state.runtime, &companion).lock().await.host = Some({
+        let unloads = unloads.clone();
+        host.with_unload_hook_for_test(move || {
+            unloads.fetch_add(1, Ordering::SeqCst);
+        })
+    });
+    let attempts = Arc::new(AtomicUsize::new(0));
+    *state.runtime.media.asr_engine.lock().unwrap() = Some(Arc::new({
+        let (attempts, unloads) = (attempts.clone(), unloads.clone());
+        move |_, _| {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            if unloads.load(Ordering::SeqCst) == 0 {
+                return Err(crate::engine_error_to_wire(metal_memory_refusal()));
+            }
+            Ok(generated("the and", false))
+        }
+    }));
+
+    // Another recording waits for the companion.
+    let waiting = lane_serving_gate(&state.runtime, &companion)
+        .try_read_owned()
+        .unwrap();
+    let (_, status) = submit_and_wait(&state, asr_request("busy")).await;
+    assert_eq!(status["failure"]["code"], "engine_crashed", "{status}");
+    assert_eq!(
+        status["failure"]["detail"]["reason"],
+        "device_memory_exhausted"
+    );
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(unloads.load(Ordering::SeqCst), 0);
+
+    drop(waiting);
+    let (_, status) = submit_and_wait(&state, asr_request("resting")).await;
+    assert_eq!(status["status"], "done", "{status}");
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    assert_eq!(unloads.load(Ordering::SeqCst), 1);
+    cleanup(root, state).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn media_parakeet_without_gpu_memory_unloads_a_resting_qwen_model() {
+    for model in [ASR, MODEL] {
+        let (root, state) = asr_fixture("media-parakeet-takes-turns", true);
+        let attempts = AtomicUsize::new(0);
+        preload_companion(&state, move |request| {
+            if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(metal_memory_refusal());
+            }
+            Ok(EngineOutput {
+                valid_encoder_frames: request.valid_mel_frames.div_ceil(8),
+                ..Default::default()
+            })
+        })
+        .await;
+        let (entry, backend) = select(&state, ASR).unwrap();
+        let qwen = lane_cache(&state.runtime, &backend.lane_id(&entry.id));
+        qwen.lock().await.asr = Some(stand_in(false));
+        let mut params = request(model);
+        params["model"] = json!(model);
+        let (_, status) = submit_and_wait(&state, params).await;
+        assert_eq!(status["status"], "done", "{model}: {status}");
+        assert!(qwen.lock().await.asr.is_none(), "{model}");
+        cleanup(root, state).await;
+    }
+}

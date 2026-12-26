@@ -367,14 +367,18 @@ all of these operations with `flow_scope_refused`.
 - **media.upload_commit** {upload_id} — mutate; refuses `upload_size_mismatch`
   while `received` is below the stated size, then verifies size and lowercase hex
   SHA-256, then returns `{state: "committed", sha256, mime, bytes}`. The upload id
-  becomes the object id. States are `open`, `committed`, `gone`. Unknown/foreign
+  becomes the object id. States are `open`, `committed`, `gone`; an upload that a
+  certification rerun uses counts as gone. Unknown/foreign
   uploads give `unknown_upload`; append or commit to an upload that expired, was
   lost on restart or was deleted to make room gives `upload_gone`.
 - **media.read** {object_id, offset, length} — query; returns `{data}` base64,
   with length 1–2,097,152 bytes. Unknown/foreign/gone objects give `unknown_object`
   here and wherever a request names an object; uncommitted uploads give
   `upload_not_committed`. Object facts are authoritative;
-  mismatches give `object_mismatch {field: "input.audio"}`.
+  mismatches give `object_mismatch {field: "input.audio"}`. A stored recording
+  whose file can't be read at the moment gives a transient `store_failure` with
+  `retry_after_ms`; one that is shorter than its stated size gives a permanent
+  `store_failure`, and only a new upload helps.
 - **certify.transcribe_observation** {job_id, part, page} — query; available only
   in certification observation mode, otherwise `certify_observation_disabled`.
   Like the two certification operations below, it is principal-scoped and refused
@@ -516,7 +520,10 @@ These execution failures are reported in `media.status`:
 
 Companion failures include `failure.detail.companion_lane_id` and fail the
 whole job. A companion device-memory failure can report `engine_crashed` with
-`failure.detail.reason` set to `device_memory_exhausted`.
+`failure.detail.reason` set to `device_memory_exhausted`. If the GPU has too
+little memory for both models, the one that nobody uses is unloaded and the
+refused step runs once more; only a second refusal, or one while the other model
+is in use, fails the job.
 
 #### Admission limits and retention
 

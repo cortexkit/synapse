@@ -284,6 +284,19 @@ impl Host {
         })
     }
 
+    #[cfg(all(test, unix))]
+    pub(crate) fn worker_for_test(worker: WorkerEngine, loaded: LoadedModel) -> Self {
+        let tokenizer = Tokenizer::from_pinned_bytes(
+            include_bytes!("../../../../synapse-speech/assets/qwen3-asr/vocab.json"),
+            include_bytes!("../../../../synapse-speech/assets/qwen3-asr/merges.txt"),
+        );
+        Self {
+            tokenizer: tokenizer.unwrap(),
+            backend: Backend::Worker(worker, loaded),
+            observation: observation::Buffers::default(),
+        }
+    }
+
     pub(crate) fn transcribe_samples(
         &mut self,
         samples_16khz: &[f32],

@@ -124,6 +124,22 @@ fn transcribe_result_requires_shared_frame_count_and_clamps_to_original_duration
 }
 
 #[test]
+fn transcribe_timing_counts_the_decoding_of_the_recording_once() {
+    let host = TranscribeHost::in_process_for_test(profile(), |request| {
+        Ok(TranscribeOutput {
+            valid_encoder_frames: request.valid_mel_frames.div_ceil(8),
+            ..Default::default()
+        })
+    });
+    let mut recording = Recording::decode(wav(1600, 16_000)).unwrap();
+    assert!(recording.decode_time > std::time::Duration::ZERO);
+    // Long enough that the work of this test doesn't matter beside it.
+    recording.decode_time = std::time::Duration::from_secs(600);
+    let result = host.transcribe(&recording, |_| {}).unwrap();
+    assert!((600_000..1_200_000).contains(&result.timing.longest_ms()));
+}
+
+#[test]
 fn transcribe_workers_never_reuse_other_lane_ids_or_hello_bindings() {
     let existing = WorkerHostConfig::new("worker", "runtime");
     let mut a = existing.clone();
@@ -185,16 +201,16 @@ fn transcribe_host_self_check_keeps_observe_off_and_refuses_audio_before_worker_
     profile.max_duration_ms = 100;
     let host = TranscribeHost::worker_for_test(profile, engine, model);
     let result = host
-        .transcribe_self_check(&Recording::decode(&audio).unwrap(), |_| {
+        .transcribe_self_check(&Recording::decode(audio).unwrap(), |_| {
             panic!("not a Metal lane")
         })
         .unwrap();
     assert!(result.transcript.no_speech);
     assert!(result.observation.is_none());
     assert!(result.transcript_frame.is_empty());
-    assert!(Recording::decode(b"not a WAV").is_err());
+    assert!(Recording::decode(b"not a WAV".to_vec()).is_err());
     assert!(matches!(
-        host.transcribe(&Recording::decode(&wav(1601, 16_000)).unwrap(), |_| {}),
+        host.transcribe(&Recording::decode(wav(1601, 16_000)).unwrap(), |_| {}),
         Err(TranscribeHostError::DurationLimit(_))
     ));
     assert_eq!(calls.load(Ordering::Relaxed), 1);

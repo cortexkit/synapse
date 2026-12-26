@@ -446,6 +446,29 @@ async fn catalog_transcribe_models_download_installs_checksum_pinned_files_witho
     fs::remove_dir_all(root).unwrap();
 }
 
+#[tokio::test]
+async fn unloading_a_speech_lane_answers_as_its_status_does() {
+    let (root, state) = isolated_catalog_state("speech-unload", true);
+    install_record(
+        &state,
+        state.runtime.release_catalog.entry(SPEECH).unwrap(),
+        "metal",
+    );
+    let params = |lane: &str| json!({"model_id": format!("{SPEECH}-{lane}")});
+    let unloaded = model_unload(state.clone(), params("metal")).await;
+    let status = model_status(state.clone(), params("metal")).await;
+    assert_eq!(
+        response_result(unloaded, "model.unload"),
+        response_result(status, "model.status")
+    );
+    // A reserved name that the catalog has no lane for.
+    let id = json!({"model_id": format!("{}-ane", catalog::qwen_asr::MODEL)});
+    let reply = response_result(model_unload(state.clone(), id).await, "model.unload");
+    assert_eq!(reply["error"]["code"], "unknown_model");
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// Both speech models serve from engines outside the model slots. Their rows
 /// have the same shape, and their state is that of the engine.
 #[tokio::test]

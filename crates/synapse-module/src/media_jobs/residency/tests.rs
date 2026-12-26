@@ -35,7 +35,7 @@ async fn preload(
         )
         .with_unload_hook_for_test(on_unload),
     );
-    finished(&state.runtime, id, &backend);
+    finished(state, id, &backend);
     cache
 }
 
@@ -220,6 +220,27 @@ async fn speech_idle_skips_running_job_and_counts_from_completion() {
         "job just finished"
     );
     advance(SPEECH_IDLE_LIMIT).await;
+    sweep_once(&state).await;
+    assert!(cache.try_lock().unwrap().host.is_none());
+    cleanup(root, state).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn speech_idle_counts_the_time_a_computer_slept() {
+    let (root, state) = fixture("speech-idle-sleep", true);
+    // Only the wall clock goes on during sleep.
+    let start = crate::now_ms();
+    let clock = |now| *state.runtime.media.clock.lock().unwrap() = Some(now);
+    clock(start);
+    let cache = preload(&state, MODEL, || {}).await;
+    let (entry, backend) = select(&state, MODEL).unwrap();
+    let gate = lane_serving_gate(&state.runtime, &backend.lane_id(&entry.id));
+    let in_use = gate.try_read_owned().unwrap();
+
+    clock(start + 8 * 3_600_000);
+    sweep_once(&state).await;
+    assert!(cache.try_lock().unwrap().host.is_some(), "lane is in use");
+    drop(in_use);
     sweep_once(&state).await;
     assert!(cache.try_lock().unwrap().host.is_none());
     cleanup(root, state).await;

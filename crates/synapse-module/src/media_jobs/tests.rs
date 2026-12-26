@@ -218,7 +218,7 @@ async fn certify_snapshot_includes_a_loaded_transcribe_only_lane() {
             ..Default::default()
         })
     });
-    host.transcribe(&Recording::decode(&wav).unwrap(), |_| {})
+    host.transcribe(&Recording::decode(wav).unwrap(), |_| {})
         .unwrap();
     cache.lock().await.host = Some(host);
 

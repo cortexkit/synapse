@@ -348,7 +348,8 @@ pub(crate) async fn model_unload(state: Arc<ModuleState>, params: Value) -> Hand
             ),
         ));
     }
-    let catalog_lane = resolved_catalog_lane(&state.runtime, &params.model_id).is_some();
+    let declared = resolved_catalog_lane(&state.runtime, &params.model_id);
+    let catalog_lane = declared.is_some();
     // Unload never waits: an in-flight inference (including one whose caller
     // has gone but whose reply is still draining) holds the serving gate.
     let catalog_guards = if catalog_lane {
@@ -374,12 +375,7 @@ pub(crate) async fn model_unload(state: Arc<ModuleState>, params: Value) -> Hand
     } else {
         None
     };
-    if state
-        .runtime
-        .release_catalog
-        .resolve_reserved(&params.model_id)
-        .is_some_and(|(entry, _)| entry.task == "transcribe")
-    {
+    if let Some((entry, backend)) = declared.filter(|(entry, _)| entry.task == "transcribe") {
         // The unload keeps this call's lane guards until the host has retired,
         // even if the caller stops waiting.
         return match media_jobs::unload(
@@ -390,7 +386,14 @@ pub(crate) async fn model_unload(state: Arc<ModuleState>, params: Value) -> Hand
         )
         .await
         {
-            Ok(()) => result_outcome(json!({"model_id":params.model_id,"state":"unloaded"})),
+            Ok(()) => {
+                let lane = InventoryModel::Speech(SpeechLane {
+                    entry,
+                    backend,
+                    state: ModelRuntimeState::Unloaded,
+                });
+                result_outcome(model_status_payload(state.module_generation, &lane))
+            }
             Err(error) => result_outcome(error_payload(&state, error)),
         };
     }

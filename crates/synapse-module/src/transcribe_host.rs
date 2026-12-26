@@ -101,14 +101,22 @@ pub struct Recording {
     samples: Vec<f32>,
     /// Length, rate and channels as sent.
     source: WavInfo,
+    /// How long decoding and resampling took. Certification counts it as work
+    /// before the engine's first sign of progress.
+    decode_time: std::time::Duration,
     /// The file itself, for scripted engines that check what they were given.
     #[cfg(test)]
     pub(crate) wav: Vec<u8>,
 }
 
 impl Recording {
-    pub fn decode(wav: &[u8]) -> synapse_speech::Result<Self> {
-        let audio = synapse_speech::decode_wav(wav)?;
+    /// Takes the whole file, because a long recording at a high sample rate
+    /// needs hundreds of megabytes: they are free again before the resampling.
+    pub fn decode(wav: Vec<u8>) -> synapse_speech::Result<Self> {
+        let start = std::time::Instant::now();
+        let audio = synapse_speech::decode_wav(&wav)?;
+        #[cfg(not(test))]
+        drop(wav);
         Ok(Self {
             source: WavInfo {
                 sample_frames: audio.samples.len() as u64,
@@ -116,8 +124,9 @@ impl Recording {
                 channels: audio.channels,
             },
             samples: audio.into_samples_16khz()?,
+            decode_time: start.elapsed(),
             #[cfg(test)]
-            wav: wav.to_vec(),
+            wav,
         })
     }
 
@@ -135,7 +144,7 @@ pub fn prepare_wav(
     wav: &[u8],
     mode: ObservationMode,
 ) -> Result<PreparedTranscription, TranscribeHostError> {
-    prepare(profile, &Recording::decode(wav)?, mode)
+    prepare(profile, &Recording::decode(wav.to_vec())?, mode)
 }
 
 fn prepare(
@@ -506,7 +515,7 @@ impl TranscribeHost {
     ) -> Result<TranscribeResult, TranscribeHostError> {
         let start = std::time::Instant::now();
         let prepared = prepare(&self.profile, recording, mode)?;
-        let frontend = start.elapsed();
+        let frontend = recording.decode_time + start.elapsed();
         let mut result = self.transcribe_prepared(prepared, metal_progress)?;
         result
             .timing

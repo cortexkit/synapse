@@ -172,7 +172,7 @@ The Neural Engine limit is shorter because it is the longest length tested on th
 
 **Lists of names.** `qwen3-asr-1.7b` takes up to 30 names or terms with a recording. If the list is longer, it uses the first 30, and the answer says how many it left out. `parakeet-tdt-0.6b-v3` refuses a recording that comes with a list.
 
-**GPU memory.** Before a recording starts, the engine checks that the GPU has enough free memory for it. If not, it refuses the recording, and the caller can try again after 30 seconds. A speech model that nobody used for 10 minutes is unloaded, and the next recording loads it again.
+**GPU memory.** Before a recording starts, the engine checks that the GPU has enough free memory for it. If not, it refuses the recording, and the caller can try again after 30 seconds. `qwen3-asr-1.7b` works together with `parakeet-tdt-0.6b-v3`. If the two don't fit on the GPU at the same time, they take turns: the one that isn't working is unloaded first. A speech model that nobody used for 10 minutes is unloaded, and the next recording loads it again.
 
 ### Self-checks
 

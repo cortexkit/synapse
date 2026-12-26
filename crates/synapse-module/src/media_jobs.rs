@@ -17,13 +17,15 @@ use transcribe_host::Recording;
 
 mod asr;
 mod lane_state;
+mod pair;
 mod persistence;
 mod removal;
 mod residency;
 mod results;
 #[cfg(test)]
 mod tests;
-pub(super) use lane_state::{lane_state, set_lane_state, track_load};
+use lane_state::set_lane_state;
+pub(super) use lane_state::{lane_state, track_load};
 pub(super) use removal::{holders, QuietLane};
 
 const RETENTION_MS: u64 = 3_600_000;
@@ -58,6 +60,8 @@ pub(super) struct Runtime {
     /// Submits per lane that passed the install check but have not yet
     /// recorded their job; catalog removal treats them as holders.
     admitting: Mutex<BTreeMap<String, usize>>,
+    /// Uploads that a certification rerun uses now and deletes afterwards.
+    reruns: Mutex<BTreeSet<String>>,
     #[cfg(test)]
     runner: Mutex<Option<Arc<TestRunner>>>,
     #[cfg(test)]
@@ -139,6 +143,9 @@ fn clock_ms(state: &ModuleState) -> u64 {
 struct Lane {
     host: Option<transcribe_host::TranscribeHost>,
     asr: Option<catalog::qwen_asr::host::Host>,
+    /// The self-check that the loaded engine passed. Tests that put an engine
+    /// here themselves leave it out, and that engine then serves unchecked.
+    passed: Option<String>,
     retry: Option<(Instant, Fault)>,
 }
 #[derive(Clone, Debug)]
@@ -508,35 +515,50 @@ async fn run_job(
     } else {
         None
     };
-    let _ = tokio::task::spawn_blocking(move || {
-        let cached = &mut *owner;
-        let _pause_guard = guard;
-        match persistence::start(&state, &job_id) {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(error) => {
-                tracing::error!(error = %error.0, "media job could not be started");
-                results::finish(&state, &job_id, Err(results::not_saved()));
-                return;
+    let ended = {
+        let (state, job_id) = (state.clone(), job_id.clone());
+        let (lane, backend) = (lane.clone(), backend.clone());
+        tokio::task::spawn_blocking(move || {
+            let cached = &mut *owner;
+            let _pause_guard = guard;
+            match persistence::start(&state, &job_id) {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => {
+                    tracing::error!(error = %error.0, "media job could not be started");
+                    results::finish(&state, &job_id, Err(results::not_saved()));
+                    return;
+                }
             }
-        }
-        let result = if let Some(error) = duration_failure {
-            Err(error)
-        } else {
-            persistence::job_audio(&state, &job_id)
-                .and_then(|bytes| decode(&bytes))
-                .and_then(|recording| match asr {
-                    Some(pass) => asr::run(&state, &entry, &backend, &recording, cached, pass?),
-                    None => run(&state, &entry, &backend, &recording, cached, true),
-                })
-        };
-        note_rest(&state.runtime, &lane, cached);
-        // Before the job shows as done, so whoever sees it done also sees
-        // its lane as just used.
-        residency::finished(&state.runtime, lane, &backend);
-        results::finish(&state, &job_id, result);
-    })
-    .await;
+            let result = if let Some(error) = duration_failure {
+                Err(error)
+            } else {
+                persistence::job_audio(&state, &job_id)
+                    .and_then(decode)
+                    .and_then(|recording| match asr {
+                        Some(pass) => asr::run(&state, &entry, &backend, &recording, cached, pass?),
+                        None => run(&state, &entry, &backend, &recording, cached, true),
+                    })
+            };
+            note_rest(&state.runtime, &lane, cached);
+            // Before the job shows as done, so whoever sees it done also sees
+            // its lane as just used.
+            residency::finished(&state, lane, &backend);
+            results::finish(&state, &job_id, result);
+        })
+        .await
+    };
+    if let Err(error) = ended {
+        // The engine or a decoder panicked. Without an outcome the job would
+        // stay running, and keep its place in the lane, until a restart.
+        tracing::error!(%job_id, lane_id = %lane, %error, "speech job ended without a result");
+        let _ = blocking(move || {
+            residency::finished(&state, lane, &backend);
+            results::finish(&state, &job_id, Err(fault("engine_crashed", None)));
+            Ok(())
+        })
+        .await;
+    }
 }
 
 type AdmissionGuard = (
@@ -584,16 +606,16 @@ fn check_self_check(
 impl Lane {
     fn check_available(&mut self, lane: &str) -> Answer<()> {
         if let Some((until, error)) = &self.retry {
-            if Instant::now() < *until {
-                return Err(error.clone());
+            let left = until.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                let mut error = error.clone();
+                error.0["detail"]["retry_after_ms"] =
+                    json!(left.as_nanos().div_ceil(1_000_000) as u64);
+                return Err(error);
             }
         }
         self.retry = None;
-        if let Some(retry) = self
-            .host
-            .as_ref()
-            .and_then(|host| host.quarantine_retry_after_ms())
-        {
+        if let Some(retry) = self.rest_ms() {
             return Err(quarantined(lane, retry));
         }
         Ok(())
@@ -750,7 +772,7 @@ fn admit_submission(state: &Arc<ModuleState>, owner: &str, params: Value) -> Ans
     let is_inline = inline.is_some();
     let bytes = match inline {
         Some(bytes) => bytes,
-        None => persistence::read_object(state, audio.object_id.as_deref().unwrap_or(""))?,
+        None => persistence::read_object(state, &audio)?,
     };
     #[cfg(test)]
     {
@@ -907,7 +929,7 @@ async fn wait_while_queued<T>(
     }
 }
 
-fn decode(wav: &[u8]) -> Answer<Recording> {
+fn decode(wav: Vec<u8>) -> Answer<Recording> {
     Recording::decode(wav).map_err(|_| invalid("audio"))
 }
 
@@ -927,38 +949,45 @@ fn run(
         }
     }
     let lane = catalog_transcribe_lane(entry, backend).map_err(wire)?;
-    ensure_host(state, entry, backend, &lane, cached).map_err(wire)?;
-    let host = cached.host.as_ref().expect("loaded speech host");
-    let result = if observe {
-        host.transcribe(audio, |_| {})
-    } else {
-        host.transcribe_self_check(audio, |_| {})
-    }
-    .map_err(|e| {
-        if let Some(refusal) = worker_error::transcribe_worker_memory_error(&e) {
-            return wire(refusal);
-        }
-        if let Some(retry) = host.quarantine_retry_after_ms() {
-            return quarantined(&backend.lane_id(&entry.id), retry);
-        }
-        if let Some(refusal) = transcribe_host::in_process_memory_refusal(&e) {
-            return wire(refusal);
-        }
-        match e {
-            transcribe_host::TranscribeHostError::Audio(_)
-            | transcribe_host::TranscribeHostError::DurationLimit(_) => invalid("audio"),
-            error => {
-                tracing::warn!(
-                    target: "media",
-                    lane_id = %catalog::lane_id(&entry.id, &backend.backend),
-                    audio_duration_ms = audio.duration_ms(),
-                    %error,
-                    "speech engine failed"
-                );
-                fault("engine_crashed", None)
+    let step = || {
+        ensure_host(state, entry, backend, &lane, cached).map_err(wire)?;
+        let host = cached.host.as_ref().expect("loaded speech host");
+        let heard = if observe {
+            host.transcribe(audio, |_| {})
+        } else {
+            host.transcribe_self_check(audio, |_| {})
+        };
+        heard.map_err(|e| {
+            if let Some(refusal) = worker_error::transcribe_worker_memory_error(&e) {
+                return wire(refusal);
             }
-        }
+            if let Some(retry) = host.quarantine_retry_after_ms() {
+                return quarantined(&backend.lane_id(&entry.id), retry);
+            }
+            if let Some(refusal) = transcribe_host::in_process_memory_refusal(&e) {
+                return wire(refusal);
+            }
+            match e {
+                transcribe_host::TranscribeHostError::Audio(_)
+                | transcribe_host::TranscribeHostError::DurationLimit(_) => invalid("audio"),
+                error => {
+                    tracing::warn!(
+                        target: "media",
+                        lane_id = %catalog::lane_id(&entry.id, &backend.backend),
+                        audio_duration_ms = audio.duration_ms(),
+                        %error,
+                        "speech engine failed"
+                    );
+                    fault("engine_crashed", None)
+                }
+            }
+        })
+    };
+    let result = pair::with_room(step, || {
+        residency::dependents(&state.runtime, &backend.lane_id(&entry.id))
+            .any(|resting| pair::unload_resting(state, &resting))
     })?;
+    let host = cached.host.as_ref().expect("loaded speech host");
     if !observe {
         return Ok(
             json!({"observe":false,"valid_encoder_frames":result.output.valid_encoder_frames,
@@ -991,8 +1020,9 @@ fn run(
     Ok(output)
 }
 
-/// Loads the lane's host through its speech self-check unless one is cached.
-/// A transient failure is remembered so submits refuse until it may pass.
+/// Loads the lane's host through its speech self-check unless one is cached
+/// that passed the current one. A transient failure is remembered so submits
+/// refuse until it may pass.
 fn ensure_host(
     state: &ModuleState,
     entry: &catalog::CatalogEntry,
@@ -1000,6 +1030,8 @@ fn ensure_host(
     lane: &transcribe_self_check::Lane,
     cached: &mut Lane,
 ) -> Result<(), WireOperationError> {
+    let (check, _) = transcribe_self_check::key(state, lane)?;
+    cached.retire_outdated(&state.runtime, &backend.lane_id(&entry.id), &check);
     if cached.host.is_some() {
         return Ok(());
     }
@@ -1018,6 +1050,7 @@ fn ensure_host(
     match transcribe_self_check::ensure(state, lane, load, |_| {}) {
         Ok(host) => {
             cached.host = Some(host);
+            cached.passed = Some(check);
             cached.retry = None;
             Ok(())
         }
@@ -1037,8 +1070,9 @@ fn ensure_host(
 
 /// Startup revalidation of a speech lane whose earlier self-check pass no
 /// longer applies to the current key. It takes the guards `media.submit`
-/// takes and loads the host through the same lane owner and self-check, and
-/// leaves the host cached for the lane's next job.
+/// takes and loads the host through the same lane owner and self-check. A
+/// Parakeet host stays cached for the lane's next job, a Qwen3-ASR host only if
+/// one was loaded before.
 pub(super) async fn revalidate(
     state: Arc<ModuleState>,
     entry: catalog::CatalogEntry,
@@ -1058,9 +1092,13 @@ pub(super) async fn revalidate(
     let mut cached = lane_cache(&state.runtime, &lane).lock_owned().await;
     tokio::task::spawn_blocking(move || {
         let _guards = (pause, serving);
-        let result = ensure_host(&state, &entry, &backend, &check, &mut cached);
+        let result = if backend.asr.is_some() {
+            asr::revalidate(&state, &entry, &backend, &mut cached)
+        } else {
+            ensure_host(&state, &entry, &backend, &check, &mut cached)
+        };
         note_rest(&state.runtime, &lane, &cached);
-        residency::finished(&state.runtime, lane, &backend);
+        residency::finished(&state, lane, &backend);
         result
     })
     .await
@@ -1086,55 +1124,71 @@ async fn observe_rerun(state: Arc<ModuleState>, owner: &str, params: Value) -> A
     if !state.runtime.certify_observation {
         return Err(fault("certify_observation_disabled", None));
     }
-    let (entry, backend, bytes, object, guard) = {
-        let (state, owner) = (state.clone(), owner.to_owned());
-        blocking(move || {
-            let input = {
-                let _gate = state.runtime.media.gate.lock().expect("media gate");
-                persistence::rerun_input(&state, &owner, &params)?
-            };
-            let (entry, backend) = select(&state, &input.lane)?;
-            // This rerun returns Parakeet token ids, frame positions and
-            // durations. ASR certification calls its own engine directly.
-            if backend.asr.is_some() {
-                return Err(unsupported("model"));
-            }
-            if backend.fingerprint != input.fingerprint {
-                return Err(fault("object_mismatch", Some("job_id")));
-            }
-            // The serving guard keeps removal out after the lease is gone.
-            let (guards, _lease) = {
-                let _disk = state.runtime.catalog_disk.lock().expect("catalog disk");
-                guard_installed(&state, &entry, &backend, &input.lane)?
-            };
+    let owner = owner.to_owned();
+    // As with a submit, the task that claims the upload also starts the one that
+    // uses and deletes it, so a caller that goes away can't come in between.
+    let rerun = blocking(move || {
+        let input = {
+            let _gate = state.runtime.media.gate.lock().expect("media gate");
+            persistence::rerun_input(&state, &owner, &params)?
+        };
+        let (entry, backend) = select(&state, &input.lane)?;
+        // This rerun returns Parakeet token ids, frame positions and
+        // durations. ASR certification calls its own engine directly.
+        if backend.asr.is_some() {
+            return Err(unsupported("model"));
+        }
+        if backend.fingerprint != input.fingerprint {
+            return Err(fault("object_mismatch", Some("job_id")));
+        }
+        // The serving guard keeps removal out after the lease is gone.
+        let (guards, _lease) = {
+            let _disk = state.runtime.catalog_disk.lock().expect("catalog disk");
+            guard_installed(&state, &entry, &backend, &input.lane)?
+        };
+        let claim = {
             let _gate = state.runtime.media.gate.lock().expect("media gate");
             persistence::check_lane_capacity(&state, &input.lane)?;
-            persistence::claim_rerun(&state, &input.object)?;
-            Ok((entry, backend, input.bytes, input.object, guards))
-        })
-        .await?
-    };
-    // The detached task owns the upload and lane guards even if the caller stops waiting.
-    tokio::spawn(async move {
-        let lane = backend.lane_id(&entry.id);
-        let lock = lane_cache(&state.runtime, &lane);
-        let mut cached = lock.lock_owned().await;
-        tokio::task::spawn_blocking(move || {
-            let _guard = guard;
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let recording = decode(&bytes)?;
-                run(&state, &entry, &backend, &recording, &mut cached, false)
-            }))
-            .unwrap_or_else(|_| Err(fault("engine_crashed", None)));
-            note_rest(&state.runtime, &lane, &cached);
-            let _gate = state.runtime.media.gate.lock().expect("media gate");
-            let cleanup = persistence::delete_rerun(&state, &object);
-            residency::finished(&state.runtime, lane, &backend);
-            cleanup?;
-            result
-        })
-        .await
-        .map_err(internal)?
+            persistence::claim_rerun(&state, &input.object)?
+        };
+        Ok(tokio::spawn(run_rerun(
+            state,
+            entry,
+            backend,
+            input.bytes,
+            claim,
+            guards,
+        )))
+    })
+    .await?;
+    rerun.await.map_err(internal)?
+}
+
+async fn run_rerun(
+    state: Arc<ModuleState>,
+    entry: catalog::CatalogEntry,
+    backend: catalog::CatalogBackend,
+    bytes: Vec<u8>,
+    claim: persistence::RerunClaim,
+    guard: AdmissionGuard,
+) -> Answer<Value> {
+    let lane = backend.lane_id(&entry.id);
+    let mut cached = lane_cache(&state.runtime, &lane).lock_owned().await;
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let recording = decode(bytes)?;
+            run(&state, &entry, &backend, &recording, &mut cached, false)
+        }))
+        .unwrap_or_else(|_| Err(fault("engine_crashed", None)));
+        note_rest(&state.runtime, &lane, &cached);
+        residency::finished(&state, lane, &backend);
+        let _gate = state.runtime.media.gate.lock().expect("media gate");
+        if let Err(error) = persistence::delete_rerun(&state, &claim.object) {
+            tracing::warn!(error = %error.0,
+                "the upload of a certification rerun could not be deleted; the next sweep tries again");
+        }
+        result
     })
     .await
     .map_err(internal)?
@@ -1296,7 +1350,27 @@ fn quarantined(lane: &str, retry: u64) -> Fault {
 }
 
 impl Lane {
+    /// Retires an engine whose self-check no longer counts, for example because
+    /// the GPU has a new driver, so that the next load runs the check again.
+    fn retire_outdated(&mut self, runtime: &RuntimeState, id: &str, check: &str) {
+        if self.passed.as_deref().is_none_or(|passed| passed == check) {
+            return;
+        }
+        tracing::info!(target: "lifecycle", lane_id = %id, "speech engine needs a new self-check");
+        self.release(runtime, id);
+    }
+
+    /// Unloads the lane's engine to load one again. An engine that doesn't end
+    /// cleanly is dropped all the same, so it can't fail the work that waits.
+    fn release(&mut self, runtime: &RuntimeState, id: &str) {
+        forget_engine(runtime, id);
+        if let Err(error) = self.retire() {
+            tracing::warn!(target: "lifecycle", lane_id = %id, code = %error.code, error = %error.message, "speech engine shutdown failed");
+        }
+    }
+
     fn retire(&mut self) -> Result<(), WireOperationError> {
+        self.passed = None;
         if let Some(mut host) = self.host.take() {
             host.unload()
                 .map_err(|e| transient_model_load_error(e.to_string()))?;

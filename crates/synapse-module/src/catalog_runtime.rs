@@ -756,24 +756,6 @@ pub(crate) async fn revalidate_catalog_lane(
     entry: catalog::CatalogEntry,
     backend: catalog::CatalogBackend,
 ) -> Result<(), WireOperationError> {
-    if backend.asr.is_some() {
-        let id = backend.lane_id(&entry.id);
-        let pause = lane_pause::admit(&state.runtime, &id)?;
-        let serving = lane_serving_gate(&state.runtime, &id)
-            .try_read_owned()
-            .map_err(|_| transient_model_load_error("ASR lane is busy; revalidation skipped"))?;
-        return tokio::task::spawn_blocking(move || {
-            let _guards = (pause, serving);
-            // This engine only runs the check. It is dropped at once, so the
-            // lane is afterwards what it was before.
-            let before = media_jobs::lane_state(&state.runtime, &id);
-            drop(catalog::qwen_asr::ensure_host(&state, &entry, &backend)?);
-            media_jobs::set_lane_state(&state.runtime, &id, before);
-            Ok(())
-        })
-        .await
-        .map_err(|error| transient_model_load_error(format!("ASR revalidation: {error}")))?;
-    }
     if entry.task == "transcribe" {
         return media_jobs::revalidate(state, entry, backend).await;
     }

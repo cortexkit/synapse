@@ -457,3 +457,68 @@ async fn media_upload_file_work_holds_up_no_other_call() {
     }
     cleanup(root, state).await;
 }
+
+#[tokio::test]
+async fn media_recording_that_cannot_be_read_is_unknown_only_if_its_file_is_missing() {
+    let (root, state) = fixture("media-unreadable", true);
+    let mut submit = duration_request(&state, "unreadable", 1_000).await;
+    submit["model"] = json!(MODEL);
+    let object = submit["input"]["audio"]["object_id"].as_str().unwrap();
+    let read = json!({"object_id":object,"offset":0,"length":100});
+    let file = persistence::directory(&state).unwrap().join(object);
+    let requests = [("media.read", &read), ("media.submit", &submit)];
+
+    // A folder in its place can't be read on any system, but is there.
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    for (method, params) in requests {
+        let held = call(&state, "alice", method, params.clone()).await;
+        let held = held.unwrap_err().0;
+        assert_eq!(held["code"], "store_failure", "{method}");
+        assert_eq!(held["detail"]["class"], "transient", "{method}");
+        assert_eq!(held["detail"]["retry_after_ms"], 1000, "{method}");
+    }
+    fs::remove_dir(&file).unwrap();
+    fs::write(&file, b"short").unwrap();
+    for (method, params) in requests {
+        let short = call(&state, "alice", method, params.clone()).await;
+        assert_eq!(short.unwrap_err().0["code"], "store_failure", "{method}");
+    }
+    fs::remove_file(&file).unwrap();
+    for (method, params) in requests {
+        let missing = call(&state, "alice", method, params.clone()).await;
+        assert_eq!(missing.unwrap_err().0["code"], "unknown_object", "{method}");
+    }
+    cleanup(root, state).await;
+}
+
+#[tokio::test]
+async fn media_upload_of_an_abandoned_rerun_is_deleted_by_the_sweep() {
+    let (root, state) = fixture("media-rerun-abandoned", true);
+    let params = duration_request(&state, "unused", 1_000).await;
+    let object = params["input"]["audio"]["object_id"].as_str().unwrap();
+    let file = persistence::directory(&state).unwrap().join(object);
+    let claim = persistence::claim_rerun(&state, object).unwrap();
+    maintain(&state);
+    assert!(file.is_file(), "the rerun still needs it");
+    let status = json!({"upload_id":object});
+    let status = call(&state, "alice", "media.upload_status", status).await;
+    assert_eq!(status.unwrap()["state"], "gone");
+
+    drop(claim);
+    maintain(&state);
+    assert!(!file.exists());
+    let charged: i64 = state
+        .store
+        .sqlite()
+        .with_conn(|c| {
+            c.query_row(
+                "SELECT count(*) FROM media_objects WHERE state!='gone'",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(charged, 0);
+    cleanup(root, state).await;
+}

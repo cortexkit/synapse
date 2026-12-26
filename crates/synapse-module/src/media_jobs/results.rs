@@ -79,6 +79,15 @@ fn damaged() -> Fault {
     error
 }
 
+/// A stored file can't be read now, but it is still there.
+pub(super) fn busy(message: &str) -> Fault {
+    let mut error = fault("store_failure", None);
+    error.0["message"] = json!(message);
+    error.0["detail"]["class"] = json!("transient");
+    error.0["detail"]["retry_after_ms"] = json!(1000);
+    error
+}
+
 /// Reads a whole result and checks it against the hash in the store, so a
 /// damaged file never passes as a transcript.
 pub(super) fn read(state: &ModuleState, id: &str) -> Answer<Vec<u8>> {
@@ -98,13 +107,7 @@ pub(super) fn read(state: &ModuleState, id: &str) -> Answer<Vec<u8>> {
         // Another program can hold the file for a moment; the result is still there.
         Err(error) => {
             tracing::warn!(object_id = %id, %error, "speech result could not be read");
-            let mut busy = fault("store_failure", None);
-            busy.0["message"] = json!(
-                "The saved result of this transcription can't be read right now. Try again in a moment."
-            );
-            busy.0["detail"]["class"] = json!("transient");
-            busy.0["detail"]["retry_after_ms"] = json!(1000);
-            Err(busy)
+            Err(busy("The saved result of this transcription can't be read right now. Try again in a moment."))
         }
     }
 }

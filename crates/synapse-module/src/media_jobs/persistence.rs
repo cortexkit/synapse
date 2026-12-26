@@ -221,9 +221,10 @@ struct Object {
     kind: String,
 }
 /// The object as callers may see it. One whose time is over counts as gone, even
-/// if the sweep hasn't deleted its file yet.
+/// if the sweep hasn't deleted its file yet, and so does an upload that a
+/// certification rerun has claimed.
 fn object(state: &ModuleState, owner: &str, id: &str, code: &str) -> Answer<Object> {
-    db(state, |c| c.query_row(&format!("SELECT id,mime,bytes,sha256,CASE WHEN state IN ('open','committed') AND retained_ms<=?3 AND NOT {IN_USE} THEN 'gone' ELSE state END,received,kind FROM media_objects o WHERE owner=?1 AND id=?2"), params![owner,id,sql_i64(clock_ms(state))?], |r| Ok(Object {id:r.get(0)?,mime:r.get(1)?,bytes:row_u64(r, 2)?,sha256:r.get(3)?,state:r.get(4)?,received:row_u64(r, 5)?,kind:r.get(6)?})).optional())?.ok_or_else(|| fault(code,None))
+    db(state, |c| c.query_row(&format!("SELECT id,mime,bytes,sha256,CASE WHEN state='rerun' OR (state IN ('open','committed') AND retained_ms<=?3 AND NOT {IN_USE}) THEN 'gone' ELSE state END,received,kind FROM media_objects o WHERE owner=?1 AND id=?2"), params![owner,id,sql_i64(clock_ms(state))?], |r| Ok(Object {id:r.get(0)?,mime:r.get(1)?,bytes:row_u64(r, 2)?,sha256:r.get(3)?,state:r.get(4)?,received:row_u64(r, 5)?,kind:r.get(6)?})).optional())?.ok_or_else(|| fault(code,None))
 }
 /// The recording was deleted: its time was over, or another one needed the
 /// space. `code` is `upload_gone` for the upload itself and `unknown_object` for
@@ -415,12 +416,7 @@ pub(super) fn read(state: &ModuleState, owner: &str, p: Value) -> Answer<Value> 
         let end = (p.offset + p.length).min(output.len() as u64) as usize;
         output[p.offset as usize..end].to_vec()
     } else {
-        let mut f =
-            fs::File::open(path(state, &o.id)?).map_err(|_| fault("unknown_object", None))?;
-        f.seek(SeekFrom::Start(p.offset)).map_err(internal)?;
-        let mut bytes = Vec::new();
-        f.take(p.length).read_to_end(&mut bytes).map_err(internal)?;
-        bytes
+        read_recording(state, &o.id, p.offset, p.length.min(o.bytes - p.offset))?
     };
     extend(state, &o.id, clock_ms(state))?;
     Ok(json!({"data":base64_encode(&bytes)}))
@@ -432,7 +428,7 @@ pub(super) fn audio_bytes(
 ) -> Answer<Vec<u8>> {
     match check_audio(state, owner, audio)? {
         Some(bytes) => Ok(bytes),
-        None => read_object(state, audio.object_id.as_deref().unwrap_or("")),
+        None => read_object(state, audio),
     }
 }
 
@@ -470,8 +466,40 @@ pub(super) fn check_audio(
     Ok(None)
 }
 
-pub(super) fn read_object(state: &ModuleState, id: &str) -> Answer<Vec<u8>> {
-    fs::read(path(state, id)?).map_err(|_| fault("unknown_object", None))
+/// Reads the whole recording of a request that passed `check_audio`.
+pub(super) fn read_object(state: &ModuleState, audio: &objects::MediaValue) -> Answer<Vec<u8>> {
+    let id = audio.object_id.as_deref().unwrap_or("");
+    read_recording(state, id, 0, audio.bytes)
+}
+
+/// Reads `length` bytes of a recording that the store has. Only a missing file
+/// means that the caller has to upload it again: another program, such as a
+/// virus scanner, can hold a file for a moment.
+fn read_recording(state: &ModuleState, id: &str, offset: u64, length: u64) -> Answer<Vec<u8>> {
+    let path = path(state, id)?;
+    let read = fs::File::open(path).and_then(|mut file| {
+        file.seek(SeekFrom::Start(offset))?;
+        let mut bytes = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
+        file.take(length).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    });
+    match read {
+        Ok(bytes) if bytes.len() as u64 == length => Ok(bytes),
+        Ok(_) => {
+            let mut damaged = fault("store_failure", None);
+            damaged.0["message"] = json!("The stored recording is damaged. Upload it again.");
+            Err(damaged)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(fault("unknown_object", None))
+        }
+        Err(error) => {
+            tracing::warn!(object_id = %id, %error, "speech recording could not be read");
+            Err(results::busy(
+                "The recording can't be read right now. Try again in a moment.",
+            ))
+        }
+    }
 }
 
 /// Writes inline audio to a new object file before the media gate is taken
@@ -778,6 +806,19 @@ pub(super) fn sweep(state: &ModuleState, now: u64) -> Answer<()> {
     for (kind, id) in expired {
         remove_file(state, file_name(&kind, &id));
     }
+    // What a rerun left behind that couldn't delete its upload or never ran.
+    let claimed: Vec<String> = db(state, |c| {
+        let mut q = c.prepare("SELECT id FROM media_objects WHERE state='rerun'")?;
+        let ids = q.query_map([], |r| r.get(0))?.collect();
+        ids
+    })?;
+    for id in claimed {
+        let running = state.runtime.media.reruns.lock().expect("media reruns");
+        if !running.contains(&id) {
+            drop(running);
+            delete_rerun(state, &id)?;
+        }
+    }
     Ok(())
 }
 pub(super) fn recover(state: &ModuleState) -> Answer<()> {
@@ -939,7 +980,23 @@ pub(super) fn rerun_input(state: &ModuleState, owner: &str, p: &Value) -> Answer
     })
 }
 
-pub(super) fn claim_rerun(state: &ModuleState, object: &str) -> Answer<()> {
+/// A certification rerun's hold on its upload. Once it is dropped, the sweep
+/// deletes the upload if the rerun hasn't.
+pub(super) struct RerunClaim {
+    runtime: Arc<RuntimeState>,
+    pub object: String,
+}
+
+impl Drop for RerunClaim {
+    fn drop(&mut self) {
+        let mut reruns = self.runtime.media.reruns.lock().expect("media reruns");
+        reruns.remove(&self.object);
+    }
+}
+
+/// Call under the media gate, so that no sweep comes between the changed row and
+/// the claim.
+pub(super) fn claim_rerun(state: &ModuleState, object: &str) -> Answer<RerunClaim> {
     let changed = mutate(state, |t| {
         t.execute(
             "UPDATE media_objects SET state='rerun' WHERE id=?1 AND state='committed'",
@@ -949,16 +1006,22 @@ pub(super) fn claim_rerun(state: &ModuleState, object: &str) -> Answer<()> {
     if changed != 1 {
         return Err(fault("unknown_object", None));
     }
-    Ok(())
+    let mut reruns = state.runtime.media.reruns.lock().expect("media reruns");
+    reruns.insert(object.to_owned());
+    Ok(RerunClaim {
+        runtime: state.runtime.clone(),
+        object: object.to_owned(),
+    })
 }
 
 pub(super) fn delete_rerun(state: &ModuleState, object: &str) -> Answer<()> {
-    fs::remove_file(path(state, object)?).map_err(internal)?;
     mutate(state, |t| {
         t.execute(
             "UPDATE media_objects SET state='gone' WHERE id=?1",
             [object],
         )?;
         Ok(())
-    })
+    })?;
+    remove_file(state, object);
+    Ok(())
 }
