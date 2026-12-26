@@ -20,7 +20,7 @@ use super::{
     backend_availability::BackendLook,
     catalog_probe::{self, BackendRefusal, ProbeKind, ProbeResult},
     cuda_floor_override, cuda_reading, evaluate_cuda_floor, lane_certification,
-    resolve_catalog_worker, ModuleConfig,
+    resolve_catalog_worker,
 };
 
 const HELP: &str = "Usage: ck-synapse --check-backend [--json]
@@ -154,7 +154,8 @@ fn write_backend_report(
 
 type BackendDetection = (BTreeSet<String>, BTreeMap<String, BackendRefusal>);
 
-pub(super) fn detected_catalog_backends(config: &ModuleConfig) -> BackendDetection {
+/// Which backends the worker programs that catalog models start can run on.
+pub(super) fn detected_catalog_backends() -> BackendDetection {
     #[cfg(feature = "test-support")]
     if let Ok(value) = env::var("SYNAPSE_TEST_RUNNABLE_BACKENDS") {
         return (
@@ -167,29 +168,12 @@ pub(super) fn detected_catalog_backends(config: &ModuleConfig) -> BackendDetecti
             BTreeMap::new(),
         );
     }
-    detect_backends(
-        |engine| {
-            let configured = (!cfg!(target_os = "macos"))
-                .then(|| configured_worker(config, engine))
-                .flatten();
-            resolve_catalog_worker(engine, configured.as_deref())
-        },
-        None,
-    )
-}
-
-/// The worker program that the module's settings name for `engine`.
-pub(super) fn configured_worker(config: &ModuleConfig, engine: &str) -> Option<PathBuf> {
-    config
-        .preload_models
-        .iter()
-        .filter(|model| model.engine == engine)
-        .find_map(|model| model.worker_bin.clone())
+    detect_backends(resolve_catalog_worker, None)
 }
 
 /// Check one worker's backend again, past the cached probe results.
-pub(super) fn look(backend: &str, engine: &str, configured: Option<&Path>) -> BackendLook {
-    let worker = resolve_catalog_worker(engine, configured)
+pub(super) fn look(backend: &str, engine: &str) -> BackendLook {
+    let worker = resolve_catalog_worker(engine)
         .ok_or_else(|| absent_worker(backend, nvidia_driver_installed()))?;
     detect_worker_backend_with(backend, &worker, |kind| {
         catalog_probe::probe_again(&worker, kind)
@@ -204,18 +188,13 @@ fn floor_observation(worker: &Path) -> Option<Value> {
     Some(envelope["observed"].clone())
 }
 
-pub(super) fn catalog_floor_observations(
-    config: &ModuleConfig,
-    runnable: &BTreeSet<String>,
-) -> BTreeMap<String, Value> {
+pub(super) fn catalog_floor_observations(runnable: &BTreeSet<String>) -> BTreeMap<String, Value> {
     let mut observed = BTreeMap::new();
     for (backend, engine) in [("cuda", CUDA_WORKER_ENGINE), ("vulkan", "owned-vulkan")] {
         if !runnable.contains(backend) {
             continue;
         }
-        let configured = configured_worker(config, engine);
-        let reading = resolve_catalog_worker(engine, configured.as_deref())
-            .and_then(|worker| floor_observation(&worker));
+        let reading = resolve_catalog_worker(engine).and_then(|worker| floor_observation(&worker));
         if let Some(reading) = reading {
             observed.insert(backend.into(), reading);
         }

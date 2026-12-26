@@ -67,7 +67,9 @@ fn reference_pairs(
 }
 
 fn uncached_profile(id: &str) -> (CatalogManifest, Value) {
-    let (typed, manifest) = parse_catalog_manifest().unwrap();
+    let bytes = include_bytes!("../../../../bench/parity/models.json");
+    let typed = CatalogManifest::from_slice(bytes).unwrap();
+    let manifest = serde_json::to_value(&typed).unwrap();
     let slug = manifest["profiles"][id]["model"].as_str().unwrap();
     let identity = (id.to_owned(), slug.to_owned());
     CatalogProfile::validate_template(&typed, &identity.1).unwrap();
@@ -147,6 +149,10 @@ fn catalog_profile_load_reuses_validated_entries() {
     ));
     assert!(std::ptr::eq(modernbert.typed, qwen.typed));
     assert!(std::ptr::eq(modernbert.manifest, qwen.manifest));
+    // The catalog's own checks and the speech host read this same copy.
+    let compiled = synapse_parity::manifest::compiled().unwrap();
+    assert!(std::ptr::eq(qwen.typed, &compiled.typed));
+    assert!(std::ptr::eq(qwen.manifest, &compiled.json));
     assert!(
         matches!(CatalogProfile::load("does-not-exist"), Err(ModuleError::Config(message))
         if message == "model_unsupported: unknown profile does-not-exist")

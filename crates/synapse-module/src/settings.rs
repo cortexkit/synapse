@@ -30,6 +30,16 @@ fn u32_field(title: &str, description: &str, default: u32) -> Value {
     field
 }
 
+fn inline_max_items_field() -> Value {
+    let mut field = unsigned(
+        "Items per request",
+        "Maximum items in one inline request.",
+        DEFAULT_INLINE_MAX_ITEMS,
+    );
+    field["maximum"] = json!(INLINE_MAX_ITEMS_LIMIT);
+    field
+}
+
 fn section(title: &str, description: &str, properties: Value) -> Value {
     let defaults = properties
         .as_object()
@@ -116,7 +126,7 @@ pub(super) fn schema() -> &'static Schema {
                 "cache_max_bytes": unsigned("Model cache size", "Model cache size budget in bytes.", DEFAULT_CACHE_MAX_BYTES),
                 "microllm_max_tokens": u32_field("Generation token limit", "Maximum tokens for MicroLLM generation.", DEFAULT_MICROLLM_MAX_TOKENS),
                 "inline": section("Direct requests", "Limits for synchronous model requests.", json!({
-                    "max_items": unsigned("Items per request", "Maximum items in one inline request.", DEFAULT_INLINE_MAX_ITEMS),
+                    "max_items": inline_max_items_field(),
                     "max_tokens": unsigned("Tokens per request", "Maximum input tokens in one inline request.", DEFAULT_INLINE_MAX_TOKENS),
                     "byte_budget": unsigned("In-flight byte budget", "Byte budget for in-flight inline requests.", DEFAULT_INLINE_BYTE_BUDGET),
                     "max_queue_ms": unsigned("Queue wait limit (ms)", "Maximum time to queue an inline request, in milliseconds.", DEFAULT_MAX_QUEUE_MS),
@@ -265,6 +275,12 @@ fn decode_config(value: Value, source: &str) -> Result<ModuleConfig, ModuleError
             ModuleError::Json(error)
         }
     })?;
+    if config.inline.max_items > INLINE_MAX_ITEMS_LIMIT {
+        return Err(ModuleError::Config(format!(
+            "inline.max_items is {} in {source}; the most that one request can hold is {INLINE_MAX_ITEMS_LIMIT}",
+            config.inline.max_items
+        )));
+    }
     for (index, preload) in config.preload_models.iter().enumerate() {
         let engine = canonical_engine_name(&preload.engine);
         let model_id = preload

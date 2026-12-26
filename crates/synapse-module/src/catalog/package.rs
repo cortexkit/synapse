@@ -50,12 +50,8 @@ pub(super) fn validate_source_pins(
             "multi-file source packages require the Qwen3-ASR catalog family",
         ));
     }
-    let manifest = synapse_parity::manifest::Manifest::from_slice(include_bytes!(
-        "../../../../bench/parity/models.json"
-    ))
-    .map_err(|error| artifact_invalid_error(error.to_string()))?;
-    let model = manifest
-        .model(&entry.id)
+    let model = synapse_parity::manifest::compiled()
+        .and_then(|manifest| manifest.typed.model(&entry.id))
         .map_err(|error| artifact_invalid_error(error.to_string()))?;
     let files = entry
         .backend_named_files(&backend.backend)

@@ -32,8 +32,6 @@ pub(crate) type BackendLook = Result<Option<Value>, BackendRefusal>;
 #[derive(Default)]
 pub(crate) struct BackendAvailability {
     known: RwLock<Known>,
-    /// Worker programs named in the module's settings, by backend.
-    configured_workers: BTreeMap<&'static str, PathBuf>,
 }
 
 #[derive(Default)]
@@ -50,9 +48,9 @@ struct Look {
 }
 
 impl BackendAvailability {
-    pub(crate) fn detect(config: &ModuleConfig) -> Self {
-        let (runnable, refusals) = detected_catalog_backends(config);
-        let observed = catalog_floor_observations(config, &runnable);
+    pub(crate) fn detect() -> Self {
+        let (runnable, refusals) = detected_catalog_backends();
+        let observed = catalog_floor_observations(&runnable);
         let finished = Instant::now();
         Self {
             known: RwLock::new(Known {
@@ -72,12 +70,6 @@ impl BackendAvailability {
                 refusals,
                 observed,
             }),
-            configured_workers: CHECKED
-                .into_iter()
-                .filter_map(|(backend, engine)| {
-                    Some((backend, backend_check::configured_worker(config, engine)?))
-                })
-                .collect(),
         }
     }
 
@@ -234,13 +226,7 @@ pub(crate) fn look_again_at(state: &Arc<ModuleState>, now: Instant) {
                 look: None,
             };
             if !state.runtime.backends.is_runnable(backend) || has_failed_check(&state, backend) {
-                let configured = state.runtime.backends.configured_workers.get(backend);
-                let engine = engine_of(backend);
-                end.look = Some(backend_check::look(
-                    backend,
-                    engine,
-                    configured.map(PathBuf::as_path),
-                ));
+                end.look = Some(backend_check::look(backend, engine_of(backend)));
             }
             if !end.finish() {
                 return;

@@ -1,7 +1,7 @@
-use std::io::{Read, Write};
+use std::io::Write;
 
 use anyhow::{ensure, Context, Result};
-use synapse_core::worker_framing_sync::{read_frame, write_frame, write_json_frame};
+use synapse_core::worker_framing_sync::{write_frame, write_json_frame};
 use synapse_core::{
     decode_f32_frame, encode_decode_trace_frame, encode_f32_frame, encode_transcript_frame,
     TranscribeOutput, TranscribeRequest, WorkerRequest, WorkerResponse,
@@ -96,13 +96,13 @@ pub(super) fn load_transcribe(
     })
 }
 
-pub(super) fn serve_transcribe<S: Read + Write>(
-    stream: &mut S,
+pub(super) fn serve_transcribe(
+    stream: &mut impl Write,
     max_frame: u32,
     state: &WorkerState,
     request: WorkerRequest,
+    raw: Vec<u8>,
 ) -> Result<()> {
-    let raw = read_frame(stream, max_frame).context("read transcription mel frame")?;
     // A count mismatch is a protocol fault. Do not continue on a possibly
     // desynchronized connection or interpret a partial tensor as audio.
     request
@@ -262,7 +262,7 @@ fn write_transcription<S: Write>(
 mod tests {
     use super::*;
     use std::io::Cursor;
-    use synapse_core::worker_framing_sync::read_json_frame;
+    use synapse_core::worker_framing_sync::{read_frame, read_json_frame};
     use synapse_core::{
         DecodeTraceRecord, TranscribeObservation, TranscriptRecord, DEFAULT_MAX_FRAME_BYTES,
     };
@@ -344,37 +344,10 @@ mod tests {
         assert!(bytes.is_empty());
     }
 
-    struct Duplex {
-        input: Cursor<Vec<u8>>,
-        output: Vec<u8>,
-    }
-    impl Read for Duplex {
-        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
-            self.input.read(b)
-        }
-    }
-    impl Write for Duplex {
-        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-            self.output.extend_from_slice(b);
-            Ok(b.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
     #[test]
     fn transcribe_mel_length_fault_closes_before_any_response() {
-        for (frames, raw, maximum) in [
-            (1, vec![0; 511], DEFAULT_MAX_FRAME_BYTES),
-            (usize::MAX, vec![], DEFAULT_MAX_FRAME_BYTES),
-            (1, vec![0; 512], 64),
-        ] {
-            let mut bytes = Vec::new();
-            write_frame(&mut bytes, &raw, DEFAULT_MAX_FRAME_BYTES).unwrap();
-            let mut stream = Duplex {
-                input: Cursor::new(bytes),
-                output: Vec::new(),
-            };
+        for (frames, raw) in [(1, vec![0; 511]), (usize::MAX, vec![])] {
+            let mut output = Vec::new();
             let request = WorkerRequest::Transcribe {
                 req_id: "bad".into(),
                 model_ref: "m".into(),
@@ -382,22 +355,22 @@ mod tests {
                 valid_mel_frames: 1,
                 observe: false,
             };
-            assert!(
-                serve_transcribe(&mut stream, maximum, &WorkerState::default(), request).is_err()
-            );
-            assert!(stream.output.is_empty());
+            assert!(serve_transcribe(
+                &mut output,
+                DEFAULT_MAX_FRAME_BYTES,
+                &WorkerState::default(),
+                request,
+                raw
+            )
+            .is_err());
+            assert!(output.is_empty());
         }
     }
     #[test]
     fn transcribe_nonfinite_input_is_refused_before_model_lookup() {
         let mut raw = vec![0.; 128];
         raw[3] = f32::NAN;
-        let mut bytes = Vec::new();
-        write_frame(&mut bytes, &encode_f32_frame(&raw), DEFAULT_MAX_FRAME_BYTES).unwrap();
-        let mut stream = Duplex {
-            input: Cursor::new(bytes),
-            output: Vec::new(),
-        };
+        let mut output = Vec::new();
         let request = WorkerRequest::Transcribe {
             req_id: "nan".into(),
             model_ref: "m".into(),
@@ -406,14 +379,15 @@ mod tests {
             observe: false,
         };
         serve_transcribe(
-            &mut stream,
+            &mut output,
             DEFAULT_MAX_FRAME_BYTES,
             &WorkerState::default(),
             request,
+            encode_f32_frame(&raw),
         )
         .unwrap();
         let response: WorkerResponse =
-            read_json_frame(&mut Cursor::new(stream.output), DEFAULT_MAX_FRAME_BYTES).unwrap();
+            read_json_frame(&mut Cursor::new(output), DEFAULT_MAX_FRAME_BYTES).unwrap();
         assert!(matches!(response, WorkerResponse::Err { code, .. } if code == "invalid_request"));
     }
 }

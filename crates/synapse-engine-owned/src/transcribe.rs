@@ -216,9 +216,9 @@ impl TranscribeEngine for OwnedMetalTranscribeEngine {
                 "Metal transcribe requires safetensors-package",
             ));
         }
-        let manifest = serde_json::from_slice(include_bytes!("../../../bench/parity/models.json"))
-            .map_err(|e| error(EngineErrorStage::Load, e))?;
-        validate_profile(cfg, &manifest)?;
+        let manifest =
+            synapse_parity::manifest::compiled().map_err(|e| error(EngineErrorStage::Load, e))?;
+        validate_profile(cfg, &manifest.json)?;
         #[cfg(target_os = "macos")]
         {
             let model =

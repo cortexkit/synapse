@@ -213,7 +213,10 @@ pub(crate) fn is_direct_ane(model: &EmbeddingModel) -> bool {
 
 /// Takes a catalog lane's serving-gate guard (or reuses a self-check's held
 /// one) and, for engines that serve one call at a time, the lane execution
-/// lock. Both come before the execution permit; see `lane_serving_gate`.
+/// lock. A text generation takes that lock on a startup model too: it is the
+/// longest call there is, and a second one waiting for the same worker must not
+/// hold a permit that another model could use. Both come before the execution
+/// permit; see `lane_serving_gate`.
 pub(crate) async fn lane_execution_guards(
     runtime: &RuntimeState,
     model: &EmbeddingModel,
@@ -235,7 +238,8 @@ pub(crate) async fn lane_execution_guards(
         }
         None => None,
     };
-    let execution = if catalog_lane && !is_direct_ane(model) {
+    let one_at_a_time = catalog_lane || model.task == ModelTask::Generate;
+    let execution = if one_at_a_time && !is_direct_ane(model) {
         Some(acquire_lane_execution(runtime, &model.model_id, class, deadline).await?)
     } else {
         None

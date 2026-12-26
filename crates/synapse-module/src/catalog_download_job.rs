@@ -15,28 +15,10 @@ pub(crate) async fn execute_catalog_download(state: Arc<ModuleState>, record: Jo
     let result = run_catalog_download(&state, &record).await;
     if let Err(error) = result {
         let fail_state = state.clone();
-        let fail_record = record.clone();
+        let job_id = record.job_id.clone();
         if let Err(error) = catalog_download_blocking(move || {
-            let lock = download_publish_lock(&fail_state.runtime, &fail_record.job_id);
-            let _publish = lock.lock().expect("publish lock");
-            let _disk = fail_state
-                .runtime
-                .catalog_disk
-                .lock()
-                .expect("catalog disk lock");
-            let value = serde_json::to_value(error).expect("wire error");
-            match fail_state.store.end_download_job(
-                &fail_record.job_id,
-                store::DownloadEnd::Failed { error_json: &value },
-                &CatalogCache(&fail_state.model_cache),
-                now_ms(),
-            ) {
-                Ok(store::DownloadTransition::Applied { .. }) => {
-                    fail_state.runtime.admission_telemetry.record_job_failed()
-                }
-                Ok(_) => {}
-                Err(error) => tracing::warn!(%error, "download failure transaction failed"),
-            }
+            let error = serde_json::to_value(error).expect("wire error");
+            record_failure(&fail_state, job_id, error);
             Ok(())
         })
         .await
@@ -52,6 +34,58 @@ pub(crate) async fn execute_catalog_download(state: Arc<ModuleState>, record: Jo
         .lock()
         .expect("download counters")
         .remove(&record.job_id);
+}
+
+/// Failures of downloads that the store refused, by job id.
+pub(crate) type UnwrittenFailures = Mutex<BTreeMap<String, Value>>;
+
+/// Records that a download failed. If the store refuses, for example on a full
+/// disk, the failure is kept in memory for `retry_unwritten_download_failures`:
+/// until it is written, the job counts as running, and every request for the
+/// model attaches to it instead of starting a new download.
+fn record_failure(state: &ModuleState, job_id: String, error: Value) {
+    let lock = download_publish_lock(&state.runtime, &job_id);
+    let _publish = lock.lock().expect("publish lock");
+    let _disk = state
+        .runtime
+        .catalog_disk
+        .lock()
+        .expect("catalog disk lock");
+    match state.store.end_download_job(
+        &job_id,
+        store::DownloadEnd::Failed { error_json: &error },
+        &CatalogCache(&state.model_cache),
+        now_ms(),
+    ) {
+        Ok(store::DownloadTransition::Applied { .. }) => {
+            state.runtime.admission_telemetry.record_job_failed()
+        }
+        // Somebody cancelled it in the meantime.
+        Ok(_) => {}
+        Err(refused) => {
+            tracing::error!(%job_id, error = %refused,
+                "download failure could not be stored; the next maintenance pass tries again");
+            state
+                .runtime
+                .unwritten_download_failures
+                .lock()
+                .expect("unwritten download failures")
+                .insert(job_id, error);
+        }
+    }
+}
+
+pub(crate) fn retry_unwritten_download_failures(state: &ModuleState) {
+    let unwritten = std::mem::take(
+        &mut *state
+            .runtime
+            .unwritten_download_failures
+            .lock()
+            .expect("unwritten download failures"),
+    );
+    for (job_id, error) in unwritten {
+        record_failure(state, job_id, error);
+    }
 }
 
 struct PlannedFile {

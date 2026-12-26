@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::Path;
 use std::time::Instant;
 
-use anyhow::{Context, Result};
-use synapse_core::{decode_f32_frame, worker_framing_sync::read_frame, WorkerRequest};
+use anyhow::Result;
+use synapse_core::{decode_f32_frame, WorkerRequest};
 use synapse_engine_cuda::{manifest, qwen3_asr::OwnedCudaQwen3AsrEngine, HardwareFloorProbe};
 
 use super::{
@@ -142,12 +142,12 @@ pub(crate) fn load(
 }
 
 pub(crate) fn serve(
-    stream: &mut (impl Read + Write),
+    stream: &mut impl Write,
     max_frame: u32,
     state: &WorkerState,
     request: WorkerRequest,
+    raw: Vec<u8>,
 ) -> Result<()> {
-    let raw = read_frame(stream, max_frame).context("read ASR mel frame")?;
     let validation = request.validate_raw_frame(&raw);
     let WorkerRequest::AsrTranscribe {
         req_id,

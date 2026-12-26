@@ -286,3 +286,86 @@ async fn queries_and_short_reranks_pass_the_turnstile_and_batches_queue_at_it() 
     drop(state);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Two generations on one startup model occupy one of the two permits, so
+/// another model still gets the other one.
+#[tokio::test]
+async fn a_second_generation_on_a_model_waits_without_an_execution_permit() {
+    use worker_host::{WorkerEngine, WorkerHostConfig};
+
+    let (dir, mut state) = deterministic_state("generation-turn");
+    let model_path = dir.join("writer.gguf");
+    std::fs::write(&model_path, "weights").unwrap();
+    let preload = serde_json::from_value(json!({
+        "model_id": "writer", "engine": LLAMA_ENGINE, "task": "generate",
+        "model_path": model_path, "tokenizer_path": dir.join("tokenizer.json"),
+    }))
+    .unwrap();
+    let config = ModuleConfig::default();
+    let spec = build_preload_catalog_model(0, preload, &config.inline, &config.jobs).unwrap();
+    let worker = WorkerEngine::new(WorkerHostConfig::new(
+        dir.join("no-such-worker"),
+        dir.join("worker"),
+    ))
+    .unwrap();
+    let loaded_model = worker.insert_loaded_model_for_test("writer".into(), 1, 8192, None);
+    let worker = Arc::new(Mutex::new(worker));
+    let backend = EmbedBackend::Worker(Arc::clone(&worker));
+    let model = Arc::new(EmbeddingModel {
+        model_id: spec.model_id.clone(),
+        task: ModelTask::Generate,
+        view: EngineView::of_loaded(&backend, &loaded_model),
+        loaded_model,
+        backend,
+        tokenizer: shared_tokenizer(
+            &dir.join("tokenizer.json"),
+            TokenizerConfig { max_tokens: 8192 },
+        )
+        .unwrap(),
+        fingerprint: spec.fingerprint.clone(),
+        engine_identity: spec.engine_identity.clone(),
+        owned_tokenizer_policy: None,
+    });
+    let inner = Arc::get_mut(&mut state).unwrap();
+    inner.runtime = Arc::new(RuntimeState::from_catalog(config, vec![spec]).unwrap());
+    {
+        let mut catalog = inner.runtime.catalog.lock().unwrap();
+        let slot = catalog.get_mut("writer").unwrap();
+        slot.loaded = Some(model);
+        slot.state = ModelRuntimeState::Ready;
+    }
+
+    // The worker is busy until the test drops `finish`.
+    let (finish, finished) = std::sync::mpsc::channel::<()>();
+    let (busy, is_busy) = tokio::sync::oneshot::channel();
+    let work = std::thread::spawn(move || {
+        let _worker = worker.lock().unwrap();
+        busy.send(()).unwrap();
+        let _ = finished.recv();
+    });
+    is_busy.await.unwrap();
+    let generation = |deadline_ms: u64| {
+        microllm_oneshot(
+            state.clone(),
+            json!({"model": "writer", "prompt": "hello", "max_tokens": 1, "deadline_ms": deadline_ms}),
+        )
+    };
+    assert_eq!(state.runtime.execution.available_permits(), 2);
+    let first = tokio::spawn(generation(30_000));
+    while state.runtime.execution.available_permits() == 2 {
+        assert!(
+            !first.is_finished(),
+            "the first generation must reach the worker"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let second = response_result(generation(300).await, "microllm.oneshot");
+    assert_eq!(second["error"]["code"], "deadline_exceeded", "{second}");
+    assert_eq!(state.runtime.execution.available_permits(), 1);
+
+    drop(finish);
+    work.join().unwrap();
+    first.await.unwrap();
+    drop(state);
+    let _ = std::fs::remove_dir_all(dir);
+}

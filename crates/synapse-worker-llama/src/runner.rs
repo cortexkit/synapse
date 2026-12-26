@@ -264,14 +264,10 @@ fn worker_request_loop<S: Read + Write>(
     args: &Args,
 ) -> Result<u32> {
     let mut state = WorkerState::new();
-    loop {
-        let frame = match synapse_core::worker_framing_sync::read_frame(stream, max_frame) {
-            Ok(frame) => frame,
-            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break,
-            Err(error) => return Err(error).context("read request frame"),
-        };
-        let request: WorkerRequest =
-            serde_json::from_slice(&frame).context("decode request JSON")?;
+    while let Some((request, raw)) =
+        synapse_core::worker_framing_sync::read_request(stream, max_frame)
+            .context("read request")?
+    {
         let should_abort = args.test_abort_on_request
             || (args.test_abort && !matches!(request, WorkerRequest::Load { .. }));
         if should_abort {
@@ -310,8 +306,6 @@ fn worker_request_loop<S: Read + Write>(
                 normalize,
                 items,
             } => {
-                let raw = synapse_core::worker_framing_sync::read_frame(stream, max_frame)
-                    .context("read EMBED_BATCH ids")?;
                 let response = match handle_embed_batch(
                     &mut state, &req_id, &model_ref, pooling, normalize, &items, &raw,
                 ) {
@@ -339,8 +333,6 @@ fn worker_request_loop<S: Read + Write>(
                 candidates,
                 model_ref,
             } => {
-                let raw = synapse_core::worker_framing_sync::read_frame(stream, max_frame)
-                    .context("read RERANK ids")?;
                 let response = match handle_rerank(
                     &mut state,
                     &req_id,
@@ -371,8 +363,6 @@ fn worker_request_loop<S: Read + Write>(
                 max_tokens,
                 grammar,
             } => {
-                let raw = synapse_core::worker_framing_sync::read_frame(stream, max_frame)
-                    .context("read GENERATE ids")?;
                 let progress_id = req_id.clone();
                 let mut writer = synapse_core::worker_framing_sync::ProgressWriter::new(
                     stream,
@@ -430,13 +420,7 @@ fn worker_request_loop<S: Read + Write>(
                 )?;
             }
             WorkerRequest::Shutdown {} => break,
-            // Drain refused requests so their raw bytes cannot be mistaken for
-            // the next request, including kinds added by protocol extensions.
             unsupported => {
-                if unsupported.carries_raw_frame() {
-                    synapse_core::worker_framing_sync::read_frame(stream, max_frame)
-                        .context("discard the raw frame of an unsupported request")?;
-                }
                 synapse_core::worker_framing_sync::write_json_frame(
                     stream,
                     &WorkerResponse::unsupported_request(&unsupported),
@@ -780,29 +764,28 @@ fn handle_generate(
 
     let mut sampler = build_generate_sampler(&runtime.model, grammar_rule)?;
     sampler.accept_many(&prompt_tokens);
-    let mut generated = Vec::new();
-    let mut finish_reason = "length";
-    for step in 0..max_tokens {
+    let mut position = i32::try_from(n_prompt).context("prompt length does not fit into i32")?;
+    let (generated, finish_reason) = generate_tokens(max_tokens, |last| {
+        if let Some(last) = last {
+            let mut next_batch = LlamaBatch::new(1, 1);
+            next_batch
+                .add(last, position, &[0], true)
+                .context("add generated token to llama batch")?;
+            position = position
+                .checked_add(1)
+                .context("generation position overflowed")?;
+            context
+                .decode(&mut next_batch)
+                .context("llama_decode generated token failed")?;
+            progress()?;
+        }
         let token = sampler.sample(&context, -1);
         if runtime.model.is_eog_token(token) {
-            finish_reason = "stop";
-            break;
+            return Ok(None);
         }
         sampler.accept(token);
-        generated.push(token);
-        let pos = i32::try_from(n_prompt)
-            .context("prompt length does not fit into i32")?
-            .checked_add(i32::try_from(step).context("generation step does not fit into i32")?)
-            .context("generation position overflowed")?;
-        let mut next_batch = LlamaBatch::new(1, 1);
-        next_batch
-            .add(token, pos, &[0], true)
-            .context("add generated token to llama batch")?;
-        context
-            .decode(&mut next_batch)
-            .context("llama_decode generated token failed")?;
-        progress()?;
-    }
+        Ok(Some(token))
+    })?;
     let text = decode_generated_text(&runtime.model, &generated)?;
     Ok(WorkerResponse::Text {
         req_id: req_id.to_string(),
@@ -812,6 +795,24 @@ fn handle_generate(
         finish_reason: finish_reason.to_string(),
         generated_token_ids: generated.into_iter().map(|token| token.0 as u32).collect(),
     })
+}
+
+/// Collect at most `max_tokens` tokens and say why the text ended. `next` runs
+/// the model on the token that it gets, if any, and returns the one that
+/// follows, or `None` at the end of the text. The model never runs on the last
+/// allowed token: nothing may follow that one.
+fn generate_tokens(
+    max_tokens: u32,
+    mut next: impl FnMut(Option<LlamaToken>) -> Result<Option<LlamaToken>>,
+) -> Result<(Vec<LlamaToken>, &'static str)> {
+    let mut generated = Vec::new();
+    for _ in 0..max_tokens {
+        match next(generated.last().copied())? {
+            Some(token) => generated.push(token),
+            None => return Ok((generated, "stop")),
+        }
+    }
+    Ok((generated, "length"))
 }
 
 fn reject_qwen3_reranker(runtime: &LoadedRuntime) -> Result<()> {
@@ -1236,6 +1237,35 @@ mod tests {
                 .map(String::as_str),
             Some(compiled_backend())
         );
+    }
+
+    #[test]
+    fn the_model_runs_only_on_tokens_that_another_may_follow() {
+        // What the model would say, and `None` once its text has ended.
+        for (limit, text, finish_reason) in [
+            (0, 0, "length"),
+            (1, 5, "length"),
+            (2, 5, "length"),
+            (5, 5, "length"),
+            (5, 3, "stop"),
+            (5, 0, "stop"),
+        ] {
+            let mut runs = Vec::new();
+            let mut sampled = 0;
+            let (tokens, reason) = generate_tokens(limit, |last| {
+                runs.extend(last.map(|token| token.0));
+                sampled += 1;
+                Ok((sampled <= text).then(|| LlamaToken::new(sampled)))
+            })
+            .unwrap();
+            assert_eq!(reason, finish_reason, "{limit} {text}");
+            let mut tokens: Vec<i32> = tokens.iter().map(|token| token.0).collect();
+            assert_eq!(tokens.len() as i32, text.min(limit as i32));
+            if reason == "length" {
+                tokens.pop();
+            }
+            assert_eq!(runs, tokens, "{limit} {text}");
+        }
     }
 
     #[test]

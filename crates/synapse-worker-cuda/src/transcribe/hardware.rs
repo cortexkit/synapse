@@ -10,7 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 use synapse_core::{
-    decode_decode_trace_frame, decode_transcript_frame, worker_framing_sync::read_json_frame,
+    decode_decode_trace_frame, decode_transcript_frame,
+    worker_framing_sync::{read_frame, read_json_frame},
     CUDA_TRANSCRIBE_KERNEL_REVISION, DEFAULT_MAX_FRAME_BYTES,
 };
 use synapse_parity::{
@@ -19,16 +20,10 @@ use synapse_parity::{
 };
 
 struct Exchange {
-    input: Cursor<Vec<u8>>,
     output: Vec<u8>,
     last: Instant,
     longest: Duration,
     progress: usize,
-}
-impl Read for Exchange {
-    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
-        self.input.read(b)
-    }
 }
 impl Write for Exchange {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
@@ -53,10 +48,7 @@ fn exchange(
     valid: usize,
     observe: bool,
 ) -> (SpeechObservation, usize, f64) {
-    let mut input = Vec::new();
-    write_frame(&mut input, &encode_f32_frame(mel), DEFAULT_MAX_FRAME_BYTES).unwrap();
     let mut stream = Exchange {
-        input: Cursor::new(input),
         output: Vec::new(),
         last: Instant::now(),
         longest: Duration::ZERO,
@@ -73,6 +65,7 @@ fn exchange(
             valid_mel_frames: valid,
             observe,
         },
+        encode_f32_frame(mel),
     )
     .unwrap();
     let longest = stream.longest.max(stream.last.elapsed()).as_secs_f64();

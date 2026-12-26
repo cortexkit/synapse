@@ -563,16 +563,16 @@ fn load_worker_backend_blocking(
         )));
     }
 
-    let worker_bin_var = worker_binary_env_var(&spec.engine);
     let worker_bin = spec
         .worker_bin
         .clone()
-        .or_else(|| env::var_os(&worker_bin_var).map(PathBuf::from))
-        .or_else(|| resolve_worker_binary_sibling(&spec.engine))
+        .or_else(|| resolve_catalog_worker(&spec.engine))
         .ok_or_else(|| {
             artifact_invalid_error(format!(
                 "{} model '{}' requires worker_bin, {}, or a sibling worker binary",
-                spec.engine, spec.model_id, worker_bin_var
+                spec.engine,
+                spec.model_id,
+                worker_binary_env_var(&spec.engine)
             ))
         })?;
     let mut config = WorkerHostConfig::new(worker_bin, media_jobs::worker_runtime_dir(spec));
@@ -913,10 +913,12 @@ pub(crate) struct OwnedCudaFloorReading {
     pub(crate) compute_minor: u32,
 }
 
-pub(crate) fn resolve_catalog_worker(engine: &str, configured: Option<&Path>) -> Option<PathBuf> {
-    configured
-        .map(Path::to_path_buf)
-        .or_else(|| env::var_os(worker_binary_env_var(engine)).map(PathBuf::from))
+/// The worker program that a catalog model of `engine` starts. Only a startup
+/// model can name a program of its own, and that one serves no other model, so
+/// it says nothing about which backends the catalog can use.
+pub(crate) fn resolve_catalog_worker(engine: &str) -> Option<PathBuf> {
+    env::var_os(worker_binary_env_var(engine))
+        .map(PathBuf::from)
         .or_else(|| resolve_worker_binary_sibling(engine))
 }
 
@@ -926,7 +928,9 @@ pub(crate) fn resolve_catalog_worker(engine: &str, configured: Option<&Path>) ->
 pub(crate) fn owned_cuda_probe_floor(
     worker: Option<&Path>,
 ) -> Result<OwnedCudaFloorReading, String> {
-    let worker = resolve_catalog_worker(CUDA_WORKER_ENGINE, worker)
+    let worker = worker
+        .map(Path::to_path_buf)
+        .or_else(|| resolve_catalog_worker(CUDA_WORKER_ENGINE))
         .ok_or_else(|| "worker_missing".to_string())?;
     let output = catalog_probe::cached_probe(&worker, catalog_probe::ProbeKind::Floor)
         .map_err(|error| format!("{}: {}", error.reason, error.detail))?;

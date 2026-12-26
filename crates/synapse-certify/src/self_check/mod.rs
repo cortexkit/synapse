@@ -1,7 +1,11 @@
 //! Compact load-time references derived from the sealed parity corpus.
 use crate::{refuse, Result};
 use serde_json::Value;
-use synapse_parity::{canonical::sha256_hex, evaluator::FixtureSet, manifest::Manifest};
+use synapse_parity::{
+    canonical::sha256_hex,
+    evaluator::FixtureSet,
+    manifest::{Compiled, Manifest},
+};
 
 pub mod qwen_asr;
 pub mod speech;
@@ -13,11 +17,14 @@ pub const BASE_CASES: [&str; 4] = ["short-0", "boundary-127", "boundary-128", "b
 pub const POOL_CASES: [&str; 3] = ["pool10-000", "pool10-001", "pool10-002"];
 const INDEX: &[u8] = include_bytes!("index.json");
 const SOURCE_INDEX: &[u8] = include_bytes!("../../../../bench/parity/fixtures/index.json");
-const MANIFEST: &[u8] = include_bytes!("../../../../bench/parity/models.json");
 
 /// The candidate's embedded parity manifest, independent of checkout metadata.
 pub fn manifest() -> Result<Manifest> {
-    Manifest::from_slice(MANIFEST).map_err(|error| refuse(error.to_string()))
+    Ok(compiled()?.typed.clone())
+}
+
+fn compiled() -> Result<&'static Compiled> {
+    synapse_parity::manifest::compiled().map_err(|error| refuse(error.to_string()))
 }
 
 pub(crate) fn source_index() -> Result<Value> {
@@ -40,13 +47,13 @@ fn bytes(model: &str) -> Result<&'static [u8]> {
     }
 }
 pub fn load(profile: &str) -> Result<References> {
-    let manifest = Manifest::from_slice(MANIFEST).map_err(|error| refuse(error.to_string()))?;
+    let manifest = &compiled()?.typed;
     let model = &manifest
         .profiles
         .get(profile)
         .ok_or_else(|| refuse(format!("self-check profile missing: {profile}")))?
         .model;
-    load_bytes(profile, &manifest, model, bytes(model)?)
+    load_bytes(profile, manifest, model, bytes(model)?)
 }
 fn load_bytes(profile: &str, manifest: &Manifest, model: &str, bytes: &[u8]) -> Result<References> {
     let at = |error| {
@@ -113,7 +120,7 @@ fn load_bytes(profile: &str, manifest: &Manifest, model: &str, bytes: &[u8]) -> 
 /// Returns the committed load-time subset's digest, not the full corpus digest.
 /// Including it in the stored check key prevents reusing a pass after the subset changes.
 pub fn seal_digest(profile: &str) -> Result<String> {
-    let manifest = Manifest::from_slice(MANIFEST).map_err(|error| refuse(error.to_string()))?;
+    let manifest = &compiled()?.typed;
     let model = &manifest
         .profiles
         .get(profile)
@@ -131,7 +138,7 @@ mod tests {
     use super::*;
     #[test]
     fn token_profiles_have_sealed_model_specific_subsets() {
-        let manifest = Manifest::from_slice(MANIFEST).unwrap();
+        let manifest = manifest().unwrap();
         // Transcription profiles use a separate speech self-check subset.
         let token_profiles: Vec<_> = manifest
             .profiles
@@ -193,7 +200,7 @@ mod tests {
     #[test]
     fn tampered_subset_digest_refuses_and_names_profile() {
         let profile = "qwen3-reranker-0.6b.owned-metal";
-        let manifest = Manifest::from_slice(MANIFEST).unwrap();
+        let manifest = manifest().unwrap();
         let mut tampered = bytes("qwen3-reranker-0.6b").unwrap().to_vec();
         tampered.push(b' ');
         let error = load_bytes(profile, &manifest, "qwen3-reranker-0.6b", &tampered)

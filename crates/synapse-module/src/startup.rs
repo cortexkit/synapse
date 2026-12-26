@@ -457,7 +457,7 @@ impl RuntimeState {
     ) -> Result<Self, ModuleError> {
         validate_hf_endpoint(&config.hf_endpoint).map_err(ModuleError::Config)?;
         let release_catalog = runtime_release_catalog()?;
-        let backends = backend_availability::BackendAvailability::detect(&config);
+        let backends = backend_availability::BackendAvailability::detect();
         let hf_endpoint = config.hf_endpoint;
         let inline = config.inline;
         let jobs = config.jobs;
@@ -523,6 +523,7 @@ impl RuntimeState {
             catalog_jobs: Mutex::new(BTreeMap::new()),
             embed_digest_writers: Default::default(),
             unwritten_embed_failures: Default::default(),
+            unwritten_download_failures: Default::default(),
             inline,
             jobs,
             log,

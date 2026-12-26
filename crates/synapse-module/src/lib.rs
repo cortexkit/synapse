@@ -330,6 +330,7 @@ struct RuntimeState {
     #[cfg(all(test, unix))]
     ane_lane_test_root: Option<PathBuf>,
     unwritten_embed_failures: embed_job::UnwrittenFailures,
+    unwritten_download_failures: catalog_download_job::UnwrittenFailures,
     lane_pause: lane_pause::LanePause,
     catalog: Arc<Mutex<BTreeMap<String, ModelSlot>>>,
     admission_telemetry: Arc<AdmissionTelemetry>,

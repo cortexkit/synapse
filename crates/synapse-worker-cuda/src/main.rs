@@ -10,7 +10,7 @@ use transcribe::load_transcribe;
 use transcribe::serve_transcribe;
 
 use std::collections::BTreeMap;
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::path::PathBuf;
 #[cfg(feature = "cuda")]
 use std::time::Instant;
@@ -19,7 +19,7 @@ use anyhow::{Context, Result};
 use clap::Parser;
 #[cfg(unix)]
 use synapse_core::worker_framing_sync::read_json_frame;
-use synapse_core::worker_framing_sync::{read_frame, write_frame, write_json_frame};
+use synapse_core::worker_framing_sync::{read_request, write_frame, write_json_frame};
 #[cfg(unix)]
 use synapse_core::WorkerHelloAck;
 use synapse_core::{
@@ -222,14 +222,9 @@ fn worker_request_loop_with_probe<S: Read + Write>(
     probe: fn() -> Result<synapse_engine_cuda::HardwareFloorProbe>,
 ) -> Result<()> {
     let mut state = WorkerState::default();
-    loop {
-        let frame = match read_frame(stream, max_frame) {
-            Ok(frame) => frame,
-            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break,
-            Err(error) => return Err(error).context("read owned-CUDA request frame"),
-        };
-        let request: WorkerRequest =
-            serde_json::from_slice(&frame).context("decode request JSON")?;
+    while let Some((request, raw)) =
+        read_request(stream, max_frame).context("read owned-CUDA request")?
+    {
         let (response, vectors) = match request {
             WorkerRequest::Load {
                 req_id,
@@ -255,19 +250,15 @@ fn worker_request_loop_with_probe<S: Read + Write>(
                 items,
                 ..
             } => {
-                let ids = match read_frame(stream, max_frame) {
-                    Ok(frame) => decode_i32_frame(&frame)
-                        .map_err(|error| error.to_string())
-                        .and_then(|ids| {
-                            ids.into_iter()
-                                .map(|id| {
-                                    u32::try_from(id)
-                                        .map_err(|_| format!("token id {id} is negative"))
-                                })
-                                .collect::<Result<Vec<_>, _>>()
-                        }),
-                    Err(error) => Err(format!("read token-id frame: {error}")),
-                };
+                let ids = decode_i32_frame(&raw)
+                    .map_err(|error| error.to_string())
+                    .and_then(|ids| {
+                        ids.into_iter()
+                            .map(|id| {
+                                u32::try_from(id).map_err(|_| format!("token id {id} is negative"))
+                            })
+                            .collect::<Result<Vec<_>, _>>()
+                    });
                 match ids {
                     Ok(ids) => {
                         let progress_id = req_id.clone();
@@ -301,17 +292,13 @@ fn worker_request_loop_with_probe<S: Read + Write>(
                 }
             }
             request @ WorkerRequest::Transcribe { .. } => {
-                serve_transcribe(stream, max_frame, &state, request)?;
+                serve_transcribe(stream, max_frame, &state, request, raw)?;
                 continue;
             }
             #[cfg(all(feature = "cuda", not(target_os = "macos")))]
             request @ WorkerRequest::AsrTranscribe { .. } => {
-                asr::serve(stream, max_frame, &state, request)?;
+                asr::serve(stream, max_frame, &state, request, raw)?;
                 continue;
-            }
-            unsupported @ WorkerRequest::Rerank { .. } => {
-                read_frame(stream, max_frame).context("discard unsupported rerank frame")?;
-                (WorkerResponse::unsupported_request(&unsupported), None)
             }
             WorkerRequest::Generate { req_id, .. } => (
                 error_response(
@@ -369,70 +356,57 @@ fn worker_request_loop_with_probe<S: Read + Write>(
                 None,
             ),
             WorkerRequest::Shutdown {} => break,
-            // Not served by this worker yet. Read and discard the raw frame a
-            // refused request carries so the connection stays usable.
             WorkerRequest::RerankSequences {
                 req_id,
                 model_ref,
                 sequences,
-            } => {
-                let raw = read_frame(stream, max_frame).context("read rerank sequences")?;
-                match decode_i32_frame(&raw) {
-                    Ok(ids) => match ids
-                        .into_iter()
-                        .map(|id| u32::try_from(id).map_err(|_| "negative token id"))
-                        .collect::<Result<Vec<_>, _>>()
-                    {
-                        Ok(ids) => {
-                            let items: Vec<_> = sequences
-                                .iter()
-                                .enumerate()
-                                .map(|(i, s)| synapse_core::WorkerTokenItem {
-                                    id: i.to_string(),
-                                    n_tokens: s.n_tokens,
-                                })
-                                .collect();
-                            let progress_id = req_id.clone();
-                            let mut writer = synapse_core::worker_framing_sync::ProgressWriter::new(
-                                stream,
-                                &progress_id,
-                                max_frame,
-                            );
-                            let result = handle_sequences(
-                                &state,
-                                req_id,
-                                &model_ref,
-                                &items,
-                                &ids,
-                                true,
-                                &mut || {
-                                    writer
-                                        .completed(synapse_core::WorkerProgressPhase::Inference)
-                                        .map_err(|error| error.to_string())
-                                },
-                            );
-                            if writer.failed() {
-                                anyhow::bail!("progress stream write failed");
-                            }
-                            result?
+            } => match decode_i32_frame(&raw) {
+                Ok(ids) => match ids
+                    .into_iter()
+                    .map(|id| u32::try_from(id).map_err(|_| "negative token id"))
+                    .collect::<Result<Vec<_>, _>>()
+                {
+                    Ok(ids) => {
+                        let items: Vec<_> = sequences
+                            .iter()
+                            .enumerate()
+                            .map(|(i, s)| synapse_core::WorkerTokenItem {
+                                id: i.to_string(),
+                                n_tokens: s.n_tokens,
+                            })
+                            .collect();
+                        let progress_id = req_id.clone();
+                        let mut writer = synapse_core::worker_framing_sync::ProgressWriter::new(
+                            stream,
+                            &progress_id,
+                            max_frame,
+                        );
+                        let result = handle_sequences(
+                            &state,
+                            req_id,
+                            &model_ref,
+                            &items,
+                            &ids,
+                            true,
+                            &mut || {
+                                writer
+                                    .completed(synapse_core::WorkerProgressPhase::Inference)
+                                    .map_err(|error| error.to_string())
+                            },
+                        );
+                        if writer.failed() {
+                            anyhow::bail!("progress stream write failed");
                         }
-                        Err(error) => {
-                            (error_response(Some(req_id), "invalid_request", error), None)
-                        }
-                    },
-                    Err(error) => (
-                        error_response(Some(req_id), "invalid_request", &error.to_string()),
-                        None,
-                    ),
-                }
-            }
-            unsupported => {
-                if unsupported.carries_raw_frame() {
-                    read_frame(stream, max_frame)
-                        .context("discard the raw frame of an unsupported request")?;
-                }
-                (WorkerResponse::unsupported_request(&unsupported), None)
-            }
+                        result?
+                    }
+                    Err(error) => (error_response(Some(req_id), "invalid_request", error), None),
+                },
+                Err(error) => (
+                    error_response(Some(req_id), "invalid_request", &error.to_string()),
+                    None,
+                ),
+            },
+            unsupported => (WorkerResponse::unsupported_request(&unsupported), None),
         };
         write_json_frame(stream, &response, max_frame)?;
         if let Some(vectors) = vectors {
@@ -937,6 +911,7 @@ fn worker_hello(nonce: String) -> WorkerHello {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+    use std::io;
     struct Duplex {
         input: std::io::Cursor<Vec<u8>>,
         output: Vec<u8>,
@@ -1009,6 +984,45 @@ mod lifecycle_tests {
             WorkerResponse::Pong { req_id, .. } if req_id == "after-speech")
         );
         assert_eq!(output.position(), output.get_ref().len() as u64);
+    }
+    #[test]
+    fn a_refused_generation_leaves_the_next_request_readable() {
+        let mut input = Vec::new();
+        for request in [
+            WorkerRequest::Generate {
+                req_id: "text".into(),
+                model_ref: "missing".into(),
+                max_tokens: 1,
+                grammar: None,
+            },
+            WorkerRequest::Ping {
+                req_id: "after-text".into(),
+            },
+            WorkerRequest::Shutdown {},
+        ] {
+            write_json_frame(&mut input, &request, DEFAULT_MAX_FRAME_BYTES).unwrap();
+            if request.carries_raw_frame() {
+                let ids = synapse_core::encode_i32_frame(&[1, 2, 3]);
+                write_frame(&mut input, &ids, DEFAULT_MAX_FRAME_BYTES).unwrap();
+            }
+        }
+        let mut stream = Duplex {
+            input: std::io::Cursor::new(input),
+            output: Vec::new(),
+        };
+        worker_request_loop_with_probe(&mut stream, DEFAULT_MAX_FRAME_BYTES, missing_driver)
+            .unwrap();
+        let mut output = std::io::Cursor::new(stream.output);
+        let mut reply = || {
+            synapse_core::worker_framing_sync::read_json_frame::<_, WorkerResponse>(
+                &mut output,
+                DEFAULT_MAX_FRAME_BYTES,
+            )
+            .unwrap()
+        };
+        assert!(matches!(reply(),
+            WorkerResponse::Err { req_id: Some(id), code, .. } if id == "text" && code == "backend_missing"));
+        assert!(matches!(reply(), WorkerResponse::Pong { req_id, .. } if req_id == "after-text"));
     }
     #[test]
     fn hello_and_ping_succeed_with_injected_missing_driver() {

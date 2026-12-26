@@ -1,12 +1,12 @@
 use std::{
     collections::BTreeMap,
-    io::{self, Read, Write},
+    io::{Read, Write},
     path::Path,
 };
 
 use anyhow::{Context, Result};
 use synapse_core::{
-    worker_framing_sync::{read_frame, read_json_frame, write_frame, write_json_frame},
+    worker_framing_sync::{read_json_frame, read_request, write_frame, write_json_frame},
     EngineIdentity, WorkerHello, WorkerHelloAck, WorkerProgressPhase, WorkerRequest,
     WorkerResponse, DEFAULT_MAX_FRAME_BYTES, WORKER_PROTOCOL_VERSION,
 };
@@ -281,24 +281,10 @@ fn request_loop_inner<S: Read + Write>(
     _asr_diagnostic: Option<&Path>,
 ) -> Result<()> {
     let mut loaded: Option<Loaded> = None;
-    loop {
-        let frame = match read_frame(stream, max_frame) {
-            Ok(frame) => frame,
-            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break,
-            Err(error) => return Err(error.into()),
-        };
-        let request: WorkerRequest =
-            serde_json::from_slice(&frame).context("decode worker request")?;
-        let raw = if request.carries_raw_frame() {
-            Some(read_frame(stream, max_frame)?)
-        } else {
-            None
-        };
-        if let Some(raw) = &raw {
-            request
-                .validate_raw_frame(raw)
-                .context("invalid raw frame")?;
-        }
+    while let Some((request, raw)) = read_request(stream, max_frame)? {
+        request
+            .validate_raw_frame(&raw)
+            .context("invalid raw frame")?;
         let response = match &request {
             WorkerRequest::Shutdown {} => break,
             WorkerRequest::Ping { req_id } => WorkerResponse::Pong {
@@ -397,20 +383,14 @@ fn request_loop_inner<S: Read + Write>(
                     model_ref,
                     *mel_frames,
                     *valid_mel_frames,
-                    raw.as_deref().unwrap(),
+                    &raw,
                     *observe,
                 )?;
                 continue;
             }
             #[cfg(feature = "vulkan")]
             WorkerRequest::AsrTranscribe { .. } => {
-                asr::serve(
-                    stream,
-                    max_frame,
-                    loaded.as_mut(),
-                    &request,
-                    raw.as_deref().unwrap(),
-                )?;
+                asr::serve(stream, max_frame, loaded.as_mut(), &request, &raw)?;
                 continue;
             }
             WorkerRequest::EmbedBatch {
@@ -427,7 +407,7 @@ fn request_loop_inner<S: Read + Write>(
                     model_ref,
                     Operation::Embed,
                     &items.iter().map(|i| i.n_tokens).collect::<Vec<_>>(),
-                    raw.as_deref().unwrap(),
+                    &raw,
                     &mut || {
                         writer
                             .completed(WorkerProgressPhase::Inference)
@@ -468,7 +448,7 @@ fn request_loop_inner<S: Read + Write>(
                     model_ref,
                     Operation::Rerank,
                     &sequences.iter().map(|s| s.n_tokens).collect::<Vec<_>>(),
-                    raw.as_deref().unwrap(),
+                    &raw,
                     &mut || {
                         writer
                             .completed(WorkerProgressPhase::Inference)
@@ -956,7 +936,10 @@ mod tests {
             r#"{"type":"LOADED","req_id":"load","model_ref":"speech","dims":768,"cold_load_ms":0}"#
         );
     }
-    use std::{cell::Cell, io::Cursor};
+    use std::{
+        cell::Cell,
+        io::{self, Cursor},
+    };
     struct Script {
         input: Cursor<Vec<u8>>,
         output: Vec<u8>,

@@ -195,6 +195,21 @@ fn settings_review_names_bad_type() {
 }
 
 #[test]
+fn a_request_cannot_be_allowed_more_items_than_a_worker_takes() {
+    for (items, accepted) in [(256, true), (257, false)] {
+        let input = json!({"inline": {"max_items": items}}).to_string();
+        let reply = review(DEFAULT_MODULE_ID, request(Some(&input), None));
+        assert_eq!(reply.refusals.is_empty(), accepted, "{items}");
+        if !accepted {
+            assert_eq!(reply.refusals[0].code, "value_invalid");
+            assert_eq!(reply.refusals[0].paths, ["/inline/max_items"]);
+        }
+        // Daemons without managed settings read the file directly.
+        assert_eq!(parse_module_config_json(&input, "test").is_ok(), accepted);
+    }
+}
+
+#[test]
 fn settings_preload_defaults_are_not_inserted_and_task_aliases_are_refused() {
     let mut user = json!({"preload_models":[{
         "engine":"llama", "model_id":"llama-generate",

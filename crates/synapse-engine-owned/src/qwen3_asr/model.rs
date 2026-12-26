@@ -77,9 +77,8 @@ pub(super) struct Config {
 
 impl Config {
     pub(super) fn load(directory: &Path) -> Result<Self> {
-        let manifest: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../bench/parity/models.json"))?;
-        let files = &manifest["models"]["qwen3-asr-1.7b"]["files"];
+        let manifest = synapse_parity::manifest::compiled()?;
+        let files = &manifest.json["models"]["qwen3-asr-1.7b"]["files"];
         let pinned = |name| -> Result<Vec<u8>> {
             let path = directory.join(name);
             let bytes = fs::read(&path).with_context(|| format!("read {}", path.display()))?;

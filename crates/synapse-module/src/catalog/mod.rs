@@ -781,22 +781,19 @@ fn validate_file_roles(entry: &CatalogEntry) -> Result<(), CatalogError> {
 fn profile_manifest(
     profile: &str,
     task: &str,
-) -> Result<synapse_parity::manifest::Manifest, String> {
+) -> Result<&'static synapse_parity::manifest::Manifest, String> {
+    let manifest = &synapse_parity::manifest::compiled()
+        .map_err(|error| error.to_string())?
+        .typed;
     if task == "transcribe" {
         synapse_certify::self_check::speech::load(profile).map_err(|error| error.to_string())?;
-        let manifest = synapse_parity::manifest::Manifest::from_slice(include_bytes!(
-            "../../../../bench/parity/models.json"
-        ))
-        .map_err(|error| error.to_string())?;
         manifest
             .profile_entry(profile)
             .map_err(|error| error.to_string())?;
-        Ok(manifest)
     } else {
-        synapse_certify::self_check::load(profile)
-            .map(|references| references.manifest)
-            .map_err(|error| error.to_string())
+        synapse_certify::self_check::load(profile).map_err(|error| error.to_string())?;
     }
+    Ok(manifest)
 }
 
 fn validate_profile_files(entry: &CatalogEntry) -> Result<(), CatalogError> {

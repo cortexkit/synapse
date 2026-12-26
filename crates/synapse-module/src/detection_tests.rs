@@ -403,8 +403,6 @@ fn detection_contract_fixture() {
         detect_worker_backend("cuda", Some(&inaccessible)),
         Err("probe_failed")
     );
-    let resolved = resolve_catalog_worker(CUDA_WORKER_ENGINE, Some(&cuda.worker)).unwrap();
-    assert_eq!(resolved, cuda.worker);
     drop(cuda);
     overlap_is_observed();
 }
@@ -698,6 +696,42 @@ async fn management_fixture() {
 
 #[cfg(not(target_os = "macos"))]
 #[test]
+fn a_startup_models_own_worker_program_does_not_decide_what_the_catalog_can_use() {
+    isolated_test("detection_tests::startup_worker_program_fixture", &[]);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+#[ignore = "executed in an isolated process with real probe stubs"]
+fn startup_worker_program_fixture() {
+    let works = json!({"version":version("cuda"),"floor":{"envelope":cuda_ok()}});
+    let refuses = refusing("cuda", "cuda_no_driver");
+    let catalog = Stub::new(works.clone());
+    let startup = Stub::new(refuses.clone());
+    env::set_var(worker_binary_env_var(CUDA_WORKER_ENGINE), &catalog.worker);
+    let runtime = || {
+        let config = serde_json::from_value(json!({"preload_models": [{
+            "engine": CUDA_WORKER_ENGINE, "task": "embed", "model_id": "own-worker",
+            "model_path": "model", "tokenizer_path": "tokenizer.json",
+            "worker_bin": startup.worker,
+        }]}))
+        .unwrap();
+        RuntimeState::from_catalog(config, Vec::new()).unwrap()
+    };
+    assert!(runtime().backends.is_runnable("cuda"));
+
+    catalog.configure(refuses);
+    startup.configure(works);
+    forget_cached_probes(&catalog.worker);
+    let backends = runtime().backends;
+    assert!(!backends.is_runnable("cuda"));
+    let refusal = backends.refusal("cuda", synapse_core::Platform::Linux);
+    assert_eq!(refusal.unwrap().reason, "driver_missing");
+    assert_eq!(startup.counts(), (0, 0), "the catalog never starts it");
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
 fn a_driver_that_appears_while_the_engine_runs_makes_its_backend_usable() {
     isolated_test("detection_tests::late_driver_fixture", &[]);
 }
@@ -717,7 +751,7 @@ async fn late_driver_fixture() {
     store.observe_profile(&profile, 10, 1).unwrap();
     let mut state = test_module_state(store, profile);
     let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
-    runtime.backends = backend_availability::BackendAvailability::detect(&ModuleConfig::default());
+    runtime.backends = backend_availability::BackendAvailability::detect();
     let checked = Instant::now();
     let refusal = |backend| {
         state

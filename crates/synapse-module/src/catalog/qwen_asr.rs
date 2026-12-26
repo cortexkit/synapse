@@ -233,11 +233,9 @@ pub(super) fn validate_source_pins(
         reason,
     };
     super::package::validate_source_pins(entry, backend).map_err(|error| invalid(error.message))?;
-    let manifest = serde_json::from_slice::<serde_json::Value>(include_bytes!(
-        "../../../../bench/parity/models.json"
-    ))
-    .map_err(|error| invalid(error.to_string()))?;
-    let pins = &manifest["models"][MODEL]["derived_artifacts"];
+    let manifest =
+        synapse_parity::manifest::compiled().map_err(|error| invalid(error.to_string()))?;
+    let pins = &manifest.json["models"][MODEL]["derived_artifacts"];
     let asr = backend.asr.as_ref().expect("validated ASR declaration");
     if pins["q8_0_digest"] != asr.q8_0_digest || pins["f16_digest"] != asr.f16_digest {
         return Err(invalid("ASR artifacts differ from parity pins".into()));

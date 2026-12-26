@@ -586,14 +586,9 @@ fn pinned_compile_cost_seed(model_ref: &str, shape: usize, layers: usize) -> std
 /// One architecture parameter of the model behind a direct-ANE model
 /// reference, from the repository's pinned bench/parity/models.json.
 fn pinned_model_param(model_ref: &str, name: &str) -> Option<u64> {
-    static MANIFEST: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
-    let manifest = MANIFEST.get_or_init(|| {
-        serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../bench/parity/models.json"
-        )))
+    let manifest = &synapse_parity::manifest::compiled()
         .expect("pinned parity manifest")
-    });
+        .json;
     let profile = model_ref
         .strip_prefix("ane-direct:")
         .and_then(|value| value.split(':').next())?;

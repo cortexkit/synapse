@@ -42,8 +42,7 @@ pub fn revision() -> String {
 }
 
 pub fn load(profile: &str) -> Result<Vec<Case>> {
-    let manifest = serde_json::to_value(super::manifest()?).map_err(|e| refuse(e.to_string()))?;
-    load_bytes(profile, &manifest, SUBSET, [CLEAN, DE])
+    load_bytes(profile, &super::compiled()?.json, SUBSET, [CLEAN, DE])
 }
 
 fn load_bytes(

@@ -35,18 +35,16 @@ pub fn emit_git_provenance() {
         // An unstaged edit touches none of those, and a cached "clean" stamp
         // over edited sources would attest code HEAD does not describe. So the
         // source trees this binary is built from also rerun the script.
-        println!(
-            "cargo:rerun-if-changed={}",
-            workspace.join("crates").display()
-        );
-        println!(
-            "cargo:rerun-if-changed={}",
-            workspace.join("Cargo.toml").display()
-        );
-        println!(
-            "cargo:rerun-if-changed={}",
-            workspace.join("Cargo.lock").display()
-        );
+        for source in ["crates", "Cargo.toml", "Cargo.lock"] {
+            println!(
+                "cargo:rerun-if-changed={}",
+                workspace.join(source).display()
+            );
+        }
+        let parity = workspace.join("bench/parity");
+        for source in PARITY_SOURCES {
+            println!("cargo:rerun-if-changed={}", parity.join(source).display());
+        }
     }
     println!("cargo:rerun-if-env-changed={REMOTE_CLEAN_ENV}");
     println!("cargo:rerun-if-env-changed={REMOTE_COMMIT_ENV}");
@@ -74,6 +72,26 @@ pub fn emit_git_provenance() {
     println!("cargo:rustc-env=SYNAPSE_BUILD_REV={revision}");
     println!("cargo:rustc-env=SYNAPSE_BUILD_TREE={tree}");
 }
+
+/// The files and folders of `bench/parity` that the programs compile in. The
+/// rest of it is thousands of reference recordings and traces, which Cargo
+/// would otherwise look through at every build.
+const PARITY_SOURCES: [&str; 14] = [
+    "Cargo.toml",
+    "checkpoints",
+    "fixtures/index.json",
+    "fixtures/parakeet-tdt-0.6b-v3/self-check",
+    "fixtures/parakeet-tdt-0.6b-v3/self-check.json",
+    "fixtures/qwen3-asr-1.7b/self-check",
+    "fixtures/qwen3-asr-1.7b/self-check.json",
+    "machines.json",
+    "models.json",
+    "oracles",
+    "reference/qwen3-asr-quant-profile.json",
+    "reference/qwen3-asr-reference.json",
+    "release-assets.json",
+    "src",
+];
 
 /// Set by the remote build runner: `1` when the job's files are exactly the
 /// tree of [`REMOTE_COMMIT_ENV`], `0` when they differ, unset when unknown.
@@ -110,7 +128,8 @@ fn git(dir: &str, args: &[&str]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::remote_clean_revision;
+    use super::{remote_clean_revision, PARITY_SOURCES};
+    use std::path::{Component, Path, PathBuf};
 
     const COMMIT: &str = "36ea0912bddca20132956130df79b544467c5ac8";
 
@@ -121,5 +140,85 @@ mod tests {
         assert_eq!(remote_clean_revision(None, Some(COMMIT)), None);
         assert_eq!(remote_clean_revision(Some("1"), None), None);
         assert_eq!(remote_clean_revision(Some("1"), Some("36ea0912")), None);
+    }
+
+    fn rust_sources(directory: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                rust_sources(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "rs")
+                && !path.to_string_lossy().ends_with("tests.rs")
+            {
+                found.push(path);
+            }
+        }
+    }
+
+    /// The files under `parity` that `source` embeds. The path of an `include_*!`
+    /// is the first text after it with a slash, also inside a `concat!`.
+    fn embedded(parity: &Path, source: &Path) -> Vec<PathBuf> {
+        let text = std::fs::read_to_string(source).unwrap();
+        ["include_bytes!(", "include_str!("]
+            .iter()
+            .flat_map(|include| text.split(include).skip(1))
+            .filter_map(|after| {
+                let mut texts = after.split('"').skip(1).step_by(2);
+                let named = texts.find(|text| text.contains('/'))?;
+                if let Some((_, inside)) = named.split_once("bench/parity/") {
+                    return Some(inside.into());
+                }
+                let mut path = PathBuf::new();
+                for part in source.parent()?.join(named).components() {
+                    if part == Component::ParentDir {
+                        path.pop();
+                    } else {
+                        path.push(part);
+                    }
+                }
+                path.strip_prefix(parity).ok().map(Path::to_path_buf)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_embedded_parity_file_makes_the_stamp_run_again() {
+        let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let workspace = package.ancestors().nth(2).unwrap();
+        let parity = workspace.join("bench/parity");
+        for source in PARITY_SOURCES {
+            // Cargo runs a build script every time if a watched file is missing.
+            assert!(parity.join(source).exists(), "{source} is missing");
+        }
+        let mut sources = Vec::new();
+        rust_sources(&parity.join("src"), &mut sources);
+        for member in std::fs::read_dir(workspace.join("crates")).unwrap() {
+            let member = member.unwrap().path();
+            // This package embeds nothing, it only names the macros.
+            if member != package && member.join("src").is_dir() {
+                rust_sources(&member.join("src"), &mut sources);
+            }
+        }
+        let mut checked = 0;
+        for source in &sources {
+            for file in embedded(&parity, source) {
+                // Only the unit tests of a crate embed these.
+                if file.starts_with("tests") {
+                    continue;
+                }
+                assert!(
+                    // A macro that appends the file name shows only the folder.
+                    PARITY_SOURCES
+                        .iter()
+                        .any(|watched| file.starts_with(watched)
+                            || Path::new(watched).starts_with(&file)),
+                    "{} embeds bench/parity/{}, which no watch covers",
+                    source.display(),
+                    file.display()
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 10, "found only {checked} embedded files");
     }
 }

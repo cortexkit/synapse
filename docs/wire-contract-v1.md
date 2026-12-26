@@ -792,6 +792,8 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   `request_too_large`.
   Omit `grammar` or pass an empty string for free-text generation. Nonempty
   grammar is refused with `grammar_disabled` before worker dispatch.
+  Generations on one model run one after the other. One that waits for its turn
+  occupies no execution permit, so other models go on serving.
 - **`models.catalog`** (query) `{query?, task?, runnable_here?, installed?}` →
   `{catalog_revision, models[]}`. Unknown params are rejected. Filters intersect;
   query is trimmed, case-insensitive substring search over id, name and description;
@@ -859,7 +861,10 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   Failure codes include `download_failed {file, reason: network | http_status |
   storage_full, http_status | null}`, `artifact_invalid {file, expected_sha256,
   actual_sha256, expected_size, actual_size, recovery_op: "models.download"}`
-  and `module_restarted`. Each connection has a 60000 ms no-body-byte timeout;
+  and `module_restarted`. A failure that can't be stored, for example on a full
+  disk, is stored within a minute after that is possible again; until then the
+  job shows its last state and requests for the model attach to it.
+  Each connection has a 60000 ms no-body-byte timeout;
   a job has no absolute execution TTL. A failed job's published blobs and
   partial files are deleted after 7 days unless another request, install, pin or
   registration uses them. Terminal jobs and key bindings expire together after
@@ -918,7 +923,8 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
     omitted otherwise. This label is independent of `certified`, which reflects
     the on-device self-check.
   - `inline_budget` (`{max_items, max_tokens}`) — the runtime's configured
-    item and aggregate token limits, present on embed and rerank rows. An
+    item and aggregate token limits, present on embed and rerank rows.
+    `max_items` is never above 256, the most a worker takes in one call. An
     `embed.batch` over either limit becomes a job; `rerank.score` is refused.
     `inline_budget.max_tokens` applies to the whole request, not to an individual input.
   - `recommended_batch` (ADVISORY batch sizing per model; admission remains the
@@ -990,7 +996,9 @@ are listed in the engine table above. `models.catalog` retains non-runnable
 backend rows with a reason such as `not_supported_on_platform`;
 `runnable_here: true` filters to entries with a backend runnable on the current
 machine.
-CUDA and Vulkan are probed at startup. A backend that passed stays runnable until
+CUDA and Vulkan are probed at startup, with the worker programs that catalog
+lanes start. A preload's `worker_bin` serves that preload only and has no say in
+which backends are runnable. A backend that passed stays runnable until
 the module restarts. A refused one is probed again in the background when a
 `models.*`, `embed.*`, `rerank.*` or `microllm.*` request, `media.submit` or
 `role.describe` arrives: 60 seconds after a `probe_failed`, 10 minutes after any

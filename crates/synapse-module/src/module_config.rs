@@ -1,6 +1,9 @@
 use super::*;
 
 pub(crate) const DEFAULT_INLINE_MAX_ITEMS: usize = 64;
+/// The most sequences that a worker takes in one call. A direct rerank request
+/// is one call, so a higher setting would promise what the engine refuses.
+pub(crate) const INLINE_MAX_ITEMS_LIMIT: usize = 256;
 pub(crate) const DEFAULT_INLINE_MAX_TOKENS: u64 = 8_192;
 pub(crate) const DEFAULT_INLINE_BYTE_BUDGET: u64 = 64 * 1024 * 1024;
 pub(crate) const DEFAULT_MAX_QUEUE_MS: u64 = 5_000;

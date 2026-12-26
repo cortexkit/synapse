@@ -37,6 +37,14 @@ fn metal_rerank_variant_uses_the_same_sealed_fixture_set() {
     assert_eq!(fixtures.cases().len(), 125);
 }
 
+/// Readers of the compiled JSON see every field of the file with its value.
+#[test]
+fn the_compiled_manifest_is_the_committed_file() {
+    let compiled = synapse_parity::manifest::compiled().unwrap();
+    assert_eq!(compiled.typed, manifest());
+    assert_eq!(compiled.json, read_json(MANIFEST_FILE));
+}
+
 fn read_json(relative: &str) -> Value {
     serde_json::from_slice(&std::fs::read(parity_dir().join(relative)).unwrap()).unwrap()
 }

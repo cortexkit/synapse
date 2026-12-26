@@ -259,9 +259,9 @@ Direct requests. Limits for requests that are answered straight away, rather tha
 
 ### `/inline/max_items`
 
-Items per request. The most texts in one direct request. A larger embedding request becomes a background job instead. A rerank request with more candidates is refused.
+Items per request. The most texts in one direct request. A larger embedding request becomes a background job instead. A rerank request with more candidates is refused. The highest value is 256, because an engine takes no more texts at once; a higher one is refused.
 
-- Type: whole number, 0 or more
+- Type: whole number, 0 to 256
 - Default: `64`
 
 ### `/inline/max_tokens`
@@ -533,7 +533,7 @@ Attention units. The attention unit count for the model.
 
 ### `/preload_models/worker_bin`
 
-Worker executable. The path to the worker program that runs the model.
+Worker executable. The path to the worker program that runs this startup model. It is used for this model only. The catalog's models always use the worker programs beside the engine, so this setting neither adds nor hides a graphics card for them.
 
 - Type: text, optional
 

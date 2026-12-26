@@ -100,7 +100,8 @@ pub(crate) fn catalog_lane_lock(runtime: &RuntimeState, id: &str) -> Arc<tokio::
 // 3. `lane_execution_lock`: same-lane serialisation for engines that run one
 //    call at a time, taken before the execution permit so a queued request
 //    does not hold a permit. Direct-ANE lanes skip it: their worker stream
-//    serialises calls, and they take the permit after that stream.
+//    serialises calls, and they take the permit after that stream. Text
+//    generation on a startup model takes this lock too, without the other two.
 //
 // The execution lock (or worker stream) and then the execution permit are the
 // last locks an embedding or reranking call takes. Each has a turnstile in
@@ -191,7 +192,7 @@ pub(crate) async fn acquire_lane_execution(
             .map_err(|_| {
                 WireOperationError::from_stable(
                     StableError::deadline_exceeded(),
-                    format!("deadline exceeded waiting for catalog lane '{lane}'"),
+                    format!("deadline exceeded waiting for model '{lane}'"),
                 )
             }),
         None => Ok(acquired.await),

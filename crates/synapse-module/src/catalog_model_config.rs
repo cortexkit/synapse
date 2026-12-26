@@ -500,33 +500,22 @@ pub(crate) fn release_profile(identity: &EngineIdentity) -> Option<&str> {
 type ProfileCell = OnceLock<Result<CatalogProfile, String>>;
 pub(crate) type CatalogManifest = synapse_parity::manifest::Manifest;
 
-pub(crate) fn parse_catalog_manifest() -> Result<(CatalogManifest, Value), String> {
-    let typed = CatalogManifest::from_slice(include_bytes!("../../../bench/parity/models.json"))
-        .map_err(|error| error.to_string())?;
-    let manifest = serde_json::to_value(&typed).expect("manifest serializes");
-    Ok((typed, manifest))
-}
-
 impl CatalogProfile {
     pub(crate) fn load(id: &str) -> Result<&'static Self, ModuleError> {
-        static MANIFEST: LazyLock<Result<(CatalogManifest, Value), String>> =
-            LazyLock::new(parse_catalog_manifest);
         static PROFILES: LazyLock<BTreeMap<&'static str, ProfileCell>> = LazyLock::new(|| {
-            MANIFEST.as_ref().map_or_else(
+            synapse_parity::manifest::compiled().map_or_else(
                 |_| BTreeMap::new(),
-                |(_, manifest)| {
-                    manifest["profiles"]
-                        .as_object()
-                        .into_iter()
-                        .flat_map(|profiles| profiles.keys())
-                        .map(|id| (id.as_str(), OnceLock::new()))
-                        .collect()
+                |manifest| {
+                    let profiles = manifest.typed.profiles.keys();
+                    profiles.map(|id| (id.as_str(), OnceLock::new())).collect()
                 },
             )
         });
-        let (typed, manifest) = MANIFEST
-            .as_ref()
-            .map_err(|e| ModuleError::Config(e.clone()))?;
+        let synapse_parity::manifest::Compiled {
+            typed,
+            json: manifest,
+        } = synapse_parity::manifest::compiled()
+            .map_err(|error| ModuleError::Config(error.to_string()))?;
         // Only manifest keys have cache slots; arbitrary request IDs cannot grow the cache.
         let cell = PROFILES.get(id).ok_or_else(|| {
             ModuleError::Config(format!("model_unsupported: unknown profile {id}"))

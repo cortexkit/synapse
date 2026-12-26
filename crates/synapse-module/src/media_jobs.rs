@@ -296,6 +296,7 @@ pub(super) fn start_maintenance(state: &Arc<ModuleState>) {
 fn maintain(state: &ModuleState) {
     results::retry_unwritten(state);
     embed_job::retry_unwritten_failures(state);
+    retry_unwritten_download_failures(state);
     persistence::retry_leftovers(state);
     {
         let _gate = state.runtime.media.gate.lock().expect("media gate");

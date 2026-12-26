@@ -13,6 +13,7 @@ test-support = []
 
 [dependencies]
 synapse-core = { path = "../synapse-core" }
+synapse-parity = { path = "../../bench/parity", default-features = false }
 synapse-speech = { path = "../synapse-speech" }
 serde = { workspace = true }
 serde_json = { workspace = true }

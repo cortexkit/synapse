@@ -243,6 +243,46 @@ async fn a_failed_download_continues_with_the_next_request() {
     fixture.close().await;
 }
 
+/// The same full disk can stop a download and then refuse the record of its
+/// failure. The job must still end, or every later request would attach to it.
+#[tokio::test]
+async fn a_download_failure_the_store_refuses_is_written_later() {
+    let fixture = Fixture::start("download-unwritten-failure", |path, _, earlier| {
+        match (path, earlier) {
+            (LAST, 0) => Serve::Refuse(403),
+            _ => Serve::All,
+        }
+    })
+    .await;
+    let sql = |sql: &str| {
+        let store = fixture.state.store.sqlite();
+        store.with_conn(|c| c.execute_batch(sql)).unwrap();
+    };
+    sql(
+        "CREATE TRIGGER disk_full BEFORE UPDATE ON jobs WHEN NEW.state='failed' \
+         BEGIN SELECT RAISE(ABORT,'database or disk is full'); END;",
+    );
+    let job = fixture.download(GTE, "one").await;
+    until("the download task to end", || {
+        Arc::strong_count(&fixture.state) == 1
+    })
+    .await;
+    let state = || fixture.state.store.get_job(&job).unwrap().unwrap().state;
+    retry_unwritten_download_failures(&fixture.state);
+    assert!(store::is_download_non_terminal(&state()), "{}", state());
+    assert_eq!(fixture.download(GTE, "two").await, job);
+
+    sql("DROP TRIGGER disk_full;");
+    retry_unwritten_download_failures(&fixture.state);
+    let failed = fixture.end(&job).await;
+    assert_eq!(failed.state, "failed");
+    assert_eq!(failed.error_json.unwrap()["code"], "download_failed");
+    let again = fixture.download(GTE, "three").await;
+    assert_ne!(again, job);
+    assert_eq!(fixture.end(&again).await.state, "committed");
+    fixture.close().await;
+}
+
 #[tokio::test]
 async fn cancel_deletes_the_partial_file_and_the_files_only_this_job_had_published() {
     let fixture = Fixture::start("download-cancel-files", |path, _, _| match path {

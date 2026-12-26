@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use synapse_core::worker_framing_sync::{
-    read_frame, read_json_frame, write_frame, write_json_frame,
+    read_json_frame, read_request, write_frame, write_json_frame,
 };
 use synapse_core::{
     decode_i32_frame, encode_f32_frame, EngineIdentity, WorkerHello, WorkerHelloAck,
@@ -202,18 +202,7 @@ fn request_loop<S: Read + Write>(
 ) -> Result<()> {
     let mut models: BTreeMap<String, Model> = BTreeMap::new();
     let mut packed = BTreeMap::<String, crate::multirow::tight::TightProgram>::new();
-    loop {
-        let frame = match read_frame(stream, max) {
-            Ok(frame) => frame,
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-            Err(e) => return Err(e.into()),
-        };
-        let request: WorkerRequest = serde_json::from_slice(&frame)?;
-        let raw = if request.carries_raw_frame() {
-            Some(read_frame(stream, max)?)
-        } else {
-            None
-        };
+    while let Some((request, raw)) = read_request(stream, max)? {
         if matches!(request, WorkerRequest::Shutdown {}) {
             return Ok(());
         }
@@ -384,7 +373,7 @@ fn request_loop<S: Read + Write>(
                     let vectors = sequences(
                         model,
                         &items.iter().map(|i| i.n_tokens).collect::<Vec<_>>(),
-                        raw.as_deref().unwrap(),
+                        &raw,
                         &mut || progress(WorkerProgressPhase::Inference),
                     )?;
                     (
@@ -406,7 +395,7 @@ fn request_loop<S: Read + Write>(
                     let scores = sequences(
                         model,
                         &items.iter().map(|i| i.n_tokens).collect::<Vec<_>>(),
-                        raw.as_deref().unwrap(),
+                        &raw,
                         &mut || progress(WorkerProgressPhase::Inference),
                     )?;
                     (WorkerResponse::Scores { req_id }, Some(scores))
@@ -418,10 +407,9 @@ fn request_loop<S: Read + Write>(
                     valid_mel_frames,
                     observe,
                 } => {
-                    let raw = raw.as_deref().context("invalid_mel_frame_length")?;
-                    validate_transcribe_frame(raw, mel_frames, max)?;
+                    validate_transcribe_frame(&raw, mel_frames, max)?;
                     let model = models.get(&model_ref).context("model_not_loaded")?;
-                    let mel = synapse_core::decode_f32_frame(raw)?;
+                    let mel = synapse_core::decode_f32_frame(&raw)?;
                     let output = model.transcribe_progress(
                         &mel,
                         mel_frames,
@@ -449,7 +437,7 @@ fn request_loop<S: Read + Write>(
                         program,
                         &items.iter().map(|i| i.n_tokens).collect::<Vec<_>>(),
                         &passes,
-                        raw.as_deref().unwrap(),
+                        &raw,
                         &mut || progress(WorkerProgressPhase::Inference),
                     )?;
                     (
@@ -504,6 +492,7 @@ fn request_loop<S: Read + Write>(
         }
         profile.finish(serde_json::json!({"kind":"request", "req_id":req_id}));
     }
+    Ok(())
 }
 
 fn validate_transcribe_frame(raw: &[u8], mel_frames: usize, max: u32) -> Result<()> {

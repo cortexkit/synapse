@@ -3,11 +3,13 @@ use super::*;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    io::Cursor,
+    io::{self, Cursor},
     path::PathBuf,
     time::{Duration, Instant},
 };
-use synapse_core::{decode_decode_trace_frame, decode_transcript_frame};
+use synapse_core::{
+    decode_decode_trace_frame, decode_transcript_frame, worker_framing_sync::read_frame,
+};
 use synapse_parity::speech::{self, Artifact, SpeechObservation, SpeechProfile, SpeechRefusal};
 
 #[path = "transcribe_repeat.rs"]

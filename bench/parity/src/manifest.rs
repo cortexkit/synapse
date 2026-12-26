@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -455,6 +456,23 @@ pub struct Profile {
 pub struct Digests {
     pub grammar: BTreeMap<String, String>,
     pub profiles: BTreeMap<String, String>,
+}
+
+/// The committed manifest, as this program was compiled with it.
+pub struct Compiled {
+    pub typed: Manifest,
+    pub json: Value,
+}
+
+/// The compiled-in manifest, parsed at its first use and then shared by the
+/// whole process.
+pub fn compiled() -> Result<&'static Compiled> {
+    static COMPILED: LazyLock<Result<Compiled>> = LazyLock::new(|| {
+        let typed = Manifest::from_slice(include_bytes!("../models.json"))?;
+        let json = serde_json::to_value(&typed).expect("manifest serializes");
+        Ok(Compiled { typed, json })
+    });
+    COMPILED.as_ref().map_err(Clone::clone)
 }
 
 impl Manifest {

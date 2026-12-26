@@ -7,9 +7,9 @@ use serde_json::Value;
 // the crate itself still builds on Linux and Windows for its CPU-side code.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn model(profile: &str) -> Result<(ModelFamily, OwnedDType, Value), String> {
-    let manifest: Value =
-        serde_json::from_slice(include_bytes!("../../../bench/parity/models.json"))
-            .map_err(|e| e.to_string())?;
+    let manifest = &synapse_parity::manifest::compiled()
+        .map_err(|e| e.to_string())?
+        .json;
     let entry = manifest["profiles"]
         .get(profile)
         .ok_or("model_unsupported")?;

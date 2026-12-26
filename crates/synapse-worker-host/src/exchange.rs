@@ -20,10 +20,8 @@ pub struct TranscribeProfile {
 impl TranscribeProfile {
     /// Resolve the numerical envelope from the pinned profile, not token limits.
     pub fn pinned(id: &str) -> Result<Self, TranscribeHostError> {
-        let manifest: serde_json::Value =
-            serde_json::from_str(include_str!("../../../bench/parity/models.json"))
-                .expect("pinned parity manifest");
-        let profile = &manifest["profiles"][id];
+        let manifest = synapse_parity::manifest::compiled().expect("pinned parity manifest");
+        let profile = &manifest.json["profiles"][id];
         let speech = &profile["transcribe"];
         let lane = profile["lane"].as_str().unwrap_or_default();
         let kernel = match lane {

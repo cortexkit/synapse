@@ -54,6 +54,8 @@ fields into the existing user file, rather than overwriting it:
 }
 ```
 
+`inline.max_items` can be at most 256, the most a worker takes in one call.
+
 Use `task` for preloads; the older `kind` and `capability` spellings are not
 accepted. Each embed or rerank preload must specify a manifest `profile`. Llama
 generation preloads may omit it. Remove `owned-metal-decode` preloads before
