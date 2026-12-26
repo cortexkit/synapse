@@ -19,6 +19,49 @@ pub(super) fn install_record(state: &ModuleState, entry: &catalog::CatalogEntry,
         .unwrap();
 }
 
+/// A converted package has up to 2.5 GB, and a model can be loaded many times a
+/// day, so an unchanged package is read once.
+#[test]
+fn a_converted_package_is_read_again_only_after_it_changed() {
+    let (root, state) = isolated_catalog_state("converted-package-read", false);
+    let entry = state
+        .runtime
+        .release_catalog
+        .entry("gte-modernbert-base")
+        .unwrap();
+    let backend = entry.backend("vulkan").unwrap();
+    let profile = CatalogProfile::load(backend.profile.as_deref().unwrap()).unwrap();
+    install_record(&state, entry, "vulkan");
+    let install = current_catalog_install(&state, entry, "vulkan")
+        .unwrap()
+        .unwrap();
+    let digest = profile.artifact_digest();
+    let package = state.model_cache.blob_path(&digest);
+    fs::create_dir_all(package.parent().unwrap()).unwrap();
+    // Reading it would show that it isn't the pinned package.
+    fs::write(&package, b"not read").unwrap();
+    let expected = digest.trim_start_matches("sha256:");
+    state
+        .store
+        .record_catalog_derived_verification(
+            &install,
+            &format!("package/{expected}"),
+            expected,
+            &catalog_file_stamp(&package).unwrap(),
+        )
+        .unwrap();
+    let spec = || catalog_profile_lane_spec(&state, entry, backend, &profile.id, true);
+    assert_eq!(spec().unwrap().artifact_digest, digest);
+
+    fs::write(&package, b"changed since").unwrap();
+    assert!(
+        spec().is_err(),
+        "without its source, a wrong package can't be converted again"
+    );
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn catalog_transcribe_config_never_uses_an_embed_owned_family() {
     let (root, state) = isolated_catalog_state("speech-config", false);

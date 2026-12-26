@@ -1526,6 +1526,31 @@ pub(crate) fn catalog_native_lane_spec(
     .map_err(|e| artifact_invalid_error(e.to_string()))
 }
 
+/// Whether the converted package is in the model cache with the right content. It
+/// is read again only if the file has changed since it was last found right. The
+/// worker checks the bytes that it loads by itself.
+fn converted_package_is_verified(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: &catalog::CatalogBackend,
+    digest: &str,
+) -> Result<bool, WireOperationError> {
+    let path = state.model_cache.blob_path(digest);
+    let expected = digest.trim_start_matches("sha256:");
+    let found = match current_catalog_install(state, entry, &backend.backend)? {
+        Some(install) => verified_derived_file_digest(
+            &state.store,
+            &install,
+            &format!("package/{expected}"),
+            expected,
+            &path,
+            hash_model_file,
+        )?,
+        None => settled_file_digest(&path, hash_model_file)?,
+    };
+    Ok(found.as_deref() == Some(expected))
+}
+
 pub(crate) fn catalog_profile_lane_spec(
     state: &ModuleState,
     entry: &catalog::CatalogEntry,
@@ -1540,9 +1565,7 @@ pub(crate) fn catalog_profile_lane_spec(
     let tokenizer_path = state.model_cache.blob_path(&files["tokenizer"].sha256);
     let digest = profile.artifact_digest();
     let package_path = state.model_cache.blob_path(&digest);
-    if verify
-        && sha256_file(&package_path).ok().as_deref() != Some(digest.trim_start_matches("sha256:"))
-    {
+    if verify && !converted_package_is_verified(state, entry, backend, &digest)? {
         // Downloads contain original Hugging Face model weights whose SHA-256
         // checksums are recorded in bench/parity/models.json. Convert them with
         // the same function used by hardware certification and verify the
