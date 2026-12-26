@@ -3,10 +3,10 @@ use super::*;
 pub(crate) const DEFAULT_ENGINE_BATCH_TOKEN_BUDGET: u64 = 3_072;
 pub(crate) const MAX_ENGINE_BATCH_ITEMS: usize = 8;
 
-/// How long a finished job is kept once its caller has fetched the last page.
-/// Until then it could still lose the reply and ask again. The vectors of a large
-/// batch take a gigabyte, and nobody else needs them.
-const READ_RESULT_KEPT_MS: u64 = 10 * 60 * 1_000;
+/// How long a finished job is kept once its caller has fetched the last page and
+/// said that it needs nothing after that. It could still lose the reply and ask
+/// again. The vectors of a large batch take a gigabyte.
+const RELEASED_RESULT_KEPT_MS: u64 = 10 * 60 * 1_000;
 
 /// Wait advised when the queued jobs hold as much as they may.
 const JOB_ROOM_RETRY_MS: u64 = 5_000;
@@ -40,6 +40,9 @@ struct EmbedResultParams {
     job_id: String,
     #[serde(default)]
     page: Option<u32>,
+    /// The caller stores what it reads and won't come back for this job.
+    #[serde(default)]
+    release: bool,
 }
 
 fn update_digest_bytes(hasher: &mut Sha256, bytes: &[u8]) {
@@ -692,14 +695,14 @@ fn job_status_payload(state: &ModuleState, record: &JobRecord) -> Value {
     payload
 }
 
-/// A reader has come to the end of a finished job, so its results are kept only
-/// for as long as a lost reply may need them.
-fn keep_read_result_shortly(state: &ModuleState, record: &JobRecord) {
-    let until = now_ms().saturating_add(READ_RESULT_KEPT_MS);
+/// Keeps the results of a finished job, whose caller has read them to the end and
+/// released them, only for as long as a lost reply may need them.
+fn release_result(state: &ModuleState, record: &JobRecord) {
+    let until = now_ms().saturating_add(RELEASED_RESULT_KEPT_MS);
     if let Err(error) = state.store.keep_job_until(&record.job_id, until) {
-        // The results then stay as long as unread ones.
+        // The results then stay as long as those of any other job.
         tracing::warn!(target: "jobs", job_id = %record.job_id, %error,
-            "could not shorten the time for which a read result is kept");
+            "could not shorten the time for which a released result is kept");
     }
 }
 
@@ -730,8 +733,11 @@ pub(crate) async fn embed_result(state: Arc<ModuleState>, params: Value) -> Hand
             Ok(value) => value,
             Err(error) => return channel_error("store_failure", error.to_string()),
         };
-        if record.state == JOB_STATE_DONE && requested_page + 1 == record.page_count {
-            keep_read_result_shortly(&state, &record);
+        if params.release
+            && record.state == JOB_STATE_DONE
+            && requested_page + 1 == record.page_count
+        {
+            release_result(&state, &record);
         }
         if let Value::Object(map) = &mut value {
             map.insert("job_id".to_string(), Value::String(record.job_id.clone()));
@@ -762,7 +768,9 @@ pub(crate) async fn embed_result(state: Arc<ModuleState>, params: Value) -> Hand
         // A reader that took the last page while the job was still running asks
         // for this one next, and has to learn that there is nothing more.
         JOB_STATE_DONE if requested_page == record.page_count => {
-            keep_read_result_shortly(&state, &record);
+            if params.release {
+                release_result(&state, &record);
+            }
             result_outcome(job_status_payload(&state, &record))
         }
         JOB_STATE_DONE => channel_error(

@@ -329,14 +329,14 @@ Run time limit (ms). How long a background job may run.
 
 ### `/jobs/result_retention_ttl_ms`
 
-Result retention (ms). How long the results of a finished job are kept for the caller to read. Results that were read to the end are deleted earlier, 10 minutes after that. Finished model-download records are kept for this time.
+Result retention (ms). How long the results of a finished job are kept for the caller to read. A program that needs its results only once can release them; they are then deleted 10 minutes after it has read them. Finished model-download records are kept for this time.
 
 - Type: whole number (milliseconds), 0 or more
 - Default: `86400000` (24 hours)
 
 ### `/jobs/result_page_bytes`
 
-Result page size. The most bytes of results that one page of a job holds. A single result that is larger gets a page of its own.
+Result page size. About how many bytes of results one page of a job holds. A single result that is larger gets a page of its own.
 
 - Type: whole number (bytes), 0 or more
 - Default: `524288` (512 KiB)
@@ -539,7 +539,7 @@ Attention units. The attention unit count for the model.
 
 ### `/preload_models/worker_bin`
 
-Worker executable. The path to the worker program that runs this startup model. It is used for this model only. The catalog's models always use the worker programs beside the engine, so this setting neither adds nor hides a graphics card for them.
+Worker executable. The path to the worker program that runs this startup model. It is used for this model only. The catalog's models never use it, so this setting neither adds nor hides a graphics card for them.
 
 - Type: text, optional
 
@@ -631,7 +631,7 @@ Shows whether the Neural Engine is paused. `"phase": "paused"` with `"hardware_f
 
 #### `ck synapse admission status`
 
-Shows, for each loaded model, how many requests are running and waiting, typical wait times, and whether new requests can still start in time. It also counts refused requests and background jobs since the engine started. The figures are advisory.
+Shows how many requests are running and waiting in the whole engine, typical wait times, and, for each loaded search or text model, whether new requests can still start in time. All models share the same places, so the counts are the same in each model's row. It also counts refused requests and background jobs since the engine started. The figures are advisory.
 
 ## Troubleshooting
 

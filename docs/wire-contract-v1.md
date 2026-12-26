@@ -569,9 +569,9 @@ fingerprint, profile digest or installed-byte manifest digest.
 Audio and results of any size live only in owner-only `media-audio` beneath the
 data folder (0700 directory and 0600 files on Unix; the user data ACL on
 Windows), explicitly excluded from Engram backups. A result is a file named
-`result-<id>.json`. SQLite, which backups include, holds states, times, sizes,
-hashes and replay bindings, never recordings or transcripts; only certification
-observation mode also stores its observation pages there. Open uploads expire
+`result-<id>.json`. The SQLite store holds states, times, sizes, hashes and
+replay bindings, never recordings or transcripts; only certification observation
+mode also stores its observation pages there. Backups leave out both. Open uploads expire
 after one hour without append, or from 10 minutes on if new audio needs the
 space, and become gone on restart. Committed uploads
 survive restart and remain at least one hour after commit, or the later of job
@@ -758,8 +758,12 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   channel-level `invalid_request`. Item ids must be unique, counting the position
   ids given to bare-string items; a repeated id is channel-level
   `invalid_request` naming it, before any tokenization.
-  - **embed.result** {job_id, page?} — `page` is a page index from 0 (default 0).
-    There is no cursor, and every other request member is ignored. Every reply
+  - **embed.result** {job_id, page?, release?} — `page` is a page index from 0
+    (default 0). There is no cursor, and every other request member is ignored.
+    A caller that stores what it reads and won't come back sends `release: true`
+    with its requests: once a done job has answered its last page, or the index
+    after it, to such a request, its pages are kept only 10 minutes longer. Use
+    it for large batches, whose vectors take much disk space. Every reply
     carries `state` (`queued`, `running`, `done`, `failed_transient` or
     `failed_permanent`) and `pages_available`, the number of pages committed so
     far, which only grows; `page_count` equals it on page replies, and its value
@@ -777,15 +781,14 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
     answers the job status without rows. A higher index is
     channel-level `invalid_request`. A page is committed as soon as it is full,
     while the job goes on with the other items, and stays readable if the job
-    fails later. A page takes rows until their JSON reaches
+    fails later. A page takes rows until their JSON reaches about
     `jobs.result_page_bytes` (default 512 KiB), and always at least one row. Page
     order is job-internal (length-sorted execution) — items carry ids, KEY WRITES
     BY ID, never by position. A job that has not finished within
     `jobs.execution_ttl_ms` (default 24 h) ends `failed_transient` with `deadline_exceeded`. Pages
     survive restart until `jobs.result_retention_ttl_ms` (default 24 h) after
-    the job ends, or until 10 minutes after the last page of a done job was
-    fetched, whichever comes first; then `embed.result` is channel-level
-    `invalid_request` (unknown or expired job_id). `request_key` makes resubmission idempotent: the
+    the job ends, or until a released job's 10 minutes are over; then
+    `embed.result` is channel-level `invalid_request` (unknown or expired job_id). `request_key` makes resubmission idempotent: the
     same key and digest attach to or resume the same work; a different digest is
     `idempotency_conflict`. After a terminal restart failure, a fresh attempt
     keeps prior committed pages readable and resumes by item id.
@@ -1094,7 +1097,9 @@ embedding job that an earlier version has kept, and gives the job the key
 `before-22:<job_id>`: its results stay readable by `job_id`, and a request that
 repeats the old key starts a new job. Back up the SQLite store before upgrading.
 Older binaries refuse newer schemas; to roll back, stop Synapse and
-restore the pre-upgrade store backup before restarting the older binary.
+restore the pre-upgrade store backup before restarting the older binary. Jobs
+from the time between are lost with the newer store, and at its start the older
+binary deletes their recordings and transcripts, so collect open results first.
 
 - **admission.status** — advisory snapshot: queue depths, registered lane
    counts, and job outcome counters.
@@ -1116,8 +1121,9 @@ restore the pre-upgrade store backup before restarting the older binary.
     `certification_status: not_required`, and their `self_check`.
   The `lanes` array remains resident-only because its
   `meeting_deadlines`, rolling start-delay, waiter, and in-flight values describe
-  live execution state. The contract lives in per-request budgets, not this
-  snapshot.
+  live execution state. All lanes share the execution permits, so start delay,
+  waiters and in-flight are the engine's totals, repeated in each row. The
+  contract lives in per-request budgets, not this snapshot.
 - **cache.gc** — model cache management (content-addressed, shared-lease
   readers, two-phase GC; GC never deletes under a live reader or a pin, nor the
   downloaded files and converted packages of an installed or loading model).
