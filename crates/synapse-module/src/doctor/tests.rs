@@ -97,7 +97,7 @@ fn a_stopped_engines_store_is_read_with_its_leftover_log_and_not_changed() {
 }
 
 #[test]
-fn a_skipped_interrupted_write_is_distinct_from_a_sqlite_read_error() {
+fn a_skipped_interrupted_write_is_distinct_from_a_damaged_store() {
     let (_temp, home, db) = store_home();
     let conn = Connection::open(&db).unwrap();
     conn.execute_batch("CREATE TABLE fixture (value INTEGER);")
@@ -117,7 +117,18 @@ fn a_skipped_interrupted_write_is_distinct_from_a_sqlite_read_error() {
     // Keep the magic so the header read succeeds, but SQLite cannot read it.
     let mut damaged = [0; 512];
     damaged[..16].copy_from_slice(b"SQLite format 3\0");
-    fs::write(db, damaged).unwrap();
+    fs::write(&db, damaged).unwrap();
+    let found = check_store(&home);
+    assert_eq!(found.len(), 1);
+    assert_finding(&found[0], "store.damaged", Severity::Info);
+    assert_eq!(fs::read(&db).unwrap(), damaged);
+
+    fs::remove_file(&db).unwrap();
+    let conn = Connection::open(db).unwrap();
+    conn.execute_batch("CREATE TABLE cortexkit_schema_version (namespace TEXT, version TEXT);
+                       INSERT INTO cortexkit_schema_version VALUES ('synapse_module', 'wrong type');")
+        .unwrap();
+    drop(conn);
     assert!(store::check(&home, &home.join("cortexkit/models"), Mode::Quick).is_err());
 }
 

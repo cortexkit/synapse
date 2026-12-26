@@ -3674,6 +3674,7 @@ dependencies = [
 name = "synapse-store"
 version = "0.1.0-alpha.3"
 dependencies = [
+ "cortexkit-lease",
  "cortexkit-store",
  "cortexkit-store-types",
  "hex",

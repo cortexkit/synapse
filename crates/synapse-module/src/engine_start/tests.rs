@@ -82,6 +82,27 @@ fn a_failed_start_gives_its_reason_in_one_plain_sentence() {
     assert_eq!(others.len(), 5, "each cause has its own words: {others:?}");
 }
 
+#[test]
+fn unreplaced_damage_has_its_own_start_sentences() {
+    for (error, reason) in [
+        (
+            SynapseStoreError::ReplaceDamaged("file is in use".into()),
+            "its database is damaged and can't be replaced",
+        ),
+        (
+            SynapseStoreError::Store(cortexkit_store::StoreError::Damaged(
+                "malformed [page]".into(),
+            )),
+            "its database is damaged",
+        ),
+    ] {
+        let (sentence, retries) = describe(&ModuleError::Store(error), None);
+        assert_eq!(sentence, format!("The Local AI Engine can't start because {reason}. It tries again by itself; its log has the details."));
+        assert_plain_sentence(&sentence);
+        assert!(retries);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn refusals_follow_the_attempts_and_a_newer_store_is_never_retried() {
     let detail = |startup: &Startup| match startup.refusal().request() {

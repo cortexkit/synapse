@@ -1003,6 +1003,10 @@ impl CatalogHarness {
     }
 
     async fn restart_with_os(&mut self, os_build: Option<&str>) {
+        self.restart_after_stop(os_build, |_| {}).await;
+    }
+
+    async fn restart_after_stop(&mut self, os_build: Option<&str>, stopped: impl FnOnce(&Path)) {
         self._module.child.kill().await.unwrap();
         self._module.child.wait().await.unwrap();
         let until = Instant::now() + SETUP_TIMEOUT;
@@ -1019,6 +1023,7 @@ impl CatalogHarness {
             );
             sleep(Duration::from_millis(20)).await;
         }
+        stopped(&expected_store_path(&self.daemon.data_home));
         let catalog = self.fixture_root.join("catalog.json");
         let cache = self.fixture_root.join("cache");
         let config = serde_json::json!({"hf_endpoint":self.server.endpoint}).to_string();
@@ -1040,6 +1045,99 @@ impl CatalogHarness {
         self.consumer = connect_consumer(&self.daemon.connection_file_path).await;
         wait_for_catalog(&mut self.consumer, MODULE_ID, SETUP_TIMEOUT).await;
         self.route = route_open(&mut self.consumer, 1).await;
+    }
+}
+
+#[tokio::test]
+async fn catalog_damaged_store_restarts_and_rediscovers_models_without_fetching() {
+    let mut catalog: Value =
+        serde_json::from_str(include_str!("../../src/catalog/models.json")).unwrap();
+    let entry = catalog["models"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|entry| entry["id"] == "gte-modernbert-base")
+        .unwrap();
+    for file in entry["files"].as_array_mut().unwrap() {
+        file["sha256"] = catalog_sha256(BODY).into();
+        file["size_bytes"] = BODY.len().into();
+    }
+    let mut h =
+        CatalogHarness::start_catalog("ok", None, catalog, BTreeMap::new(), "metal", None).await;
+    let accepted = h.download("gte-modernbert-base", "before-damage").await;
+    let old_job = accepted["job_id"].as_str().unwrap();
+    assert_eq!(
+        h.wait_state(old_job, &["committed", "failed"]).await["state"],
+        "committed"
+    );
+    let requests = h.server.paths();
+    assert_eq!(requests.len(), 1);
+
+    h.restart_after_stop(None, |db| {
+        let conn = Connection::open(db).unwrap();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .unwrap();
+        drop(conn);
+        std::fs::write(db, [b'x'; 4096]).unwrap();
+    })
+    .await;
+    let until = Instant::now() + SETUP_TIMEOUT;
+    loop {
+        let listed = h.call("models.list", serde_json::json!({})).await;
+        if listed["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["model_id"] == "gte-modernbert-base-metal")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "cached model was not rediscovered: {listed}"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(h.server.paths(), requests);
+    let findings = h.call("diagnostics.findings", serde_json::json!({})).await;
+    assert!(findings["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["check"] == "store_replaced" && f["severity"] == "warn"));
+    let lost = raw_route_frame(
+        &mut h.consumer,
+        h.route,
+        h.next_id + 1,
+        serde_json::json!({"method":"model.status","params":{"job_id":old_job}}),
+    )
+    .await;
+    assert_eq!(lost.header.ty, FrameType::Error);
+    let error: Value = serde_json::from_slice(&lost.body).unwrap();
+    assert_eq!(error["code"], "invalid_request");
+    assert_eq!(error["message"], "unknown or expired job_id");
+
+    let db = Connection::open_with_flags(
+        expected_store_path(&h.daemon.data_home),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    loop {
+        let announced = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM findings_state WHERE digest LIKE '%store_replaced%')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap();
+        if announced {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "startup did not recompute the findings digest"
+        );
+        sleep(Duration::from_millis(20)).await;
     }
 }
 

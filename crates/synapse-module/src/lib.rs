@@ -30,6 +30,7 @@ mod health;
 mod lane_certification;
 mod lane_pause;
 mod slot_wait;
+mod store_recovery;
 pub mod tls;
 pub use backend_check::check_backend;
 use backend_check::{

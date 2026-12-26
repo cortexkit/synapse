@@ -9,6 +9,7 @@ use cortexkit_doctor::{
     store::{Store, READ_PRAGMAS},
     Evidence, EvidenceValue, Finding, Mode, Severity,
 };
+use cortexkit_store::sqlite_error_is_damaged;
 use rusqlite::{config::DbConfig, Connection, OpenFlags};
 
 use super::{
@@ -37,7 +38,14 @@ pub(super) fn check(home: &Path, models: &Path, mode: Mode) -> Result<Vec<Findin
     let entry = parent.join(path.file_name().ok_or(CheckError)?);
     match Store::new(&entry).read(|uri| read_store(&entry, uri)) {
         Ok(None) => Ok(Vec::new()),
-        Ok(Some(contents)) => report(contents?, models, &path, mode),
+        Ok(Some(Ok(contents))) => report(contents, models, &path, mode),
+        Ok(Some(Err(ReadError::Damaged))) => Ok(vec![finding(
+            "store.damaged",
+            Severity::Info,
+            "The Local AI Engine will replace its damaged database the next time it starts.",
+            data_path("store_path", &path).into_iter().collect(),
+        )]),
+        Ok(Some(Err(ReadError::Other))) => Err(CheckError),
         Err(not_read) => Ok(vec![not_read.finding()]),
     }
 }
@@ -57,18 +65,34 @@ struct Contents {
     installs: Vec<Install>,
 }
 
+enum ReadError {
+    Damaged,
+    Other,
+}
+
+impl From<rusqlite::Error> for ReadError {
+    fn from(error: rusqlite::Error) -> Self {
+        if sqlite_error_is_damaged(&error) {
+            Self::Damaged
+        } else {
+            Self::Other
+        }
+    }
+}
+
 /// Reads everything the check needs and closes the store before any model file
 /// is looked at, which can take minutes.
-fn read_store(path: &Path, uri: &str) -> Result<Contents, CheckError> {
-    let header_version = header_user_version(path).map_err(|_| CheckError)?;
+fn read_store(path: &Path, uri: &str) -> Result<Contents, ReadError> {
     let conn = Connection::open_with_flags(
         uri,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-    )
-    .map_err(|_| CheckError)?;
-    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
-        .map_err(|_| CheckError)?;
-    conn.execute_batch(READ_PRAGMAS).map_err(|_| CheckError)?;
+    )?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    conn.execute_batch(READ_PRAGMAS)?;
+    if synapse_store::quick_check(&conn)?.is_some() {
+        return Err(ReadError::Damaged);
+    }
+    let header_version = header_user_version(path).map_err(|_| ReadError::Other)?;
     // SynapseStore::open checks the CortexKit migration ledger for its
     // `synapse_module` namespace; it does not use SQLite's user_version.
     let schema_version = if table_exists(&conn, "cortexkit_schema_version")? {
@@ -76,15 +100,14 @@ fn read_store(path: &Path, uri: &str) -> Result<Contents, CheckError> {
             "SELECT COALESCE(MAX(version), 0) FROM cortexkit_schema_version WHERE namespace = 'synapse_module'",
             [],
             |row| row.get::<_, u32>(0),
-        )
-        .map_err(|_| CheckError)?
+        )?
     } else {
         0
     };
     let installs = if schema_version <= synapse_store::newest_schema_version()
         && table_exists(&conn, "catalog_installs")?
     {
-        models::read_installs(&conn).map_err(|_| CheckError)?
+        models::read_installs(&conn)?
     } else {
         Vec::new()
     };
@@ -121,13 +144,12 @@ fn report(
     Ok(models::check(&contents.installs, models, catalog, mode))
 }
 
-fn table_exists(conn: &Connection, table: &str) -> Result<bool, CheckError> {
+fn table_exists(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
         [table],
         |row| row.get(0),
     )
-    .map_err(|_| CheckError)
 }
 
 fn version(name: &str, version: u32) -> Evidence {

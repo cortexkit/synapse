@@ -425,6 +425,15 @@ impl SynapseHandler {
         });
         media_jobs::startup(&state)?;
         startup_catalog_runtime(&state)?;
+        store_recovery::rediscover_models(&state);
+        store_recovery::prune(&state, std::time::SystemTime::now());
+        if state
+            .store
+            .replacement_time()
+            .is_ok_and(|time| time.is_some())
+        {
+            state.runtime.findings_changed.notify_one();
+        }
         Ok(state)
     }
 }

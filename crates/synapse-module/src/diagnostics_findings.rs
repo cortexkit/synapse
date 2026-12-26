@@ -6,6 +6,7 @@ const DEFAULT_WINDOW_MS: u64 = 21_600_000;
 const MAX_WINDOW_MS: u64 = 604_800_000;
 const MAX_SAMPLES: usize = 5;
 const MAX_REPLY_BYTES: usize = 65_536;
+const STORE_REPLACED: &str = "store_replaced";
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,6 +77,7 @@ fn finding(
 struct Inputs {
     failed_checks: Vec<(u64, Value)>,
     quarantined: Vec<(u64, Value)>,
+    replaced_at_ms: Option<u64>,
 }
 
 fn inputs(state: &ModuleState, generated_at_ms: u64) -> Result<Inputs, ()> {
@@ -124,6 +126,14 @@ fn inputs(state: &ModuleState, generated_at_ms: u64) -> Result<Inputs, ()> {
     Ok(Inputs {
         failed_checks,
         quarantined,
+        replaced_at_ms: state.store.replacement_time().map_err(|_| ())?.map(|time| {
+            u64::try_from(
+                time.duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis(),
+            )
+            .unwrap_or(u64::MAX)
+        }),
     })
 }
 
@@ -131,6 +141,7 @@ fn reply(state: &ModuleState, window_ms: u64, generated_at_ms: u64) -> Result<Va
     let Inputs {
         failed_checks,
         quarantined,
+        replaced_at_ms,
     } = inputs(state, generated_at_ms)?;
     let mut findings = Vec::new();
     findings.extend(finding(
@@ -149,6 +160,19 @@ fn reply(state: &ModuleState, window_ms: u64, generated_at_ms: u64) -> Result<Va
         "lanes have worker-crash quarantine evidence (cached samples may outlive the fence).",
         "The rest ends by itself after 10 minutes. If it comes back, check the graphics driver and the engine's log.",
     ));
+    if let Some(first_seen_ms) = replaced_at_ms {
+        findings.push(json!({
+            "check": STORE_REPLACED,
+            "key": STORE_REPLACED,
+            "severity": "warn",
+            "count": 1,
+            "first_seen_ms": first_seen_ms,
+            "last_seen_ms": generated_at_ms,
+            "summary": "The engine's database was damaged and has been replaced. Downloaded models were found again; unfinished jobs are gone.",
+            "samples": [],
+            "hint": "You don't need to do anything. If this happens again, check your disk.",
+        }));
+    }
     let mut body = json!({"result": {"generated_at_ms": generated_at_ms, "window_ms": window_ms, "findings": findings}});
     // Keep aggregate counts when large identifiers force evidence trimming.
     while serde_json::to_vec(&body).map_err(|_| ())?.len() >= MAX_REPLY_BYTES {
@@ -178,12 +202,14 @@ pub(super) fn refresh(state: &ModuleState) {
         let Inputs {
             failed_checks,
             quarantined,
+            replaced_at_ms,
         } = inputs(state, now_ms())?;
-        let worst = if !failed_checks.is_empty() || !quarantined.is_empty() {
-            "warn"
-        } else {
-            "ok"
-        };
+        let worst =
+            if !failed_checks.is_empty() || !quarantined.is_empty() || replaced_at_ms.is_some() {
+                "warn"
+            } else {
+                "ok"
+            };
         let mut findings = Vec::new();
         for (code, lanes) in [
             ("catalog_self_check_failed", failed_checks),
@@ -197,6 +223,9 @@ pub(super) fn refresh(state: &ModuleState) {
             if !ids.is_empty() {
                 findings.push((code, ids));
             }
+        }
+        if let Some(at) = replaced_at_ms {
+            findings.push((STORE_REPLACED, vec![at.to_string()]));
         }
         findings.sort();
         #[derive(serde::Serialize)]

@@ -191,7 +191,7 @@ On the Neural Engine, each new input size is compiled the first time it is used.
 ### What it can reach
 
 - **Your GPU and, on Apple silicon, the Neural Engine.** Models run there and nowhere else.
-- **The network, only for model downloads.** The engine connects to the internet only when someone asks it to download a model. It then fetches files from the model download address (`https://huggingface.co` unless you change the `/hf_endpoint` setting). Serving a request never uses the network: a model that is not installed is refused, not fetched.
+- **The network, only for model downloads.** The engine fetches files from the model download address (`https://huggingface.co` unless you change the `/hf_endpoint` setting) when someone asks it to download a model. After replacing a damaged database, it can also fetch a damaged file again for a model you previously downloaded. Serving a request never uses the network: a model that is not installed is refused, not fetched.
 - **Other CortexKit modules, through the local CortexKit service.** It accepts requests only through the service on the same computer.
 
 ### What it stores, and where
@@ -206,6 +206,7 @@ On the Neural Engine, each new input size is compiled the first time it is used.
 If `XDG_DATA_HOME` is set, it replaces `~/.local/share` on Linux, and on macOS for everything except downloaded models.
 
 - **The store** is left out of CortexKit backups, because it describes only this computer. After a move to a new computer, download the models there again. The store holds job records and the results of embedding jobs, including the ids that the caller gave its texts. It never holds the texts themselves, recordings or transcripts.
+- **A damaged store** is set aside when the engine starts. The engine starts with a fresh database and checks the downloaded models it finds on disk. Unfinished jobs are gone. It keeps only the last damaged copy, for seven days, in the private `damaged-store` folder next to `store.db`. That folder is not backed up. You don't need to do anything. If this happens again, check your disk.
 - **Logs** are left out of backups.
 - **Recordings and transcripts** are the audio you send for transcription and the text that comes out. The folder is owner-only: mode 0700 with 0600 files on Linux and macOS, and your user's private application-data permissions on Windows. Both are kept only briefly. An unfinished upload is deleted an hour after its last data arrives, or from 10 minutes on if a new recording needs the space. A recording and its transcript are deleted about an hour after the recording was sent, or after its job ends or its transcript is last read, whichever is later. A recording can go sooner once it is transcribed, if a new one needs the space. Recordings and transcripts are never included in backups.
 
@@ -645,7 +646,7 @@ Shows how many requests are running and waiting in the whole engine, typical wai
 
 - **Programs.** Every worker program that belongs to this kind of computer is there. If one is missing, run `ck setup synapse`. The program for NVIDIA GPUs is needed only if NVIDIA's driver is installed.
 - **GPU.** A supported GPU is there and its driver and libraries are found. A computer without a supported GPU gets a note, not an error.
-- **Store.** The store isn't newer than the installed program. If the store is or may be in use, `ck doctor` shows `store.in_use`. If it can't read the store safely for another reason, it shows `store.not_checked`. Both are notes. They mean the store and model files were not checked. You don't need to do anything.
+- **Store.** The store isn't newer than the installed program. If the store is or may be in use, `ck doctor` shows the note `store.in_use`. If it can't read the store safely for another reason, it shows the note `store.not_checked`. Those notes mean the store and model files were not checked. If the store is damaged, it shows the note `store.damaged`: the engine will replace the database the next time it starts. You don't need to do anything. If this happens again, check your disk.
 - **Models.** The files of every installed model are there and have the right size. The complete check, `ck doctor --full`, also compares their checksums. If a file is missing or damaged, run `ck synapse models download <catalog-id>` again. A file that can't be read is reported separately: check that your user account may read it and that the disk works.
 
 The engine also reports the problems below as findings.
@@ -663,6 +664,7 @@ If the engine can't start, it reports itself as failing and says why in one sent
 
 - `catalog_self_check_failed` (warning). One or more installed models failed their self-check on this computer, so they will not serve. The finding names the affected lanes. A failed check does not run again by itself until something it depends on changes, such as an operating-system update or a new graphics driver. To retry it, remove the model and download it again: `ck synapse models remove <catalog-id>`, then `ck synapse models download <catalog-id>`. If it fails again, use another backend of the same model.
 - `worker_quarantined` (warning). A lane's worker process, for text or for speech, crashed or stopped responding twice in a row, so the lane is resting for a 10-minute cool-down. The finding names the affected lanes. The cool-down lifts by itself; restarting the engine also clears it. If it keeps coming back, check the GPU driver and the engine's logs.
+- `store_replaced` (warning). The engine's database was damaged and has been replaced. Downloaded models were found again; unfinished jobs are gone. The warning goes away when the damaged copy is deleted after seven days. You don't need to do anything. If this happens again, check your disk.
 
 ### Common problems
 
@@ -674,7 +676,7 @@ If the message says that a newer version has already changed the engine's data, 
 
 #### `model_not_installed`
 
-The model is not downloaded for the backend that was asked for. Download it with `ck synapse models download <catalog-id>`. The engine never downloads a model on its own.
+The model is not downloaded for the backend that was asked for. Download it with `ck synapse models download <catalog-id>`. Asking to use a model never starts a download.
 
 #### `backend_unavailable`
 

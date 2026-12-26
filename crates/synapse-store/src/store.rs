@@ -4,7 +4,10 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use crate::sqlite_integer::{row_optional_u64, row_u64, sql_i64};
+use crate::{
+    damaged_store::KeptStore,
+    sqlite_integer::{row_optional_u64, row_u64, sql_i64},
+};
 use cortexkit_store::{open_sqlite, Migration, SqliteStore, StoreError};
 use cortexkit_store_types::StorageDescriptor;
 use rusqlite::{params, OptionalExtension, Row};
@@ -937,6 +940,8 @@ static JOB_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub enum SynapseStoreError {
     #[error("synapse store: {0}")]
     Store(#[from] StoreError),
+    #[error("could not replace the damaged synapse store: {0}")]
+    ReplaceDamaged(String),
     #[error("synapse store json: {0}")]
     Json(#[from] serde_json::Error),
     #[error("synapse store decode: {0}")]
@@ -960,6 +965,7 @@ pub enum SynapseStoreError {
 
 pub struct SynapseStore {
     pub(crate) store: SqliteStore,
+    pub(crate) kept_store: Option<KeptStore>,
 }
 
 impl SynapseStore {
@@ -971,7 +977,10 @@ impl SynapseStore {
     ) -> Result<(), SynapseStoreError> {
         let store = open_sqlite(descriptor)?;
         store.migrate(NAMESPACE, &MIGRATIONS[..18])?;
-        let store = Self { store };
+        let store = Self {
+            store,
+            kept_store: None,
+        };
         for model in models {
             store.upsert_model(model, 1)?;
         }
@@ -988,8 +997,35 @@ impl SynapseStore {
     }
 
     pub fn open(descriptor: &StorageDescriptor) -> Result<Self, SynapseStoreError> {
+        let kept_store = crate::damaged_store::preflight(descriptor)?;
+        let replaced = kept_store.as_ref().is_some_and(KeptStore::needs_seed);
+        let open = || Self::open_and_migrate(descriptor, kept_store);
+        match open() {
+            Err(error)
+                if replaced
+                    && !matches!(
+                        &error,
+                        SynapseStoreError::SchemaAheadOfBinary { .. }
+                            | SynapseStoreError::Store(
+                                StoreError::Lease(_) | StoreError::OwnershipMismatch { .. }
+                            )
+                    ) =>
+            {
+                Err(SynapseStoreError::ReplaceDamaged(error.to_string()))
+            }
+            result => result,
+        }
+    }
+
+    fn open_and_migrate(
+        descriptor: &StorageDescriptor,
+        kept_store: Option<KeptStore>,
+    ) -> Result<Self, SynapseStoreError> {
         let store = open_sqlite(descriptor)?;
         let outcome = store.migrate(NAMESPACE, MIGRATIONS).map_err(|error| {
+            if error.is_damaged() {
+                return SynapseStoreError::Store(error);
+            }
             let message = error.to_string();
             if message.contains("cert_rows") || message.contains("cert_rows_rebuilt") {
                 SynapseStoreError::CertRowsRebuildFailed(message)
@@ -1008,7 +1044,8 @@ impl SynapseStore {
                 chain_max: outcome.chain_max,
             });
         }
-        let synapse_store = Self { store };
+        let synapse_store = Self { store, kept_store };
+        synapse_store.seed_replacement_generations()?;
         // Reclaim is housekeeping, never a boot precondition: VACUUM needs an
         // exclusive lock, and a backup reader holding a snapshot at this moment
         // makes it SQLITE_BUSY. Failing open on that would turn a nightly

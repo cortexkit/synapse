@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const CATALOG: &[u8] = br#"{"schema_version":1,"module_id":"synapse","entries":[{"entry_id":"synapse/store","class":"excluded","mechanism":"whole-db","path":"store.db","reason":"Lists the model downloads, hardware checks and jobs of this computer. The models are not in the backup, and another computer makes its own list."},{"entry_id":"synapse/logs","class":"excluded","mechanism":"filetree","path":"logs","reason":"Operational logs are disposable diagnostics, not module data."},{"entry_id":"synapse/media-audio","class":"excluded","mechanism":"filetree","path":"media-audio","reason":"Private uploaded recordings and their transcripts have short retention and must never enter backups."}]}"#;
+const CATALOG: &[u8] = br#"{"schema_version":1,"module_id":"synapse","entries":[{"entry_id":"synapse/store","class":"excluded","mechanism":"whole-db","path":"store.db","reason":"Lists the model downloads, hardware checks and jobs of this computer. The models are not in the backup, and another computer makes its own list."},{"entry_id":"synapse/logs","class":"excluded","mechanism":"filetree","path":"logs","reason":"Operational logs are disposable diagnostics, not module data."},{"entry_id":"synapse/media-audio","class":"excluded","mechanism":"filetree","path":"media-audio","reason":"Private uploaded recordings and their transcripts have short retention and must never enter backups."},{"entry_id":"synapse/damaged-store","class":"device-local","mechanism":"filetree","path":"damaged-store","reason":"This damaged copy of the list that belongs to this computer is kept for seven days."}]}"#;
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -135,7 +135,12 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             entry_ids,
-            ["synapse/store", "synapse/logs", "synapse/media-audio"]
+            [
+                "synapse/store",
+                "synapse/logs",
+                "synapse/media-audio",
+                "synapse/damaged-store"
+            ]
         );
 
         assert!(
@@ -143,6 +148,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
+                .take(3)
                 .all(|entry| entry["class"] == "excluded"),
             "a copied store would claim models that the other computer doesn't have"
         );
@@ -156,6 +162,11 @@ mod tests {
         assert_eq!(audio["class"], "excluded");
         assert_eq!(audio["path"], "media-audio");
         assert!(audio["reason"].as_str().unwrap().contains("recordings"));
+
+        let damaged = &parsed["entries"][3];
+        assert_eq!(damaged["class"], "device-local");
+        assert_eq!(damaged["mechanism"], "filetree");
+        assert_eq!(damaged["path"], "damaged-store");
 
         #[cfg(unix)]
         {

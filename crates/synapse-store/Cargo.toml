@@ -12,6 +12,7 @@ default = []
 test-support = []
 
 [dependencies]
+cortexkit-lease = { workspace = true }
 cortexkit-store = { workspace = true }
 cortexkit-store-types = { workspace = true }
 hex = { workspace = true }

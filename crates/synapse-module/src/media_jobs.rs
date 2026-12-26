@@ -313,12 +313,19 @@ pub(super) fn declaration(runtime: Option<&RuntimeState>) -> Value {
 pub(super) fn start_maintenance(state: &Arc<ModuleState>) {
     let state = Arc::downgrade(state);
     tokio::spawn(async move {
+        let mut last_check = std::time::Instant::now();
         loop {
             tokio::time::sleep(Duration::from_secs(60)).await;
             let Some(state) = state.upgrade() else {
                 break;
             };
-            let _ = tokio::task::spawn_blocking(move || maintain(&state)).await;
+            let check_due =
+                store_recovery::hourly_check_due(&mut last_check, std::time::Instant::now());
+            let _ = tokio::task::spawn_blocking(move || {
+                store_recovery::maintain(&state, check_due);
+                maintain(&state);
+            })
+            .await;
         }
     });
 }

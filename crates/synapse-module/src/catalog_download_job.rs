@@ -182,31 +182,10 @@ async fn run_catalog_download(
     Ok(())
 }
 
-fn plan_download(
-    state: &ModuleState,
-    record: &JobRecord,
-) -> Result<Option<Plan>, WireOperationError> {
-    use store::CatalogBlobCache;
-    let entry = job_entry(state, record).ok_or_else(|| catalog_unknown("download entry"))?;
-    let _disk = state
-        .runtime
-        .catalog_disk
-        .lock()
-        .expect("catalog disk lock");
-    if !download_active(state, &record.job_id)? {
-        return Ok(None);
-    }
-    let runnable = entry
-        .backends
-        .iter()
-        .filter(|b| {
-            catalog_lane_backend_reason(&state.runtime, entry, b, synapse_core::Platform::current())
-                .is_none()
-        })
+fn plan_files(state: &ModuleState, entry: &catalog::CatalogEntry) -> Plan {
+    let runnable = runnable_download_backends(state, entry)
         .map(|b| b.backend.as_str())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
+        .collect::<BTreeSet<_>>();
     let mut installs = Vec::new();
     let mut files = Vec::new();
     let mut planned = BTreeSet::new();
@@ -238,9 +217,48 @@ fn plan_download(
         // Legacy downloads have always fetched files in manifest order.
         files.sort_by_key(|planned| entry.files.iter().position(|f| f.path == planned.file.path));
     }
+    Plan { installs, files }
+}
+
+/// Checks sizes only. The download job checks the contents before installing.
+pub(super) fn download_files_are_cached(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+) -> std::io::Result<bool> {
+    let plan = plan_files(state, entry);
+    if plan.installs.is_empty() {
+        return Ok(false);
+    }
+    for planned in plan.files {
+        let file = planned.file;
+        match fs::metadata(state.model_cache.blob_path(&file.sha256)) {
+            Ok(metadata) if metadata.is_file() && metadata.len() == file.size_bytes => {}
+            Ok(_) => return Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(true)
+}
+
+fn plan_download(
+    state: &ModuleState,
+    record: &JobRecord,
+) -> Result<Option<Plan>, WireOperationError> {
+    use store::CatalogBlobCache;
+    let entry = job_entry(state, record).ok_or_else(|| catalog_unknown("download entry"))?;
+    let _disk = state
+        .runtime
+        .catalog_disk
+        .lock()
+        .expect("catalog disk lock");
+    if !download_active(state, &record.job_id)? {
+        return Ok(None);
+    }
+    let mut plan = plan_files(state, entry);
     let mut total = 0u64;
     let mut missing = 0u64;
-    for planned in &mut files {
+    for planned in &mut plan.files {
         let file = &planned.file;
         let present = CatalogCache(&state.model_cache)
             .blob_size(&file.sha256)
@@ -261,7 +279,7 @@ fn plan_download(
         .expect("download counters")
         .insert(record.job_id.clone(), (0, total));
     ensure_space(state.model_cache.root(), missing)?;
-    Ok(Some(Plan { installs, files }))
+    Ok(Some(plan))
 }
 
 /// What the cache holds of a file, once this download may write it.

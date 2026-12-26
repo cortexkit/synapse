@@ -655,7 +655,7 @@ deleted with the job and remain private to its route principal.
   positive `count`, `first_seen_ms`, `last_seen_ms`, `summary`, `samples`, and
   `hint`. Guidance appears only in `hint`; clients must not execute it automatically.
   Findings are severity ordered (`error`, then `warn`); ties use the order below.
-  Checks read existing runtime catalog, worker and self-check state: they never
+  Checks read existing runtime catalog, worker, self-check and store state: they never
   load a model, execute inference or repair state.
   All current checks describe standing conditions, even if they predate the
   requested window; there is no recent-history scan.
@@ -669,6 +669,9 @@ deleted with the job and remain private to its route principal.
     and `cached`: true means the refusal has no recorded expiry and may outlive
     the fence. No quarantine start time is held, so both evidence timestamps use
     report time. Host-wide quarantine counts are not attributed to unrelated lanes.
+  - `store_replaced` (`warn`): the engine replaced its damaged database. This
+    finding stays while the damaged copy is kept, for seven days. The folder's
+    time supplies `first_seen_ms`. The count is one and there are no samples.
   `last_seen_ms` is report time for these standing checks. Counts precede sample
   trimming; samples are sorted by lane id, capped at five per finding. The entire
   compact response body stays strictly below 65,536 bytes: samples are removed

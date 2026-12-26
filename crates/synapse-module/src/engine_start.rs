@@ -236,7 +236,11 @@ fn describe(error: &ModuleError, store: Option<&Path>) -> (String, bool) {
             false,
         );
     }
-    if disk_is_full(error, store) {
+    if !matches!(
+        error,
+        ModuleError::Store(SynapseStoreError::ReplaceDamaged(_))
+    ) && disk_is_full(error, store)
+    {
         return (
             "The Local AI Engine can't start because the disk is full. It tries again by itself."
                 .into(),
@@ -249,6 +253,12 @@ fn describe(error: &ModuleError, store: Option<&Path>) -> (String, bool) {
         ModuleError::Store(SynapseStoreError::Store(cortexkit_store::StoreError::Lease(
             cortexkit_lease::LeaseError::Held { .. },
         ))) => "another program is using its data",
+        ModuleError::Store(SynapseStoreError::ReplaceDamaged(_)) => {
+            "its database is damaged and can't be replaced"
+        }
+        ModuleError::Store(SynapseStoreError::Store(error)) if error.is_damaged() => {
+            "its database is damaged"
+        }
         ModuleError::Store(_) => "its database can't be opened or changed",
         ModuleError::Cache(_) => "its models folder can't be used",
         _ => "of an unexpected problem",

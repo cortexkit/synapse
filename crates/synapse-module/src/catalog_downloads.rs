@@ -122,12 +122,7 @@ pub(crate) async fn models_download(state: Arc<ModuleState>, params: Value) -> H
             let admission =
                 admit_catalog_download(&state, &params.catalog_id, params.request_key.as_deref())?;
             let response = download_status_payload(&state, admission.record(), false);
-            if let store::DownloadAdmission::Created(record) = admission {
-                state.runtime.admission_telemetry.record_job_minted();
-                tokio::spawn(async move {
-                    execute_catalog_download(state, record).await;
-                });
-            }
+            start_admitted_catalog_download(state, admission);
             Ok(response)
         })
         .await
@@ -136,6 +131,31 @@ pub(crate) async fn models_download(state: Arc<ModuleState>, params: Value) -> H
         Ok(response) => result_outcome(response),
         Err(e) => result_outcome(error_payload(&state, e)),
     }
+}
+
+pub(super) fn start_admitted_catalog_download(
+    state: Arc<ModuleState>,
+    admission: store::DownloadAdmission,
+) {
+    if let store::DownloadAdmission::Created(record) = admission {
+        state.runtime.admission_telemetry.record_job_minted();
+        tokio::spawn(execute_catalog_download(state, record));
+    }
+}
+
+pub(super) fn runnable_download_backends<'a, 's>(
+    state: &'s ModuleState,
+    entry: &'a catalog::CatalogEntry,
+) -> impl Iterator<Item = &'a catalog::CatalogBackend> + use<'a, 's> {
+    entry.backends.iter().filter(move |backend| {
+        catalog_lane_backend_reason(
+            &state.runtime,
+            entry,
+            backend,
+            synapse_core::Platform::current(),
+        )
+        .is_none()
+    })
 }
 
 /// Records a download job, or finds the one that already covers the request.
@@ -151,17 +171,11 @@ pub(crate) fn admit_catalog_download(
         .lock()
         .expect("catalog disk lock");
     let entry = catalog_entry_for_management(&state.runtime, catalog_id)?;
-    if !entry.backends.iter().any(|b| {
-        catalog_lane_backend_reason(&state.runtime, entry, b, synapse_core::Platform::current())
-            .is_none()
-    }) {
+    if runnable_download_backends(state, entry).next().is_none() {
         return Err(catalog_backend_unavailable(state, entry, None));
     }
     if entry.task == "transcribe" {
-        for backend in entry.backends.iter().filter(|b| {
-            catalog_lane_backend_reason(&state.runtime, entry, b, synapse_core::Platform::current())
-                .is_none()
-        }) {
+        for backend in runnable_download_backends(state, entry) {
             if let Some(asr) = &backend.asr {
                 validate_catalog_lane_fingerprint(entry, backend, &asr.fingerprint(backend))?;
                 continue;
@@ -191,18 +205,7 @@ pub(crate) fn admit_catalog_download(
         .unwrap_or_else(|| format!("models.download:{}:{}", entry.id, entry.manifest_digest()));
     let mut job_params = json!({"catalog_id":entry.id,"manifest_digest":entry.manifest_digest()});
     if entry.backends.iter().any(|b| b.asr.is_some()) {
-        let runnable = entry
-            .backends
-            .iter()
-            .filter(|b| {
-                catalog_lane_backend_reason(
-                    &state.runtime,
-                    entry,
-                    b,
-                    synapse_core::Platform::current(),
-                )
-                .is_none()
-            })
+        let runnable = runnable_download_backends(state, entry)
             .map(|b| b.backend.as_str())
             .collect::<Vec<_>>();
         job_params["download_bytes"] = json!(entry.download_bytes(&runnable));
