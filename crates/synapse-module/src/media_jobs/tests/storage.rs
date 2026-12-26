@@ -311,7 +311,8 @@ fn slow_file(state: &ModuleState, upload: &Value) -> PathBuf {
         .unwrap()
         .join(upload.as_str().unwrap());
     fs::remove_file(&path).unwrap();
-    let made = std::process::Command::new("mkfifo").arg(&path).status();
+    let mut make = synapse_core::without_launch_nonce(std::process::Command::new("mkfifo"));
+    let made = make.arg(&path).status();
     assert!(made.unwrap().success());
     path
 }

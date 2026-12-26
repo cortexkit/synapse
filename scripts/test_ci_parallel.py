@@ -128,7 +128,8 @@ class ParallelCiTests(unittest.TestCase):
     def test_nextest_profile_changes_only_windows_build_not_test_selection(self):
         job = PORTABLE["jobs"]["nextest"]
         step = next(s for s in job["steps"] if s.get("name") == "nextest")
-        packages = ["synapse-core", "synapse-speech", "synapse-native-probe", "synapse-module",
+        packages = ["synapse-build-stamp", "synapse-core", "synapse-speech",
+                    "synapse-native-probe", "synapse-module",
                     "synapse-quant", "synapse-store", "synapse-worker-host", "synapse-certify",
                     "synapse-certify-runner", "synapse-worker-llama",
                     "synapse-opctl", "synapse-engine-cuda",
