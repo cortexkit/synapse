@@ -178,7 +178,6 @@ fn with_bias(params: &mut Value) {
 async fn media_asr_silence_skips_word_timing_and_keeps_trim_receipt() {
     let (root, state) = asr_fixture("media-asr-silence", true);
     let asr_calls = Arc::new(AtomicUsize::new(0));
-    state.runtime.media.asr_words.store(true, Ordering::Relaxed);
     preload_companion(&state, |_| panic!("silence does not need word times")).await;
     for (name, ids) in [
         ("language-none", generated_in("", Some("None"))),
@@ -190,6 +189,7 @@ async fn media_asr_silence_skips_word_timing_and_keeps_trim_receipt() {
             Ok(ids.clone())
         }));
         let mut params = asr_request(name);
+        params["input"]["words"] = json!(true);
         with_bias(&mut params);
         let (id, status) = submit_and_wait(&state, params).await;
         assert_eq!(status["status"], "done", "{status}");
@@ -212,7 +212,6 @@ async fn media_asr_silence_skips_word_timing_and_keeps_trim_receipt() {
 #[tokio::test]
 async fn media_asr_aligns_requested_words_after_qwen() {
     let (root, state) = asr_fixture("media-asr-speech", true);
-    state.runtime.media.asr_words.store(true, Ordering::Relaxed);
     assert_eq!(state.runtime.execution.available_permits(), 2);
     let (_, backend) = select(&state, ASR).unwrap();
     let lane = backend.lane_id(ASR);
@@ -272,6 +271,7 @@ async fn media_asr_aligns_requested_words_after_qwen() {
         Ok(generated("the Eira and", true))
     }));
     let mut params = asr_request("speech");
+    params["input"]["words"] = json!(true);
     params["input"]["language"] = json!("en");
     with_bias(&mut params);
     let (id, status) = submit_and_wait(&state, params).await;
@@ -303,7 +303,6 @@ async fn media_asr_companion_failures_leave_requested_words_empty() {
         "metal-request-memory",
     ] {
         let (root, state) = asr_fixture(&format!("media-asr-companion-{mode}"), mode != "missing");
-        state.runtime.media.asr_words.store(true, Ordering::Relaxed);
         let (entry, backend) = companion_backend(&state);
         let companion = backend.lane_id(&entry.id);
         let profile = TranscribeProfile::pinned(backend.profile.as_deref().unwrap()).unwrap();
@@ -357,7 +356,9 @@ async fn media_asr_companion_failures_leave_requested_words_empty() {
                 panic!("absent or incompatible companion must not load")
             }));
         }
-        let (id, status) = submit_and_wait(&state, asr_request(mode)).await;
+        let mut params = asr_request(mode);
+        params["input"]["words"] = json!(true);
+        let (id, status) = submit_and_wait(&state, params).await;
         assert_eq!(status["status"], "done", "{mode}: {status}");
         let result = call(&state, "alice", "media.result", json!({"job_id":id}))
             .await
@@ -820,12 +821,12 @@ async fn media_parakeet_without_gpu_memory_unloads_a_resting_qwen_model() {
         let qwen = lane_cache(&state.runtime, &lane);
         qwen.lock().await.asr = Some(stand_in(&state, &lane, false));
         if model == ASR {
-            state.runtime.media.asr_words.store(true, Ordering::Relaxed);
             *state.runtime.media.asr_engine.lock().unwrap() =
                 Some(Arc::new(|_, _| Ok(generated("the and", false))));
         }
         let mut params = request(model);
         params["model"] = json!(model);
+        params["input"]["words"] = json!(true);
         let (_, status) = submit_and_wait(&state, params).await;
         assert_eq!(status["status"], "done", "{model}: {status}");
         assert!(qwen.lock().await.asr.is_none(), "{model}");

@@ -3,6 +3,7 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use cortexkit_role_media::{
+    bias::{self, BiasApplied},
     describe::Kind,
     describe::{Engine, LatencyClass},
     jobs::SubmitRequest,
@@ -69,8 +70,6 @@ pub(super) struct Runtime {
     asr_engine: Mutex<Option<Arc<asr::TestEngine>>>,
     #[cfg(test)]
     asr_loader: Mutex<Option<Arc<asr::TestHostLoader>>>,
-    #[cfg(test)]
-    asr_words: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     admission_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     #[cfg(test)]
@@ -300,8 +299,16 @@ fn engines(runtime: &RuntimeState) -> Vec<Engine> {
     }
     engines
 }
-pub(super) fn declaration(runtime: &RuntimeState) -> Value {
-    json!({"groups":["jobs"],"jobs_survive_restart":false,"engines":engines(runtime)})
+/// `preferred` stays empty: which engine comes before an online one is the
+/// person's choice, and Voice and Media keeps it. It's sent all the same, because
+/// its presence tells a router that every engine here takes `bias`.
+pub(super) fn declaration(runtime: Option<&RuntimeState>) -> Value {
+    json!({
+        "groups": ["jobs", "word_times"],
+        "jobs_survive_restart": false,
+        "engines": runtime.map(engines).unwrap_or_default(),
+        "preferred": [],
+    })
 }
 pub(super) fn start_maintenance(state: &Arc<ModuleState>) {
     let state = Arc::downgrade(state);
@@ -394,7 +401,7 @@ pub(super) async fn handle(
         backend_availability::look_again(&state);
     }
     if method == "role.describe" {
-        return outcome(Ok(declaration(&state.runtime)));
+        return outcome(Ok(declaration(Some(&state.runtime))));
     }
     let answer = if method == "media.submit" {
         submit(state.clone(), owner, params).await
@@ -483,7 +490,7 @@ async fn submit(state: Arc<ModuleState>, owner: &str, params: Value) -> Answer<V
                 backend,
                 guard,
                 duration_failure,
-                asr_options,
+                options,
             } => {
                 tokio::spawn(run_job(
                     state,
@@ -492,7 +499,7 @@ async fn submit(state: Arc<ModuleState>, owner: &str, params: Value) -> Answer<V
                     backend,
                     guard,
                     duration_failure,
-                    asr_options,
+                    options,
                 ));
                 id
             }
@@ -509,14 +516,14 @@ async fn run_job(
     backend: catalog::CatalogBackend,
     guard: AdmissionGuard,
     duration_failure: Option<Fault>,
-    asr_options: Option<(asr::Options, f64)>,
+    options: EngineOptions,
 ) {
     let lane = backend.lane_id(&entry.id);
     // Returning here drops the admission guards with the task.
     let Some(mut owner) = wait_for_lane(&state, &job_id, &lane).await else {
         return;
     };
-    let permit = if asr_options.is_some() && duration_failure.is_none() {
+    let permit = if matches!(options, EngineOptions::Qwen(..)) && duration_failure.is_none() {
         let Some(permit) =
             wait_while_active(&state, &job_id, "queued", speech_permit(&state)).await
         else {
@@ -545,24 +552,29 @@ async fn run_job(
                     return;
                 }
             }
-            let result = audio
-                .and_then(decode)
-                .and_then(|recording| match asr_options {
-                    Some((options, duration_ms)) => asr::Pass {
-                        state: &state,
-                        entry: &entry,
-                        backend: &backend,
-                        audio: &recording,
-                        job: &job_id,
+            let result = audio.and_then(decode).and_then(|recording| match options {
+                EngineOptions::Qwen(options, duration_ms) => asr::Pass {
+                    state: &state,
+                    entry: &entry,
+                    backend: &backend,
+                    audio: &recording,
+                    job: &job_id,
+                }
+                .run(
+                    cached,
+                    options,
+                    duration_ms,
+                    permit.expect("Qwen3-ASR permit")?,
+                ),
+                EngineOptions::Parakeet(dropped_bias) => {
+                    let mut output =
+                        run(&state, &entry, &backend, &recording, cached, Some(&job_id))?;
+                    if let Some(applied) = dropped_bias {
+                        output["bias_applied"] = json!(applied);
                     }
-                    .run(
-                        cached,
-                        options,
-                        duration_ms,
-                        permit.expect("Qwen3-ASR permit")?,
-                    ),
-                    None => run(&state, &entry, &backend, &recording, cached, Some(&job_id)),
-                });
+                    Ok(output)
+                }
+            });
             // Before the job shows as done, so whoever sees it done also sees
             // its lane as just used.
             residency::finished(&state, lane);
@@ -697,8 +709,16 @@ enum Admission {
         backend: catalog::CatalogBackend,
         guard: AdmissionGuard,
         duration_failure: Option<Fault>,
-        asr_options: Option<(asr::Options, f64)>,
+        options: EngineOptions,
     },
+}
+
+/// What a job's engine takes from the request besides the recording.
+enum EngineOptions {
+    /// With the recording's length in milliseconds.
+    Qwen(asr::Options, f64),
+    /// The report on bias, which Parakeet can't use.
+    Parakeet(Option<BiasApplied>),
 }
 
 /// Admits a submit in steps so that no shared lock is held longer than its
@@ -774,14 +794,15 @@ fn admit_submission(state: &Arc<ModuleState>, owner: &str, params: Value) -> Ans
     {
         return Err(unsupported("input.language"));
     }
+    if let Some(bias) = &input.bias {
+        bias::check_bias(bias).map_err(|_| invalid("input.bias"))?;
+    }
     let asr_options = if backend.asr.is_some() {
-        Some(asr::Options::new(&state.runtime, input)?)
+        Some(asr::Options::new(input)?)
     } else {
-        if input.bias.is_some() {
-            return Err(unsupported("input.bias"));
-        }
         None
     };
+    let dropped_bias = input.bias.as_ref().map(bias::drop_bias);
     if inline.is_some() {
         // Refuse a full store before writing the staged file. This only looks:
         // the audio isn't checked yet, and bad audio must not cost another
@@ -864,12 +885,13 @@ fn admit_submission(state: &Arc<ModuleState>, owner: &str, params: Value) -> Ans
             backend,
             guard,
             duration_failure,
-            asr_options: asr_options.map(|options| {
-                (
+            options: match asr_options {
+                Some(options) => EngineOptions::Qwen(
                     options,
                     wav.sample_frames as f64 * 1000.0 / f64::from(wav.sample_rate),
-                )
-            }),
+                ),
+                None => EngineOptions::Parakeet(dropped_bias),
+            },
         })
     })();
     drop(lease);

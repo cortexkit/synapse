@@ -50,7 +50,7 @@ pub(super) struct Options {
 }
 
 impl Options {
-    pub(super) fn new(_runtime: &RuntimeState, input: &TranscribeInput) -> Answer<Self> {
+    pub(super) fn new(input: &TranscribeInput) -> Answer<Self> {
         let language = input.language.clone();
         let (terms, bias_applied) = if let Some(bias) = &input.bias {
             let trimmed = qwen::trim_name_list(bias).map_err(|_| invalid("input.bias"))?;
@@ -66,15 +66,7 @@ impl Options {
             terms,
             bias_applied,
             language,
-            // `cortexkit-role-media` 0.3.4 brings `input.words`; until then only
-            // tests ask for word times.
-            #[cfg(not(test))]
-            words: false,
-            #[cfg(test)]
-            words: _runtime
-                .media
-                .asr_words
-                .load(std::sync::atomic::Ordering::Relaxed),
+            words: input.words.unwrap_or(false),
         })
     }
 }

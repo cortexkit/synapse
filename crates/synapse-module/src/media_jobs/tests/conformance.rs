@@ -61,7 +61,7 @@ impl MediaSubject for LocalSubject {
     }
 
     async fn engine_declaration(&self) -> SubjectResult<Vec<Engine>> {
-        serde_json::from_value(declaration(&self.state.runtime)["engines"].clone())
+        serde_json::from_value(declaration(Some(&self.state.runtime))["engines"].clone())
             .map_err(|e| SubjectError::new(e.to_string()))
     }
 
@@ -102,7 +102,8 @@ impl MediaSubject for LocalSubject {
     }
 
     async fn script_engine(&self, model: &str, script: Script) -> SubjectResult<()> {
-        if model != "transcribe" {
+        // Most cases use the kit's own name; some name an engine that we declare.
+        if model != "transcribe" && select(&self.state, model).is_err() {
             return Err(SubjectError::unsupported(
                 "script_engine: model not declared",
             ));
@@ -222,5 +223,5 @@ async fn run_transcribe_conformance(model: &'static str) {
         "MEDIA_CONFORMANCE totals: passed={}, not_applicable={}, failed={}",
         counts[0], counts[1], counts[2]
     );
-    assert_eq!(counts, [20, 40, 0], "pinned kit applicability changed");
+    assert_eq!(counts, [22, 42, 0], "pinned kit applicability changed");
 }

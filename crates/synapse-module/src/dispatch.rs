@@ -120,9 +120,8 @@ pub(crate) fn manifest(module_id: &str) -> ModuleManifest {
     // Trust tier and bindings are left undeclared: subc-protocol 0.19 made
     // them optional because the daemon reads neither on any production path,
     // and a declaration nothing consumes only drifts from the truth unnoticed.
-    let media = RuntimeState::from_catalog(ModuleConfig::default(), Vec::new())
-        .map(|runtime| media_jobs::declaration(&runtime))
-        .unwrap_or_else(|_| json!({"groups":["jobs"],"jobs_survive_restart":false,"engines":[]}));
+    let runtime = RuntimeState::from_catalog(ModuleConfig::default(), Vec::new()).ok();
+    let media = media_jobs::declaration(runtime.as_ref());
     ModuleManifest::builder(module_id, env!("CARGO_PKG_VERSION"))
         // The plain name people see in the apps and in `ck`, instead of the id.
         .display_name(Some(DISPLAY_NAME.to_string()))

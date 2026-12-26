@@ -602,7 +602,6 @@ async fn media_undeclared_facts_refuse_before_storing_work() {
     for (name, field, value) in [
         ("mime", "input.audio.mime", json!("audio/unknown")),
         ("language", "input.language", json!("ja")),
-        ("bias", "input.bias", json!({"terms":[]})),
     ] {
         let mut p = request(name);
         if name == "mime" {
@@ -801,11 +800,6 @@ async fn media_queue_bound_cancel_drains_and_keeps_one_owner_per_lane() {
 #[tokio::test]
 async fn media_audio_options_upload_capacity_permissions_retention_and_restart() {
     let (root, state) = fixture("media-objects", true);
-    let mut p = request("bias");
-    p["input"]["bias"] = json!({"terms":[{"text":"word","weight":1.0}]});
-    let e = call(&state, "alice", "media.submit", p).await.unwrap_err();
-    assert_eq!(e.0["code"], "unsupported");
-    assert_eq!(e.0["detail"]["field"], "input.bias");
     let mut bad = request("bad");
     bad["input"]["audio"] = media(b"not a WAV");
     let e = call(&state, "alice", "media.submit", bad)

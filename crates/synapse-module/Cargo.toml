@@ -84,14 +84,14 @@ cortexkit-bus-naming = "=0.5.33"
 cortexkit-bus-nats = "=0.5.11"
 cortexkit-bus-trait = "=0.3.2"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
-cortexkit-role-media = "=0.3.3"
+cortexkit-role-media = "=0.3.5"
 base64 = "0.22"
 tracing = { workspace = true }
 
 [dev-dependencies]
 cortexkit-doctor-conformance = "=0.7.5"
 tempfile = "3"
-cortexkit-role-media-conformance = "=0.3.4"
+cortexkit-role-media-conformance = "=0.3.5"
 async-trait = "0.1"
 # Let self-check deadline tests pause time during their initial subscription poll.
 tokio = { workspace = true, features = ["test-util"] }

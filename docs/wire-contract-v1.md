@@ -323,16 +323,17 @@ daemon), never request params. Foreign job/object ids are indistinguishable from
 unknown ids. Flow-scoped routes refuse
 all of these operations with `flow_scope_refused`.
 
-- **role.describe** {} — query; declares group `jobs`,
-  `jobs_survive_restart: false`, and engines `{kind: "transcribe", provider:
+- **role.describe** {} — query; declares groups `jobs` and `word_times`,
+  `jobs_survive_restart: false`, `preferred: []` and engines `{kind: "transcribe", provider:
   "local", model, local: true, formats: ["audio/wav"], latency_class: "batch",
   max_input_bytes: 268435456, max_duration_ms, languages, bias_limit?}`. The same
   engine facts appear in `role_declarations["media-provider/v1"]`.
   Every Parakeet engine declares the catalog's 25 languages: bg, cs, da, de, el,
   en, es, et, fi, fr, hr, hu, it, lt, lv, mt, nl, pl, pt, ro, ru, sk, sl, sv, uk.
-  Only Qwen3-ASR declares `bias_limit`.
+  Only Qwen3-ASR declares `bias_limit`. `preferred` is always empty: which engine
+  comes before an online one is a choice that Voice and Media keeps.
 - **media.submit** {client_job_id, kind: "transcribe", model, input: {audio,
-  language?, bias?}, decision_id?, deadline_ms?, agent_id?} — mutate; returns `{job_id}`.
+  language?, bias?, words?}, decision_id?, deadline_ms?, agent_id?} — mutate; returns `{job_id}`.
   `client_job_id` is 1–128 Unicode scalar values and is scoped to the principal.
   Replaying equal decoded JSON returns the original id, including after failure
   or restart, without new work. A changed `kind`, `input`, `model`,
@@ -344,8 +345,9 @@ all of these operations with `flow_scope_refused`.
   accepts a hint extending a declared tag at a subtag boundary (`en-GB` matches
   `en`); other hints refuse permanent `unsupported {field: "input.language"}`.
   A matching hint steers Qwen3-ASR decoding. Parakeet accepts the hint but
-  detects language itself and omits `language`. Parakeet refuses any supplied
-  bias, including empty terms, with permanent `unsupported {field: "input.bias"}`.
+  detects language itself and omits `language`. Parakeet can't use bias: it drops
+  every term and the prompt and reports that in `bias_applied`. Invalid bias refuses
+  permanent `invalid_params {field: "input.bias"}` for both models.
   A wrong JSON type for `bias` or `language` refuses permanent
   `invalid_params {field: "params"}`. Malformed audio (for example invalid
   base64 or undecodable WAV) also refuses `invalid_params`.
@@ -354,7 +356,7 @@ all of these operations with `flow_scope_refused`.
   `{code, class, message, retry_after_ms?, detail?}`. Deadlines include queue time.
 - **media.result** {job_id} — query; done jobs return `{text, words: [{text,
   start_ms, end_ms}], no_speech, language?, bias_applied?}`. Parakeet omits
-  `language` and `bias_applied`. Answers exceeding 3 MiB are stored as JSON and
+  `language`. Answers exceeding 3 MiB are stored as JSON and
   returned through `{output_object: {mime, bytes, sha256, object_id}}`, readable
   with `media.read`. For Parakeet, certification mode adds the observation
   descriptor below. Other statuses refuse with `job_not_done {status}`.
@@ -516,9 +518,9 @@ Qwen3-ASR transcribes without Parakeet. If it reports neither a language nor
 text, the result has `no_speech: true`, empty `text` and empty `words`. If it
 reports a language outside its list, the job fails without serving text.
 Parakeet jobs always return word times. Qwen3-ASR jobs return an empty `words`
-array by default. Callers can request `input.words: true` only when
-`role.describe` and the media declaration advertise `word_times` next to
-`jobs`. This version does not advertise `word_times`.
+array unless the request has `input.words: true`. Send that member only when
+`role.describe` or the media declaration lists the group `word_times`, because
+older versions refuse a job that carries it.
 
 When word times are requested, Qwen3-ASR uses Parakeet after transcription. Its
 words are aligned to Parakeet's times. Words without a match get times between

@@ -793,9 +793,9 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-role-budget"
-version = "0.1.12"
+version = "0.1.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d3d06e0cf1c4f8ae4306af9c2df2eb89586fc621c5e78822134de4f538b61e9"
+checksum = "a782ba46b87258d34008a3b828adaf9757c668e78b16fba377da3670334d6af3"
 dependencies = [
  "serde",
  "serde_json",
@@ -803,9 +803,9 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-role-media"
-version = "0.3.3"
+version = "0.3.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af93663aca45e039d8c0ea3f1c2c43b6c0f12b2bd31f20fdc361082237f1c488"
+checksum = "475a56b404f90f60e180417093ebac74802a5d19de97ccab909e058806a3327b"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-role-budget",
@@ -817,9 +817,9 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-role-media-conformance"
-version = "0.3.4"
+version = "0.3.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c67ac930fc9fb6cea58680a15255adca4921f7c57fb6aa2eec0a799806988541"
+checksum = "91bd0d4b53a0d79e9c093c859391737e5415166aab229f4e75fe5d97cdae1b0b"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
