@@ -855,7 +855,7 @@ pub(crate) fn start_catalog_revalidation(state: Arc<ModuleState>) {
 /// a lane before its check. The pauses grow while lanes stay open, because each
 /// attempt may load a model of several gigabytes. `Some(false)` means that no
 /// lane was open.
-async fn repeat_while_open<F>(mut check: impl FnMut() -> F)
+pub(crate) async fn repeat_while_open<F>(mut check: impl FnMut() -> F)
 where
     F: std::future::Future<Output = Option<bool>>,
 {
