@@ -141,7 +141,9 @@ result envelope below. In particular, undeclared engines use `unsupported`
   a serving, load or `cache.pin` call when the disk is full while the engine
   writes a model file, for example when it converts a model at first use.
   `details`: `{file, reason: network | http_status | storage_full, http_status |
-  null}`; `file` is empty when the error is not about one file. **Consumer
+  null, needed_bytes?, free_bytes?}`; `file` is empty when the error is not about one
+  file. A download refused before it began names what it still needs and what the
+  drive with the models folder has free. **Consumer
   disposition:** retry the request after `retry_after_ms`; for `storage_full`,
   a person has to free disk space first.
 
@@ -835,7 +837,8 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   Generations on one model run one after the other. One that waits for its turn
   occupies no execution permit, so other models go on serving.
 - **`models.catalog`** (query) `{query?, task?, runnable_here?, installed?}` →
-  `{catalog_revision, models[]}`. Unknown params are rejected. Filters intersect;
+  `{catalog_revision, models[], free_bytes?}`. `free_bytes` is the free space of the
+  drive with the models folder, absent if the drive doesn't tell it. Unknown params are rejected. Filters intersect;
   query is trimmed, case-insensitive substring search over id, name and description;
   task matches exactly. Rows are ordered by id. Each row carries `{id, task, name,
   description, publisher, default_for_task, upstream {hf_repo, revision}, manifest_digest,

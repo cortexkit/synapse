@@ -754,9 +754,11 @@ fn models_catalog_for(
             rows.push(row);
         }
         rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-        Ok::<_, WireOperationError>(
-            json!({"catalog_revision":state.runtime.release_catalog.catalog_revision,"models":rows}),
-        )
+        let mut catalog = json!({"catalog_revision":state.runtime.release_catalog.catalog_revision,"models":rows});
+        if let Some(free) = free_space(state.model_cache.root()) {
+            catalog["free_bytes"] = json!(free);
+        }
+        Ok::<_, WireOperationError>(catalog)
     })();
     match result {
         Ok(v) => result_outcome(v),

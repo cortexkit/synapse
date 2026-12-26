@@ -38,10 +38,11 @@ async fn responses(os_arch: &str) -> [(Value, Value); 2] {
         else {
             panic!("{method} must return a response");
         };
-        replies.push((
-            json!({"method": method, "params": params}),
-            serde_json::from_slice(&bytes).unwrap(),
-        ));
+        let mut reply: Value = serde_json::from_slice(&bytes).unwrap();
+        if let Some(free) = reply["result"].get_mut("free_bytes") {
+            *free = json!(250_000_000_000_u64);
+        }
+        replies.push((json!({"method": method, "params": params}), reply));
     }
     drop(state);
     fs::remove_dir_all(root).unwrap();

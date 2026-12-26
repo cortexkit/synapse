@@ -9,6 +9,7 @@
   "response": {
     "result": {
       "catalog_revision": 2,
+      "free_bytes": 250000000000,
       "models": [
         {
           "backends": [

@@ -44,6 +44,12 @@ fn a_download_that_cannot_fit_is_refused_with_both_numbers() {
     assert_storage_full(&error);
     assert!(error.message.contains("needs 4200000.0 GB"), "{error:?}");
     assert!(error.message.contains(" free"), "{error:?}");
+    let details = error.details.unwrap();
+    assert_eq!(details["needed_bytes"], 4_200_000_000_000_000_u64);
+    assert!(details["free_bytes"].as_u64().unwrap() > 0);
+
+    // Before the first download there is no models folder.
+    assert!(free_space(&folder.path().join("cortexkit/models")).unwrap() > 0);
 }
 
 #[test]

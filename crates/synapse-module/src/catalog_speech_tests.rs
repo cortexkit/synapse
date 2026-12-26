@@ -53,6 +53,8 @@ fn catalog_speech_mac_memory_floors_also_apply_to_download_admission() {
 
 #[test]
 fn models_catalog_speech_samples_v1_are_current() {
+    /// Names a folder that gets the new samples, because the build server keeps
+    /// the sources read-only.
     const REGENERATE: &str = "SYNAPSE_REGENERATE_MODELS_CATALOG_SPEECH_SAMPLES";
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/samples/models-catalog-speech-v1");
     for (name, memory, speeds) in [
@@ -94,10 +96,12 @@ fn models_catalog_speech_samples_v1_are_current() {
                 .unwrap();
         }
         let params = json!({"task":"transcribe"});
-        let result = response_result(
+        let mut result = response_result(
             models_catalog_for(&state, params.clone(), Platform::MacOs),
             "models.catalog",
         );
+        assert!(result["free_bytes"].as_u64().unwrap() > 0);
+        result["free_bytes"] = json!(250_000_000_000_u64);
         assert_eq!(result["models"].as_array().unwrap().len(), 2);
         if speeds {
             assert_eq!(result["models"][0]["seconds_per_minute"], json!(0.5));
@@ -112,12 +116,13 @@ fn models_catalog_speech_samples_v1_are_current() {
         let sample = json!({"name":name,"request":{"method":"models.catalog","params":params},"response":{"result":result}});
         let bytes = serde_json::to_string_pretty(&sample).unwrap() + "\n";
         let path = dir.join(format!("{name}.json"));
-        if env::var(REGENERATE).as_deref() == Ok("1") {
-            fs::write(&path, bytes).unwrap();
+        if let Some(folder) = env::var_os(REGENERATE) {
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(Path::new(&folder).join(format!("{name}.json")), bytes).unwrap();
         } else {
             assert!(
                 fs::read(&path).ok().as_deref() == Some(bytes.as_bytes()),
-                "{} is missing or stale; rerun with {REGENERATE}=1",
+                "{} is missing or stale; rerun with {REGENERATE}=<folder>",
                 path.display()
             );
         }

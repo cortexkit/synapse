@@ -7,7 +7,7 @@ and timestamps; Metal is the default backend for jobs that don't name one.
 In `small-mac`, 8 GB of physical memory is enough for Parakeet but not Qwen3-ASR.
 
 The focused test compares these files byte for byte with its replies. Set
-`SYNAPSE_REGENERATE_MODELS_CATALOG_SPEECH_SAMPLES=1` to refresh them when the
+`SYNAPSE_REGENERATE_MODELS_CATALOG_SPEECH_SAMPLES=<folder>` to refresh them when the
 wire contract changes:
 
 ```sh

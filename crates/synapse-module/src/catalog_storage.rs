@@ -25,18 +25,31 @@ pub(crate) fn ensure_space(folder: &Path, needed: u64) -> Result<(), WireOperati
         return Ok(());
     }
     match synapse_core::available_space(folder) {
-        Ok(free) if free < needed => Err(storage_full_error(
-            None,
-            format!(
-                "the download needs {} more, but the disk with the models folder {} has only {} \
-                 free; free some space and download the model again",
-                readable_bytes(needed),
-                folder.display(),
-                readable_bytes(free)
-            ),
-        )),
+        Ok(free) if free < needed => {
+            let mut error = storage_full_error(
+                None,
+                format!(
+                    "the download needs {} more, but the disk with the models folder {} has only \
+                     {} free; free some space and download the model again",
+                    readable_bytes(needed),
+                    folder.display(),
+                    readable_bytes(free)
+                ),
+            );
+            if let Some(details) = &mut error.details {
+                details["needed_bytes"] = json!(needed);
+                details["free_bytes"] = json!(free);
+            }
+            Err(error)
+        }
         _ => Ok(()),
     }
+}
+
+/// Free space for new models. The folder itself appears with the first download.
+pub(crate) fn free_space(folder: &Path) -> Option<u64> {
+    let existing = folder.ancestors().find(|folder| folder.is_dir())?;
+    synapse_core::available_space(existing).ok()
 }
 
 /// Decimal units, as `ck synapse models list` shows them.
