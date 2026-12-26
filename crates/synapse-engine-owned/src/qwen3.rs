@@ -15,12 +15,12 @@ use serde::Deserialize;
 use super::{
     normalize_l2, resolve_model_root, safetensor_files, BLayout, BatchShape, BlockBackend,
     BlockForwardRequest, Checkpoint, KernelProvider, MappedTensor, MetalExecutionConfig,
-    ModelFamily, Precision, Tensor,
+    ModelFamily, Precision, Tensor, TokenStates,
 };
 
 /// One padded forward pass: hidden states, attention mask, padded batch and
 /// sequence length, and the number of real (unpadded) rows.
-type ForwardIds = (Vec<f32>, Vec<u8>, usize, usize, usize);
+type ForwardIds = (TokenStates, Vec<u8>, usize, usize, usize);
 
 #[derive(Debug, Deserialize)]
 struct Config {
@@ -318,12 +318,13 @@ impl Model {
             );
         }
 
+        let mut metal_states = None;
         let mut run = |context: &mut dyn Any| {
             let context = context
                 .downcast_mut::<MetalContext>()
                 .context("Qwen3 provider returned the wrong block context type")?;
-            context.forward(
-                &mut hidden_states,
+            metal_states = Some(context.forward(
+                &hidden_states,
                 &attention_mask,
                 batch,
                 seq,
@@ -336,13 +337,16 @@ impl Model {
                 self.config.rope_theta,
                 &self.layers,
                 &self.final_norm,
-            )
+            )?);
+            Ok(())
         };
-        if !provider.block_forward(BlockForwardRequest {
+        let states = if provider.block_forward(BlockForwardRequest {
             family: self.family_name(),
             create_context: new_block_context,
             run: &mut run,
         })? {
+            metal_states.context("Qwen3 Metal forward did not return states")?
+        } else {
             scalar_forward(
                 provider,
                 &mut hidden_states,
@@ -353,8 +357,9 @@ impl Model {
                 &self.layers,
                 &self.final_norm,
             )?;
-        }
-        Ok((hidden_states, attention_mask, batch, seq, real_batch))
+            TokenStates::F32(hidden_states)
+        };
+        Ok((states, attention_mask, batch, seq, real_batch))
     }
 
     pub(crate) fn default_label(&self, precision: super::Precision) -> String {
@@ -424,7 +429,7 @@ impl ModelFamily for Model {
             .as_ref()
             .context("Qwen3 model has no rerank readout")?;
         let (states, mask, _, seq, real_batch) = self.forward_ids(provider, sequences, shape)?;
-        yes_no_scores(&states, &mask, real_batch, seq, yes, no)
+        yes_no_scores(&states.into_values(), &mask, real_batch, seq, yes, no)
     }
     fn family_name(&self) -> &'static str {
         "qwen3-0.6b"
@@ -452,8 +457,7 @@ impl ModelFamily for Model {
             self.forward_ids(provider, sequences, shape)?;
         let forward_ms = started.elapsed().as_secs_f64() * 1_000.0;
         let pool_started = Instant::now();
-        let mut pooled = last_token_pool_l2(&states, &mask, batch, seq, self.config.hidden_size);
-        pooled.truncate(real_batch);
+        let pooled = last_token_pool_l2(&states, &mask, real_batch, seq, self.config.hidden_size);
         if crate::embed_profile_enabled() {
             eprintln!(
                 "[synapse-embed-profile] pass_host family=qwen3 batch={} seq={} rows={} tokens={} pad_ms=0.000 forward_ms={:.3} pool_ms={:.3} total_ms={:.3}",
@@ -673,7 +677,7 @@ fn linear(
         "Qwen3 linear value shape mismatch"
     );
     let mut output_values = vec![0.0; rows * output];
-    provider.matmul_static_rhs(
+    provider.matmul(
         rows,
         output,
         input,
@@ -825,7 +829,7 @@ fn silu(value: f32) -> f32 {
 }
 
 fn last_token_pool_l2(
-    hidden: &[f32],
+    states: &TokenStates,
     attention_mask: &[u8],
     batch: usize,
     seq: usize,
@@ -838,7 +842,7 @@ fn last_token_pool_l2(
             .find(|&position| attention_mask[row * seq + position] != 0)
             .unwrap_or(0);
         let start = (row * seq + last) * hidden_size;
-        let mut vector = hidden[start..start + hidden_size].to_vec();
+        let mut vector = states.decode(start..start + hidden_size);
         normalize_l2(&mut vector);
         vectors.push(vector);
     }
@@ -852,9 +856,7 @@ mod metal {
 
     use anyhow::{bail, ensure, Result};
 
-    use super::super::{
-        decode_f16_bits, encode_f16_bits, Execution, MetalExecutionConfig, Precision,
-    };
+    use super::super::{encode_f16_bits, Execution, MetalExecutionConfig, Precision, TokenStates};
     use super::{upload_weights, Layer, LayerParams, ResidentWeights, RmsNorm, Tensor};
 
     pub(crate) struct Context {
@@ -903,7 +905,7 @@ mod metal {
         #[allow(clippy::too_many_arguments)]
         pub(crate) fn forward(
             &mut self,
-            hidden_states: &mut [f32],
+            hidden_states: &[f32],
             attention_mask: &[u8],
             batch: usize,
             seq: usize,
@@ -916,7 +918,7 @@ mod metal {
             rope_theta: f32,
             layers: &[Layer],
             final_norm: &RmsNorm,
-        ) -> Result<()> {
+        ) -> Result<TokenStates> {
             ensure!(
                 hidden_states.len() == batch * seq * hidden,
                 "Qwen3 Metal hidden shape mismatch"
@@ -969,8 +971,7 @@ mod metal {
                 .as_ref()
                 .map(|path| std::ffi::CString::new(path.to_string_lossy().as_bytes()))
                 .transpose()?;
-            let mut output_f32 = vec![0.0f32; hidden_states.len()];
-            let mut output_f16 = vec![0u16; hidden_states.len()];
+            let mut states = TokenStates::zeros(self.precision, hidden_states.len());
             let prep_ms = prep_started.elapsed().as_secs_f64() * 1_000.0;
             let native_started = std::time::Instant::now();
             let status = unsafe {
@@ -1004,11 +1005,7 @@ mod metal {
                         .map_or(rope_sin.as_ptr().cast(), |values| values.as_ptr().cast()),
                     params,
                     final_norm,
-                    if f16 {
-                        output_f16.as_mut_ptr().cast()
-                    } else {
-                        output_f32.as_mut_ptr().cast()
-                    },
+                    states.as_mut_ptr(),
                 )
             };
             if status != 0 {
@@ -1018,19 +1015,12 @@ mod metal {
                 );
             }
             let native_ms = native_started.elapsed().as_secs_f64() * 1_000.0;
-            let decode_started = std::time::Instant::now();
-            if f16 {
-                hidden_states.copy_from_slice(&decode_f16_bits(&output_f16));
-            } else {
-                hidden_states.copy_from_slice(&output_f32);
-            }
             if crate::embed_profile_enabled() {
                 eprintln!(
-                    "[synapse-embed-profile] pass_metal family=qwen3 batch={batch} seq={seq} prep_ms={prep_ms:.3} native_ms={native_ms:.3} decode_ms={:.3}",
-                    decode_started.elapsed().as_secs_f64() * 1_000.0
+                    "[synapse-embed-profile] pass_metal family=qwen3 batch={batch} seq={seq} prep_ms={prep_ms:.3} native_ms={native_ms:.3}"
                 );
             }
-            Ok(())
+            Ok(states)
         }
     }
 
@@ -1104,7 +1094,7 @@ impl MetalContext {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn forward(
         &mut self,
-        _hidden_states: &mut [f32],
+        _hidden_states: &[f32],
         _attention_mask: &[u8],
         _batch: usize,
         _seq: usize,
@@ -1117,7 +1107,7 @@ impl MetalContext {
         _rope_theta: f32,
         _layers: &[Layer],
         _final_norm: &RmsNorm,
-    ) -> Result<()> {
+    ) -> Result<TokenStates> {
         anyhow::bail!("Qwen3 Metal MPSGraph is only available on macOS")
     }
 }
@@ -1157,10 +1147,25 @@ mod tests {
 
     #[test]
     fn last_pool_ignores_padding_and_normalizes() {
-        let hidden = vec![1.0, 0.0, 3.0, 4.0, 9.0, 9.0];
+        let hidden = TokenStates::F32(vec![1.0, 0.0, 3.0, 4.0, 9.0, 9.0]);
         let pooled = last_token_pool_l2(&hidden, &[1, 1, 0], 1, 3, 2);
         assert!((pooled[0][0] - 0.6).abs() < 1e-6);
         assert!((pooled[0][1] - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pooling_half_precision_states_gives_the_bits_of_the_decoded_output() {
+        let bits: Vec<u16> = (0..24).map(|index| 0x3a00 + 37 * index).collect();
+        let mask = [1_u8, 1, 0, 0, 1, 1, 1, 0];
+        let whole = TokenStates::F32(TokenStates::F16(bits.clone()).into_values());
+        let pooled = |states: &TokenStates| -> Vec<u32> {
+            last_token_pool_l2(states, &mask, 2, 4, 3)
+                .into_iter()
+                .flatten()
+                .map(f32::to_bits)
+                .collect()
+        };
+        assert_eq!(pooled(&TokenStates::F16(bits)), pooled(&whole));
     }
 }
 

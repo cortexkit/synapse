@@ -309,28 +309,19 @@ struct BlockForwardRequest<'a> {
 pub(crate) trait KernelProvider {
     fn name(&self) -> &'static str;
 
+    /// One matrix product, for a family that calculates layer by layer. A
+    /// provider whose `block_forward` runs the whole model is never asked for one.
     fn matmul(
         &mut self,
-        m: usize,
-        n: usize,
-        k: usize,
-        a: &[f32],
-        b: &[f32],
-        b_layout: BLayout,
-        c: &mut [f32],
-    ) -> Result<()>;
-
-    fn matmul_static_rhs(
-        &mut self,
-        m: usize,
-        n: usize,
-        k: usize,
-        a: &[f32],
-        b: &[f32],
-        b_layout: BLayout,
-        c: &mut [f32],
+        _m: usize,
+        _n: usize,
+        _k: usize,
+        _a: &[f32],
+        _b: &[f32],
+        _b_layout: BLayout,
+        _c: &mut [f32],
     ) -> Result<()> {
-        self.matmul(m, n, k, a, b, b_layout, c)
+        bail!("{} runs only whole models", self.name())
     }
 
     fn block_forward(&mut self, _request: BlockForwardRequest<'_>) -> Result<bool> {
@@ -374,7 +365,6 @@ impl KernelProvider for CpuProvider {
 }
 
 pub(crate) struct MetalProvider {
-    context: metal_backend::MpsGraphContext,
     block_contexts: HashMap<&'static str, Box<dyn Any + Send>>,
     dtype: Precision,
     execution: MetalExecutionConfig,
@@ -397,28 +387,12 @@ impl MetalProvider {
             .sum()
     }
 
-    #[cfg(test)]
-    fn new(dtype: Precision) -> Result<Self> {
-        Self::new_with_config(
-            dtype,
-            MetalExecutionConfig {
-                execution: Execution::Lazy,
-                package_root: None,
-                f16_projections: false,
-            },
-        )
-    }
-
-    pub(crate) fn new_with_config(
-        dtype: Precision,
-        execution: MetalExecutionConfig,
-    ) -> Result<Self> {
-        Ok(Self {
-            context: metal_backend::MpsGraphContext::new()?,
+    pub(crate) fn new(dtype: Precision, execution: MetalExecutionConfig) -> Self {
+        Self {
             block_contexts: HashMap::new(),
             dtype,
             execution,
-        })
+        }
     }
 }
 
@@ -428,40 +402,6 @@ impl KernelProvider for MetalProvider {
             Precision::F32 => "metal-mpsgraph-resident-encoder-fp32",
             Precision::F16 => "metal-mpsgraph-resident-encoder-f16",
         }
-    }
-
-    fn matmul(
-        &mut self,
-        m: usize,
-        n: usize,
-        k: usize,
-        a: &[f32],
-        b: &[f32],
-        b_layout: BLayout,
-        c: &mut [f32],
-    ) -> Result<()> {
-        ensure!(a.len() == m * k, "matmul A shape mismatch");
-        ensure!(b.len() == n * k, "matmul B shape mismatch");
-        ensure!(c.len() == m * n, "matmul C shape mismatch");
-        self.context
-            .matmul(m, n, k, a, b, b_layout, c, false, self.dtype)
-    }
-
-    fn matmul_static_rhs(
-        &mut self,
-        m: usize,
-        n: usize,
-        k: usize,
-        a: &[f32],
-        b: &[f32],
-        b_layout: BLayout,
-        c: &mut [f32],
-    ) -> Result<()> {
-        ensure!(a.len() == m * k, "matmul A shape mismatch");
-        ensure!(b.len() == n * k, "matmul B shape mismatch");
-        ensure!(c.len() == m * n, "matmul C shape mismatch");
-        self.context
-            .matmul(m, n, k, a, b, b_layout, c, true, self.dtype)
     }
 
     fn block_forward(&mut self, request: BlockForwardRequest<'_>) -> Result<bool> {
@@ -476,183 +416,6 @@ impl KernelProvider for MetalProvider {
             .expect("block context inserted above");
         (request.run)(context.as_mut())?;
         Ok(true)
-    }
-}
-
-#[cfg(target_os = "macos")]
-mod metal_backend {
-    use std::ffi::{c_char, c_void, CStr};
-    use std::ptr::NonNull;
-
-    use anyhow::{bail, Result};
-
-    use super::{decode_f16_bits, encode_f16_bits, BLayout, Precision};
-
-    #[repr(i32)]
-    #[derive(Copy, Clone)]
-    enum SynapseMpsDType {
-        Float32 = 0,
-        Float16 = 1,
-    }
-
-    impl From<Precision> for SynapseMpsDType {
-        fn from(value: Precision) -> Self {
-            match value {
-                Precision::F32 => Self::Float32,
-                Precision::F16 => Self::Float16,
-            }
-        }
-    }
-
-    pub struct MpsGraphContext {
-        raw: NonNull<c_void>,
-    }
-
-    // MPSGraph contexts are used serially behind the engine's model mutex.
-    unsafe impl Send for MpsGraphContext {}
-
-    impl MpsGraphContext {
-        pub fn new() -> Result<Self> {
-            let raw = unsafe { synapse_mps_context_new() };
-            let raw = NonNull::new(raw).ok_or_else(last_error)?;
-            Ok(Self { raw })
-        }
-
-        #[allow(clippy::too_many_arguments)]
-        pub fn matmul(
-            &mut self,
-            m: usize,
-            n: usize,
-            k: usize,
-            a: &[f32],
-            b: &[f32],
-            b_layout: BLayout,
-            c: &mut [f32],
-            cache_rhs: bool,
-            dtype: Precision,
-        ) -> Result<()> {
-            let b_is_row_major_nk = match b_layout {
-                BLayout::RowMajorKn => 0,
-                BLayout::RowMajorNkTransposed => 1,
-            };
-            let ffi_dtype = SynapseMpsDType::from(dtype) as i32;
-            let status = match dtype {
-                Precision::F32 => unsafe {
-                    synapse_mps_matmul(
-                        self.raw.as_ptr(),
-                        m as u64,
-                        n as u64,
-                        k as u64,
-                        a.as_ptr().cast(),
-                        b.as_ptr().cast(),
-                        ffi_dtype,
-                        b_is_row_major_nk,
-                        c.as_mut_ptr().cast(),
-                        i32::from(cache_rhs),
-                    )
-                },
-                Precision::F16 => {
-                    let a_half = encode_f16_bits(a);
-                    let b_half = encode_f16_bits(b);
-                    let mut output_half = vec![0u16; c.len()];
-                    let status = unsafe {
-                        synapse_mps_matmul(
-                            self.raw.as_ptr(),
-                            m as u64,
-                            n as u64,
-                            k as u64,
-                            a_half.as_ptr().cast(),
-                            b_half.as_ptr().cast(),
-                            ffi_dtype,
-                            b_is_row_major_nk,
-                            output_half.as_mut_ptr().cast(),
-                            i32::from(cache_rhs),
-                        )
-                    };
-                    if status == 0 {
-                        c.copy_from_slice(&decode_f16_bits(&output_half));
-                    }
-                    status
-                }
-            };
-            if status != 0 {
-                bail!(
-                    "MPSGraph matmul failed with status {status}: {}",
-                    last_error()
-                );
-            }
-            Ok(())
-        }
-    }
-
-    impl Drop for MpsGraphContext {
-        fn drop(&mut self) {
-            unsafe { synapse_mps_context_free(self.raw.as_ptr()) }
-        }
-    }
-
-    fn last_error() -> anyhow::Error {
-        unsafe {
-            let raw = synapse_mps_last_error();
-            if raw.is_null() {
-                return anyhow::anyhow!("unknown MPSGraph error");
-            }
-            let message = CStr::from_ptr(raw).to_string_lossy();
-            if message.is_empty() {
-                anyhow::anyhow!("unknown MPSGraph error")
-            } else {
-                anyhow::anyhow!(message.into_owned())
-            }
-        }
-    }
-
-    unsafe extern "C" {
-        fn synapse_mps_context_new() -> *mut c_void;
-        fn synapse_mps_context_free(context: *mut c_void);
-        fn synapse_mps_matmul(
-            context: *mut c_void,
-            m: u64,
-            n: u64,
-            k: u64,
-            a: *const c_void,
-            b: *const c_void,
-            dtype: i32,
-            b_is_row_major_nk: i32,
-            c: *mut c_void,
-            cache_rhs: i32,
-        ) -> i32;
-        fn synapse_mps_last_error() -> *const c_char;
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-mod metal_backend {
-    use anyhow::{bail, Result};
-
-    use super::{BLayout, Precision};
-
-    pub struct MpsGraphContext;
-
-    impl MpsGraphContext {
-        pub fn new() -> Result<Self> {
-            bail!("Metal MPSGraph provider is only available on macOS")
-        }
-
-        #[allow(clippy::too_many_arguments)]
-        pub fn matmul(
-            &mut self,
-            _m: usize,
-            _n: usize,
-            _k: usize,
-            _a: &[f32],
-            _b: &[f32],
-            _b_layout: BLayout,
-            _c: &mut [f32],
-            _cache_rhs: bool,
-            _dtype: Precision,
-        ) -> Result<()> {
-            bail!("Metal MPSGraph provider is only available on macOS")
-        }
     }
 }
 
@@ -890,6 +653,46 @@ pub(crate) fn decode_f16_bits(values: &[u16]) -> Vec<f32> {
         .iter()
         .map(|&value| half::f16::from_bits(value).to_f32())
         .collect()
+}
+
+/// The token states of a finished forward pass, in the precision that it
+/// calculated them in. An embedding reads one row per text, so only that row is
+/// widened to f32: all of them would take twice as much memory as the output.
+#[derive(Debug)]
+pub(crate) enum TokenStates {
+    F32(Vec<f32>),
+    F16(Vec<u16>),
+}
+
+impl TokenStates {
+    pub(crate) fn zeros(precision: Precision, len: usize) -> Self {
+        match precision {
+            Precision::F32 => Self::F32(vec![0.0; len]),
+            Precision::F16 => Self::F16(vec![0; len]),
+        }
+    }
+
+    /// Where the GPU's output is copied to.
+    pub(crate) fn as_mut_ptr(&mut self) -> *mut std::ffi::c_void {
+        match self {
+            Self::F32(values) => values.as_mut_ptr().cast(),
+            Self::F16(bits) => bits.as_mut_ptr().cast(),
+        }
+    }
+
+    pub(crate) fn decode(&self, range: std::ops::Range<usize>) -> Vec<f32> {
+        match self {
+            Self::F32(values) => values[range].to_vec(),
+            Self::F16(bits) => decode_f16_bits(&bits[range]),
+        }
+    }
+
+    pub(crate) fn into_values(self) -> Vec<f32> {
+        match self {
+            Self::F32(values) => values,
+            Self::F16(bits) => decode_f16_bits(&bits),
+        }
+    }
 }
 
 pub(crate) fn normalize_l2(vector: &mut [f32]) {

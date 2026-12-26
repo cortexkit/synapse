@@ -12,11 +12,11 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
 
 #[cfg(target_os = "macos")]
-use super::{decode_f16_bits, encode_f16_bits, Execution};
+use super::{encode_f16_bits, Execution};
 use super::{
     normalize_l2, resolve_model_root, safetensor_files, BLayout, BatchShape, BlockBackend,
     BlockForwardRequest, Checkpoint, KernelProvider, MappedTensor, MetalExecutionConfig,
-    ModelFamily, Precision, Tensor, Upload,
+    ModelFamily, Precision, Tensor, TokenStates, Upload,
 };
 
 #[derive(Clone, Deserialize)]
@@ -174,8 +174,8 @@ struct ModernBertModel {
     catalog_readout: bool,
 }
 
-/// The weights of one layer as the MPSGraph bridge reads them: addresses in
-/// host memory, or the handles that the bridge returned for its own copies.
+/// The weights of one layer as the MPSGraph bridge reads them: the handles that
+/// it returned for its own copies.
 #[repr(C)]
 struct ModernBertLayerParams {
     qkv_weight: *const c_void,
@@ -211,8 +211,13 @@ impl ModernBertLayerParams {
 struct ResidentWeights {
     layers: Vec<ModernBertLayerParams>,
     final_norm: *const f32,
-    head_dense: *const f32,
-    head_norm: *const f32,
+    /// Only a reranker has one.
+    head: Option<ResidentHead>,
+}
+
+struct ResidentHead {
+    dense: *const f32,
+    norm: *const f32,
     classifier_weight: *const f32,
 }
 
@@ -225,10 +230,6 @@ fn upload_weights(
     precision: Precision,
     upload: impl Fn(Upload<'_>) -> Result<*const c_void>,
 ) -> Result<ResidentWeights> {
-    let head = model
-        .classification_head
-        .as_ref()
-        .context("missing ModernBERT classifier")?;
     let vector = |values: &[f32]| upload(Upload::F32(values));
     let projection = |weight: &Tensor| {
         let source = weight.source()?;
@@ -244,9 +245,17 @@ fn upload_weights(
             .map(|layer| ModernBertLayerParams::from_layer(layer, projection, vector))
             .collect::<Result<_>>()?,
         final_norm: vector(&model.final_norm)?.cast(),
-        head_dense: vector(&head.dense.weight.source()?.values())?.cast(),
-        head_norm: vector(&head.norm)?.cast(),
-        classifier_weight: vector(&head.classifier_weight)?.cast(),
+        head: model
+            .classification_head
+            .as_ref()
+            .map(|head| -> Result<_> {
+                Ok(ResidentHead {
+                    dense: vector(&head.dense.weight.source()?.values())?.cast(),
+                    norm: vector(&head.norm)?.cast(),
+                    classifier_weight: vector(&head.classifier_weight)?.cast(),
+                })
+            })
+            .transpose()?,
     })
 }
 
@@ -427,7 +436,7 @@ impl ModernBertModel {
         let mut vectors = Vec::with_capacity(real_batch);
         for row in 0..real_batch {
             let start = row * seq * self.config.hidden_size;
-            let mut vector = hidden[start..start + self.config.hidden_size].to_vec();
+            let mut vector = hidden.decode(start..start + self.config.hidden_size);
             normalize_l2(&mut vector);
             vectors.push(vector);
         }
@@ -629,7 +638,7 @@ impl ModernBertModel {
         attention_mask: &[u8],
         batch: usize,
         seq: usize,
-    ) -> Result<Vec<f32>> {
+    ) -> Result<TokenStates> {
         let embed_started = Instant::now();
         let mut current = self.initial_hidden(input_ids)?;
         if crate::embed_profile_enabled() {
@@ -639,29 +648,32 @@ impl ModernBertModel {
             );
         }
 
+        let mut metal_states = None;
         let mut run = |context: &mut dyn Any| {
             let context = context
                 .downcast_mut::<MetalContext>()
                 .context("ModernBERT provider returned the wrong block context type")?;
             static PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             let started = (*PROFILE.get_or_init(crate::embed_profile_enabled)).then(Instant::now);
-            let result = context.forward(self, &mut current, attention_mask, batch, seq);
+            let result = context.forward(self, &current, attention_mask, batch, seq);
             if let Some(started) = started {
                 eprintln!(
                     "[synapse-embed-profile] modernbert_block_forward batch={} seq={} forward_ms={:.3}",
                     batch, seq, started.elapsed().as_secs_f64() * 1_000.0
                 );
             }
-            result
+            metal_states = Some(result?);
+            Ok(())
         };
-        if !provider.block_forward(BlockForwardRequest {
+        if provider.block_forward(BlockForwardRequest {
             family: self.family_name(),
             create_context: new_block_context,
             run: &mut run,
         })? {
-            self.forward_cpu(&mut current, attention_mask, batch, seq)?;
+            return metal_states.context("ModernBERT Metal forward did not return states");
         }
-        Ok(current)
+        self.forward_cpu(&mut current, attention_mask, batch, seq)?;
+        Ok(TokenStates::F32(current))
     }
 
     fn forward_cpu(
@@ -977,9 +989,6 @@ impl ModelFamily for ModernBertModel {
 
     #[cfg(target_os = "macos")]
     fn prepare_resident_weights(&mut self, provider: &mut super::MetalProvider) -> Result<bool> {
-        if self.classification_head.is_none() {
-            return Ok(false);
-        }
         provider.block_forward(BlockForwardRequest {
             family: self.family_name(),
             create_context: new_block_context,
@@ -1034,7 +1043,9 @@ impl ModelFamily for ModernBertModel {
             ids[start..start + sequence.len()].copy_from_slice(sequence);
             attention_mask[start..start + sequence.len()].fill(1);
         }
-        let data = self.forward(provider, &ids, &attention_mask, shape.batch, shape.seq)?;
+        let data = self
+            .forward(provider, &ids, &attention_mask, shape.batch, shape.seq)?
+            .into_values();
         Ok(crate::HiddenStates {
             batch: shape.batch,
             seq: shape.seq,
@@ -1149,32 +1160,14 @@ impl MetalContext {
         Ok(())
     }
 
-    fn host_layer_params(
-        precision: Precision,
-        model: &ModernBertModel,
-    ) -> Result<Vec<ModernBertLayerParams>> {
-        let projection = |tensor: &Tensor| -> Result<*const c_void> {
-            Ok(match precision {
-                Precision::F16 => tensor.metal_f16_bits()?.as_ptr().cast(),
-                Precision::F32 => tensor.values()?.as_ptr().cast(),
-            })
-        };
-        let norm = |values: &[f32]| -> Result<*const c_void> { Ok(values.as_ptr().cast()) };
-        model
-            .layers
-            .iter()
-            .map(|layer| ModernBertLayerParams::from_layer(layer, projection, norm))
-            .collect()
-    }
-
     fn forward(
         &mut self,
         model: &ModernBertModel,
-        hidden_states: &mut [f32],
+        hidden_states: &[f32],
         attention_mask: &[u8],
         batch: usize,
         seq: usize,
-    ) -> Result<()> {
+    ) -> Result<TokenStates> {
         let prep_started = Instant::now();
         let bucket = self.buckets.entry(seq).or_insert_with(|| {
             let head_dim = model.config.hidden_size / model.config.num_attention_heads;
@@ -1190,20 +1183,16 @@ impl MetalContext {
         });
         let input_f16 =
             matches!(self.precision, Precision::F16).then(|| encode_f16_bits(hidden_states));
-        let host_params;
-        let (params, final_norm) = if let Some(weights) = &self.resident {
-            (weights.layers.as_ptr(), weights.final_norm)
-        } else {
-            host_params = Self::host_layer_params(self.precision, model)?;
-            (host_params.as_ptr(), model.final_norm.as_ptr())
-        };
+        let weights = self
+            .resident
+            .as_ref()
+            .context("ModernBERT weights were not uploaded")?;
         let package = self.execution.package_path(batch, seq);
         let package_c = package
             .as_ref()
             .map(|path| std::ffi::CString::new(path.to_string_lossy().as_bytes()))
             .transpose()?;
-        let mut output_f32 = vec![0.0; hidden_states.len()];
-        let mut output_f16 = vec![0u16; hidden_states.len()];
+        let mut states = TokenStates::zeros(self.precision, hidden_states.len());
         let f16 = matches!(self.precision, Precision::F16);
         let prep_ms = prep_started.elapsed().as_secs_f64() * 1_000.0;
         let native_started = Instant::now();
@@ -1233,7 +1222,7 @@ impl MetalContext {
                 bucket.global_sin.as_ptr(),
                 bucket.local_cos.as_ptr(),
                 bucket.local_sin.as_ptr(),
-                final_norm,
+                weights.final_norm,
                 std::ptr::null(),
                 std::ptr::null(),
                 std::ptr::null(),
@@ -1241,12 +1230,8 @@ impl MetalContext {
                 0.0,
                 0,
                 i32::from(self.execution.f16_projections()),
-                params,
-                if f16 {
-                    output_f16.as_mut_ptr().cast()
-                } else {
-                    output_f32.as_mut_ptr().cast()
-                },
+                weights.layers.as_ptr(),
+                states.as_mut_ptr(),
             )
         };
         ensure!(
@@ -1255,19 +1240,12 @@ impl MetalContext {
             metal_error()
         );
         let native_ms = native_started.elapsed().as_secs_f64() * 1_000.0;
-        let decode_started = Instant::now();
-        if f16 {
-            hidden_states.copy_from_slice(&decode_f16_bits(&output_f16));
-        } else {
-            hidden_states.copy_from_slice(&output_f32);
-        }
         if crate::embed_profile_enabled() {
             eprintln!(
-                "[synapse-embed-profile] pass_metal family=modernbert batch={batch} seq={seq} prep_ms={prep_ms:.3} native_ms={native_ms:.3} decode_ms={:.3}",
-                decode_started.elapsed().as_secs_f64() * 1_000.0
+                "[synapse-embed-profile] pass_metal family=modernbert batch={batch} seq={seq} prep_ms={prep_ms:.3} native_ms={native_ms:.3}"
             );
         }
-        Ok(())
+        Ok(states)
     }
 
     fn forward_rerank(
@@ -1295,26 +1273,14 @@ impl MetalContext {
             .iter()
             .map(|&value| f32::from(value))
             .collect::<Vec<_>>();
-        let host_params;
-        let (params, final_norm, head_dense, head_norm, classifier_weight) =
-            if let Some(weights) = &self.resident {
-                (
-                    weights.layers.as_ptr(),
-                    weights.final_norm,
-                    weights.head_dense,
-                    weights.head_norm,
-                    weights.classifier_weight,
-                )
-            } else {
-                host_params = Self::host_layer_params(self.precision, model)?;
-                (
-                    host_params.as_ptr(),
-                    model.final_norm.as_ptr(),
-                    head.dense.weight.values()?.as_ptr(),
-                    head.norm.as_ptr(),
-                    head.classifier_weight.as_ptr(),
-                )
-            };
+        let weights = self
+            .resident
+            .as_ref()
+            .context("ModernBERT weights were not uploaded")?;
+        let resident_head = weights
+            .head
+            .as_ref()
+            .context("the ModernBERT classifier was not uploaded")?;
         let package = self
             .execution
             .package_path(batch, seq)
@@ -1352,15 +1318,15 @@ impl MetalContext {
                 bucket.global_sin.as_ptr(),
                 bucket.local_cos.as_ptr(),
                 bucket.local_sin.as_ptr(),
-                final_norm,
+                weights.final_norm,
                 pooling_mask.as_ptr(),
-                head_dense,
-                head_norm,
-                classifier_weight,
+                resident_head.dense,
+                resident_head.norm,
+                resident_head.classifier_weight,
                 head.classifier_bias,
                 1,
                 i32::from(self.execution.f16_projections()),
-                params,
+                weights.layers.as_ptr(),
                 scores.as_mut_ptr().cast(),
             )
         };
@@ -1455,11 +1421,11 @@ impl MetalContext {
     fn forward(
         &mut self,
         _model: &ModernBertModel,
-        _hidden_states: &mut [f32],
+        _hidden_states: &[f32],
         _attention_mask: &[u8],
         _batch: usize,
         _seq: usize,
-    ) -> Result<()> {
+    ) -> Result<TokenStates> {
         bail!("ModernBERT Metal MPSGraph is only available on macOS")
     }
 
@@ -1778,14 +1744,46 @@ mod upload_tests {
         weights
     }
 
-    #[test]
-    fn loading_holds_one_converted_weight_at_a_time() {
-        let config: ModernBertConfig = serde_json::from_value(json!({
+    fn config() -> ModernBertConfig {
+        serde_json::from_value(json!({
             "model_type": "modernbert", "hidden_size": WIDTH, "intermediate_size": WIDTH,
             "num_hidden_layers": LAYERS, "num_attention_heads": 2, "vocab_size": VOCABULARY,
             "max_position_embeddings": 64, "pad_token_id": 0, "classifier_pooling": "mean"
         }))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_embedder_without_a_classifier_uploads_its_encoder() {
+        let mut weights = uploaded();
+        weights.retain(|(name, _, _)| name.starts_with("model."));
+        let mut shapes: Vec<(&str, &[usize])> = weights
+            .iter()
+            .map(|(name, shape, _)| (name.as_str(), shape.as_slice()))
+            .collect();
+        shapes.extend([
+            (
+                "model.embeddings.tok_embeddings.weight",
+                &[VOCABULARY, WIDTH][..],
+            ),
+            ("model.embeddings.norm.weight", &[WIDTH][..]),
+        ]);
+        let fixture = Fixture::filled(Dtype::F16, &shapes);
+        let model = ModernBertModel::load_with_config(fixture.path(), config(), true).unwrap();
+        let uploads = RefCell::new(0);
+        let resident = upload_weights(&model, Precision::F16, |_| {
+            *uploads.borrow_mut() += 1;
+            Ok(std::ptr::null())
+        })
         .unwrap();
+        assert_eq!(*uploads.borrow(), weights.len());
+        assert_eq!(resident.layers.len(), LAYERS);
+        assert!(resident.head.is_none());
+    }
+
+    #[test]
+    fn loading_holds_one_converted_weight_at_a_time() {
+        let config = config();
         let weights = uploaded();
         let mut shapes: Vec<(&str, &[usize])> = weights
             .iter()

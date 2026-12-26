@@ -372,7 +372,7 @@ fn legacy_metal_engine_keeps_master_logit_bytes() {
         .values
         .insert("attention_units".into(), (8192 * 8192).to_string());
     let mut engine = OwnedMetalEmbedEngine::new(OwnedFamily::GteModernBert, OwnedDType::F32);
-    let model = EmbedEngine::load(
+    let model = synapse_core::RerankEngine::load(
         &mut engine,
         &synapse_core::ValidatedArtifact {
             digest: spec.artifact_digest.clone(),

@@ -1,6 +1,5 @@
 fn main() {
     for source in [
-        "src/metal_matmul.m",
         "src/qwen3_mpsgraph.m",
         "src/modernbert_mpsgraph.m",
         "src/parakeet_mpsgraph.m",
@@ -20,7 +19,6 @@ fn main() {
 
     cc::Build::new()
         .file("src/mpsgraph_runtime.m")
-        .file("src/metal_matmul.m")
         .file("src/qwen3_mpsgraph.m")
         .file("src/modernbert_mpsgraph.m")
         .flag("-fobjc-exceptions")
@@ -30,6 +28,9 @@ fn main() {
         .file("src/parakeet_mpsgraph.m")
         .flag("-fobjc-arc")
         .flag("-fobjc-exceptions")
+        // Its failures are exceptions. Without this flag, ARC never releases what a
+        // function held when an exception ended it, up to a whole recording's buffers.
+        .flag("-fobjc-arc-exceptions")
         .compile("synapse_parakeet_mpsgraph");
 
     build_qwen3_asr();

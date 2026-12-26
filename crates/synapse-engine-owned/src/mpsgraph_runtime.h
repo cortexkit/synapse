@@ -67,20 +67,6 @@ BOOL synapse_mps_add_feed(
     MPSDataType data_type
 );
 
-MPSGraphExecutable *synapse_mps_prepare_executable(
-    MPSGraph *graph,
-    id<MTLDevice> device,
-    MPSGraphTensor *output,
-    NSDictionary<MPSGraphTensor *, MPSGraphShapedType *> *shaped_feeds,
-    int32_t optimization_level,
-    const char *package_path,
-    BOOL load_package,
-    BOOL append_package,
-    double *prepare_wall_s,
-    double *specialize_wall_s,
-    double *serialize_wall_s,
-    NSArray<MPSGraphTensor *> **feed_tensors
-);
 MPSGraphExecutable *synapse_mps_explicit_executable(
     MPSGraph *graph,
     id<MTLDevice> device,

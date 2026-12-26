@@ -526,8 +526,8 @@ static ModernBertPlan *modernbert_get_plan(
     return plan;
 }
 
-// Activations, masks, and RoPE use separate per-call buffers. The raw-host
-// fallback caches only weights that outlive the context, never a temporary.
+// `values` is a handle from synapse_modernbert_mps_upload_weight. Activations,
+// masks and RoPE use separate per-call buffers.
 static id<MTLBuffer> modernbert_static_buffer(ModernBertContext *context, const void *values, NSUInteger bytes) {
     id<MTLBuffer> buffer = synapse_mps_weight_buffer(&context->runtime, values, bytes);
     if (buffer == nil) modernbert_set_error("ModernBERT static tensor is null, empty, or could not be allocated");
@@ -708,18 +708,21 @@ int32_t synapse_modernbert_mps_forward(
             const double select_ms = (modernbert_profile_now() - executable_started) * 1000.0;
             const double upload_started = modernbert_profile_now();
             NSUInteger rope_count = (NSUInteger)(seq * (hidden / heads));
-            id<MTLBuffer> input_buffer = [context->runtime.device newBufferWithBytes:input length:hidden_count * element_size options:MTLResourceStorageModeShared];
-            id<MTLBuffer> full_mask_buffer = synapse_mps_key_mask_buffer(context->runtime.device, attention_mask, batch, seq);
-            id<MTLBuffer> local_mask_buffer = synapse_mps_window_mask_buffer(context->runtime.device, attention_mask, batch, seq, local_half_window, local_half_window);
-            id<MTLBuffer> global_cos_buffer = [context->runtime.device newBufferWithBytes:global_cos length:rope_count * sizeof(float) options:MTLResourceStorageModeShared];
-            id<MTLBuffer> global_sin_buffer = [context->runtime.device newBufferWithBytes:global_sin length:rope_count * sizeof(float) options:MTLResourceStorageModeShared];
-            id<MTLBuffer> local_cos_buffer = [context->runtime.device newBufferWithBytes:local_cos length:rope_count * sizeof(float) options:MTLResourceStorageModeShared];
-            id<MTLBuffer> local_sin_buffer = [context->runtime.device newBufferWithBytes:local_sin length:rope_count * sizeof(float) options:MTLResourceStorageModeShared];
+            // What a call allocates belongs to the pool around it, so every way out gives it
+            // back: a later allocation that fails, a refused feed, an exception. The masks
+            // of a long text take 256 MB, too much to leave behind when memory is short.
+            id<MTLBuffer> input_buffer = [[context->runtime.device newBufferWithBytes:input length:hidden_count * element_size options:MTLResourceStorageModeShared] autorelease];
+            id<MTLBuffer> full_mask_buffer = [synapse_mps_key_mask_buffer(context->runtime.device, attention_mask, batch, seq) autorelease];
+            id<MTLBuffer> local_mask_buffer = [synapse_mps_window_mask_buffer(context->runtime.device, attention_mask, batch, seq, local_half_window, local_half_window) autorelease];
+            id<MTLBuffer> global_cos_buffer = [[context->runtime.device newBufferWithBytes:global_cos length:rope_count * sizeof(float) options:MTLResourceStorageModeShared] autorelease];
+            id<MTLBuffer> global_sin_buffer = [[context->runtime.device newBufferWithBytes:global_sin length:rope_count * sizeof(float) options:MTLResourceStorageModeShared] autorelease];
+            id<MTLBuffer> local_cos_buffer = [[context->runtime.device newBufferWithBytes:local_cos length:rope_count * sizeof(float) options:MTLResourceStorageModeShared] autorelease];
+            id<MTLBuffer> local_sin_buffer = [[context->runtime.device newBufferWithBytes:local_sin length:rope_count * sizeof(float) options:MTLResourceStorageModeShared] autorelease];
             id<MTLBuffer> pooling_mask_buffer = nil;
             id<MTLBuffer> classifier_bias_buffer = nil;
             if (rerank) {
-                pooling_mask_buffer = [context->runtime.device newBufferWithBytes:pooling_mask length:(NSUInteger)(batch * seq) * sizeof(float) options:MTLResourceStorageModeShared];
-                classifier_bias_buffer = [context->runtime.device newBufferWithBytes:&classifier_bias length:sizeof(float) options:MTLResourceStorageModeShared];
+                pooling_mask_buffer = [[context->runtime.device newBufferWithBytes:pooling_mask length:(NSUInteger)(batch * seq) * sizeof(float) options:MTLResourceStorageModeShared] autorelease];
+                classifier_bias_buffer = [[context->runtime.device newBufferWithBytes:&classifier_bias length:sizeof(float) options:MTLResourceStorageModeShared] autorelease];
             }
             if (input_buffer == nil || full_mask_buffer == nil || local_mask_buffer == nil || global_cos_buffer == nil ||
                 global_sin_buffer == nil || local_cos_buffer == nil || local_sin_buffer == nil ||
@@ -727,7 +730,7 @@ int32_t synapse_modernbert_mps_forward(
                 modernbert_set_error("failed to allocate ModernBERT dynamic Metal buffers");
                 return -4;
             }
-            NSMutableDictionary<MPSGraphTensor *, MPSGraphTensorData *> *feeds = [[NSMutableDictionary alloc] initWithCapacity:(NSUInteger)(8 + layer_count * 6)];
+            NSMutableDictionary<MPSGraphTensor *, MPSGraphTensorData *> *feeds = [NSMutableDictionary dictionaryWithCapacity:(NSUInteger)(8 + layer_count * 6)];
             BOOL feeds_ok =
                 modernbert_add_feed(feeds, plan->input_tensor, plan->hidden_shape, input_buffer, data_type) &&
                 modernbert_add_feed(feeds, plan->full_mask_tensor, plan->full_mask_shape, full_mask_buffer, MPSDataTypeFloat32) &&
@@ -804,16 +807,6 @@ int32_t synapse_modernbert_mps_forward(
                     }
                 }
             }
-            [feeds release];
-            [input_buffer release];
-            [full_mask_buffer release];
-            [local_mask_buffer release];
-            [global_cos_buffer release];
-            [global_sin_buffer release];
-            [local_cos_buffer release];
-            [local_sin_buffer release];
-            [pooling_mask_buffer release];
-            [classifier_bias_buffer release];
             plan->activity.last_use_ms = synapse_mps_now_ms();
             return status;
         } @catch (NSException *exception) {

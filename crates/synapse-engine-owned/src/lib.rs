@@ -455,8 +455,7 @@ impl OwnedMetalEmbedEngine {
 
             let config = runtime::MetalExecutionConfig::new(runtime::Execution::Explicit, None)
                 .expect("test metal config");
-            let provider = runtime::MetalProvider::new_with_config(precision(self.dtype), config)
-                .expect("test metal provider");
+            let provider = runtime::MetalProvider::new(precision(self.dtype), config);
             let buckets = bucket_seqs
                 .into_iter()
                 .map(|seq| runtime::BatchShape { batch: 1, seq })
@@ -494,8 +493,43 @@ impl OwnedMetalEmbedEngine {
         }
     }
 
+    /// `embeds` says whether the model is loaded to embed or only to score pairs.
+    /// It is no part of the engine identity, because it changes no result.
+    fn load_for(
+        &mut self,
+        artifact: &ValidatedArtifact,
+        cfg: &RuntimeConfig,
+        embeds: bool,
+    ) -> Result<LoadedModel, EngineError> {
+        if artifact.format != "safetensors-package" {
+            return Err(Self::error(
+                EngineErrorStage::Load,
+                format!(
+                    "owned-metal requires safetensors-package, got {}",
+                    artifact.format
+                ),
+            ));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.load_macos(cfg, embeds)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (cfg, embeds);
+            Err(Self::error(
+                EngineErrorStage::Load,
+                OwnedEngineError::UnsupportedPlatform.to_string(),
+            ))
+        }
+    }
+
     #[cfg(target_os = "macos")]
-    fn load_macos(&mut self, cfg: &RuntimeConfig) -> Result<LoadedModel, EngineError> {
+    fn load_macos(
+        &mut self,
+        cfg: &RuntimeConfig,
+        embeds: bool,
+    ) -> Result<LoadedModel, EngineError> {
         let model_path = required_path(cfg, "model_path")?;
         let catalog_model = cfg
             .values
@@ -572,12 +606,6 @@ impl OwnedMetalEmbedEngine {
             runtime::load_model_family(&model_path)
         }
         .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?;
-        let policy = family.tokenizer_policy();
-        let tokenizer_policy = TokenizerPolicy {
-            add_special_tokens: true,
-            pad_token_id: policy.pad_token_id,
-            terminal_token_id: policy.terminal_token_id,
-        };
         let buckets = runtime::bucket_shapes(
             max_length,
             attention_units,
@@ -596,45 +624,16 @@ impl OwnedMetalEmbedEngine {
                 format!("bucket policy produced {} cache shapes", cache_shapes.len()),
             ));
         }
-        let mut provider =
-            runtime::MetalProvider::new_with_config(precision(self.dtype), config)
-                .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?;
-        let sweep_enabled = family
+        let mut provider = runtime::MetalProvider::new(precision(self.dtype), config);
+        let resident = family
             .prepare_resident_weights(&mut provider)
             .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?;
-        if !sweep_enabled {
+        if !resident {
             family.load_host_weights(precision(self.dtype));
         }
-        let preload_ids = vec![vec![policy
-            .terminal_token_id
-            .unwrap_or(policy.pad_token_id)]];
-        // Preserve the established short-shape preload set. Long capacity graphs and
-        // singleton graphs compile on first use, avoiding cold-load and resident-plan
-        // growth for sequence lengths a process never serves.
-        for &shape in runtime::eager_shapes(&buckets) {
-            family
-                .embed_batch(&mut provider, &preload_ids, Some(shape))
-                .map_err(|error| {
-                    Self::error(
-                        EngineErrorStage::Load,
-                        format!("precompile {}x{}: {error}", shape.batch, shape.seq),
-                    )
-                })?;
-        }
+        let model = start_serving(family, provider, buckets, embeds)?;
         let model_id = format!("owned-metal:{}:{}", self.family.as_str(), self.next_model);
         self.next_model += 1;
-        let model = Arc::new(Mutex::new(OwnedLoadedModel {
-            family,
-            provider,
-            buckets,
-            tokenizer_policy,
-            idle_sweeper: None,
-        }));
-        if sweep_enabled {
-            let sweeper = metal_residency::start_idle_sweeper(&model)
-                .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?;
-            model.lock().expect("model not yet published").idle_sweeper = Some(sweeper);
-        }
         self.models.insert(model_id.clone(), model);
         release_freed_memory();
         Ok(LoadedModel { model_id })
@@ -754,27 +753,7 @@ impl EmbedEngine for OwnedMetalEmbedEngine {
         artifact: &ValidatedArtifact,
         cfg: &RuntimeConfig,
     ) -> Result<LoadedModel, EngineError> {
-        if artifact.format != "safetensors-package" {
-            return Err(Self::error(
-                EngineErrorStage::Load,
-                format!(
-                    "owned-metal requires safetensors-package, got {}",
-                    artifact.format
-                ),
-            ));
-        }
-        #[cfg(target_os = "macos")]
-        {
-            self.load_macos(cfg)
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = cfg;
-            Err(Self::error(
-                EngineErrorStage::Load,
-                OwnedEngineError::UnsupportedPlatform.to_string(),
-            ))
-        }
+        self.load_for(artifact, cfg, true)
     }
 
     fn embed_batch(&self, model: &LoadedModel, batch: TokenBatch) -> Result<Vectors, EngineError> {
@@ -830,7 +809,7 @@ impl RerankEngine for OwnedMetalEmbedEngine {
         artifact: &ValidatedArtifact,
         cfg: &RuntimeConfig,
     ) -> Result<LoadedModel, EngineError> {
-        <Self as EmbedEngine>::load(self, artifact, cfg)
+        self.load_for(artifact, cfg, false)
     }
 
     fn rerank(
@@ -850,6 +829,49 @@ impl RerankEngine for OwnedMetalEmbedEngine {
     fn unload(&mut self, model: &LoadedModel) {
         <Self as EmbedEngine>::unload(self, model);
     }
+}
+
+/// Take a model into service whose weights are in place.
+#[cfg(target_os = "macos")]
+fn start_serving(
+    family: Box<dyn runtime::ModelFamily>,
+    mut provider: runtime::MetalProvider,
+    buckets: Vec<runtime::BatchShape>,
+    embeds: bool,
+) -> Result<OwnedModelHandle, EngineError> {
+    let fail = |message| OwnedMetalEmbedEngine::error(EngineErrorStage::Load, message);
+    let policy = family.tokenizer_policy();
+    // Embedding calls find their short graphs compiled. Long graphs and those for a
+    // single text compile on first use, so a process never pays for lengths it never
+    // serves. A reranker starts with none: ModernBERT scores with graphs of its own,
+    // which these wouldn't warm, and the self-check compiles the first ones it needs.
+    if embeds {
+        let preload_ids = vec![vec![policy
+            .terminal_token_id
+            .unwrap_or(policy.pad_token_id)]];
+        for &shape in runtime::eager_shapes(&buckets) {
+            family
+                .embed_batch(&mut provider, &preload_ids, Some(shape))
+                .map_err(|error| {
+                    fail(format!("precompile {}x{}: {error}", shape.batch, shape.seq))
+                })?;
+        }
+    }
+    let model = Arc::new(Mutex::new(OwnedLoadedModel {
+        family,
+        provider,
+        buckets,
+        tokenizer_policy: TokenizerPolicy {
+            add_special_tokens: true,
+            pad_token_id: policy.pad_token_id,
+            terminal_token_id: policy.terminal_token_id,
+        },
+        idle_sweeper: None,
+    }));
+    let sweeper =
+        metal_residency::start_idle_sweeper(&model).map_err(|error| fail(error.to_string()))?;
+    model.lock().expect("model not yet published").idle_sweeper = Some(sweeper);
+    Ok(model)
 }
 
 #[cfg(target_os = "macos")]
@@ -1979,11 +2001,10 @@ mod metal_capture_tests {
             let shape = runtime::BatchShape { batch: 2, seq: 128 };
             let mut loaded = OwnedLoadedModel {
                 family: Box::new(Capture { fixture }),
-                provider: runtime::MetalProvider::new_with_config(
+                provider: runtime::MetalProvider::new(
                     runtime::Precision::F32,
                     runtime::MetalExecutionConfig::new(runtime::Execution::Lazy, None).unwrap(),
-                )
-                .unwrap(),
+                ),
                 buckets: vec![shape],
                 tokenizer_policy: TokenizerPolicy {
                     add_special_tokens: false,
@@ -1996,6 +2017,50 @@ mod metal_capture_tests {
                 run_rerank_bucketed(&mut loaded, pairs).unwrap().scores,
                 vec![0.25, 0.75]
             );
+        }
+    }
+
+    struct CountedEmbeds(Arc<Mutex<usize>>);
+    impl runtime::ModelFamily for CountedEmbeds {
+        fn family_name(&self) -> &'static str {
+            "counted-embeds"
+        }
+        fn output_dim(&self) -> usize {
+            1
+        }
+        fn tokenizer_policy(&self) -> runtime::FamilyTokenizerPolicy {
+            runtime::FamilyTokenizerPolicy {
+                pad_token_id: 0,
+                terminal_token_id: None,
+            }
+        }
+        fn embed_batch(
+            &self,
+            _: &mut dyn runtime::KernelProvider,
+            sequences: &[Vec<u32>],
+            _: Option<runtime::BatchShape>,
+        ) -> anyhow::Result<Vec<Vec<f32>>> {
+            *self.0.lock().unwrap() += 1;
+            Ok(vec![vec![1.0]; sequences.len()])
+        }
+    }
+
+    #[test]
+    fn only_an_embedder_is_warmed_and_every_model_drops_its_idle_graphs() {
+        for (embeds, warmed) in [(true, 10), (false, 0)] {
+            let calls = Arc::new(Mutex::new(0));
+            let model = start_serving(
+                Box::new(CountedEmbeds(Arc::clone(&calls))),
+                runtime::MetalProvider::new(
+                    runtime::Precision::F16,
+                    runtime::MetalExecutionConfig::new(runtime::Execution::Lazy, None).unwrap(),
+                ),
+                runtime::bucket_shapes(8192, 8192 * 8192, usize::MAX),
+                embeds,
+            )
+            .unwrap();
+            assert_eq!(*calls.lock().unwrap(), warmed);
+            assert!(model.lock().unwrap().idle_sweeper.is_some());
         }
     }
 }

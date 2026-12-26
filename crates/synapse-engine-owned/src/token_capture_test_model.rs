@@ -52,8 +52,7 @@ impl OwnedMetalEmbedEngine {
     ) -> LoadedModel {
         let config =
             runtime::MetalExecutionConfig::new(runtime::Execution::Explicit, None).unwrap();
-        let provider =
-            runtime::MetalProvider::new_with_config(precision(self.dtype), config).unwrap();
+        let provider = runtime::MetalProvider::new(precision(self.dtype), config);
         self.models.insert(
             model_id.clone(),
             Arc::new(Mutex::new(OwnedLoadedModel {

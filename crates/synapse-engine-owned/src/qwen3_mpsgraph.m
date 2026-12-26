@@ -494,18 +494,20 @@ int32_t synapse_qwen3_forward(
             const double select_ms = synapse_mps_now_ms() - executable_started;
             const double upload_started = synapse_mps_now_ms();
             const NSUInteger rows = (NSUInteger)(batch * seq);
-            id<MTLBuffer> input_buffer = [context->runtime.device newBufferWithBytes:input length:rows * hidden * element_size options:MTLResourceStorageModeShared];
-            id<MTLBuffer> mask_buffer = synapse_mps_window_mask_buffer(context->runtime.device, attention_mask, batch, seq, /* before */ seq, /* after */ 0);
-            id<MTLBuffer> cos_buffer = [context->runtime.device newBufferWithBytes:rope_cos length:seq * head_dim * element_size options:MTLResourceStorageModeShared];
-            id<MTLBuffer> sin_buffer = [context->runtime.device newBufferWithBytes:rope_sin length:seq * head_dim * element_size options:MTLResourceStorageModeShared];
-            NSMutableDictionary *feeds = [[NSMutableDictionary alloc] initWithCapacity:(NSUInteger)(5 + layer_count * 11)];
+            // What a call allocates belongs to the pool around it, so every way out gives it
+            // back: a later allocation that fails, a refused feed, an exception. The masks
+            // of a long text take 256 MB, too much to leave behind when memory is short.
+            id<MTLBuffer> input_buffer = [[context->runtime.device newBufferWithBytes:input length:rows * hidden * element_size options:MTLResourceStorageModeShared] autorelease];
+            id<MTLBuffer> mask_buffer = [synapse_mps_window_mask_buffer(context->runtime.device, attention_mask, batch, seq, /* before */ seq, /* after */ 0) autorelease];
+            id<MTLBuffer> cos_buffer = [[context->runtime.device newBufferWithBytes:rope_cos length:seq * head_dim * element_size options:MTLResourceStorageModeShared] autorelease];
+            id<MTLBuffer> sin_buffer = [[context->runtime.device newBufferWithBytes:rope_sin length:seq * head_dim * element_size options:MTLResourceStorageModeShared] autorelease];
+            NSMutableDictionary *feeds = [NSMutableDictionary dictionaryWithCapacity:(NSUInteger)(5 + layer_count * 11)];
             if (!add_feed(feeds, plan->input, plan->hidden_shape, input_buffer, data_type) ||
                 !add_feed(feeds, plan->mask, plan->mask_shape, mask_buffer, MPSDataTypeFloat32) ||
                 !add_feed(feeds, plan->rope_cos, plan->rope_shape, cos_buffer, data_type) ||
                 !add_feed(feeds, plan->rope_sin, plan->rope_shape, sin_buffer, data_type) ||
                 !add_weight(context, feeds, plan->final_norm, plan->hidden_vector_shape, final_norm, hidden, data_type)) {
                 set_error(@"failed to feed Qwen3 graph inputs");
-                [feeds release]; [input_buffer release]; [mask_buffer release]; [cos_buffer release]; [sin_buffer release];
                 return -3;
             }
             const NSUInteger q_count = query_heads * head_dim * hidden;
@@ -527,7 +529,6 @@ int32_t synapse_qwen3_forward(
                     !add_weight(context, feeds, t->up_weight, plan->mlp_weight_shape, p->up_weight, mlp_count, data_type) ||
                     !add_weight(context, feeds, t->down_weight, plan->down_weight_shape, p->down_weight, mlp_count, data_type)) {
                     set_error(@"failed to feed Qwen3 static weights");
-                    [feeds release]; [input_buffer release]; [mask_buffer release]; [cos_buffer release]; [sin_buffer release];
                     return -4;
                 }
             }
@@ -546,7 +547,6 @@ int32_t synapse_qwen3_forward(
             MPSNDArray *array = [result mpsndarray];
             if (array == nil) {
                 set_error(failure);
-                [feeds release]; [input_buffer release]; [mask_buffer release]; [cos_buffer release]; [sin_buffer release];
                 return -5;
             }
             const double readback_started = synapse_mps_now_ms();
@@ -560,7 +560,6 @@ int32_t synapse_qwen3_forward(
                         synapse_mps_now_ms() - readback_started,
                         synapse_mps_now_ms() - call_started);
             }
-            [feeds release]; [input_buffer release]; [mask_buffer release]; [cos_buffer release]; [sin_buffer release];
             plan->activity.last_use_ms = synapse_mps_now_ms();
             return 0;
         } @catch (NSException *exception) {

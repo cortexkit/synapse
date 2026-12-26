@@ -322,13 +322,18 @@ pub(crate) fn load_catalog_model_blocking(
                 artifact_invalid_error("owned-metal catalog entry is missing runtime profile")
             })?;
             let mut engine = OwnedMetalEmbedEngine::new(profile.family, profile.dtype);
-            let loaded_model = EmbedEngine::load(&mut engine, &artifact, &runtime_config)
-                .map_err(engine_error_to_wire)?;
-            if task == ModelTask::Rerank {
+            let loaded_model = if task == ModelTask::Rerank {
+                let loaded =
+                    synapse_core::RerankEngine::load(&mut engine, &artifact, &runtime_config)
+                        .map_err(engine_error_to_wire)?;
                 engine
-                    .validate_rerank(&loaded_model)
+                    .validate_rerank(&loaded)
                     .map_err(engine_error_to_wire)?;
-            }
+                loaded
+            } else {
+                EmbedEngine::load(&mut engine, &artifact, &runtime_config)
+                    .map_err(engine_error_to_wire)?
+            };
             let policy = engine
                 .tokenizer_policy(&loaded_model)
                 .map_err(engine_error_to_wire)?;
