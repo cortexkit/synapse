@@ -15,6 +15,8 @@ mod profile;
 #[cfg(target_os = "macos")]
 mod qwen;
 #[cfg(target_os = "macos")]
+mod weights;
+#[cfg(target_os = "macos")]
 mod worker;
 #[cfg(target_os = "macos")]
 fn main() -> anyhow::Result<()> {

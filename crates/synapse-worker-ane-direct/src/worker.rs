@@ -761,10 +761,7 @@ fn packed_sequences_progress(
         .map(u32::try_from)
         .collect::<Result<Vec<_>, _>>()?;
     let hidden = model.profile.n("hidden_size");
-    let vocabulary = model
-        .tensor(&format!("{}embed_tokens.weight", model.profile.prefix()))?
-        .len()
-        / hidden;
+    let vocabulary = model.token_table()?.elements() / hidden;
     // Check every token before running the first pass, not while gathering a later pass.
     anyhow::ensure!(
         tokens.iter().all(|&id| (id as usize) < vocabulary),

@@ -54,6 +54,10 @@ mod profile;
 mod qwen;
 #[cfg(target_os = "macos")]
 #[allow(dead_code)]
+#[path = "../src/weights.rs"]
+mod weights;
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
 #[path = "../src/worker.rs"]
 mod worker;
 

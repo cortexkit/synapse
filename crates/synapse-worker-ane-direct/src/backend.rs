@@ -1,13 +1,14 @@
+use crate::weights::{PackageFile, Stored, Weight};
 use crate::{modernbert, parakeet, qwen};
 use ane::{Executable, Graph, NSQualityOfService, ProgramOrigin, TensorData};
 use anyhow::{ensure, Context, Result};
-use half::f16;
 use safetensors::{Dtype, SafeTensors};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use synapse_core::{AneExecutable, AnePlacementInventory};
 
 pub const REVISION: &str = "ane-direct-graph-v1";
@@ -64,6 +65,27 @@ impl Profile {
     }
     pub fn prefix(&self) -> &str {
         self.model["tensor_prefix"].as_str().unwrap()
+    }
+    fn token_table(&self) -> String {
+        if self.operation() == "transcribe" {
+            "decoder.embedding.weight".into()
+        } else if self.modern() {
+            format!("{}embeddings.tok_embeddings.weight", self.prefix())
+        } else {
+            format!("{}embed_tokens.weight", self.prefix())
+        }
+    }
+    /// Whether the CPU computes with the whole tensor on every request: the
+    /// final norm, ModernBERT's rotations and classifier head, and Parakeet's
+    /// predictor and joint. Any other tensor is the token table, of which a
+    /// request reads single rows, or goes into a layer's graph.
+    fn computed_on_cpu(&self, name: &str) -> bool {
+        let graphs = if self.operation() == "transcribe" {
+            "encoder".to_owned()
+        } else {
+            format!("{}layers.", self.prefix())
+        };
+        !name.starts_with(&graphs) && name != self.token_table()
     }
     pub fn inventory(&self, shape: usize, os: &str) -> Result<AnePlacementInventory> {
         let stages: Vec<String> = serde_json::from_value(self.numeric["cpu_stages"].clone())?;
@@ -127,7 +149,7 @@ pub fn validate_inventory(inventory: &AnePlacementInventory, layers: usize) -> R
 
 pub struct Model {
     pub profile: Profile,
-    pub tensors: BTreeMap<String, Vec<f32>>,
+    pub tensors: BTreeMap<String, Weight>,
     pub resident: BTreeMap<usize, Resident>,
 }
 /// A shape made resident, and how many of its layers were loaded from
@@ -155,9 +177,15 @@ mod transcribe_buffer_tests {
     #[test]
     fn transcription_reads_the_shape_resident_projection_on_every_request() {
         let mut model = crate::parakeet::tests::synthetic_model(false);
-        model.tensors.get_mut("joint.head.weight").unwrap()[3 * parakeet::DECODER] = 1.0;
-        model.tensors.get_mut("joint.head.bias").unwrap()[synapse_speech::BLANK as usize] = 0.5;
-        model.tensors.get_mut("joint.head.bias").unwrap()[synapse_speech::VOCAB_SIZE + 4] = 10.0;
+        model
+            .tensors
+            .get_mut("joint.head.weight")
+            .unwrap()
+            .held_mut()[3 * parakeet::DECODER] = 1.0;
+        model.tensors.get_mut("joint.head.bias").unwrap().held_mut()
+            [synapse_speech::BLANK as usize] = 0.5;
+        model.tensors.get_mut("joint.head.bias").unwrap().held_mut()
+            [synapse_speech::VOCAB_SIZE + 4] = 10.0;
         let shape = 128;
         let encoder = TensorData::new(modernbert::shape(shape, parakeet::HIDDEN));
         encoder.copy_from_f32(&vec![0.0; shape * parakeet::HIDDEN]);
@@ -367,12 +395,14 @@ impl Model {
         } else {
             path.into()
         };
-        let bytes = std::fs::read(path)?;
+        // The digest is taken over the mapping that the weights are read from.
+        let file = Arc::new(PackageFile::open(&path)?);
+        let bytes = file.bytes();
         ensure!(
-            format!("sha256:{:x}", Sha256::digest(&bytes)) == digest,
+            format!("sha256:{:x}", Sha256::digest(bytes)) == digest,
             "package_digest_mismatch"
         );
-        let (metadata, st) = SafeTensors::read_metadata(&bytes)?;
+        let (metadata, st) = SafeTensors::read_metadata(bytes)?;
         let _ = metadata;
         ensure!(
             st.metadata()
@@ -380,7 +410,7 @@ impl Model {
                 .is_some_and(|m| m.get("profile") == Some(&profile.id)),
             "package_digest_mismatch"
         );
-        let st = SafeTensors::deserialize(&bytes)?;
+        let st = SafeTensors::deserialize(bytes)?;
         if let Some(heads) = profile.model["head"]["tensors"].as_object() {
             for head in heads.values() {
                 let key = head["key"].as_str().context("head_tensor_missing")?;
@@ -409,30 +439,17 @@ impl Model {
                 );
                 continue;
             }
-            let expected = if fp32.contains(&name) {
-                Dtype::F32
+            let stored = if fp32.contains(&name) {
+                Stored::F32
             } else {
-                Dtype::F16
+                Stored::F16
             };
-            ensure!(tensor.dtype() == expected, "package_digest_mismatch");
-            let values = match expected {
-                Dtype::F32 => tensor
-                    .data()
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|b| f32::from_le_bytes(*b))
-                    .collect(),
-                Dtype::F16 => tensor
-                    .data()
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|b| f16::from_bits(u16::from_le_bytes(*b)).to_f32())
-                    .collect(),
-                _ => unreachable!(),
-            };
-            tensors.insert(name, values);
+            ensure!(tensor.dtype() == stored.dtype(), "package_digest_mismatch");
+            let mut weight = Weight::mapped(&file, tensor.data(), stored);
+            if profile.computed_on_cpu(&name) {
+                weight = Weight::Held(weight.values().into_owned());
+            }
+            tensors.insert(name, weight);
         }
         Ok(Self {
             profile,
@@ -440,10 +457,19 @@ impl Model {
             resident: BTreeMap::new(),
         })
     }
-    pub fn tensor(&self, name: &str) -> Result<&[f32]> {
+    /// All of one tensor as f32. Unless the tensor is held for the CPU, this is
+    /// a new copy.
+    pub fn tensor(&self, name: &str) -> Result<Cow<'_, [f32]>> {
         self.tensors
             .get(name)
-            .map(Vec::as_slice)
+            .map(Weight::values)
+            .with_context(|| format!("tensor_missing:{name}"))
+    }
+    /// The token embeddings, to be read row by row.
+    pub fn token_table(&self) -> Result<&Weight> {
+        let name = self.profile.token_table();
+        self.tensors
+            .get(&name)
             .with_context(|| format!("tensor_missing:{name}"))
     }
     /// No-reporting adapter used by offline benchmark examples.
@@ -609,7 +635,7 @@ impl Model {
             let base = format!("{}layers.{layer}", self.profile.prefix());
             let linear = |name: &str| -> Result<modernbert::Linear> {
                 Ok(modernbert::Linear {
-                    weight: self.tensor(&format!("{base}.{name}.weight"))?.to_vec(),
+                    weight: self.tensor(&format!("{base}.{name}.weight"))?.into_owned(),
                 })
             };
             let weights = modernbert::LayerWeights {
@@ -741,20 +767,14 @@ impl Model {
         let hidden = self.profile.n("hidden_size");
         let pad = self.profile.n("pad_token_id") as u32;
         ensure!(!tokens.is_empty(), "invalid_request");
-        let embedding_name = if self.profile.modern() {
-            "embeddings.tok_embeddings.weight"
-        } else {
-            "embed_tokens.weight"
-        };
-        let embeddings = self.tensor(&format!("{}{embedding_name}", self.profile.prefix()))?;
+        let embeddings = self.token_table()?;
         let mut input = vec![0.0; hidden * shape];
         let padded = padded_ids(tokens, pad, shape);
+        let mut row = vec![0.0; hidden];
         for (position, token) in padded.into_iter().enumerate() {
-            let token = token as usize;
-            let embedding = embeddings
-                .get(token * hidden..(token + 1) * hidden)
+            embeddings
+                .row(token as usize, &mut row)
                 .context("invalid_request")?;
-            let mut row = embedding.to_vec();
             if self.profile.modern() {
                 rms_cpu(&mut row, None, self.profile.f("norm_eps"));
             }
@@ -771,7 +791,7 @@ impl Model {
             let matrix = self.tensor("rotation_in.weight")?;
             // The converted residual projection is a dense fp32 matrix, not
             // just the Hadamard basis. Batch its sequence columns on the CPU.
-            let mut residual = matmul_channels(matrix, &input, hidden, shape, true)?;
+            let mut residual = matmul_channels(&matrix, &input, hidden, shape, true)?;
             let direction = rotation_center_direction();
             for position in 0..shape {
                 let mean = (0..hidden)
@@ -857,14 +877,14 @@ impl Model {
             Some(self.tensor(&format!("{}norm.weight", self.profile.prefix()))?)
         };
         for (column, mut row) in gathered.into_iter().enumerate() {
-            rms_cpu(&mut row, norm_weight, self.profile.f("norm_eps"));
+            rms_cpu(&mut row, norm_weight.as_deref(), self.profile.f("norm_eps"));
             for c in 0..hidden {
                 normalized[c * columns + column] = row[c];
             }
         }
         let projected = if self.profile.modern() {
             matmul_channels(
-                self.tensor("rotation_out.weight")?,
+                &self.tensor("rotation_out.weight")?,
                 &normalized,
                 hidden,
                 columns,
@@ -903,7 +923,7 @@ impl Model {
                     mean[c] += row[c] / rows.len() as f32;
                 }
             }
-            let mut dense = linear_cpu(&mean, self.tensor("head.dense.weight")?, hidden)?;
+            let mut dense = linear_cpu(&mean, &self.tensor("head.dense.weight")?, hidden)?;
             for v in &mut dense {
                 *v = 0.5 * *v * (1.0 + libm::erff(*v / std::f32::consts::SQRT_2));
             }
@@ -913,10 +933,10 @@ impl Model {
             }
             rms_cpu(
                 &mut dense,
-                Some(self.tensor("head.norm.weight")?),
+                Some(&self.tensor("head.norm.weight")?),
                 self.profile.f("norm_eps"),
             );
-            let logit = linear_cpu(&dense, self.tensor("classifier.weight")?, 1)?[0]
+            let logit = linear_cpu(&dense, &self.tensor("classifier.weight")?, 1)?[0]
                 + self.tensor("classifier.bias")?[0];
             1.0 / (1.0 + (-logit).exp())
         } else {
@@ -928,13 +948,14 @@ impl Model {
             let no = readout["no"]["id"]
                 .as_u64()
                 .context("head_tensor_missing")? as usize;
-            let dot = |token: usize| -> f32 {
-                row.iter()
-                    .zip(&embeddings[token * hidden..(token + 1) * hidden])
-                    .map(|(a, b)| a * b)
-                    .sum()
+            let dot = |token: usize| -> Result<f32> {
+                let mut weight = vec![0.0; hidden];
+                embeddings
+                    .row(token, &mut weight)
+                    .context("head_tensor_missing")?;
+                Ok(row.iter().zip(&weight).map(|(a, b)| a * b).sum())
             };
-            1.0 / (1.0 + (dot(no) - dot(yes)).exp())
+            1.0 / (1.0 + (dot(no)? - dot(yes)?).exp())
         };
         stages.emit("cpu_head");
         profile.phase("cpu_tail");
@@ -2337,7 +2358,7 @@ mod layer_program_tests {
                     .collect();
                 tensors.insert(
                     format!("{}layers.{layer}.{name}.weight", profile.prefix()),
-                    values,
+                    Weight::Held(values),
                 );
             }
         }
@@ -2391,11 +2412,11 @@ mod layer_program_tests {
         let last = model.profile.n("num_hidden_layers") - 1;
         let first_layer = format!("{}layers.0.", model.profile.prefix());
         let last_layer = format!("{}layers.{last}.", model.profile.prefix());
-        let copies: Vec<(String, Vec<f32>)> = model
+        let copies: Vec<(String, Weight)> = model
             .tensors
             .iter()
             .filter(|(name, _)| name.starts_with(&first_layer))
-            .map(|(name, values)| (name.replacen(&first_layer, &last_layer, 1), values.clone()))
+            .map(|(name, weight)| (name.replacen(&first_layer, &last_layer, 1), weight.clone()))
             .collect();
         model.tensors.extend(copies);
         let mut asked = Vec::new();

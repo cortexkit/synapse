@@ -20,6 +20,7 @@
 //! positions and empty slots produce values that are never read back.
 use crate::backend::{rms_cpu, Model, LADDER};
 use crate::qwen::rms;
+use crate::weights::Weight;
 use ane::{Executable, Graph, NSQualityOfService, Shape, Tensor, TensorData, MIN_SPATIAL_WIDTH};
 use anyhow::{ensure, Context, Result};
 
@@ -363,7 +364,7 @@ pub fn layer_graph(
     let (batch, sequence) = shape.batch_and_sequence();
     let base = format!("{}layers.{layer}", p.prefix());
     let tensor = |name: &str| model.tensor(&format!("{base}.{name}.weight"));
-    let normalized = rms(graph, input, tensor("input_layernorm")?, 1, eps);
+    let normalized = rms(graph, input, &tensor("input_layernorm")?, 1, eps);
     let mut qkv = Vec::new();
     for (name, count) in [
         ("q_proj", heads),
@@ -372,7 +373,7 @@ pub fn layer_graph(
     ] {
         let projected = graph.inner_product(
             normalized,
-            tensor(&format!("self_attn.{name}"))?,
+            &tensor(&format!("self_attn.{name}"))?,
             hidden,
             count * dim,
         );
@@ -386,8 +387,8 @@ pub fn layer_graph(
             },
         ));
     }
-    let query = rms(graph, qkv[0], tensor("self_attn.q_norm")?, 2, eps);
-    let key = rms(graph, qkv[1], tensor("self_attn.k_norm")?, 2, eps);
+    let query = rms(graph, qkv[0], &tensor("self_attn.q_norm")?, 2, eps);
+    let key = rms(graph, qkv[1], &tensor("self_attn.k_norm")?, 2, eps);
     let (cos, sin) = packed_rope_tables(shape, dim, p.f("rope_theta"));
     let query = apply_rope(graph, query, &cos, &sin, dim);
     let key = apply_rope(graph, key, &cos, &sin, dim);
@@ -458,15 +459,21 @@ pub fn layer_graph(
             width: sequence,
         },
     );
-    let projected = graph.inner_product(context, tensor("self_attn.o_proj")?, heads * dim, hidden);
+    let projected = graph.inner_product(context, &tensor("self_attn.o_proj")?, heads * dim, hidden);
     let attended = graph.addition(input, projected);
-    let normalized = rms(graph, attended, tensor("post_attention_layernorm")?, 1, eps);
-    let gate = graph.inner_product(normalized, tensor("mlp.gate_proj")?, hidden, intermediate);
-    let up = graph.inner_product(normalized, tensor("mlp.up_proj")?, hidden, intermediate);
+    let normalized = rms(
+        graph,
+        attended,
+        &tensor("post_attention_layernorm")?,
+        1,
+        eps,
+    );
+    let gate = graph.inner_product(normalized, &tensor("mlp.gate_proj")?, hidden, intermediate);
+    let up = graph.inner_product(normalized, &tensor("mlp.up_proj")?, hidden, intermediate);
     let sigmoid = graph.sigmoid(gate);
     let activated = graph.multiplication(gate, sigmoid);
     let gated = graph.multiplication(activated, up);
-    let output = graph.inner_product(gated, tensor("mlp.down_proj")?, intermediate, hidden);
+    let output = graph.inner_product(gated, &tensor("mlp.down_proj")?, intermediate, hidden);
     Ok(graph.addition(attended, output))
 }
 
@@ -583,8 +590,7 @@ impl MultiRowProgram {
         let profile = &model.profile;
         let hidden = profile.n("hidden_size");
         let pad = profile.n("pad_token_id") as u32;
-        let embeddings = model.tensor(&format!("{}embed_tokens.weight", profile.prefix()))?;
-        let input = pack_rows(&shape, hidden, pad, rows, embeddings)?;
+        let input = pack_rows(&shape, hidden, pad, rows, model.token_table()?)?;
         self.a.copy_from_f32(&input);
         for (layer, executable) in self.executables.iter().enumerate() {
             let (src, dst) = if layer % 2 == 0 {
@@ -609,7 +615,7 @@ impl MultiRowProgram {
                 let hidden_state: Vec<f32> = (0..hidden)
                     .map(|channel| raw[shape.index(hidden, row, channel, position)])
                     .collect();
-                embedding_tail(hidden_state, norm, profile.f("norm_eps"))
+                embedding_tail(hidden_state, &norm, profile.f("norm_eps"))
             })
             .collect())
     }
@@ -622,15 +628,16 @@ pub fn pack_rows(
     hidden: usize,
     pad: u32,
     rows: &[&[u32]],
-    embeddings: &[f32],
+    embeddings: &Weight,
 ) -> Result<Vec<f32>> {
     let mut input = vec![0.0; shape.rows * hidden * shape.width];
+    let mut embedding = vec![0.0; hidden];
     for slot in 0..shape.rows {
         let tokens = rows.get(slot).copied().unwrap_or(&[]);
         for position in 0..shape.width {
             let token = tokens.get(position).copied().unwrap_or(pad) as usize;
-            let embedding = embeddings
-                .get(token * hidden..(token + 1) * hidden)
+            embeddings
+                .row(token, &mut embedding)
                 .context("invalid_request")?;
             for (channel, value) in embedding.iter().enumerate() {
                 input[shape.index(hidden, slot, channel, position)] = *value;
@@ -655,6 +662,7 @@ pub fn embedding_tail(mut row: Vec<f32>, norm_weight: &[f32], eps: f32) -> Vec<f
 #[cfg(test)]
 pub(crate) mod synthetic {
     use crate::backend::{Model, Profile};
+    use crate::weights::Weight;
     use std::collections::BTreeMap;
 
     /// A Qwen3 embedding model with deterministic made-up weights for the
@@ -693,15 +701,15 @@ pub(crate) mod synthetic {
             for (seed, (name, count, centre)) in shapes.into_iter().enumerate() {
                 tensors.insert(
                     format!("layers.{layer}.{name}.weight"),
-                    values(seed + 100 * layer, count, centre),
+                    Weight::Held(values(seed + 100 * layer, count, centre)),
                 );
             }
         }
         tensors.insert(
             "embed_tokens.weight".into(),
-            values(7, vocabulary * hidden, 0.0),
+            Weight::Held(values(7, vocabulary * hidden, 0.0)),
         );
-        tensors.insert("norm.weight".into(), values(8, hidden, 1.0));
+        tensors.insert("norm.weight".into(), Weight::Held(values(8, hidden, 1.0)));
         Model {
             profile,
             tensors,
@@ -898,7 +906,7 @@ mod tests {
     fn packing_places_rows_in_slots_and_pads_the_rest() {
         let hidden = 2;
         // Token t embeds as [t, -t].
-        let embeddings: Vec<f32> = (0..10).flat_map(|t| [t as f32, -(t as f32)]).collect();
+        let embeddings = Weight::Held((0..10).flat_map(|t| [t as f32, -(t as f32)]).collect());
         for layout in RowLayout::ALL {
             let shape = MultiRowShape::new(layout, 3, 128).unwrap();
             let rows: [&[u32]; 2] = [&[1, 2, 3], &[4]];

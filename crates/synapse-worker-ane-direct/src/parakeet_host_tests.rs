@@ -91,8 +91,9 @@ fn accelerated_affine_matches_independent_f64_rows_and_rejects_bad_shapes() {
 #[test]
 fn host_timing_does_not_change_decoded_bytes() {
     let mut model = tests::synthetic_model(false);
-    model.tensors.get_mut("joint.head.bias").unwrap()[3] = 10.0;
-    model.tensors.get_mut("joint.head.bias").unwrap()[synapse_speech::VOCAB_SIZE + 4] = 10.0;
+    model.tensors.get_mut("joint.head.bias").unwrap().held_mut()[3] = 10.0;
+    model.tensors.get_mut("joint.head.bias").unwrap().held_mut()[synapse_speech::VOCAB_SIZE + 4] =
+        10.0;
     let projected = vec![0.0; DECODER * 5];
     let mut joint = TdtJoint::new(&model, &projected, 5);
     joint.timing.enabled = false;
@@ -205,7 +206,7 @@ fn checkpoint_model() -> Model {
                 }
             })
             .collect();
-        tensors.insert(name, values);
+        tensors.insert(name, crate::weights::Weight::Held(values));
     }
     Model {
         profile: Profile::select("parakeet-tdt-0.6b-v3.ane-direct-worker", "transcribe").unwrap(),
@@ -241,7 +242,7 @@ fn projection(model: &Model, encoder: &[f32], frames: usize) -> Vec<f32> {
         );
     }
     for row in out.as_chunks_mut::<DECODER>().0 {
-        for (v, b) in row.iter_mut().zip(bias) {
+        for (v, b) in row.iter_mut().zip(bias.iter()) {
             // Model the projected fp16 surface once, identically for both decoders.
             *v = f16::from_f32(*v + b).to_f32();
         }

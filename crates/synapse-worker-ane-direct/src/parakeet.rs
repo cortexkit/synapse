@@ -106,13 +106,13 @@ fn linear(
         weight.len() == x.shape.channels * out,
         "tensor_shape_mismatch:{name}"
     );
-    let y = g.inner_product(x, weight, x.shape.channels, out);
+    let y = g.inner_product(x, &weight, x.shape.channels, out);
     if !bias {
         return Ok(y);
     }
     let b = model.tensor(&format!("{name}.bias"))?;
     ensure!(b.len() == out, "tensor_shape_mismatch:{name}");
-    let b = g.constant(b, Shape::channels(out));
+    let b = g.constant(&b, Shape::channels(out));
     Ok(g.addition(y, b))
 }
 
@@ -135,11 +135,11 @@ fn norm(g: &mut Graph, x: Tensor, model: &Model, name: &str) -> Result<Tensor> {
     let inv = g.power(var, exponent);
     let normalized = g.multiplication(scaled, inv);
     let w = g.constant(
-        model.tensor(&format!("{name}.weight"))?,
+        &model.tensor(&format!("{name}.weight"))?,
         Shape::channels(HIDDEN),
     );
     let b = g.constant(
-        model.tensor(&format!("{name}.bias"))?,
+        &model.tensor(&format!("{name}.bias"))?,
         Shape::channels(HIDDEN),
     );
     let y = g.multiplication(normalized, w);
@@ -290,8 +290,8 @@ fn attention(
         height: 1,
         width: HEAD,
     };
-    let u = g.constant(model.tensor(&format!("{base}.bias_u"))?, bias_shape);
-    let b = g.constant(model.tensor(&format!("{base}.bias_v"))?, bias_shape);
+    let u = g.constant(&model.tensor(&format!("{base}.bias_u"))?, bias_shape);
+    let b = g.constant(&model.tensor(&format!("{base}.bias_v"))?, bias_shape);
     let qu = g.addition(q, u);
     let qv = g.addition(q, b);
     let pos = g.constant(&positions(length), shape(length * 2 - 1, HIDDEN));
@@ -370,7 +370,7 @@ fn convolution(
     let y = g.multiplication(a, b);
     let y = g.multiplication(y, valid);
     let w = g.constant(
-        model.tensor(&format!("{base}.depthwise_conv.weight"))?,
+        &model.tensor(&format!("{base}.depthwise_conv.weight"))?,
         Shape {
             batch: 1,
             channels: HIDDEN,
@@ -393,12 +393,12 @@ fn convolution(
     let var = model.tensor(&format!("{base}.norm.running_var"))?;
     let scale: Vec<_> = weight
         .iter()
-        .zip(var)
+        .zip(var.iter())
         .map(|(w, v)| w / (v + 1e-5).sqrt())
         .collect();
     let offset: Vec<_> = bias
         .iter()
-        .zip(mean)
+        .zip(mean.iter())
         .zip(&scale)
         .map(|((b, m), s)| b - m * s)
         .collect();
@@ -436,7 +436,7 @@ fn subsampling_stage(
     let (index, kernel, stride, groups) = stage;
     let base = format!("encoder.subsampling.layers.{index}");
     let w = g.constant(
-        model.tensor(&format!("{base}.weight"))?,
+        &model.tensor(&format!("{base}.weight"))?,
         Shape {
             batch: x.shape.channels / groups,
             channels: 256,
@@ -444,7 +444,10 @@ fn subsampling_stage(
             width: kernel,
         },
     );
-    let b = g.constant(model.tensor(&format!("{base}.bias"))?, Shape::channels(256));
+    let b = g.constant(
+        &model.tensor(&format!("{base}.bias"))?,
+        Shape::channels(256),
+    );
     let mut x = g.convolution_2d_strided(
         x,
         w,
@@ -656,7 +659,7 @@ fn attention_probe(model: &Model, length: usize, name: &str) -> Result<Graph> {
             let k = head_view(&mut g, k, length);
             let v = head_view(&mut g, v, length);
             if name == "attention-content" {
-                let u = g.constant(model.tensor(&format!("{base}.bias_u"))?, heads(1, HEAD));
+                let u = g.constant(&model.tensor(&format!("{base}.bias_u"))?, heads(1, HEAD));
                 let q = g.addition(q, u);
                 let scores = g.matrix_multiplication(q, k, false, true);
                 let scale = scalar(&mut g, 1.0 / (HEAD as f32).sqrt());
@@ -794,22 +797,22 @@ impl<'a> TdtJoint<'a> {
         if self.scalar {
             return Ok(weight
                 .chunks_exact(x.len())
-                .zip(bias)
+                .zip(bias.iter())
                 .map(|(row, bias)| row.iter().zip(x).fold(*bias, |sum, (w, x)| sum + w * x))
                 .collect());
         }
         let mut out = bias.to_vec();
-        matrix_vector(weight, x, &mut out)?;
+        matrix_vector(&weight, x, &mut out)?;
         Ok(out)
     }
 
     fn predict(&mut self, token: u32) -> Result<()> {
         let started = self.timing.start();
-        let embedding = self.model.tensor("decoder.embedding.weight")?;
-        let mut x = embedding
-            .get(token as usize * DECODER..(token as usize + 1) * DECODER)
-            .ok_or_else(|| anyhow::anyhow!("invalid_token"))?
-            .to_vec();
+        let mut x = vec![0.0; DECODER];
+        self.model
+            .token_table()?
+            .row(token as usize, &mut x)
+            .ok_or_else(|| anyhow::anyhow!("invalid_token"))?;
         for layer in 0..2 {
             let wi = self
                 .model
@@ -855,8 +858,8 @@ impl<'a> TdtJoint<'a> {
                 }
             } else {
                 let mut recurrent = bh.to_vec();
-                matrix_vector(wi, &x, &mut gates)?;
-                matrix_vector(wh, &self.hidden[layer], &mut recurrent)?;
+                matrix_vector(&wi, &x, &mut gates)?;
+                matrix_vector(&wh, &self.hidden[layer], &mut recurrent)?;
                 for (gate, recurrent) in gates.iter_mut().zip(recurrent) {
                     *gate += recurrent;
                 }
@@ -948,6 +951,7 @@ impl Joint for TdtJoint<'_> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::weights::Weight;
     use std::collections::BTreeMap;
 
     fn profile() -> Profile {
@@ -986,7 +990,7 @@ pub(crate) mod tests {
             } else {
                 0.0
             };
-            tensors.insert(name.clone(), vec![value; count]);
+            tensors.insert(name.clone(), Weight::Held(vec![value; count]));
         }
         Model {
             profile: profile(),
@@ -1034,22 +1038,32 @@ pub(crate) mod tests {
     fn neural_predictor_uses_ifgo_gates_zero_state_and_shared_greedy() {
         let mut model = synthetic_model(false);
         for token in [synapse_speech::BLANK, 3] {
-            model.tensors.get_mut("decoder.embedding.weight").unwrap()[token as usize * DECODER] =
-                1.0;
+            model
+                .tensors
+                .get_mut("decoder.embedding.weight")
+                .unwrap()
+                .held_mut()[token as usize * DECODER] = 1.0;
         }
         for layer in 0..2 {
             model
                 .tensors
                 .get_mut(&format!("decoder.lstm.weight_ih_l{layer}"))
-                .unwrap()[2 * DECODER * DECODER] = 1.0;
+                .unwrap()
+                .held_mut()[2 * DECODER * DECODER] = 1.0;
         }
         model
             .tensors
             .get_mut("decoder.decoder_projector.weight")
-            .unwrap()[0] = 1.0;
-        model.tensors.get_mut("joint.head.weight").unwrap()[3 * DECODER] = 1.0;
-        model.tensors.get_mut("joint.head.bias").unwrap()[3] = 10.0;
-        model.tensors.get_mut("joint.head.bias").unwrap()[synapse_speech::VOCAB_SIZE + 4] = 10.0;
+            .unwrap()
+            .held_mut()[0] = 1.0;
+        model
+            .tensors
+            .get_mut("joint.head.weight")
+            .unwrap()
+            .held_mut()[3 * DECODER] = 1.0;
+        model.tensors.get_mut("joint.head.bias").unwrap().held_mut()[3] = 10.0;
+        model.tensors.get_mut("joint.head.bias").unwrap().held_mut()
+            [synapse_speech::VOCAB_SIZE + 4] = 10.0;
         let projection = vec![0.0; 5 * DECODER];
         let mut joint = TdtJoint::new(&model, &projection, 5);
         joint.reset().unwrap();

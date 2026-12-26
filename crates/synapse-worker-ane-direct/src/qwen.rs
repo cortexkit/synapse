@@ -52,7 +52,7 @@ pub fn layer_graph(
     let eps = p.f("norm_eps");
     let base = format!("{}layers.{layer}", p.prefix());
     let tensor = |name: &str| model.tensor(&format!("{base}.{name}.weight"));
-    let normalized = rms(graph, input, tensor("input_layernorm")?, 1, eps);
+    let normalized = rms(graph, input, &tensor("input_layernorm")?, 1, eps);
     let mut qkv = Vec::new();
     for (name, count) in [
         ("q_proj", heads),
@@ -61,7 +61,7 @@ pub fn layer_graph(
     ] {
         let projected = graph.inner_product(
             normalized,
-            tensor(&format!("self_attn.{name}"))?,
+            &tensor(&format!("self_attn.{name}"))?,
             hidden,
             count * dim,
         );
@@ -75,8 +75,8 @@ pub fn layer_graph(
             },
         ));
     }
-    let query = rms(graph, qkv[0], tensor("self_attn.q_norm")?, 2, eps);
-    let key = rms(graph, qkv[1], tensor("self_attn.k_norm")?, 2, eps);
+    let query = rms(graph, qkv[0], &tensor("self_attn.q_norm")?, 2, eps);
+    let key = rms(graph, qkv[1], &tensor("self_attn.k_norm")?, 2, eps);
     let (cos, sin) = rope_tables(seq, dim, p.f("rope_theta"));
     let query = apply_rope_graph(graph, query, &cos, &sin, heads, dim, seq);
     let key = apply_rope_graph(graph, key, &cos, &sin, kv_heads, dim, seq);
@@ -132,14 +132,20 @@ pub fn layer_graph(
     };
     let context = graph.transpose(context, [0, 1, 3, 2]);
     let context = graph.reshape(context, shape(seq, heads * dim));
-    let projected = graph.inner_product(context, tensor("self_attn.o_proj")?, heads * dim, hidden);
+    let projected = graph.inner_product(context, &tensor("self_attn.o_proj")?, heads * dim, hidden);
     let attended = graph.addition(input, projected);
-    let normalized = rms(graph, attended, tensor("post_attention_layernorm")?, 1, eps);
-    let gate = graph.inner_product(normalized, tensor("mlp.gate_proj")?, hidden, intermediate);
-    let up = graph.inner_product(normalized, tensor("mlp.up_proj")?, hidden, intermediate);
+    let normalized = rms(
+        graph,
+        attended,
+        &tensor("post_attention_layernorm")?,
+        1,
+        eps,
+    );
+    let gate = graph.inner_product(normalized, &tensor("mlp.gate_proj")?, hidden, intermediate);
+    let up = graph.inner_product(normalized, &tensor("mlp.up_proj")?, hidden, intermediate);
     let sigmoid = graph.sigmoid(gate);
     let activated = graph.multiplication(gate, sigmoid);
     let gated = graph.multiplication(activated, up);
-    let output = graph.inner_product(gated, tensor("mlp.down_proj")?, intermediate, hidden);
+    let output = graph.inner_product(gated, &tensor("mlp.down_proj")?, intermediate, hidden);
     Ok(graph.addition(attended, output))
 }

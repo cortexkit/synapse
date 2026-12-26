@@ -3527,6 +3527,7 @@ dependencies = [
  "half",
  "libc",
  "libm",
+ "memmap2",
  "safetensors 0.7.0",
  "serde",
  "serde_json",

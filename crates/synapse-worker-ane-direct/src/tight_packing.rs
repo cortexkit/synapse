@@ -152,7 +152,7 @@ pub fn layer_graph(
     let eps = p.f("norm_eps");
     let base = format!("{}layers.{layer}", p.prefix());
     let tensor = |name: &str| model.tensor(&format!("{base}.{name}.weight"));
-    let normalized = rms(graph, input, tensor("input_layernorm")?, 1, eps);
+    let normalized = rms(graph, input, &tensor("input_layernorm")?, 1, eps);
     let mut qkv = Vec::new();
     for (name, count) in [
         ("q_proj", heads),
@@ -161,7 +161,7 @@ pub fn layer_graph(
     ] {
         let projected = graph.inner_product(
             normalized,
-            tensor(&format!("self_attn.{name}"))?,
+            &tensor(&format!("self_attn.{name}"))?,
             hidden,
             count * dim,
         );
@@ -175,8 +175,8 @@ pub fn layer_graph(
             },
         ));
     }
-    let query = rms(graph, qkv[0], tensor("self_attn.q_norm")?, 2, eps);
-    let key = rms(graph, qkv[1], tensor("self_attn.k_norm")?, 2, eps);
+    let query = rms(graph, qkv[0], &tensor("self_attn.q_norm")?, 2, eps);
+    let key = rms(graph, qkv[1], &tensor("self_attn.k_norm")?, 2, eps);
     let query = rope(graph, query, cos, sin, dim);
     let key = rope(graph, key, cos, sin, dim);
     let repeat = |graph: &mut Graph, input: Tensor| {
@@ -210,15 +210,21 @@ pub fn layer_graph(
     let context = graph.concat(&tiles, 2);
     let context = graph.transpose(context, [0, 1, 3, 2]);
     let context = graph.reshape(context, surface(width, heads * dim));
-    let projected = graph.inner_product(context, tensor("self_attn.o_proj")?, heads * dim, hidden);
+    let projected = graph.inner_product(context, &tensor("self_attn.o_proj")?, heads * dim, hidden);
     let attended = graph.addition(input, projected);
-    let normalized = rms(graph, attended, tensor("post_attention_layernorm")?, 1, eps);
-    let gate = graph.inner_product(normalized, tensor("mlp.gate_proj")?, hidden, intermediate);
-    let up = graph.inner_product(normalized, tensor("mlp.up_proj")?, hidden, intermediate);
+    let normalized = rms(
+        graph,
+        attended,
+        &tensor("post_attention_layernorm")?,
+        1,
+        eps,
+    );
+    let gate = graph.inner_product(normalized, &tensor("mlp.gate_proj")?, hidden, intermediate);
+    let up = graph.inner_product(normalized, &tensor("mlp.up_proj")?, hidden, intermediate);
     let sigmoid = graph.sigmoid(gate);
     let activated = graph.multiplication(gate, sigmoid);
     let gated = graph.multiplication(activated, up);
-    let output = graph.inner_product(gated, tensor("mlp.down_proj")?, intermediate, hidden);
+    let output = graph.inner_product(gated, &tensor("mlp.down_proj")?, intermediate, hidden);
     Ok(graph.addition(attended, output))
 }
 
@@ -438,13 +444,12 @@ impl TightProgram {
         }
         let p = &model.profile;
         let hidden = p.n("hidden_size");
-        let embeddings = model.tensor(&format!("{}embed_tokens.weight", p.prefix()))?;
         let (input, ends) = pack_tight(
             rows,
             self.width,
             hidden,
             p.n("pad_token_id") as u32,
-            embeddings,
+            model.token_table()?,
         )?;
         self.a.copy_from_f32(&input);
         if !matches!(self.mode, OperandMode::Constants(_)) {
@@ -496,7 +501,7 @@ impl TightProgram {
         };
         Ok(rows
             .into_iter()
-            .map(|row| embedding_tail(row, norm, p.f("norm_eps")))
+            .map(|row| embedding_tail(row, &norm, p.f("norm_eps")))
             .collect())
     }
 }
@@ -508,7 +513,7 @@ pub fn pack_tight(
     width: usize,
     hidden: usize,
     pad: u32,
-    embeddings: &[f32],
+    embeddings: &Weight,
 ) -> Result<(Vec<f32>, Vec<usize>)> {
     validate_width(width)?;
     ensure!(
@@ -523,10 +528,11 @@ pub fn pack_tight(
     let mut tokens: Vec<u32> = rows.iter().flat_map(|r| r.iter().copied()).collect();
     tokens.resize(width, pad);
     let mut input = vec![0.0; width * hidden];
+    let mut token = vec![0.0; hidden];
     for (position, id) in tokens.into_iter().enumerate() {
-        let start = (id as usize).checked_mul(hidden).context("invalid_token")?;
-        let end = start.checked_add(hidden).context("invalid_token")?;
-        let token = embeddings.get(start..end).context("invalid_token")?;
+        embeddings
+            .row(id as usize, &mut token)
+            .context("invalid_token")?;
         for channel in 0..hidden {
             input[channel * width + position] = token[channel];
         }
@@ -749,15 +755,16 @@ pub(crate) mod tests {
             256,
             2,
             0,
-            &[0., 1., 10., 11., 20., 21., 30., 31.],
+            &Weight::Held(vec![0., 1., 10., 11., 20., 21., 30., 31.]),
         )
         .unwrap();
         assert_eq!(ends, vec![1, 2]);
         assert_eq!(&input[..4], &[10., 20., 30., 0.]);
         assert_eq!(&input[256..260], &[11., 21., 31., 1.]);
-        assert!(pack_tight(&[&[4]], 256, 2, 0, &[0.; 8]).is_err());
-        assert!(pack_tight(&[&[1; 257]], 256, 2, 0, &[0.; 8]).is_err());
-        assert!(pack_tight(&[&[]], 256, 2, 0, &[0.; 8]).is_err());
+        let table = Weight::Held(vec![0.; 8]);
+        assert!(pack_tight(&[&[4]], 256, 2, 0, &table).is_err());
+        assert!(pack_tight(&[&[1; 257]], 256, 2, 0, &table).is_err());
+        assert!(pack_tight(&[&[]], 256, 2, 0, &table).is_err());
     }
     #[test]
     fn graph_has_four_runtime_inputs_and_no_constant_segment_geometry() {
