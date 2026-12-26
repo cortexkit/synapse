@@ -23,23 +23,11 @@ import yaml
 
 
 # Only these exact event-only conditions may differ from a push. CPU contracts
-# remain push-gated; whole-process fixtures and GPU builds run outside that path.
+# remain push-gated; whole-process fixtures run outside that path.
 ALLOWED_JOB_CONDITIONS = {
     "e2e": (
         "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",
         "Whole-process fixture tests run nightly or explicitly, not on the train's push path.",
-    ),
-    "linux-llama-cuda-manual": (
-        "github.event_name == 'workflow_dispatch'",
-        "The CUDA build is an explicit manual gate, not a push-triggered train gate.",
-    ),
-    "windows-llama-vulkan-manual": (
-        "github.event_name == 'workflow_dispatch'",
-        "The Vulkan build is an explicit manual gate, not a push-triggered train gate.",
-    ),
-    "windows-owned-cuda-manual": (
-        "github.event_name == 'workflow_dispatch'",
-        "The owned-CUDA Windows build is an explicit manual gate, not a push-triggered train gate.",
     ),
 }
 PATH_CONTEXTS = ("github.ref", "github.event_name")
@@ -122,7 +110,7 @@ def check(workflow: object, portable: dict) -> list[str]:
             and any(context in actual_condition for context in PATH_CONTEXTS)
         ):
             failures.append(
-                "train precondition failed: manual gate allow-list drift at "
+                "train precondition failed: event-only job drift at "
                 f"job '{job_id}' (expected if: {expected_condition})"
             )
 
@@ -253,7 +241,7 @@ def self_test() -> list[str]:
         (no_master, "push trigger does not include branch master"),
         (job_if, "path-dependent if at job 'test':"),
         (step_if, "path-dependent if at job 'test', step 'build'"),
-        (gate_drift, f"manual gate allow-list drift at job '{manual_job}'"),
+        (gate_drift, f"event-only job drift at job '{manual_job}'"),
         (concurrency, "concurrency.group does not include github.ref"),
         (ignored_failure, "linux aggregate must require every gate"),
         (missing_partition, "linux portable gates drifted"),
