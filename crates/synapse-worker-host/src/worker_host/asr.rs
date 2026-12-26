@@ -65,8 +65,8 @@ pub(super) fn validate_loaded(
     Ok(())
 }
 
-pub struct AsrTranscribeInput {
-    pub mel: Vec<f32>,
+pub struct AsrTranscribeInput<'a> {
+    pub mel: &'a [f32],
     pub mel_frames: usize,
     pub valid_mel_frames: usize,
     pub observe: bool,
@@ -89,7 +89,7 @@ impl WorkerHost {
     async fn asr_transcribe(
         &mut self,
         model: &LoadedModel,
-        input: AsrTranscribeInput,
+        input: AsrTranscribeInput<'_>,
     ) -> Result<AsrTranscription, WorkerHostError> {
         let loaded = self
             .loaded_models
@@ -119,7 +119,7 @@ impl WorkerHost {
         let response = self
             .send_request_collect(
                 request,
-                Some(encode_f32_frame(&input.mel)),
+                Some(encode_f32_frame(input.mel)),
                 Some(&mut frames),
             )
             .await;
@@ -180,7 +180,7 @@ impl WorkerEngine {
     pub fn asr_transcribe_with_frames(
         &self,
         model: &LoadedModel,
-        input: AsrTranscribeInput,
+        input: AsrTranscribeInput<'_>,
     ) -> Result<AsrTranscription, WorkerHostError> {
         self.runtime()
             .block_on(self.lock_host()?.asr_transcribe(model, input))

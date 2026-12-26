@@ -901,6 +901,15 @@ const MIGRATIONS: &[Migration] = &[
         version: 21,
         statements: include_str!("store/remove_private_payloads.sql"),
     },
+    Migration {
+        version: 23,
+        statements: r#"
+            CREATE INDEX media_jobs_object ON media_jobs(object_id, state);
+            CREATE INDEX media_jobs_result ON media_jobs(result_object);
+            CREATE INDEX media_jobs_deadline ON media_jobs(state, deadline_ms);
+            CREATE INDEX media_objects_retained ON media_objects(state, retained_ms);
+        "#,
+    },
 ];
 
 static JOB_COUNTER: AtomicU64 = AtomicU64::new(0);

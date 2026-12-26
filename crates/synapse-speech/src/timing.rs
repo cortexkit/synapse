@@ -30,6 +30,14 @@ pub fn normalize_words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// How the alignment goes on from one word of each side.
+#[derive(Clone, Copy)]
+enum Step {
+    Pair,
+    SkipQwen,
+    SkipCompanion,
+}
+
 /// Align whitespace-split Qwen3-ASR words to Parakeet's timed words. Matches and
 /// substitutions retain the companion's times; unaligned runs share the gap.
 /// Invalid anchors are refused, never adjusted. Nonempty text with no companion
@@ -80,37 +88,44 @@ pub fn align_words(text: &str, parakeet: &[Word], duration_ms: f64) -> Result<Ve
     // Suffix costs let traceback move forward. Diagonal ties prefer a match,
     // then a substitution; skipping Qwen before Parakeet preserves the earliest
     // companion position when neither diagonal operation is optimal.
-    let cols = companion.len() + 1;
-    let rows = qwen.len() + 1;
-    let mut costs = vec![0usize; rows * cols];
-    for i in (0..rows).rev() {
+    //
+    // The cost of a cell needs only the row after its own, so two rows are kept,
+    // and one byte per cell for the way that is taken from it.
+    let cols = companion.len();
+    let mut steps = vec![Step::Pair; qwen.len() * cols];
+    let mut next: Vec<usize> = (0..=cols).rev().collect();
+    let mut costs = next.clone();
+    for i in (0..qwen.len()).rev() {
+        costs[cols] = qwen.len() - i;
         for j in (0..cols).rev() {
-            costs[i * cols + j] = if i == qwen.len() {
-                companion.len() - j
-            } else if j == companion.len() {
-                qwen.len() - i
+            let pair = next[j + 1] + usize::from(qwen[i].1 != companion[j]);
+            let skip_qwen = 1 + next[j];
+            let skip_companion = 1 + costs[j + 1];
+            costs[j] = pair.min(skip_qwen).min(skip_companion);
+            steps[i * cols + j] = if costs[j] == pair {
+                Step::Pair
+            } else if costs[j] == skip_qwen {
+                Step::SkipQwen
             } else {
-                (costs[(i + 1) * cols + j + 1] + usize::from(qwen[i].1 != companion[j]))
-                    .min(1 + costs[(i + 1) * cols + j])
-                    .min(1 + costs[i * cols + j + 1])
+                Step::SkipCompanion
             };
         }
+        std::mem::swap(&mut costs, &mut next);
     }
     let mut anchors = vec![false; words.len()];
     let (mut i, mut j) = (0, 0);
-    while i < qwen.len() && j < companion.len() {
-        let cost = costs[i * cols + j];
-        if cost == costs[(i + 1) * cols + j + 1] + usize::from(qwen[i].1 != companion[j]) {
-            let word = &mut words[qwen[i].0];
-            word.start_ms = parakeet[j].start_ms;
-            word.end_ms = parakeet[j].end_ms;
-            anchors[qwen[i].0] = true;
-            i += 1;
-            j += 1;
-        } else if cost == 1 + costs[(i + 1) * cols + j] {
-            i += 1;
-        } else {
-            j += 1;
+    while i < qwen.len() && j < cols {
+        match steps[i * cols + j] {
+            Step::Pair => {
+                let word = &mut words[qwen[i].0];
+                word.start_ms = parakeet[j].start_ms;
+                word.end_ms = parakeet[j].end_ms;
+                anchors[qwen[i].0] = true;
+                i += 1;
+                j += 1;
+            }
+            Step::SkipQwen => i += 1,
+            Step::SkipCompanion => j += 1,
         }
     }
     if !anchors.iter().any(|&anchor| anchor) {

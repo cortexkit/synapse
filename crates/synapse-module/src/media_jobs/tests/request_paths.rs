@@ -244,6 +244,7 @@ async fn media_unremovable_expired_audio_does_not_block_other_calls() {
     )
     .await
     .expect("an unrelated call must not fail on another object's unlink");
+    maintain(&state);
     let (object_state, expired): (String, bool) = state
         .store
         .sqlite()
@@ -341,5 +342,117 @@ async fn media_submit_waiting_for_the_model_folder_lets_other_speech_calls_throu
     let id = submit.await.unwrap().unwrap()["job_id"].clone();
     assert!(other.is_ok(), "media.status waited for the submit");
     done(&state, id.as_str().unwrap()).await;
+    cleanup(root, state).await;
+}
+
+#[tokio::test]
+async fn media_job_runs_although_its_caller_went_away_while_it_was_recorded() {
+    let (root, state) = fixture("media-submit-dropped", true);
+    let (entered, reached) = std::sync::mpsc::channel();
+    let entered = Mutex::new(entered);
+    let release = Release::default();
+    let held = release.clone();
+    *state.runtime.media.admission_probe.lock().unwrap() = Some(Arc::new(move || {
+        entered.lock().unwrap().send(()).unwrap();
+        held.wait();
+    }));
+    let submit = tokio::spawn({
+        let state = state.clone();
+        async move { call(&state, "alice", "media.submit", request("abandoned")).await }
+    });
+    tokio::task::spawn_blocking(move || reached.recv().unwrap())
+        .await
+        .unwrap();
+    submit.abort();
+    assert!(submit.await.unwrap_err().is_cancelled());
+    release.open();
+    *state.runtime.media.admission_probe.lock().unwrap() = None;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while rows(&state, "media_jobs") == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the job is recorded without its caller");
+    // Sending the same request again finds the job, and it comes to its end.
+    let id = call(&state, "alice", "media.submit", request("abandoned"))
+        .await
+        .unwrap()["job_id"]
+        .clone();
+    assert_eq!(rows(&state, "media_jobs"), 1);
+    assert_eq!(done(&state, id.as_str().unwrap()).await["status"], "done");
+    cleanup(root, state).await;
+}
+
+#[tokio::test]
+async fn media_time_that_is_over_shows_before_the_next_sweep() {
+    let (root, state) = fixture("media-time-over", true);
+    let clock = |now| *state.runtime.media.clock.lock().unwrap() = Some(now);
+    let start = now_ms();
+    clock(start);
+    let mut first = duration_request(&state, "first", 1_000).await;
+    first["model"] = json!(MODEL);
+    let object = first["input"]["audio"]["object_id"].clone();
+    let submit = |params: Value| call(&state, "alice", "media.submit", params);
+    let old = submit(first.clone()).await.unwrap()["job_id"].clone();
+    assert_eq!(done(&state, old.as_str().unwrap()).await["status"], "done");
+    let upload = json!({"mime":"audio/wav","bytes":1,"sha256":"0".repeat(64)});
+    let open = call(&state, "alice", "media.upload_begin", upload)
+        .await
+        .unwrap();
+
+    // A second job keeps the recording alive when the first one's hour is over.
+    clock(start + RETENTION_MS - 1);
+    let mut second = first.clone();
+    second["client_job_id"] = json!("second");
+    let new = submit(second).await.unwrap()["job_id"].clone();
+    assert_eq!(done(&state, new.as_str().unwrap()).await["status"], "done");
+    clock(start + RETENTION_MS);
+    let read = json!({"object_id":object,"offset":0,"length":1});
+    call(&state, "alice", "media.read", read.clone())
+        .await
+        .unwrap();
+    for method in ["media.status", "media.result", "media.cancel"] {
+        let error = call(&state, "alice", method, json!({"job_id":old})).await;
+        assert_eq!(error.unwrap_err().0["code"], "unknown_job", "{method}");
+    }
+    let status = call(&state, "alice", "media.upload_status", open.clone()).await;
+    assert_eq!(status.unwrap()["state"], "gone");
+    let commit = call(&state, "alice", "media.upload_commit", open).await;
+    assert_eq!(commit.unwrap_err().0["code"], "upload_gone");
+
+    clock(start + 2 * RETENTION_MS);
+    let gone = call(&state, "alice", "media.read", read).await;
+    assert_eq!(gone.unwrap_err().0["code"], "unknown_object");
+    let files = fs::read_dir(persistence::directory(&state).unwrap()).unwrap();
+    assert_eq!(files.count(), 4, "no call above deleted a file");
+
+    // The id of the first request stays taken for 24 hours, and is free then.
+    clock(start + RETENTION_MS + TOMBSTONE_MS - 1);
+    assert_eq!(submit(first).await.unwrap()["job_id"], old);
+    clock(start + RETENTION_MS + TOMBSTONE_MS);
+    let again = submit(request("first")).await.unwrap()["job_id"].clone();
+    assert_ne!(again, old);
+    done(&state, again.as_str().unwrap()).await;
+    cleanup(root, state).await;
+}
+
+#[tokio::test]
+async fn media_deadline_ends_the_job_that_is_asked_for() {
+    let (root, state) = fixture("media-deadline-asked", true);
+    let start = now_ms();
+    *state.runtime.media.clock.lock().unwrap() = Some(start);
+    let lane = catalog::lane_id(MODEL, &first(&state));
+    let busy = lane_cache(&state.runtime, &lane).lock_owned().await;
+    let mut params = request("late");
+    params["deadline_ms"] = json!(60_000);
+    let id = call(&state, "alice", "media.submit", params).await.unwrap()["job_id"].clone();
+    *state.runtime.media.clock.lock().unwrap() = Some(start + 60_000);
+    let status = call(&state, "alice", "media.status", json!({"job_id":id}))
+        .await
+        .unwrap();
+    assert_eq!(status["status"], "failed");
+    assert_eq!(status["failure"]["code"], "deadline_exceeded");
+    drop(busy);
     cleanup(root, state).await;
 }

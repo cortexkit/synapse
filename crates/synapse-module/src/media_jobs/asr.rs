@@ -165,7 +165,7 @@ impl Companion {
     fn transcribe(
         mut self,
         state: &ModuleState,
-        audio: &[u8],
+        audio: &Recording,
     ) -> Answer<synapse_speech::Transcript> {
         let lane = &self.id;
         let result = (|| {
@@ -210,7 +210,7 @@ pub(super) fn run(
     state: &ModuleState,
     entry: &catalog::CatalogEntry,
     backend: &catalog::CatalogBackend,
-    audio: &[u8],
+    audio: &Recording,
     cached: &mut Lane,
     pass: Pass,
 ) -> Answer<Value> {
@@ -228,7 +228,7 @@ pub(super) fn run(
         // including results larger than the real decoder's token budget.
         let run = state.runtime.media.runner.lock().unwrap().clone();
         if let Some(run) = run {
-            return checked_output(run(&backend.lane_id(&entry.id), audio)?);
+            return checked_output(run(&backend.lane_id(&entry.id), &audio.wav)?);
         }
     }
     let (mut output, language) = if timing.no_speech {
@@ -289,7 +289,7 @@ fn transcribe(
     state: &ModuleState,
     entry: &catalog::CatalogEntry,
     backend: &catalog::CatalogBackend,
-    audio: &[u8],
+    audio: &Recording,
     cached: &mut Lane,
     options: &Options,
     lane: &str,
@@ -308,8 +308,8 @@ fn transcribe(
     {
         let engine = state.runtime.media.asr_engine.lock().unwrap().clone();
         if let Some(engine) = engine {
-            return host::transcribe_wav(
-                audio,
+            return host::transcribe_samples(
+                audio.samples_16khz(),
                 &options.terms,
                 options.language.as_deref(),
                 qwen::Tokenizer::pinned(),
@@ -325,6 +325,11 @@ fn transcribe(
         .asr
         .as_mut()
         .expect("loaded Qwen3-ASR host")
-        .transcribe_wav(audio, &options.terms, options.language.as_deref(), lane)
+        .transcribe_samples(
+            audio.samples_16khz(),
+            &options.terms,
+            options.language.as_deref(),
+            lane,
+        )
         .map_err(error)
 }

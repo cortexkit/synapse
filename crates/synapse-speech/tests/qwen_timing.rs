@@ -161,3 +161,64 @@ fn invalid_companion_times_and_missing_words_are_refused() {
     }
     assert!(align_words(" \t\n", &[], 100.0).unwrap().is_empty());
 }
+
+/// The pairs an alignment finds with the cost of every cell at hand.
+fn pairs_by_full_table(text: &[&str], companion: &[&str]) -> Vec<(usize, usize)> {
+    let (rows, cols) = (text.len() + 1, companion.len() + 1);
+    let mut costs = vec![vec![0usize; cols]; rows];
+    for i in (0..rows).rev() {
+        for j in (0..cols).rev() {
+            costs[i][j] = if i == text.len() {
+                companion.len() - j
+            } else if j == companion.len() {
+                text.len() - i
+            } else {
+                (costs[i + 1][j + 1] + usize::from(text[i] != companion[j]))
+                    .min(1 + costs[i + 1][j])
+                    .min(1 + costs[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j, mut pairs) = (0, 0, Vec::new());
+    while i < text.len() && j < companion.len() {
+        if costs[i][j] == costs[i + 1][j + 1] + usize::from(text[i] != companion[j]) {
+            pairs.push((i, j));
+            i += 1;
+            j += 1;
+        } else if costs[i][j] == 1 + costs[i + 1][j] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    pairs
+}
+
+#[test]
+fn alignment_takes_the_same_pairs_as_a_full_cost_table() {
+    let mut state = 7u32;
+    let mut random = |below: usize| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 16) as usize % below
+    };
+    // Few different words, so that many alignments cost the same.
+    let vocabulary = ["a", "b", "c", "d"];
+    for _ in 0..500 {
+        let mut words =
+            |count: usize| -> Vec<&str> { (0..count).map(|_| vocabulary[random(4)]).collect() };
+        let (text, companion) = (words(17), words(12));
+        let anchors: Vec<_> = companion
+            .iter()
+            .enumerate()
+            .map(|(j, text)| word(text, j as f64 * 100.0, j as f64 * 100.0 + 50.0))
+            .collect();
+        let aligned = align_words(&text.join(" "), &anchors, 1_200.0).unwrap();
+        for (i, j) in pairs_by_full_table(&text, &companion) {
+            assert_eq!(
+                (aligned[i].start_ms, aligned[i].end_ms),
+                (anchors[j].start_ms, anchors[j].end_ms),
+                "word {i} of {text:?} against {companion:?}"
+            );
+        }
+    }
+}

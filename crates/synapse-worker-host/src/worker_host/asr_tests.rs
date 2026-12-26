@@ -33,9 +33,9 @@ fn config() -> RuntimeConfig {
     config
 }
 
-fn input(observe: bool, forced_ids: Option<Vec<u32>>) -> AsrTranscribeInput {
+fn input(observe: bool, forced_ids: Option<Vec<u32>>) -> AsrTranscribeInput<'static> {
     AsrTranscribeInput {
-        mel: vec![0.0; 128],
+        mel: &[0.0; 128],
         mel_frames: 1,
         valid_mel_frames: 1,
         observe,

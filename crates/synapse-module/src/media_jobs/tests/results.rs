@@ -170,7 +170,7 @@ async fn media_engine_crash_warns_with_original_error_lane_and_audio_length() {
                 &task_state,
                 &entry,
                 &backend,
-                &wav(4008),
+                &Recording::decode(&wav(4008)).unwrap(),
                 &mut cached,
                 false,
             )
@@ -199,7 +199,7 @@ async fn transcribe_certification_snapshot_units_and_backend_nullability_from_mo
             transcribe_host::TranscribeProfile::pinned("parakeet-tdt-0.6b-v3.owned-cuda").unwrap(),
             Default::default(),
         )
-        .transcribe_self_check(&wav(4008), |_| {})
+        .transcribe_self_check(&Recording::decode(&wav(4008)).unwrap(), |_| {})
         .unwrap()
     })
     .await

@@ -245,7 +245,7 @@ fn remote_removal_migrates_v14_and_preserves_finished_jobs_and_pages() {
             .unwrap();
     }
     let store = SynapseStore::open(&descriptor).unwrap();
-    assert_eq!(newest_schema_version(), 21);
+    assert_eq!(newest_schema_version(), 23);
     let finished = store.get_job("finished").unwrap().unwrap();
     assert_eq!(finished.state, JOB_STATE_DONE);
     assert_eq!(finished.request_digest, "digest");
@@ -317,6 +317,40 @@ fn schema_keeps_the_known_guard_triggers() {
             triggers.contains(guard),
             "schema lost guard trigger {guard}; present: {triggers:?}"
         );
+    }
+    drop(store);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn speech_lookups_use_an_index() {
+    let (root, descriptor) = temp_descriptor("speech-indexes");
+    let store = SynapseStore::open(&descriptor).unwrap();
+    for (index, query) in [
+        (
+            "media_jobs_object",
+            "SELECT 1 FROM media_jobs WHERE object_id='o' AND state IN ('queued','running')",
+        ),
+        (
+            "media_jobs_result",
+            "SELECT 1 FROM media_jobs WHERE result_object='o'",
+        ),
+        (
+            "media_jobs_deadline",
+            "SELECT 1 FROM media_jobs WHERE state IN ('queued','running') AND deadline_ms<=1",
+        ),
+        (
+            "media_objects_retained",
+            "SELECT 1 FROM media_objects WHERE state IN ('open','committed') AND retained_ms<=1",
+        ),
+    ] {
+        let plan: String = store
+            .store
+            .with_conn(|conn| {
+                conn.query_row(&format!("EXPLAIN QUERY PLAN {query}"), [], |row| row.get(3))
+            })
+            .unwrap();
+        assert!(plan.contains(index), "{query}: {plan}");
     }
     drop(store);
     let _ = std::fs::remove_dir_all(root);

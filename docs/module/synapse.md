@@ -168,7 +168,7 @@ Speech-to-text takes WAV files (16-bit PCM or 32-bit float) at 8 to 192 kHz with
 | CUDA | 10 minutes (600,000 ms) |
 | Vulkan | 10 minutes (600,000 ms) |
 
-The Neural Engine limit is shorter because it is the longest length tested on that hardware. Longer audio is refused before any work starts; it is not cut or split. Each speech lane runs one recording at a time and queues at most 16 jobs. Stored recordings are limited to 1 GiB in total. If a new one doesn't fit, the engine first deletes recordings it has already transcribed, then uploads that stopped at least 10 minutes ago; if that isn't enough, it refuses the new one and says when to try again. There is no live (streaming) transcription.
+The Neural Engine limit is shorter because it is the longest length tested on that hardware. Longer audio is refused before any work starts; it is not cut or split. Each speech lane runs one recording at a time and queues at most 16 jobs. Stored recordings are limited to 1 GiB in total. If a new one doesn't fit, the engine first deletes recordings it has already transcribed, then uploads that stopped at least 10 minutes ago; if that isn't enough, it refuses the new one and says when to try again. A recording that it refuses deletes nothing. There is no live (streaming) transcription.
 
 **Lists of names.** `qwen3-asr-1.7b` takes up to 30 names or terms with a recording. If the list is longer, it uses the first 30, and the answer says how many it left out. `parakeet-tdt-0.6b-v3` refuses a recording that comes with a list.
 

@@ -19,6 +19,15 @@ impl Audio {
     pub fn samples_16khz(&self) -> Result<Vec<f32>> {
         resample(&self.samples, self.sample_rate)
     }
+
+    /// The same samples without a copy of a recording that is at 16 kHz already.
+    pub fn into_samples_16khz(self) -> Result<Vec<f32>> {
+        if self.sample_rate == SAMPLE_RATE {
+            Ok(self.samples)
+        } else {
+            self.samples_16khz()
+        }
+    }
 }
 
 fn invalid(reason: &'static str) -> Error {
@@ -203,6 +212,30 @@ fn container(bytes: &[u8]) -> Result<Container<'_>> {
     })
 }
 
+/// How far the filter reaches to each side, in zero crossings of its sinc.
+const CROSSINGS: f64 = 6.0;
+
+/// The sinc and the Hann window of the filter at `distance`, counted in zero
+/// crossings from its middle.
+fn tap(distance: f64) -> (f64, f64) {
+    let phase = std::f64::consts::PI * distance;
+    let sinc = if distance == 0.0 {
+        1.0
+    } else {
+        phase.sin() / phase
+    };
+    let window = (distance * (std::f64::consts::PI / 12.0)).cos().powi(2);
+    (sinc, window)
+}
+
+fn greatest_common_divisor(a: u32, b: u32) -> u32 {
+    if b == 0 {
+        a
+    } else {
+        greatest_common_divisor(b, a % b)
+    }
+}
+
 /// The reference's fp64 Hann-windowed sinc: six zero crossings, 0.99 of
 /// the lower Nyquist, zero outside the signal, and a ceiling output length.
 pub fn resample(input: &[f32], source_rate: u32) -> Result<Vec<f32>> {
@@ -218,22 +251,55 @@ pub fn resample(input: &[f32], source_rate: u32) -> Result<Vec<f32>> {
     let count = (input.len() as u64 * u64::from(SAMPLE_RATE)).div_ceil(u64::from(source_rate));
     let count = usize::try_from(count).map_err(|_| invalid("resampled length overflow"))?;
     let cutoff = 0.99 * f64::from(source_rate.min(SAMPLE_RATE)) / f64::from(source_rate);
-    let radius = (6.0 / cutoff) as i64 + 1;
+    let radius = (CROSSINGS / cutoff) as i64 + 1;
+    let position = |i: usize| i as f64 * f64::from(source_rate) / f64::from(SAMPLE_RATE);
     let mut output = Vec::with_capacity(count);
+
+    // Output samples lie between the input samples at `phases` different places,
+    // in turn; at 48 kHz always exactly on one. If that is a power of two, f64
+    // holds every position exactly, so the filter of a place is the same to the
+    // last bit wherever it is applied, and one computation of it is enough.
+    let phases = SAMPLE_RATE / greatest_common_divisor(source_rate, SAMPLE_RATE);
+    if phases.is_power_of_two() {
+        // The offset of each filter's first tap from the input sample at or
+        // before the output position, and its taps.
+        let filters: Vec<(i64, Vec<(f64, f64)>)> = (0..phases as usize)
+            .map(|i| {
+                let fraction = position(i).fract();
+                let distance = |offset: i64| (offset as f64 - fraction) * cutoff;
+                let reached = |offset: &i64| distance(*offset).abs() < CROSSINGS;
+                let first = (-radius..=radius).find(reached).unwrap_or(0);
+                let taps = (first..=radius)
+                    .take_while(reached)
+                    .map(|offset| tap(distance(offset)))
+                    .collect();
+                (first, taps)
+            })
+            .collect();
+        for i in 0..count {
+            let (first, taps) = &filters[i % filters.len()];
+            let start = position(i) as i64 + first;
+            // Taps before the signal are left out, and the zip ends with it.
+            let outside = (-start).max(0);
+            let signal = &input[(start + outside) as usize..];
+            let mut sum = 0.0;
+            for (&sample, &(sinc, window)) in signal.iter().zip(&taps[outside as usize..]) {
+                // The factors stay apart: another order would round differently.
+                sum += f64::from(sample) * cutoff * sinc * window;
+            }
+            output.push(sum as f32);
+        }
+        return Ok(output);
+    }
+
     for i in 0..count {
-        let position = i as f64 * f64::from(source_rate) / f64::from(SAMPLE_RATE);
+        let position = position(i);
         let center = position.floor() as i64;
         let mut sum = 0.0;
         for index in (center - radius).max(0)..=(center + radius).min(input.len() as i64 - 1) {
             let distance = (index as f64 - position) * cutoff;
-            if distance.abs() < 6.0 {
-                let phase = std::f64::consts::PI * distance;
-                let sinc = if distance == 0.0 {
-                    1.0
-                } else {
-                    phase.sin() / phase
-                };
-                let window = (distance * (std::f64::consts::PI / 12.0)).cos().powi(2);
+            if distance.abs() < CROSSINGS {
+                let (sinc, window) = tap(distance);
                 sum += f64::from(input[index as usize]) * cutoff * sinc * window;
             }
         }

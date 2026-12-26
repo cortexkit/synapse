@@ -13,6 +13,7 @@ fn base64_encode(bytes: &[u8]) -> String {
     STANDARD.encode(bytes)
 }
 use std::io::{Read, Seek, SeekFrom, Write};
+use transcribe_host::Recording;
 
 mod asr;
 mod persistence;
@@ -46,6 +47,8 @@ pub(super) struct Runtime {
     resting: Mutex<BTreeMap<String, tokio::time::Instant>>,
     unwritten: results::Unwritten,
     leftovers: persistence::Leftovers,
+    /// Uploads whose file is being written or checked.
+    uploads: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
     store_cleaned_ms: Mutex<Option<u64>>,
     /// Signalled when a queued job is cancelled or passes its deadline.
     changed: tokio::sync::Notify,
@@ -379,19 +382,24 @@ pub(super) async fn handle(
         let (state, owner, method) = (state.clone(), owner.to_owned(), method.to_owned());
         blocking(move || {
             let owner = owner.as_str();
+            // These two work on files, which can take long. They take the gate
+            // themselves, and only while they read or change the store.
+            match method.as_str() {
+                "media.upload_append" => return persistence::upload_append(&state, owner, params),
+                "media.upload_commit" => return persistence::upload_commit(&state, owner, params),
+                _ => {}
+            }
             let _gate = state.runtime.media.gate.lock().expect("media gate");
-            persistence::sweep(&state, clock_ms(&state)).and_then(|_| match method.as_str() {
+            match method.as_str() {
                 "media.upload_begin" => persistence::upload_begin(&state, owner, params),
-                "media.upload_append" => persistence::upload_append(&state, owner, params),
                 "media.upload_status" => persistence::upload_status(&state, owner, params),
-                "media.upload_commit" => persistence::upload_commit(&state, owner, params),
                 "media.read" => persistence::read(&state, owner, params),
                 "media.status" | "media.result" | "media.cancel" => {
                     persistence::job_answer(&state, owner, &method, params)
                 }
                 "certify.transcribe_observation" => persistence::observation(&state, owner, params),
                 _ => Err(fault("unknown_method", None)),
-            })
+            }
         })
         .await
     };
@@ -440,68 +448,91 @@ async fn submit(state: Arc<ModuleState>, owner: &str, params: Value) -> Answer<V
     if !(1..=128).contains(&client.chars().count()) {
         return Err(invalid("client_job_id"));
     }
-    let admitted = {
-        let (state, owner) = (state.clone(), owner.to_owned());
-        blocking(move || admit_submission(&state, &owner, params)).await?
+    let (state, owner) = (state.clone(), owner.to_owned());
+    // The job's runner starts in the task that records the job. A caller that
+    // goes away drops this future but not that task, so it can't leave behind a
+    // job that nobody runs.
+    let id = blocking(move || {
+        Ok(match admit_submission(&state, &owner, params)? {
+            Admission::Replay(id) => id,
+            Admission::Job {
+                id,
+                entry,
+                backend,
+                guard,
+                duration_failure,
+                asr_options,
+            } => {
+                tokio::spawn(run_job(
+                    state,
+                    id.clone(),
+                    entry,
+                    backend,
+                    guard,
+                    duration_failure,
+                    asr_options,
+                ));
+                id
+            }
+        })
+    })
+    .await?;
+    Ok(json!({"job_id":id}))
+}
+
+async fn run_job(
+    state: Arc<ModuleState>,
+    job_id: String,
+    entry: catalog::CatalogEntry,
+    backend: catalog::CatalogBackend,
+    guard: AdmissionGuard,
+    duration_failure: Option<Fault>,
+    asr_options: Option<(asr::Options, f64)>,
+) {
+    let lane = backend.lane_id(&entry.id);
+    // Returning here drops the admission guards with the task.
+    let Some(mut owner) = wait_for_lane(&state, &job_id, &lane).await else {
+        return;
     };
-    let (id, entry, backend, guard, duration_failure, asr_options) = match admitted {
-        Admission::Replay(id) => return Ok(json!({"job_id":id})),
-        Admission::Job {
-            id,
-            entry,
-            backend,
-            guard,
-            duration_failure,
-            asr_options,
-        } => (id, entry, backend, guard, duration_failure, asr_options),
-    };
-    let job_id = id.clone();
-    tokio::spawn(async move {
-        let lane = backend.lane_id(&entry.id);
-        // Returning here drops the admission guards with the task.
-        let Some(mut owner) = wait_for_lane(&state, &job_id, &lane).await else {
+    let asr = if let Some((options, duration_ms)) =
+        asr_options.filter(|_| duration_failure.is_none())
+    {
+        let Some(pass) = asr::wait(&state, &job_id, &backend, options, duration_ms).await else {
             return;
         };
-        let asr = if let Some((options, duration_ms)) =
-            asr_options.filter(|_| duration_failure.is_none())
-        {
-            let Some(pass) = asr::wait(&state, &job_id, &backend, options, duration_ms).await
-            else {
+        Some(pass)
+    } else {
+        None
+    };
+    let _ = tokio::task::spawn_blocking(move || {
+        let cached = &mut *owner;
+        let _pause_guard = guard;
+        match persistence::start(&state, &job_id) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                tracing::error!(error = %error.0, "media job could not be started");
+                results::finish(&state, &job_id, Err(results::not_saved()));
                 return;
-            };
-            Some(pass)
-        } else {
-            None
-        };
-        let _ = tokio::task::spawn_blocking(move || {
-            let cached = &mut *owner;
-            let _pause_guard = guard;
-            match persistence::start(&state, &job_id) {
-                Ok(true) => {}
-                Ok(false) => return,
-                Err(error) => {
-                    tracing::error!(error = %error.0, "media job could not be started");
-                    results::finish(&state, &job_id, Err(results::not_saved()));
-                    return;
-                }
             }
-            let result = if let Some(error) = duration_failure {
-                Err(error)
-            } else {
-                persistence::job_audio(&state, &job_id).and_then(|bytes| match asr {
-                    Some(pass) => asr::run(&state, &entry, &backend, &bytes, cached, pass?),
-                    None => run(&state, &entry, &backend, &bytes, cached, true),
+        }
+        let result = if let Some(error) = duration_failure {
+            Err(error)
+        } else {
+            persistence::job_audio(&state, &job_id)
+                .and_then(|bytes| decode(&bytes))
+                .and_then(|recording| match asr {
+                    Some(pass) => asr::run(&state, &entry, &backend, &recording, cached, pass?),
+                    None => run(&state, &entry, &backend, &recording, cached, true),
                 })
-            };
-            note_rest(&state.runtime, &lane, cached);
-            // Before the job shows as done, so whoever sees it done also sees
-            // its lane as just used.
-            residency::finished(&state.runtime, lane, &backend);
-            results::finish(&state, &job_id, result);
-        })
-        .await;
-    });
-    Ok(json!({"job_id":id}))
+        };
+        note_rest(&state.runtime, &lane, cached);
+        // Before the job shows as done, so whoever sees it done also sees
+        // its lane as just used.
+        residency::finished(&state.runtime, lane, &backend);
+        results::finish(&state, &job_id, result);
+    })
+    .await;
 }
 
 type AdmissionGuard = (
@@ -641,7 +672,6 @@ fn admit_submission(state: &Arc<ModuleState>, owner: &str, params: Value) -> Ans
     let client = string(&params, "client_job_id")?.to_owned();
     {
         let _gate = state.runtime.media.gate.lock().expect("media gate");
-        persistence::sweep(state, clock_ms(state))?;
         if let Some(id) = persistence::replay(state, owner, &client, &binding)? {
             return Ok(Admission::Replay(id));
         }
@@ -707,8 +737,10 @@ fn admit_submission(state: &Arc<ModuleState>, owner: &str, params: Value) -> Ans
         None
     };
     if inline.is_some() {
-        // Refuse a full store before writing the staged file.
-        persistence::capacity(state, audio.bytes)?;
+        // Refuse a full store before writing the staged file. This only looks:
+        // the audio isn't checked yet, and bad audio must not cost another
+        // caller a recording.
+        persistence::find_room(state, audio.bytes)?;
     }
     drop(gate);
 
@@ -872,11 +904,15 @@ async fn wait_while_queued<T>(
     }
 }
 
+fn decode(wav: &[u8]) -> Answer<Recording> {
+    Recording::decode(wav).map_err(|_| invalid("audio"))
+}
+
 fn run(
     state: &ModuleState,
     entry: &catalog::CatalogEntry,
     backend: &catalog::CatalogBackend,
-    audio: &[u8],
+    audio: &Recording,
     cached: &mut Lane,
     observe: bool,
 ) -> Answer<Value> {
@@ -884,7 +920,7 @@ fn run(
     {
         let run = state.runtime.media.runner.lock().unwrap().clone();
         if let Some(run) = run.filter(|_| observe) {
-            return checked_output(run(&backend.lane_id(&entry.id), audio)?);
+            return checked_output(run(&backend.lane_id(&entry.id), &audio.wav)?);
         }
     }
     let lane = catalog_transcribe_lane(entry, backend).map_err(wire)?;
@@ -909,14 +945,10 @@ fn run(
             transcribe_host::TranscribeHostError::Audio(_)
             | transcribe_host::TranscribeHostError::DurationLimit(_) => invalid("audio"),
             error => {
-                let audio_duration_ms = synapse_speech::inspect_wav(audio)
-                    .ok()
-                    .map(|wav| wav.duration_ms());
                 tracing::warn!(
                     target: "media",
                     lane_id = %catalog::lane_id(&entry.id, &backend.backend),
-                    audio_bytes = audio.len(),
-                    audio_duration_ms,
+                    audio_duration_ms = audio.duration_ms(),
                     %error,
                     "speech engine failed"
                 );
@@ -1087,7 +1119,8 @@ async fn observe_rerun(state: Arc<ModuleState>, owner: &str, params: Value) -> A
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                run(&state, &entry, &backend, &bytes, &mut cached, false)
+                let recording = decode(&bytes)?;
+                run(&state, &entry, &backend, &recording, &mut cached, false)
             }))
             .unwrap_or_else(|_| Err(fault("engine_crashed", None)));
             note_rest(&state.runtime, &lane, &cached);

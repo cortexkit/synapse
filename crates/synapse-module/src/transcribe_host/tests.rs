@@ -185,17 +185,16 @@ fn transcribe_host_self_check_keeps_observe_off_and_refuses_audio_before_worker_
     profile.max_duration_ms = 100;
     let host = TranscribeHost::worker_for_test(profile, engine, model);
     let result = host
-        .transcribe_self_check(&audio, |_| panic!("not a Metal lane"))
+        .transcribe_self_check(&Recording::decode(&audio).unwrap(), |_| {
+            panic!("not a Metal lane")
+        })
         .unwrap();
     assert!(result.transcript.no_speech);
     assert!(result.observation.is_none());
     assert!(result.transcript_frame.is_empty());
+    assert!(Recording::decode(b"not a WAV").is_err());
     assert!(matches!(
-        host.transcribe(b"not a WAV", |_| {}),
-        Err(TranscribeHostError::Audio(_))
-    ));
-    assert!(matches!(
-        host.transcribe(&wav(1601, 16_000), |_| {}),
+        host.transcribe(&Recording::decode(&wav(1601, 16_000)).unwrap(), |_| {}),
         Err(TranscribeHostError::DurationLimit(_))
     ));
     assert_eq!(calls.load(Ordering::Relaxed), 1);

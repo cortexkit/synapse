@@ -8,7 +8,7 @@ use synapse_core::{
     TranscribeRequest, ValidatedArtifact, WorkerResponse,
 };
 use synapse_engine_owned::transcribe::{OwnedMetalTranscribeEngine, Progress};
-use synapse_speech::{Frontend, Tokenizer, Transcript};
+use synapse_speech::{Frontend, Tokenizer, Transcript, WavInfo};
 
 use crate::worker_host::{WorkerEngine, WorkerHostConfig, WorkerHostError};
 
@@ -95,21 +95,61 @@ pub struct PreparedTranscription {
     audio_duration_ms: f64,
 }
 
+/// A recording decoded and resampled once, for every model that hears it.
+pub struct Recording {
+    /// Mono samples at 16 kHz.
+    samples: Vec<f32>,
+    /// Length, rate and channels as sent.
+    source: WavInfo,
+    /// The file itself, for scripted engines that check what they were given.
+    #[cfg(test)]
+    pub(crate) wav: Vec<u8>,
+}
+
+impl Recording {
+    pub fn decode(wav: &[u8]) -> synapse_speech::Result<Self> {
+        let audio = synapse_speech::decode_wav(wav)?;
+        Ok(Self {
+            source: WavInfo {
+                sample_frames: audio.samples.len() as u64,
+                sample_rate: audio.sample_rate,
+                channels: audio.channels,
+            },
+            samples: audio.into_samples_16khz()?,
+            #[cfg(test)]
+            wav: wav.to_vec(),
+        })
+    }
+
+    pub fn samples_16khz(&self) -> &[f32] {
+        &self.samples
+    }
+
+    pub fn duration_ms(&self) -> u64 {
+        self.source.duration_ms()
+    }
+}
+
 pub fn prepare_wav(
     profile: &TranscribeProfile,
-    audio: &[u8],
+    wav: &[u8],
     mode: ObservationMode,
 ) -> Result<PreparedTranscription, TranscribeHostError> {
-    let audio = synapse_speech::decode_wav(audio)?;
-    let duration_ms = audio.duration_ms();
-    // The resampler's ceiling length is known before allocating/resampling. Use
-    // that exact count for admission, including the input-duration refusal.
-    let samples = (audio.samples.len() as u64 * 16_000).div_ceil(audio.sample_rate as u64) as usize;
-    let valid_encoder_frames = synapse_speech::valid_encoder_frames(samples as u64) as usize;
+    prepare(profile, &Recording::decode(wav)?, mode)
+}
+
+fn prepare(
+    profile: &TranscribeProfile,
+    recording: &Recording,
+    mode: ObservationMode,
+) -> Result<PreparedTranscription, TranscribeHostError> {
+    let duration_ms = recording.duration_ms();
+    let samples = recording.samples.len() as u64;
+    let valid_encoder_frames = synapse_speech::valid_encoder_frames(samples) as usize;
     // A clip shorter than one mel hop leaves no valid frame for any engine to
     // encode. That is a property of the audio, so refuse it as invalid audio
     // here rather than let every engine reject it as a retryable fault.
-    if synapse_speech::valid_mel_frames(samples as u64) == 0 {
+    if synapse_speech::valid_mel_frames(samples) == 0 {
         return Err(synapse_speech::Error::InvalidAudio("shorter than one mel hop").into());
     }
     // Keep the numerical profile intact for identity and worker negotiation;
@@ -131,7 +171,7 @@ pub fn prepare_wav(
             max_encoder_frames: profile.max_encoder_frames,
         }));
     }
-    let features = Frontend::new().process_samples(&audio.samples_16khz()?)?;
+    let features = Frontend::new().process_samples(&recording.samples)?;
     Ok(PreparedTranscription {
         request: TranscribeRequest {
             mel: features.values,
@@ -141,7 +181,8 @@ pub fn prepare_wav(
         },
         duration_ms,
         valid_encoder_frames,
-        audio_duration_ms: audio.samples.len() as f64 * 1000.0 / audio.sample_rate as f64,
+        audio_duration_ms: recording.source.sample_frames as f64 * 1000.0
+            / f64::from(recording.source.sample_rate),
     })
 }
 
@@ -429,20 +470,20 @@ impl TranscribeHost {
     /// the worker response before discarding that job's result.
     pub fn transcribe(
         &self,
-        wav: &[u8],
+        recording: &Recording,
         metal_progress: impl FnMut(Progress),
     ) -> Result<TranscribeResult, TranscribeHostError> {
-        self.transcribe_mode(wav, self.mode, metal_progress)
+        self.transcribe_mode(recording, self.mode, metal_progress)
     }
 
     /// Self-checks use the same audio and engine path but never request
     /// certification tensors, even on a certification-mode host.
     pub fn transcribe_self_check(
         &self,
-        wav: &[u8],
+        recording: &Recording,
         metal_progress: impl FnMut(Progress),
     ) -> Result<TranscribeResult, TranscribeHostError> {
-        self.transcribe_mode(wav, ObservationMode::Serving, metal_progress)
+        self.transcribe_mode(recording, ObservationMode::Serving, metal_progress)
     }
 
     pub fn profile(&self) -> &TranscribeProfile {
@@ -459,12 +500,12 @@ impl TranscribeHost {
 
     fn transcribe_mode(
         &self,
-        wav: &[u8],
+        recording: &Recording,
         mode: ObservationMode,
         metal_progress: impl FnMut(Progress),
     ) -> Result<TranscribeResult, TranscribeHostError> {
         let start = std::time::Instant::now();
-        let prepared = prepare_wav(&self.profile, wav, mode)?;
+        let prepared = prepare(&self.profile, recording, mode)?;
         let frontend = start.elapsed();
         let mut result = self.transcribe_prepared(prepared, metal_progress)?;
         result

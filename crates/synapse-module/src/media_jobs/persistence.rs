@@ -101,14 +101,13 @@ fn delete_object(state: &ModuleState, kind: &str, id: &str) -> Answer<bool> {
 /// Whether a queued or running job still needs object `o`.
 const IN_USE: &str =
     "EXISTS(SELECT 1 FROM media_jobs j WHERE j.object_id=o.id AND j.state IN ('queued','running'))";
+/// Whether a job has not ended, or is still kept at the time that the statement
+/// gets as its third parameter. The column `expired` alone can't tell, because
+/// only the sweep sets it.
+const JOB_CURRENT: &str = "(state IN ('queued','running') OR retained_ms>?3)";
 
-/// Checks that `bytes` more fit into the storage limit. If they don't, it
-/// first deletes recordings of finished jobs, the longest unused first: their
-/// result is stored, and a repeated submit compares hashes, so nothing needs
-/// the audio any more. After those it gives up uploads that have been silent
-/// for `UPLOAD_IDLE_MS`, the longest silent first. It deletes no more than the
-/// new recording needs, and nothing if that wouldn't make enough room.
-pub(super) fn capacity(state: &ModuleState, bytes: u64) -> Answer<()> {
+/// By how much `bytes` more exceed the storage limit.
+fn missing_room(state: &ModuleState, bytes: u64) -> Answer<u64> {
     let reserved: u64 = db(state, |c| {
         c.query_row(
             "SELECT coalesce(sum(bytes),0) FROM media_objects WHERE state != 'gone'",
@@ -116,13 +115,25 @@ pub(super) fn capacity(state: &ModuleState, bytes: u64) -> Answer<()> {
             |r| row_u64(r, 0),
         )
     })?;
-    let mut missing = reserved.saturating_add(bytes).saturating_sub(STORAGE_MAX);
-    if missing == 0 {
-        return Ok(());
+    Ok(reserved.saturating_add(bytes).saturating_sub(STORAGE_MAX))
+}
+/// Checks that `bytes` more fit into the storage limit, or can be made to fit.
+/// Returns how many bytes are missing for that and which recordings can be given
+/// up. Those of finished jobs come first, the longest unused first: their result
+/// is stored, and a repeated submit compares hashes, so nothing needs the audio
+/// any more. After those come uploads that have been silent for
+/// `UPLOAD_IDLE_MS`, the longest silent first. Refuses if all of them together
+/// wouldn't make enough room. This deletes only what has expired.
+pub(super) fn find_room(state: &ModuleState, bytes: u64) -> Answer<(u64, Vec<(String, u64)>)> {
+    if missing_room(state, bytes)? == 0 {
+        return Ok((0, Vec::new()));
     }
     let now = clock_ms(state);
-    // An open upload's row holds the end of its hour, counted from its last data.
-    let silent = sql_i64(now.saturating_add(RETENTION_MS - UPLOAD_IDLE_MS)).map_err(internal)?;
+    sweep(state, now)?;
+    let missing = missing_room(state, bytes)?;
+    if missing == 0 {
+        return Ok((0, Vec::new()));
+    }
     let expendable: Vec<(String, u64)> = db(state, |c| {
         let mut q = c.prepare(&format!(
             "SELECT id,bytes FROM media_objects o WHERE kind='audio' AND (
@@ -132,25 +143,43 @@ pub(super) fn capacity(state: &ModuleState, bytes: u64) -> Answer<()> {
              ORDER BY state='open',retained_ms,rowid"
         ))?;
         let rows = q
-            .query_map([silent], |r| Ok((r.get(0)?, row_u64(r, 1)?)))?
+            .query_map([sql_i64(silent_until(now))?], |r| {
+                Ok((r.get(0)?, row_u64(r, 1)?))
+            })?
             .collect();
         rows
     })?;
-    if expendable.iter().map(|(_, size)| size).sum::<u64>() >= missing {
-        for (id, size) in expendable {
-            if missing == 0 {
-                break;
-            }
-            if delete_object(state, "audio", &id)? {
-                missing = missing.saturating_sub(size);
-            }
+    if expendable.iter().map(|(_, size)| size).sum::<u64>() < missing {
+        return Err(no_room(state, now)?);
+    }
+    Ok((missing, expendable))
+}
+/// Makes `bytes` more fit into the storage limit, as `find_room` describes it. It
+/// deletes no more than the new recording needs.
+pub(super) fn make_room(state: &ModuleState, bytes: u64) -> Answer<()> {
+    let (mut missing, expendable) = find_room(state, bytes)?;
+    for (id, size) in expendable {
+        if missing == 0 {
+            break;
+        }
+        if delete_object(state, "audio", &id)? {
+            missing = missing.saturating_sub(size);
         }
     }
-    if missing == 0 {
-        return Ok(());
+    if missing > 0 {
+        return Err(no_room(state, clock_ms(state))?);
     }
-    // The next moment at which more space can be had: an object expires, or an
-    // upload has been silent long enough to be given up.
+    Ok(())
+}
+/// An open upload's row holds the end of its hour, counted from its last data.
+/// Uploads that end by this time have been silent for `UPLOAD_IDLE_MS`.
+fn silent_until(now: u64) -> u64 {
+    now.saturating_add(RETENTION_MS - UPLOAD_IDLE_MS)
+}
+/// The refusal of a new recording for lack of room, with the wait until the next
+/// moment at which more can be had: an object expires, or an upload has been
+/// silent long enough to be given up.
+fn no_room(state: &ModuleState, now: u64) -> Answer<Fault> {
     let next: Option<u64> = db(state, |c| {
         c.query_row(
             &format!(
@@ -159,7 +188,7 @@ pub(super) fn capacity(state: &ModuleState, bytes: u64) -> Answer<()> {
                  FROM media_objects o
                  WHERE state IN ('open','committed') AND retained_ms>?1 AND NOT {IN_USE}"
             ),
-            [sql_i64(now)?, silent],
+            [sql_i64(now)?, sql_i64(silent_until(now))?],
             |r| row_optional_u64(r, 0),
         )
     })?;
@@ -170,7 +199,7 @@ pub(super) fn capacity(state: &ModuleState, bytes: u64) -> Answer<()> {
     // Without such a moment in sight, all space belongs to jobs that are still
     // waiting or running; one of them may be done in a minute.
     full.0["detail"]["retry_after_ms"] = json!(next.map_or(60_000, |at| at - now));
-    Err(full)
+    Ok(full)
 }
 #[derive(Debug)]
 struct Object {
@@ -182,8 +211,10 @@ struct Object {
     received: u64,
     kind: String,
 }
+/// The object as callers may see it. One whose time is over counts as gone, even
+/// if the sweep hasn't deleted its file yet.
 fn object(state: &ModuleState, owner: &str, id: &str, code: &str) -> Answer<Object> {
-    db(state, |c| c.query_row("SELECT id,mime,bytes,sha256,state,received,kind FROM media_objects WHERE owner=?1 AND id=?2", params![owner,id], |r| Ok(Object {id:r.get(0)?,mime:r.get(1)?,bytes:row_u64(r, 2)?,sha256:r.get(3)?,state:r.get(4)?,received:row_u64(r, 5)?,kind:r.get(6)?})).optional())?.ok_or_else(|| fault(code,None))
+    db(state, |c| c.query_row(&format!("SELECT id,mime,bytes,sha256,CASE WHEN state IN ('open','committed') AND retained_ms<=?3 AND NOT {IN_USE} THEN 'gone' ELSE state END,received,kind FROM media_objects o WHERE owner=?1 AND id=?2"), params![owner,id,sql_i64(clock_ms(state))?], |r| Ok(Object {id:r.get(0)?,mime:r.get(1)?,bytes:row_u64(r, 2)?,sha256:r.get(3)?,state:r.get(4)?,received:row_u64(r, 5)?,kind:r.get(6)?})).optional())?.ok_or_else(|| fault(code,None))
 }
 /// The recording was deleted: its time was over, or another one needed the
 /// space. `code` is `upload_gone` for the upload itself and `unknown_object` for
@@ -203,22 +234,24 @@ fn usable(o: &Object) -> Answer<()> {
 }
 /// Starts the retention hour again for the job or object `id`, and for
 /// everything that belongs to the same job: the job, its recording and its
-/// result expire together.
+/// result expire together. A job whose time is over already stays expired.
 fn extend(state: &ModuleState, id: &str, now: u64) -> Answer<()> {
-    const JOBS: &str = "expired=0 AND (id=?1 OR object_id=?1 OR result_object=?1)";
+    let jobs =
+        format!("expired=0 AND {JOB_CURRENT} AND (id=?1 OR object_id=?1 OR result_object=?1)");
     mutate(state, |t| {
         let retained = sql_i64(now.saturating_add(RETENTION_MS))?;
+        let now = sql_i64(now)?;
         t.execute(
             &format!(
                 "UPDATE media_objects SET retained_ms=max(retained_ms,?2) WHERE id=?1
-                 OR id IN (SELECT object_id FROM media_jobs WHERE {JOBS})
-                 OR id IN (SELECT result_object FROM media_jobs WHERE {JOBS})"
+                 OR id IN (SELECT object_id FROM media_jobs WHERE {jobs})
+                 OR id IN (SELECT result_object FROM media_jobs WHERE {jobs})"
             ),
-            params![id, retained],
+            params![id, retained, now],
         )?;
         t.execute(
-            &format!("UPDATE media_jobs SET retained_ms=max(retained_ms,?2) WHERE {JOBS}"),
-            params![id, retained],
+            &format!("UPDATE media_jobs SET retained_ms=max(retained_ms,?2) WHERE {jobs}"),
+            params![id, retained, now],
         )?;
         Ok(())
     })
@@ -235,7 +268,7 @@ pub(super) fn upload_begin(state: &ModuleState, owner: &str, p: Value) -> Answer
     if p.bytes > UPLOAD_MAX {
         return Err(fault("input_too_large", Some("audio")));
     }
-    capacity(state, p.bytes)?;
+    make_room(state, p.bytes)?;
     let id = new_id(state)?;
     create(state, &id, &[])?;
     let result = mutate(state, |t| {
@@ -248,13 +281,50 @@ pub(super) fn upload_begin(state: &ModuleState, owner: &str, p: Value) -> Answer
     result?;
     Ok(json!({"upload_id":id}))
 }
+/// The lock of one upload. Its appends and its commit write and read the file
+/// without the media gate, so they take turns with this instead. Take it before
+/// the gate, never while holding the gate.
+fn upload_turn(runtime: &RuntimeState, id: &str) -> Arc<Mutex<()>> {
+    let mut uploads = runtime.media.uploads.lock().expect("upload turns");
+    uploads.retain(|_, turn| Arc::strong_count(turn) > 1);
+    uploads.entry(id.to_owned()).or_default().clone()
+}
+/// The upload, unless its recording was deleted. Whoever worked on the file
+/// without the gate asks again before changing the row, because the upload can be
+/// given up meanwhile.
+fn kept_upload(state: &ModuleState, owner: &str, id: &str) -> Answer<Object> {
+    let o = object(state, owner, id, "unknown_upload")?;
+    if o.state == "gone" {
+        return Err(gone("upload_gone"));
+    }
+    Ok(o)
+}
+/// Writes `bytes` at `offset` and cuts off what follows. The database is
+/// authoritative after an interrupted append, so this overwrites a file tail
+/// that it never recorded.
+fn write_at(path: &Path, offset: u64, bytes: &[u8]) -> std::io::Result<()> {
+    let mut f = fs::OpenOptions::new().write(true).open(path)?;
+    f.set_len(offset)?;
+    f.seek(SeekFrom::Start(offset))?;
+    f.write_all(bytes)?;
+    f.sync_all()
+}
+/// Size and SHA-256 of a file, without holding the file in memory.
+fn hash_file(path: &Path) -> std::io::Result<(u64, String)> {
+    let mut hash = Sha256::new();
+    let bytes = std::io::copy(&mut fs::File::open(path)?, &mut hash)?;
+    Ok((bytes, format!("{:x}", hash.finalize())))
+}
 pub(super) fn upload_append(state: &ModuleState, owner: &str, p: Value) -> Answer<Value> {
     let p: objects::UploadAppendRequest = parse(p, "params")?;
-    let o = object(state, owner, &p.upload_id, "unknown_upload")?;
-    match o.state.as_str() {
-        "gone" => return Err(gone("upload_gone")),
-        "committed" => return Err(invalid("upload_id")),
-        _ => {}
+    let turn = upload_turn(&state.runtime, &p.upload_id);
+    let _turn = turn.lock().expect("upload turn");
+    let o = {
+        let _gate = state.runtime.media.gate.lock().expect("media gate");
+        kept_upload(state, owner, &p.upload_id)?
+    };
+    if o.state != "open" {
+        return Err(invalid("upload_id"));
     }
     let bytes = objects::check_upload_append(&p, o.received).map_err(|e| {
         let mut error = fault(&e.code, None);
@@ -263,20 +333,15 @@ pub(super) fn upload_append(state: &ModuleState, owner: &str, p: Value) -> Answe
         }
         error
     })?;
-    if o.received.saturating_add(bytes.len() as u64) > o.bytes {
+    let received = o.received.saturating_add(bytes.len() as u64);
+    if received > o.bytes {
         return Err(fault("upload_size_mismatch", None));
     }
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .open(path(state, &o.id)?)
-        .map_err(internal)?;
-    // The database is authoritative after an interrupted append. Overwrite an
-    // uncommitted file tail rather than accepting bytes SQLite never recorded.
-    f.set_len(o.received).map_err(internal)?;
-    f.seek(SeekFrom::Start(o.received)).map_err(internal)?;
-    f.write_all(&bytes).map_err(internal)?;
-    f.sync_all().map_err(internal)?;
-    let received = o.received + bytes.len() as u64;
+    let written =
+        path(state, &o.id).and_then(|path| write_at(&path, o.received, &bytes).map_err(internal));
+    let _gate = state.runtime.media.gate.lock().expect("media gate");
+    kept_upload(state, owner, &p.upload_id)?;
+    written?;
     mutate(state, |t| {
         t.execute(
             "UPDATE media_objects SET received=?2,retained_ms=?3 WHERE id=?1",
@@ -297,13 +362,28 @@ pub(super) fn upload_status(state: &ModuleState, owner: &str, p: Value) -> Answe
 }
 pub(super) fn upload_commit(state: &ModuleState, owner: &str, p: Value) -> Answer<Value> {
     let p: objects::UploadCommitRequest = parse(p, "params")?;
-    let o = object(state, owner, &p.upload_id, "unknown_upload")?;
-    if o.state == "gone" {
-        return Err(gone("upload_gone"));
-    }
+    let turn = upload_turn(&state.runtime, &p.upload_id);
+    let _turn = turn.lock().expect("upload turn");
+    let o = {
+        let _gate = state.runtime.media.gate.lock().expect("media gate");
+        kept_upload(state, owner, &p.upload_id)?
+    };
     if o.state == "open" {
-        let bytes = fs::read(path(state, &o.id)?).map_err(internal)?;
-        objects::verify_object(&bytes, o.bytes, &o.sha256).map_err(|e| fault(&e.code, None))?;
+        // The file can hold bytes of an append that was refused at the end. Only
+        // the recorded count says what the caller was told has arrived.
+        if o.received != o.bytes {
+            return Err(fault("upload_size_mismatch", None));
+        }
+        let hashed = path(state, &o.id).and_then(|path| hash_file(&path).map_err(internal));
+        let _gate = state.runtime.media.gate.lock().expect("media gate");
+        kept_upload(state, owner, &p.upload_id)?;
+        let (bytes, sha256) = hashed?;
+        if bytes != o.bytes {
+            return Err(fault("upload_size_mismatch", None));
+        }
+        if sha256 != o.sha256 {
+            return Err(fault("upload_sha256_mismatch", None));
+        }
         mutate(state, |t| {
             t.execute(
                 "UPDATE media_objects SET state='committed',retained_ms=?2 WHERE id=?1",
@@ -399,7 +479,7 @@ pub(super) fn discard(state: &ModuleState, id: &str) {
 /// queue (started, cancelled, expired or otherwise terminal).
 pub(super) fn queued_deadline(state: &ModuleState, id: &str) -> Answer<Option<Option<u64>>> {
     let _gate = state.runtime.media.gate.lock().expect("media gate");
-    expire_deadlines(state, clock_ms(state))?;
+    check_deadline(state, id, clock_ms(state))?;
     let row: Option<(String, Option<u64>)> = db(state, |c| {
         c.query_row(
             "SELECT state,deadline_ms FROM media_jobs WHERE id=?1",
@@ -431,17 +511,27 @@ pub(super) fn replay(
     client: &str,
     binding: &Value,
 ) -> Answer<Option<String>> {
-    let row: Option<(String, String)> = db(state, |c| {
+    let cutoff = clock_ms(state).saturating_sub(TOMBSTONE_MS);
+    let row: Option<(String, String, bool)> = db(state, |c| {
         c.query_row(
-            "SELECT id,binding FROM media_jobs WHERE owner=?1 AND client_id=?2",
-            params![owner, client],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            &format!(
+                "SELECT id,binding,NOT {JOB_CURRENT} FROM media_jobs WHERE owner=?1 AND client_id=?2"
+            ),
+            params![owner, client, sql_i64(cutoff)?],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()
     })?;
-    let Some((id, old)) = row else {
+    let Some((id, old, forgotten)) = row else {
         return Ok(None);
     };
+    if forgotten {
+        // The next sweep would delete the row, but the client_job_id is free now.
+        mutate(state, |t| {
+            t.execute("DELETE FROM media_jobs WHERE id=?1", [&id])
+        })?;
+        return Ok(None);
+    }
     let old: Value = serde_json::from_str(&old).map_err(internal)?;
     for key in ["kind", "input", "model", "decision_id", "deadline_ms"] {
         if old[key] != binding[key] {
@@ -453,8 +543,8 @@ pub(super) fn replay(
 pub(super) fn check_lane_capacity(state: &ModuleState, lane: &str) -> Answer<()> {
     let n: u64 = db(state, |c| {
         c.query_row(
-            "SELECT count(*) FROM media_jobs WHERE lane=?1 AND state IN ('queued','running')",
-            [lane],
+            "SELECT count(*) FROM media_jobs WHERE lane=?1 AND state IN ('queued','running') AND (deadline_ms IS NULL OR deadline_ms>?2)",
+            params![lane, sql_i64(clock_ms(state))?],
             |r| row_u64(r, 0),
         )
     })?;
@@ -464,8 +554,9 @@ pub(super) fn check_lane_capacity(state: &ModuleState, lane: &str) -> Answer<()>
         Ok(())
     }
 }
-/// Records the job, and for inline audio the object staged by `stage`. Call
-/// under the media gate.
+/// Records the job, and for inline audio the object staged by `stage`. Only a
+/// valid recording gets here, so only now older ones are deleted to make room
+/// for it. Call under the media gate.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn admit(
     state: &ModuleState,
@@ -478,7 +569,7 @@ pub(super) fn admit(
 ) -> Answer<String> {
     let new_object = staged.is_some();
     if new_object {
-        capacity(state, audio.bytes)?;
+        make_room(state, audio.bytes)?;
     }
     let id = new_id(state)?;
     let object_id = match staged {
@@ -519,7 +610,7 @@ pub(super) fn failure(e: Fault) -> Value {
 }
 pub(super) fn start(state: &ModuleState, id: &str) -> Answer<bool> {
     let _gate = state.runtime.media.gate.lock().expect("media gate");
-    expire_deadlines(state, clock_ms(state))?;
+    check_deadline(state, id, clock_ms(state))?;
     mutate(state, |t| {
         Ok(t.execute(
             "UPDATE media_jobs SET state='running' WHERE id=?1 AND state='queued'",
@@ -527,7 +618,22 @@ pub(super) fn start(state: &ModuleState, id: &str) -> Answer<bool> {
         )? == 1)
     })
 }
-pub(super) fn expire_deadlines(state: &ModuleState, now: u64) -> Answer<()> {
+/// Ends job `id` if its deadline has passed. A look at the one row is enough
+/// for nearly every call.
+pub(super) fn check_deadline(state: &ModuleState, id: &str, now: u64) -> Answer<()> {
+    let overdue: bool = db(state, |c| {
+        c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM media_jobs WHERE id=?1 AND state IN ('queued','running') AND deadline_ms<=?2)",
+            params![id, sql_i64(now)?],
+            |r| r.get(0),
+        )
+    })?;
+    if overdue {
+        expire_deadlines(state, now)?;
+    }
+    Ok(())
+}
+fn expire_deadlines(state: &ModuleState, now: u64) -> Answer<()> {
     let error = failure(fault("deadline_exceeded", None)).to_string();
     let expired = mutate(state, |t| {
         t.execute("UPDATE media_objects SET retained_ms=max(retained_ms,?1) WHERE id IN (SELECT object_id FROM media_jobs WHERE state IN ('queued','running') AND deadline_ms <= ?2)",params![sql_i64(now.saturating_add(RETENTION_MS))?,sql_i64(now)?])?;
@@ -546,9 +652,10 @@ pub(super) fn job_answer(
     p: Value,
 ) -> Answer<Value> {
     let id = string(&p, "job_id")?;
-    expire_deadlines(state, clock_ms(state))?;
+    let now = clock_ms(state);
+    check_deadline(state, id, now)?;
     let row: Option<(String, Option<String>, Option<String>, String)> = db(state, |c| {
-        c.query_row("SELECT state,result_object,failure,object_id FROM media_jobs WHERE owner=?1 AND id=?2 AND expired=0",params![owner,id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()
+        c.query_row(&format!("SELECT state,result_object,failure,object_id FROM media_jobs WHERE owner=?1 AND id=?2 AND expired=0 AND {JOB_CURRENT}"),params![owner,id,sql_i64(now)?],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()
     })?;
     let Some((status, result, error, object)) = row else {
         return Err(fault("unknown_job", None));
@@ -600,8 +707,10 @@ pub(super) fn observation(state: &ModuleState, owner: &str, p: Value) -> Answer<
     let page = p["page"].as_u64().ok_or_else(|| invalid("page"))?;
     let known: bool = db(state, |c| {
         c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM media_jobs WHERE owner=?1 AND id=?2 AND expired=0)",
-            params![owner, id],
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM media_jobs WHERE owner=?1 AND id=?2 AND expired=0 AND {JOB_CURRENT})"
+            ),
+            params![owner, id, sql_i64(clock_ms(state))?],
             |r| r.get(0),
         )
     })?;
@@ -620,10 +729,13 @@ pub(super) fn observation(state: &ModuleState, owner: &str, p: Value) -> Answer<
     Ok(json!({"data":base64_encode(&data)}))
 }
 
+/// Ends overdue jobs and deletes what nobody can use any more. Calls check only
+/// the job or object they name, so nothing waits for this: it runs once a
+/// minute, and before a new recording is refused for lack of room.
 pub(super) fn sweep(state: &ModuleState, now: u64) -> Answer<()> {
     expire_deadlines(state, now)?;
     let expired: Vec<(String, String)> = db(state, |c| {
-        let mut q=c.prepare(&format!("SELECT kind,id FROM media_objects o WHERE state NOT IN ('gone','rerun') AND retained_ms<=?1 AND NOT {IN_USE}"))?;
+        let mut q=c.prepare(&format!("SELECT kind,id FROM media_objects o WHERE state IN ('open','committed') AND retained_ms<=?1 AND NOT {IN_USE}"))?;
         let rows = q
             .query_map([sql_i64(now)?], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect();

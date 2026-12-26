@@ -286,14 +286,14 @@ impl Host {
         })
     }
 
-    pub(crate) fn transcribe_wav(
+    pub(crate) fn transcribe_samples(
         &mut self,
-        wav: &[u8],
+        samples_16khz: &[f32],
         terms: &[String],
         language: Option<&str>,
         lane: &str,
     ) -> Result<qwen::ParsedTranscript, WireOperationError> {
-        transcribe_wav(wav, terms, language, &self.tokenizer, |request| {
+        transcribe_samples(samples_16khz, terms, language, &self.tokenizer, |request| {
             self.backend.transcribe(request, Some(lane))
         })
     }
@@ -316,17 +316,16 @@ impl Host {
     }
 }
 
-pub(crate) fn transcribe_wav(
-    wav: &[u8],
+pub(crate) fn transcribe_samples(
+    samples_16khz: &[f32],
     terms: &[String],
     language: Option<&str>,
     tokenizer: &Tokenizer,
     transcribe: impl FnOnce(AsrTranscribeRequest<'_>) -> Result<Vec<u32>, WireOperationError>,
 ) -> Result<qwen::ParsedTranscript, WireOperationError> {
     let invalid = |error: synapse_speech::Error| artifact_invalid_error(error.to_string());
-    let audio = synapse_speech::decode_wav(wav).map_err(invalid)?;
     let features = Frontend::new()
-        .process_samples(&audio.samples_16khz().map_err(invalid)?)
+        .process_samples(samples_16khz)
         .map_err(invalid)?;
     let terms = terms.iter().map(String::as_str).collect::<Vec<_>>();
     let prompt = tokenizer
@@ -388,7 +387,7 @@ impl Backend {
                 .asr_transcribe_with_frames(
                     loaded,
                     AsrTranscribeInput {
-                        mel: request.mel.to_vec(),
+                        mel: request.mel,
                         mel_frames: request.mel_frames,
                         valid_mel_frames: request.valid_mel_frames,
                         observe: request.observe,

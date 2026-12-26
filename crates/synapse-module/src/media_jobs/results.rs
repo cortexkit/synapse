@@ -3,7 +3,7 @@
 //! media-audio folder, which backups leave out. The store keeps the file's
 //! size, hash and lifetime as an object row, so quota, expiry and cleanup treat
 //! it like a recording.
-use super::persistence::{db, directory, expire_deadlines, failure, is_object_id, mutate, new_id};
+use super::persistence::{check_deadline, db, directory, failure, is_object_id, mutate, new_id};
 use super::*;
 use crate::sqlite_integer::sql_i64;
 
@@ -282,12 +282,12 @@ fn record(state: &ModuleState, id: &str, mut outcome: Outcome) {
 }
 
 fn try_record(state: &ModuleState, id: &str, outcome: &mut Outcome) -> Answer<bool> {
-    expire_deadlines(state, clock_ms(state))?;
+    check_deadline(state, id, clock_ms(state))?;
     // A short transcript is worth more than an exact quota: only a result too
     // large for one message can be refused for lack of space.
     let bytes = outcome.file.as_ref().map_or(0, |file| file.bytes);
     if bytes > cortexkit_role_media::MESSAGE_MAX as u64 {
-        match persistence::capacity(state, bytes) {
+        match persistence::make_room(state, bytes) {
             Err(full) if full.0["code"] == "queue_full" => {
                 outcome.discard(state);
                 *outcome = Outcome::failed(full);

@@ -356,7 +356,8 @@ all of these operations with `flow_scope_refused`.
   Refusals include `upload_chunk_too_large`, `upload_offset_mismatch {received}`,
   and `upload_size_mismatch`, without changing the committed offset.
 - **media.upload_status** {upload_id} — query; returns `{state, received}`.
-- **media.upload_commit** {upload_id} — mutate; verifies size and lowercase hex
+- **media.upload_commit** {upload_id} — mutate; refuses `upload_size_mismatch`
+  while `received` is below the stated size, then verifies size and lowercase hex
   SHA-256, then returns `{state: "committed", sha256, mime, bytes}`. The upload id
   becomes the object id. States are `open`, `committed`, `gone`. Unknown/foreign
   uploads give `unknown_upload`; append or commit to an upload that expired, was
@@ -518,7 +519,7 @@ recordings of finished jobs are deleted first, the longest unused first; their
 results stay, and replays compare hashes. After those, open uploads without an
 append for 10 minutes or longer are given up, the longest silent first. No more
 is deleted than the new audio needs, and nothing if that would not make enough
-room. Refusals beyond either bound are
+room or if the new audio is refused. Refusals beyond either bound are
 transient `queue_full` with `retry_after_ms`, before storing any job/audio. For
 the storage bound `retry_after_ms` is the time until the next stored object
 expires or the next open upload has been silent for 10 minutes. A finished job's result of up to 3 MiB is always kept, even if it
@@ -570,7 +571,9 @@ end and last result/read, unless their job has finished and new audio needs the
 space. Terminal jobs/results/replays survive restart; queued/running jobs become
 failed with transient `module_restarted`. An outcome that the store refuses, for
 example on a full disk, is written again every 60 seconds; until then the job
-still shows as queued or running. Retention sweeps remove expired audio and
+still shows as queued or running. A call answers for a job or object whose time
+is over as expired at once. Retention sweeps, once a minute and when new audio
+finds no room, remove expired audio and
 results; startup also removes orphaned files. An expired job keeps only a replay
 tombstone (its replay binding and job id) for 24 hours after its result
 expires: a replay inside that window returns the original id, while

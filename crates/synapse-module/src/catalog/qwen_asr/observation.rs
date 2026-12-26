@@ -195,7 +195,7 @@ impl Host {
                             .asr_transcribe_with_frames(
                                 model,
                                 synapse_worker_host::worker_host::AsrTranscribeInput {
-                                    mel,
+                                    mel: &mel,
                                     mel_frames,
                                     valid_mel_frames,
                                     observe: true,

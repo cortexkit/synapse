@@ -171,6 +171,60 @@ fn resampler_length_zero_edges_and_identity() {
     assert!(resample(&[f32::NAN], 16000).is_err());
 }
 
+/// The plain form of the resampler, which computes the filter anew for every tap.
+fn resample_tap_by_tap(input: &[f32], source_rate: u32) -> Vec<f32> {
+    let count = (input.len() as u64 * 16_000).div_ceil(u64::from(source_rate)) as usize;
+    let cutoff = 0.99 * f64::from(source_rate.min(16_000)) / f64::from(source_rate);
+    let radius = (6.0 / cutoff) as i64 + 1;
+    let mut output = Vec::with_capacity(count);
+    for i in 0..count {
+        let position = i as f64 * f64::from(source_rate) / 16_000.0;
+        let center = position.floor() as i64;
+        let mut sum = 0.0;
+        for index in (center - radius).max(0)..=(center + radius).min(input.len() as i64 - 1) {
+            let distance = (index as f64 - position) * cutoff;
+            if distance.abs() < 6.0 {
+                let phase = std::f64::consts::PI * distance;
+                let sinc = if distance == 0.0 {
+                    1.0
+                } else {
+                    phase.sin() / phase
+                };
+                let window = (distance * (std::f64::consts::PI / 12.0)).cos().powi(2);
+                sum += f64::from(input[index as usize]) * cutoff * sinc * window;
+            }
+        }
+        output.push(sum as f32);
+    }
+    output
+}
+
+#[test]
+fn resampled_audio_is_bit_identical_to_a_filter_computed_for_every_tap() {
+    let mut state = 0x2545_f491u32;
+    let noise: Vec<f32> = (0..20_011)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 16) as f32 / 32_768.0 - 1.0
+        })
+        .collect();
+    // 8, 24 and 8.125 kHz put output samples between input samples at 2, 2 and
+    // 128 places; 44.1 kHz does so at places that f64 can't hold exactly.
+    for rate in [48_000, 32_000, 44_100, 8_000, 24_000, 8_125, 192_000] {
+        // Short inputs end within the reach of a single filter.
+        for length in [1, 2, 7, 40, 1_000, noise.len()] {
+            let input = &noise[..length];
+            let bits =
+                |samples: Vec<f32>| -> Vec<u32> { samples.into_iter().map(f32::to_bits).collect() };
+            assert_eq!(
+                bits(resample(input, rate).unwrap()),
+                bits(resample_tap_by_tap(input, rate)),
+                "{length} samples at {rate} Hz"
+            );
+        }
+    }
+}
+
 struct Stub {
     tokens: Vec<f32>,
     durations: Vec<f32>,

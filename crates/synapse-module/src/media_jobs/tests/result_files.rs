@@ -106,6 +106,8 @@ async fn media_transcripts_stay_out_of_the_store_and_expire_with_their_job() {
     for id in [small, large] {
         assert_eq!(answer(id).await.unwrap_err().0["code"], "unknown_job");
     }
+    // The calls above only say so; maintenance deletes the files.
+    maintain(&state);
     assert!(result_files(&state).is_empty());
     assert_eq!(
         fs::read_dir(persistence::directory(&state).unwrap())

@@ -220,3 +220,170 @@ async fn maintenance_reclaims_store_space_once_a_day() {
     }
     cleanup(root, state).await;
 }
+
+#[tokio::test]
+async fn media_unusable_inline_audio_costs_nobody_a_recording() {
+    let (root, state) = fixture("media-unusable-full", true);
+    let start = now_ms();
+    set_clock(&state, start);
+    let mut uploads = Vec::new();
+    for _ in 0..4 {
+        uploads.push(begin(&state, UPLOAD_MAX).await.unwrap()["upload_id"].clone());
+    }
+    let part = json!({"upload_id":uploads[0],"offset":0,"data":"AAAA"});
+    call(&state, "alice", "media.upload_append", part)
+        .await
+        .unwrap();
+    // From now on a new recording may take the place of a silent upload.
+    set_clock(&state, start + UPLOAD_IDLE_MS);
+    let mut cut_off = audio();
+    cut_off.truncate(cut_off.len() - 2);
+    let mut unusable = request("unusable");
+    unusable["input"]["audio"] = media(&cut_off);
+    let refused = call(&state, "bob", "media.submit", unusable).await;
+    assert_eq!(refused.unwrap_err().0["code"], "invalid_params");
+    for upload in &uploads {
+        assert_eq!(upload_state(&state, upload).await, "open");
+    }
+    let first = json!({"upload_id":uploads[0]});
+    let status = call(&state, "alice", "media.upload_status", first).await;
+    assert_eq!(status.unwrap()["received"], 3);
+
+    let job = call(&state, "alice", "media.submit", request("usable"))
+        .await
+        .unwrap();
+    assert_eq!(
+        done(&state, job["job_id"].as_str().unwrap()).await["status"],
+        "done"
+    );
+    let mut open = 0;
+    for upload in &uploads {
+        open += u32::from(upload_state(&state, upload).await == "open");
+    }
+    assert_eq!(
+        open, 3,
+        "the usable recording takes the place of one upload"
+    );
+    cleanup(root, state).await;
+}
+
+#[tokio::test]
+async fn media_upload_whose_last_append_was_refused_cannot_be_committed() {
+    let (root, state) = fixture("media-append-refused", true);
+    let bytes = audio();
+    let mut facts = media(&bytes);
+    let data = facts.as_object_mut().unwrap().remove("data").unwrap();
+    let id = call(&state, "alice", "media.upload_begin", facts)
+        .await
+        .unwrap()["upload_id"]
+        .clone();
+    let append = json!({"upload_id":id,"offset":0,"data":data});
+    let commit = json!({"upload_id":id});
+    let sql = |sql: &str| {
+        let store = state.store.sqlite();
+        store.with_conn(|c| c.execute_batch(sql)).unwrap();
+    };
+    // The bytes reach the file, but the store refuses to count them.
+    sql(
+        "CREATE TRIGGER disk_full BEFORE UPDATE OF received ON media_objects \
+         BEGIN SELECT RAISE(ABORT,'database or disk is full'); END;",
+    );
+    let refused = call(&state, "alice", "media.upload_append", append.clone()).await;
+    assert_eq!(refused.unwrap_err().0["code"], "store_failure");
+    sql("DROP TRIGGER disk_full;");
+    let early = call(&state, "alice", "media.upload_commit", commit.clone()).await;
+    assert_eq!(early.unwrap_err().0["code"], "upload_size_mismatch");
+    call(&state, "alice", "media.upload_append", append)
+        .await
+        .unwrap();
+    let committed = call(&state, "alice", "media.upload_commit", commit)
+        .await
+        .unwrap();
+    assert_eq!(committed["state"], "committed");
+    cleanup(root, state).await;
+}
+
+/// Puts a named pipe in place of an upload's file. Opening it waits for the
+/// other end, as a slow disk would, for as long as the test wants.
+#[cfg(unix)]
+fn slow_file(state: &ModuleState, upload: &Value) -> PathBuf {
+    let path = persistence::directory(state)
+        .unwrap()
+        .join(upload.as_str().unwrap());
+    fs::remove_file(&path).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&path).status();
+    assert!(made.unwrap().success());
+    path
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn media_upload_file_work_holds_up_no_other_call() {
+    let (root, state) = fixture("media-upload-slow-disk", true);
+    let start = now_ms();
+    set_clock(&state, start);
+    let bytes = audio();
+    let mut facts = media(&bytes);
+    let data = facts.as_object_mut().unwrap().remove("data").unwrap();
+    for case in ["append", "commit", "gone"] {
+        let id = call(&state, "alice", "media.upload_begin", facts.clone())
+            .await
+            .unwrap()["upload_id"]
+            .clone();
+        let append = json!({"upload_id":id,"offset":0,"data":data});
+        let (method, params) = if case == "append" {
+            ("media.upload_append", append)
+        } else {
+            call(&state, "alice", "media.upload_append", append)
+                .await
+                .unwrap();
+            ("media.upload_commit", json!({"upload_id":id}))
+        };
+        let path = slow_file(&state, &id);
+        let working = tokio::spawn({
+            let state = state.clone();
+            async move { call(&state, "alice", method, params).await }
+        });
+        // Time for the call to reach the file.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let other = tokio::time::timeout(
+            Duration::from_secs(5),
+            call(&state, "bob", "media.status", json!({"job_id":"none"})),
+        )
+        .await;
+        assert!(!working.is_finished(), "{case}");
+        let mut end = fs::OpenOptions::new();
+        if case == "append" {
+            end.read(true);
+        } else {
+            end.write(true);
+        }
+        let mut end = end.open(&path).unwrap();
+        assert!(other.is_ok(), "{case}: media.status waited for the file");
+        match case {
+            // A pipe can't be cut to a length, so nothing was written.
+            "append" => {
+                let failed = working.await.unwrap().unwrap_err();
+                assert_eq!(failed.0["code"], "store_failure");
+                let status = json!({"upload_id":id});
+                let status = call(&state, "alice", "media.upload_status", status).await;
+                assert_eq!(status.unwrap()["received"], 0);
+            }
+            "commit" => {
+                end.write_all(&bytes).unwrap();
+                drop(end);
+                assert_eq!(working.await.unwrap().unwrap()["state"], "committed");
+            }
+            _ => {
+                // The upload's hour ends while its file is still being read.
+                set_clock(&state, start + RETENTION_MS);
+                maintain(&state);
+                end.write_all(&bytes).unwrap();
+                drop(end);
+                let gone = working.await.unwrap().unwrap_err();
+                assert_eq!(gone.0["code"], "upload_gone");
+            }
+        }
+    }
+    cleanup(root, state).await;
+}
