@@ -708,7 +708,7 @@ pub(super) mod ane_readiness_tests;
 #[path = "catalog_config_tests.rs"]
 mod catalog_config_tests;
 #[path = "catalog_request_tests.rs"]
-mod catalog_request_tests;
+pub(super) mod catalog_request_tests;
 #[path = "certification_response_tests.rs"]
 mod certification_response_tests;
 #[path = "dispatch_tests.rs"]

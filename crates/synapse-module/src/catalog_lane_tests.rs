@@ -40,6 +40,12 @@ fn a_converted_package_is_read_again_only_after_it_changed() {
     fs::create_dir_all(package.parent().unwrap()).unwrap();
     // Reading it would show that it isn't the pinned package.
     fs::write(&package, b"not read").unwrap();
+    let tokenizer = &entry.backend_files("vulkan")["tokenizer"].sha256;
+    fs::write(
+        state.model_cache.blob_path(tokenizer),
+        r#"{"version":"1.0","truncation":null,"padding":null,"added_tokens":[],"normalizer":null,"pre_tokenizer":null,"post_processor":null,"decoder":null,"model":{"type":"WordLevel","vocab":{"[UNK]":0},"unk_token":"[UNK]"}}"#,
+    )
+    .unwrap();
     let expected = digest.trim_start_matches("sha256:");
     state
         .store

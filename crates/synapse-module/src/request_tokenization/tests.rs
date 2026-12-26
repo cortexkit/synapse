@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(unix)]
+use crate::tests::catalog_request_tests::installed_catalog_boundary_state;
 use std::hint::black_box;
 
 const MODERNBERT_RERANK: &str = "gte-reranker-modernbert-base.owned-metal";
@@ -142,6 +144,7 @@ fn catalog_rerank_host_timing() {
 /// Long inputs are tokenized a few at a time. Their order, their number and the
 /// input that a refusal names don't depend on the groups.
 #[test]
+#[cfg(unix)]
 fn a_refusal_names_the_input_and_not_its_place_in_a_group() {
     const MAX: usize = ENCODE_GROUP_BYTES;
     assert_eq!(
@@ -155,7 +158,7 @@ fn a_refusal_names_the_input_and_not_its_place_in_a_group() {
         ("qwen3-embedding-0.6b", None),
         ("gte-reranker-modernbert-base", Some("a")),
     ] {
-        let (root, state) = catalog_request_tests::installed_catalog_boundary_state(id, "metal");
+        let (root, state) = installed_catalog_boundary_state(id, "metal");
         let lane = format!("{id}-metal");
         let tokens = |texts: &[&str]| {
             preflight_catalog_sequences(&state, Some(&lane), None, None, query, texts)
