@@ -370,6 +370,7 @@ fn release_catalog_gpu_worker_load_fixture() {
                 CatalogAwareModelSpec {
                     stored: spec,
                     catalog_lane: None,
+                    copy_digest: None,
                     worker_load_context: WorkerLoadContext::new(0),
                 },
                 state.model_cache.clone(),
@@ -645,6 +646,7 @@ fn startup_environment_worker_fixture() {
         CatalogAwareModelSpec {
             stored: spec,
             catalog_lane: None,
+            copy_digest: None,
             worker_load_context: WorkerLoadContext::new(0),
         },
         state.model_cache.clone(),

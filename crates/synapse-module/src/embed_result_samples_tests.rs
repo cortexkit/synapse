@@ -160,6 +160,7 @@ pub(super) fn replace_model(dir: &Path, state: &Arc<ModuleState>, config: &Modul
         CatalogAwareModelSpec {
             stored: fixture_spec(dir, "replacement.safetensors", config),
             catalog_lane: None,
+            copy_digest: None,
             worker_load_context: WorkerLoadContext::new(0),
         },
         state.model_cache.clone(),

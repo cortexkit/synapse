@@ -479,15 +479,16 @@ fn a_failed_package_copy_leaves_no_partial_model() {
     let files = entry.backend_files("metal");
     let model = write_blob(&state, &files["model"].sha256, b"weights");
     // The config was never downloaded, so the second file fails.
-    assemble_owned_model_package(&spec, &model, &state.model_cache, &profile).unwrap_err();
+    let cache = &state.model_cache;
+    assemble_owned_model_package(&spec, &model, cache, &profile, &hashed_copy).unwrap_err();
     let packages = state.model_cache.root().join("owned-metal-models");
     assert_eq!(fs::read_dir(packages).unwrap().count(), 0);
     drop(state);
     fs::remove_dir_all(root).unwrap();
 }
 
-/// Only the download is checked before a load. A package made of copies would
-/// give an engine weights that nobody has looked at since they were copied.
+/// Only the download is checked before a load. A damaged copy would give an
+/// engine weights that nobody has looked at since they were copied.
 #[test]
 fn an_owned_package_holds_the_checked_download_itself() {
     let (root, state) = isolated_catalog_state("linked-package", true);
@@ -500,8 +501,9 @@ fn an_owned_package_holds_the_checked_download_itself() {
     let files = entry.backend_files("metal");
     let model = write_blob(&state, &files["model"].sha256, b"weights");
     let config = write_blob(&state, &files["config"].sha256, b"config");
+    let cache = &state.model_cache;
     let assemble =
-        || assemble_owned_model_package(&spec, &model, &state.model_cache, &profile).unwrap();
+        || assemble_owned_model_package(&spec, &model, cache, &profile, &hashed_copy).unwrap();
     let package = assemble();
     // An earlier version's copy, damaged since.
     fs::remove_file(package.join("model.safetensors")).unwrap();
@@ -515,6 +517,47 @@ fn an_owned_package_holds_the_checked_download_itself() {
     let packages = package.parent().unwrap();
     assert_eq!(fs::read_dir(packages).unwrap().count(), 1);
     drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// An external disk may have no hard links. Its copy of the model must serve
+/// again, because making one at every load takes long and needs more space.
+#[test]
+fn a_disk_without_links_keeps_an_intact_copy_of_the_model() {
+    let (root, state) = isolated_catalog_state("copied-package", true);
+    install(&state, GTE, "metal", &[]);
+    let entry = state.runtime.release_catalog.entry(GTE).unwrap();
+    let backend = entry.backend("metal").unwrap();
+    let mut spec =
+        catalog_native_lane_spec(&state, entry, backend, format!("sha256:{}", "0".repeat(64)))
+            .unwrap();
+    let download = |body: &[u8]| {
+        let digest = format!("sha256:{}", sha256_hex(body));
+        let path = write_blob(&state, &digest, body);
+        (path, ModelAssetLocator::CacheDigest { digest })
+    };
+    let (model, locator) = download(b"weights");
+    spec.model_locator = locator;
+    spec.config_locator = Some(download(b"config").1);
+    let profile = stored_owned_profile(&spec).unwrap().unwrap();
+    let digest = recorded_copy_digest(&state, entry, backend);
+    let cache = &state.model_cache;
+    let assemble =
+        || assemble_owned_model_package(&spec, &model, cache, &profile, digest.as_ref()).unwrap();
+    model_cache_operations::DISK_HAS_NO_LINKS.set(true);
+    let copy = assemble().join("model.safetensors");
+    let first = catalog_file_stamp(&copy).unwrap();
+    for _ in 0..2 {
+        assemble();
+        assert_eq!(catalog_file_stamp(&copy).as_ref(), Some(&first));
+    }
+
+    fs::write(&copy, b"damaged since").unwrap();
+    assemble();
+    assert_eq!(fs::read(&copy).unwrap(), b"weights");
+    let packages = copy.parent().unwrap().parent().unwrap();
+    assert_eq!(fs::read_dir(packages).unwrap().count(), 1);
+    drop((digest, state));
     fs::remove_dir_all(root).unwrap();
 }
 

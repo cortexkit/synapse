@@ -71,11 +71,26 @@ pub(crate) fn stored_owned_profile(
     Ok(None)
 }
 
+/// Reads the digest of a package's copy of a downloaded file. It is given the
+/// copy's name in the package, the expected digest and the copy's path.
+pub(crate) type CopyDigest =
+    dyn Fn(&str, &str, &Path) -> Result<Option<String>, WireOperationError> + Send + Sync;
+
+/// For a model without an install, which has nowhere to remember a digest.
+pub(crate) fn hashed_copy(
+    _name: &str,
+    _expected: &str,
+    path: &Path,
+) -> Result<Option<String>, WireOperationError> {
+    settled_file_digest(path, hash_model_file)
+}
+
 pub(crate) fn assemble_owned_model_package(
     spec: &StoredModelConfig,
     model_path: &Path,
     model_cache: &ModelCache,
     profile: &OwnedCatalogConfig,
+    copy_digest: &CopyDigest,
 ) -> Result<PathBuf, WireOperationError> {
     if model_path.is_dir()
         || model_path
@@ -104,22 +119,35 @@ pub(crate) fn assemble_owned_model_package(
     let packages_root = model_cache.root().join("owned-metal-models");
     let package_root = packages_root.join(package_key);
     let files = [
-        (model_path, "model.safetensors"),
-        (config.path.as_path(), "config.json"),
+        (model_path, "model.safetensors", &spec.model_locator),
+        (config.path.as_path(), "config.json", config_locator),
     ];
     // Two lanes can share a package, and one must not replace it under the other.
     static ASSEMBLING: Mutex<()> = Mutex::new(());
     let _assembling = ASSEMBLING.lock().unwrap_or_else(|error| error.into_inner());
-    // Before a load only the download is checked, so a package counts only if its
-    // names are the downloaded files themselves. A copy, as earlier versions made
-    // it, could have been damaged since without anybody noticing.
+    // Before a load only the download is checked. A name that is the downloaded
+    // file itself needs no second look.
     if files
         .iter()
-        .all(|(download, name)| same_catalog_file(download, &package_root.join(name)))
+        .all(|(download, name, _)| same_catalog_file(download, &package_root.join(name)))
     {
         record_owned_package_roles(&package_root, spec)?;
         return Ok(package_root);
     }
+    // A copy could have been damaged since it was made, so it counts only with the
+    // right digest.
+    let copies_are_intact = || {
+        files.iter().all(|(download, name, locator)| {
+            let copy = package_root.join(name);
+            let ModelAssetLocator::CacheDigest { digest } = locator else {
+                return same_catalog_file(download, &copy);
+            };
+            let expected = digest.trim_start_matches("sha256:");
+            same_catalog_file(download, &copy)
+                || copy_digest(name, expected, &copy)
+                    .is_ok_and(|digest| digest.as_deref() == Some(expected))
+        })
+    };
     fs::create_dir_all(&packages_root)
         .map_err(|error| io_to_load_error("create owned package root", &packages_root, &error))?;
     let temporary = packages_root.join(format!(".{package_key}.{}.tmp", std::process::id()));
@@ -131,9 +159,20 @@ pub(crate) fn assemble_owned_model_package(
     fs::create_dir_all(&temporary)
         .map_err(|error| io_to_load_error("create owned package temp", &temporary, &error))?;
     let assembled = (|| {
-        for (download, name) in files {
-            link_or_copy(download, &temporary.join(name))
-                .map_err(|error| io_to_load_error("link owned model file", download, &error))?;
+        let mut copying = false;
+        for (download, name, _) in files {
+            let new = temporary.join(name);
+            if link_file(download, &new).is_ok() {
+                continue;
+            }
+            // The disk has no links. Copying a whole model at every load would
+            // take long and need its size once more, so good copies stay.
+            if !copying && copies_are_intact() {
+                return record_owned_package_roles(&package_root, spec);
+            }
+            copying = true;
+            fs::copy(download, &new)
+                .map_err(|error| io_to_load_error("copy owned model file", download, &error))?;
         }
         record_owned_package_roles(&temporary, spec)?;
         if package_root.is_dir() {
@@ -201,6 +240,8 @@ impl WorkerLoadContext {
 pub(crate) struct CatalogAwareModelSpec {
     pub(crate) stored: StoredModelConfig,
     pub(crate) catalog_lane: Option<String>,
+    /// How to read the copies in the lane's package; `None` without an install.
+    pub(crate) copy_digest: Option<Arc<CopyDigest>>,
     pub(crate) worker_load_context: WorkerLoadContext,
 }
 
@@ -228,6 +269,7 @@ pub(crate) fn load_catalog_model_blocking(
     let CatalogAwareModelSpec {
         stored: spec,
         catalog_lane,
+        copy_digest,
         worker_load_context,
     } = spec;
     let task = parse_model_task(Some(&spec.task), &spec.engine, &spec.model_id)
@@ -253,7 +295,13 @@ pub(crate) fn load_catalog_model_blocking(
     let effective_model_path = if release_profile(&spec.engine_identity).is_some() {
         model_path.path.clone()
     } else if let Some(profile) = owned_profile.as_ref() {
-        assemble_owned_model_package(&spec, &model_path.path, &model_cache, profile)?
+        assemble_owned_model_package(
+            &spec,
+            &model_path.path,
+            &model_cache,
+            profile,
+            copy_digest.as_deref().unwrap_or(&hashed_copy),
+        )?
     } else {
         model_path.path.clone()
     };

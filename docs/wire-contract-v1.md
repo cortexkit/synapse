@@ -188,14 +188,16 @@ message. A failed download carries `error` beside `state` in its flat status.
   retry; includes a failure in a load, at run time or in a self-check's run.
   A load whose worker crashes, stalls or can't use the GPU answers this code,
   never `artifact_invalid`, because it says nothing about the model's files.
+  So does a converted package that has gone bad on the disk; the next load
+  converts it again from the download.
   A CUDA or Vulkan device-memory allocation refusal during load uses the same retry
   delay with `details.reason: "device_memory_exhausted"`; it does not add a crash strike.
   A quarantined worker also uses this code, never `probe_required`:
   `retry_after_ms` is the remaining time in its fixed ten-minute cool-down and
   `details` is `{lane_id, quarantined: true}` (`{quarantined: true}` for a
   preload lane, which has no catalog lane id). The next serving request after
-  expiry starts a fresh worker with zero strikes. Unload/reload or a module
-  restart clears quarantine immediately.
+  expiry starts a fresh worker with zero strikes. Unload/reload, removal of the
+  model or a module restart clears quarantine immediately.
   Worker crash, protocol fault and no-progress hang each add one consecutive
   strike, in a load as well as in work; two strikes quarantine. A reply of
   another width than the model's, or with a value that isn't finite, is a
@@ -1065,8 +1067,8 @@ Worker quarantine is a catalog serving error:
 it returns transient `engine_crashed` with `{lane_id, quarantined: true}` and a
 positive `retry_after_ms` equal to the remaining fixed ten-minute cool-down.
 The lane stays selected; no other backend is substituted. On expiry the next
-serving request starts a fresh worker with zero strikes. Explicit unload/reload
-or module restart clears the cool-down immediately.
+serving request starts a fresh worker with zero strikes. Explicit unload/reload,
+removal of the model or module restart clears the cool-down immediately.
 
 The same consecutive-fault/cool-down rule applies to direct ANE channels.
 Quarantine closes and confirms the old worker's exit before refunding resident

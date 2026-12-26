@@ -1339,7 +1339,7 @@ pub(crate) async fn resolve_serving_model_until(
     let (entry, backend) = select_catalog_lane(&state, requested, task, required, target)?;
     let lane = backend.lane_id(&entry.id);
     if tokio::time::Instant::now() >= deadline {
-        return Err(catalog_resolution_expired(&state.runtime, &lane, deadline));
+        return Err(unready_lane_error(&state.runtime, &lane, deadline));
     }
     let mut loading_capped = !catalog_lane_is_ready(&state.runtime, &lane)
         && !catalog_lane_check_running(&state.runtime, &lane);
@@ -1419,6 +1419,9 @@ pub(crate) async fn resolve_serving_model_until(
             if tokio::time::Instant::now() >= deadline {
                 Err(catalog_resolution_expired(&state.runtime, &lane, deadline))
             } else {
+                if let Err(error) = &result {
+                    note_told_failure(&state.runtime, &lane, error);
+                }
                 result
             }
         }
@@ -1485,24 +1488,27 @@ fn catalog_lane_check_running(runtime: &RuntimeState, lane: &str) -> bool {
         .is_some_and(|outcome| outcome.borrow().is_none())
 }
 
+/// Answers a request that has waited for the lane for as long as it could.
 pub(crate) fn catalog_resolution_expired(
     runtime: &RuntimeState,
     lane: &str,
     deadline: tokio::time::Instant,
 ) -> WireOperationError {
-    let slot = model_slot_snapshot(runtime, lane);
-    if let Some(ModelSlotSnapshot {
-        state: ModelRuntimeState::Failed(error),
-        ..
-    }) = &slot
-    {
+    if let Some(error) = catalog_failed_load(runtime, lane, false) {
         tracing::debug!(model_id = %lane, stage = "resolver_expired", branch = "failed",
             code = %error.code, "catalog resolver");
-        return error.clone();
+        return error;
     }
-    let ready = slot.is_some_and(|slot| {
-        matches!(slot.state, ModelRuntimeState::Ready) && slot.loaded.is_some()
-    });
+    unready_lane_error(runtime, lane, deadline)
+}
+
+/// Why a lane that isn't known to have failed can't serve a request in time.
+fn unready_lane_error(
+    runtime: &RuntimeState,
+    lane: &str,
+    deadline: tokio::time::Instant,
+) -> WireOperationError {
+    let ready = catalog_lane_is_ready(runtime, lane);
     let checking = catalog_lane_check_running(runtime, lane);
     let error = if !checking && (ready || tokio::time::Instant::now() >= deadline) {
         WireOperationError::from_stable(
@@ -1525,6 +1531,15 @@ pub(crate) fn catalog_resolution_expired(
     error
 }
 
+/// The failure of the lane's last load, for a request that holds the lane's lock
+/// or could wait no longer.
+///
+/// Whoever waited for that load gets its failure. A fresh request (`acknowledge`)
+/// empties the slot, so that a load can start, and gets the failure only if nobody
+/// has heard it: the request that started the load may have left before its end.
+/// It never gets the refusal of a lane that rests after repeated worker crashes:
+/// that one names the time that was left when the load was refused, and only a
+/// new load learns what is left now.
 pub(crate) fn catalog_failed_load(
     runtime: &RuntimeState,
     lane: &str,
@@ -1536,17 +1551,39 @@ pub(crate) fn catalog_failed_load(
         return None;
     };
     let error = error.clone();
-    // Waiters all observe the completed attempt's error. A fresh request
-    // acknowledges it, so a later retry can start one new attempt.
-    if acknowledge {
-        if diagnostics_findings::cached_quarantine(&slot.state) {
-            runtime.findings_changed.notify_one();
-        }
-        slot.state = ModelRuntimeState::Unloaded;
-        slot.notify.notify_waiters();
+    let mut told = runtime
+        .told_load_failures
+        .lock()
+        .expect("told load failures");
+    if !acknowledge {
+        told.insert(lane.into());
+        return Some(error);
     }
-    Some(error)
+    let was_told = told.remove(lane);
+    let rests = diagnostics_findings::cached_quarantine(&slot.state);
+    if rests {
+        runtime.findings_changed.notify_one();
+    }
+    slot.state = ModelRuntimeState::Unloaded;
+    slot.notify.notify_waiters();
+    (!was_told && !rests).then_some(error)
 }
+
+/// Remembers that the request which started the lane's load has got its failure.
+fn note_told_failure(runtime: &RuntimeState, lane: &str, error: &WireOperationError) {
+    let catalog = runtime.catalog.lock().expect("runtime catalog");
+    // A refusal from another step, or a slot that has moved on, isn't this failure.
+    if catalog.get(lane).is_some_and(
+        |slot| matches!(&slot.state, ModelRuntimeState::Failed(failed) if failed == error),
+    ) {
+        runtime
+            .told_load_failures
+            .lock()
+            .expect("told load failures")
+            .insert(lane.into());
+    }
+}
+
 /// Lists a running self-check as a holder of its lane.
 struct SelfCheckHolder {
     runtime: Arc<RuntimeState>,
@@ -1607,7 +1644,14 @@ pub(crate) async fn ensure_catalog_lane_ready(
         return Err(error);
     }
     let profile_backed = backend.profile.is_some();
-    let model = ensure_catalog_lane_ready_owned(state.clone(), entry, backend, guard).await?;
+    let resolved = ensure_catalog_lane_ready_owned(state.clone(), entry, backend, guard).await;
+    if let Err(error) = &resolved {
+        // A job whose budget has run out has ended without waiting for this.
+        if deadline.is_none_or(|deadline| tokio::time::Instant::now() < deadline) {
+            note_told_failure(&state.runtime, &lane, error);
+        }
+    }
+    let model = resolved?;
     if profile_backed {
         // Never loads, and the job's own timer bounds this wait; a deadline
         // here could fail an admitted job with model_loading.
@@ -1701,6 +1745,77 @@ pub(crate) fn verified_derived_file_digest<E: std::fmt::Display>(
     let record = store::derived_verification_path(name);
     recorded_file_digest(store, install, &record, expected, path, hash, |stamp| {
         store.record_catalog_derived_verification(install, name, expected, stamp)
+    })
+}
+
+/// The digest of a file in a package built from the lane's download, taken from
+/// the store's record while the file is unchanged.
+pub(crate) fn package_file_digest(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: &str,
+    name: &str,
+    expected: &str,
+    path: &Path,
+    hash: impl FnOnce(&Path) -> std::io::Result<String>,
+) -> Result<Option<String>, WireOperationError> {
+    match current_catalog_install(state, entry, backend)? {
+        Some(install) => verified_derived_file_digest(
+            &state.store,
+            &install,
+            &format!("package/{name}"),
+            expected,
+            path,
+            hash,
+        ),
+        None => settled_file_digest(path, hash),
+    }
+}
+
+/// After a failed load, makes the next one read the lane's built files again.
+///
+/// A file can go bad on the disk without a new stamp. The engine then refuses it
+/// for its digest or, where it can't be read, dies of it, and the record would
+/// vouch for the file for ever. Another crash only costs one more read. An error
+/// with details has a known cause: a full GPU, or a worker that isn't started for
+/// some minutes because it crashed repeatedly.
+pub(crate) fn distrust_built_files(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: &catalog::CatalogBackend,
+    error: &WireOperationError,
+) {
+    let may_be_a_file = matches!(
+        error.code.as_str(),
+        "engine_crashed" | "artifact_invalid" | synapse_core::ERR_PACKAGE_DIGEST_MISMATCH
+    );
+    if may_be_a_file && error.details.is_none() {
+        // If the store fails, the next load fails as this one did and comes here again.
+        let _ = state.store.forget_catalog_derived_verifications(
+            &entry.id,
+            &entry.manifest_digest(),
+            &backend.backend,
+        );
+    }
+}
+
+/// [`package_file_digest`] for the load of an engine.
+pub(crate) fn recorded_copy_digest(
+    state: &Arc<ModuleState>,
+    entry: &catalog::CatalogEntry,
+    backend: &catalog::CatalogBackend,
+) -> Arc<CopyDigest> {
+    let (state, entry, backend) = (Arc::clone(state), entry.clone(), backend.backend.clone());
+    Arc::new(move |name: &str, expected: &str, path: &Path| {
+        package_file_digest(
+            &state,
+            &entry,
+            &backend,
+            name,
+            expected,
+            path,
+            hash_model_file,
+        )
     })
 }
 

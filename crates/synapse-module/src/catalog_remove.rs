@@ -143,6 +143,9 @@ async fn attempt(
             if matches!(lane, QuietLane::Speech(_)) {
                 media_jobs::forget_engine(&state.runtime, lane.id());
             }
+            // The crashes outlive the engine. Left alone, they would refuse the
+            // first requests to a model that has just been downloaded again.
+            state.runtime.end_lane_rest(lane.id());
         }
         let freed = {
             let _disk = state

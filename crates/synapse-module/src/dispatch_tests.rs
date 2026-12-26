@@ -56,7 +56,9 @@ async fn acknowledging_cached_quarantine_notifies_findings_release() {
     )
     .await
     .is_ok());
-    assert!(catalog_failed_load(&runtime, &id, true).is_some());
+    // Its retry delay was right only when the load was refused. A fresh request
+    // gets none and tries a new load, which knows the delay that is left.
+    assert!(catalog_failed_load(&runtime, &id, true).is_none());
     assert!(tokio::time::timeout(
         Duration::from_millis(1),
         runtime.findings_changed.notified()

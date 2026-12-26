@@ -343,6 +343,8 @@ struct RuntimeState {
     /// Until when a model from the settings isn't loaded again, for models
     /// whose last load failed with an error that may be retried.
     failed_load_waits: Mutex<BTreeMap<String, tokio::time::Instant>>,
+    /// Catalog lanes with a failed load that a request has been told of.
+    told_load_failures: Mutex<BTreeSet<String>>,
     /// The worker crashes of each lane. They must outlive its engine, which
     /// ends with a load that fails.
     lane_crashes: Mutex<BTreeMap<String, worker_host::LaneCrashes>>,

@@ -416,9 +416,14 @@ mod tests {
         let model_path = state
             .model_cache
             .blob_path(&entry.backend_files("metal")["model"].sha256);
-        let error =
-            crate::assemble_owned_model_package(&spec, &model_path, &state.model_cache, &profile)
-                .unwrap_err();
+        let error = crate::assemble_owned_model_package(
+            &spec,
+            &model_path,
+            &state.model_cache,
+            &profile,
+            &crate::hashed_copy,
+        )
+        .unwrap_err();
         assert_eq!(error.code, "artifact_invalid");
         assert!(error.message.contains("sharded"));
         drop(state);

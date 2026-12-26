@@ -521,6 +521,7 @@ fn owned_cuda_catalog_profile_survives_restore_and_assembles_package() {
         model_cache.blob_path(&model_digest).as_path(),
         &model_cache,
         &rehydrated,
+        &hashed_copy,
     )
     .expect("owned-cuda package must assemble");
     assert!(package.is_dir(), "package must be a directory");

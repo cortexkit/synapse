@@ -181,29 +181,40 @@ async fn a_transient_load_failure_is_tried_again_after_its_wait() {
     let _ = fs::remove_dir_all(root);
 }
 
-/// The engine ends with each failed load, but the lane must still know that its
-/// worker crashed twice in a row.
-#[tokio::test]
-async fn a_worker_that_dies_in_two_loads_in_a_row_gets_a_rest() {
-    let (root, state) = preload_state("cold-crashes", "embed", false);
+/// Gives the model a worker that dies in each load and writes one line per start
+/// into the file `starts` in `runtime_dir`.
+fn give_dying_worker(root: &Path, runtime_dir: &Path, spec: &mut StoredModelConfig) {
     let mock = crate::test_binaries::built_binary("synapse-worker-timeout-mock");
-    let runtime_dir = PathBuf::from("/tmp").join(format!("scc-{}", std::process::id()));
     // The host names the socket first, so the log lies beside it.
     let script = format!(
         "#!/bin/sh\nexec '{}' --abort-on-load 1 --pid-log \"${{2%/*}}/starts\" \"$@\"\n",
         mock.display()
     );
     let worker = synapse_core::dev_binary::ckdev_script("ck-dying-worker.sh", script.as_bytes());
+    let tokenizer = make_test_tokenizer(root, spec.max_tokens);
+    spec.tokenizer_sanitized_digest = format!("sha256:{}", tokenizer.sanitized_sha256());
+    spec.tokenizer_locator = ModelAssetLocator::LocalPath {
+        path: root.join("tokenizer.json"),
+    };
+    spec.worker_bin = Some(worker.unwrap());
+    spec.worker_runtime_dir = Some(runtime_dir.to_path_buf());
+}
+
+fn worker_starts(runtime_dir: &Path) -> usize {
+    let log = fs::read_to_string(runtime_dir.join("starts")).unwrap();
+    log.lines().count()
+}
+
+/// The engine ends with each failed load, but the lane must still know that its
+/// worker crashed twice in a row.
+#[tokio::test]
+async fn a_worker_that_dies_in_two_loads_in_a_row_gets_a_rest() {
+    let (root, state) = preload_state("cold-crashes", "embed", false);
+    let runtime_dir = PathBuf::from("/tmp").join(format!("scc-{}", std::process::id()));
     {
         let mut slots = state.runtime.catalog.lock().unwrap();
         let spec = &mut slots.get_mut(PRELOAD).unwrap().spec;
-        let tokenizer = make_test_tokenizer(&root, spec.max_tokens);
-        spec.tokenizer_sanitized_digest = format!("sha256:{}", tokenizer.sanitized_sha256());
-        spec.tokenizer_locator = ModelAssetLocator::LocalPath {
-            path: root.join("tokenizer.json"),
-        };
-        spec.worker_bin = Some(worker.unwrap());
-        spec.worker_runtime_dir = Some(runtime_dir.clone());
+        give_dying_worker(&root, &runtime_dir, spec);
     }
     let load = || async {
         state.runtime.failed_load_waits.lock().unwrap().clear();
@@ -213,10 +224,7 @@ async fn a_worker_that_dies_in_two_loads_in_a_row_gets_a_rest() {
             .err()
             .expect("every load of this test fails")
     };
-    let starts = || {
-        let log = fs::read_to_string(runtime_dir.join("starts")).unwrap();
-        log.lines().count()
-    };
+    let starts = || worker_starts(&runtime_dir);
     for _ in 0..2 {
         let crashed = load().await;
         assert_eq!(crashed.code, "engine_crashed", "{crashed:?}");
@@ -232,6 +240,48 @@ async fn a_worker_that_dies_in_two_loads_in_a_row_gets_a_rest() {
     assert_eq!(response_result(reply, "model.unload")["state"], "unloaded");
     assert_eq!(load().await.details, None, "an unload ends the rest");
     assert_eq!(starts(), 3);
+    drop(state);
+    let _ = fs::remove_dir_all(runtime_dir);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// A model that was removed and downloaded again starts afresh.
+#[tokio::test]
+async fn removing_a_model_ends_the_rest_of_its_worker() {
+    let (root, state) = isolated_catalog_state("remove-resting", true);
+    let lane = "gte-modernbert-base-metal";
+    let runtime_dir = PathBuf::from("/tmp").join(format!("scr-{}", std::process::id()));
+    let mut spec = stuck_model_spec();
+    spec.model_id = lane.into();
+    give_dying_worker(&root, &runtime_dir, &mut spec);
+    let install = || {
+        install_record(
+            &state,
+            state.runtime.release_catalog.entry(GTE).unwrap(),
+            "metal",
+        );
+        register_runtime_catalog_model(&state.runtime, spec.clone()).unwrap();
+    };
+    let load = || async {
+        load_catalog_model_task(state.clone(), lane.into())
+            .await
+            .err()
+            .expect("every load of this test fails")
+    };
+    install();
+    for _ in 0..2 {
+        assert_eq!(load().await.details, None);
+    }
+    let resting = load().await.details.expect("the third load is refused");
+    assert_eq!(resting["quarantined"], true);
+    assert_eq!(worker_starts(&runtime_dir), 2);
+
+    let reply = models_remove(state.clone(), json!({"catalog_id": GTE})).await;
+    let removed = response_result(reply, "models.remove");
+    assert!(removed.get("error").is_none(), "{removed}");
+    install();
+    assert_eq!(load().await.details, None);
+    assert_eq!(worker_starts(&runtime_dir), 3);
     drop(state);
     let _ = fs::remove_dir_all(runtime_dir);
     let _ = fs::remove_dir_all(root);
@@ -291,6 +341,91 @@ fn an_unload_clears_the_failed_load_of_a_lane() {
     assert_eq!(reply["state"], "unloaded", "{reply}");
     let old = catalog_failed_load(&state.runtime, lane, false);
     assert_eq!(old, None, "the next request loads the model");
+    drop(state);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// A Metal lane whose installed files are small, so that a request checks them
+/// all and comes to the load of the engine.
+fn small_installed_lane(label: &str) -> (PathBuf, Arc<ModuleState>) {
+    const TOKENIZER: &[u8] = br#"{"version":"1.0","truncation":null,"padding":null,"added_tokens":[],"normalizer":null,"pre_tokenizer":null,"post_processor":null,"decoder":null,"model":{"type":"WordLevel","vocab":{"[UNK]":0},"unk_token":"[UNK]"}}"#;
+    let (root, mut state) = isolated_catalog_state(label, true);
+    fs::create_dir_all(root.join("cache/blobs")).unwrap();
+    let cache = state.model_cache.clone();
+    let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
+    let models = &mut runtime.release_catalog.models;
+    let entry = models.iter_mut().find(|entry| entry.id == GTE).unwrap();
+    for file in &mut entry.files {
+        let body = if file.role == "tokenizer" {
+            TOKENIZER
+        } else {
+            file.path.as_bytes()
+        };
+        file.sha256 = sha256_hex(body);
+        file.size_bytes = body.len() as u64;
+        fs::write(cache.blob_path(&file.sha256), body).unwrap();
+    }
+    // The stand-in tokenizer gives the lane another fingerprint.
+    let entry = state.runtime.release_catalog.entry(GTE).unwrap();
+    let spec = catalog_lane_spec(&state, entry, entry.backend("metal").unwrap(), true).unwrap();
+    let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
+    let models = &mut runtime.release_catalog.models;
+    let entry = models.iter_mut().find(|entry| entry.id == GTE).unwrap();
+    let backend = entry.backends.iter_mut().find(|b| b.backend == "metal");
+    backend.unwrap().fingerprint = spec.fingerprint.0;
+
+    let entry = state.runtime.release_catalog.entry(GTE).unwrap();
+    install_record(&state, entry, "metal");
+    state
+        .store
+        .sqlite()
+        .with_conn_fenced(|tx| {
+            for (_, file) in entry.backend_named_files("metal") {
+                tx.execute(
+                    "INSERT INTO catalog_install_members VALUES (?1,?2,'metal',?3,?4)",
+                    rusqlite::params![entry.id, entry.manifest_digest(), file.path, file.sha256],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    (root, state)
+}
+
+/// Told once, a failure must not come back: its time is over, or somebody has
+/// removed its cause.
+#[tokio::test]
+async fn a_request_that_follows_a_told_load_failure_loads_again() {
+    let (root, state) = small_installed_lane("told-failure");
+    let lane = "gte-modernbert-base-metal";
+    let fail_with = |error: &WireOperationError| {
+        *state.runtime.injected_load_failure.lock().unwrap() = Some(error.clone());
+    };
+    let ask = || async {
+        let task = ModelTask::Embed;
+        resolve_serving_model(state.clone(), Some(lane), task, None, None, Some(30_000))
+            .await
+            .err()
+            .expect("every load of this test fails")
+    };
+    let rest = WireOperationError {
+        details: Some(json!({"lane_id": lane, "quarantined": true})),
+        ..WireOperationError::from_stable(StableError::engine_crashed(Some(60_000)), "resting")
+    };
+    let full = storage_full_error(None, "free some space");
+    let busy = WireOperationError::from_stable(StableError::engine_crashed(Some(250)), "busy");
+    for (loads, failure) in [&rest, &full, &busy].into_iter().enumerate() {
+        fail_with(failure);
+        assert_eq!(&ask().await, failure);
+        assert_eq!(load_tasks(&state), loads + 1);
+    }
+
+    // Nobody waited for the end of this load, so the next request hears of it.
+    fail_with(&full);
+    let unheard = load_catalog_model_task(state.clone(), lane.into()).await;
+    assert!(unheard.is_err());
+    assert_eq!(ask().await, full);
+    assert_eq!(load_tasks(&state), 4);
     drop(state);
     let _ = fs::remove_dir_all(root);
 }

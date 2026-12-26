@@ -1542,8 +1542,8 @@ pub(crate) fn catalog_native_lane_spec(
 }
 
 /// Whether the converted package is in the model cache with the right content. It
-/// is read again only if the file has changed since it was last found right. The
-/// worker checks the bytes that it loads by itself.
+/// is read again only if the file has changed since it was last found right, or
+/// after a failed load. The worker checks the bytes that it loads by itself.
 fn converted_package_is_verified(
     state: &ModuleState,
     entry: &catalog::CatalogEntry,
@@ -1552,17 +1552,19 @@ fn converted_package_is_verified(
 ) -> Result<bool, WireOperationError> {
     let path = state.model_cache.blob_path(digest);
     let expected = digest.trim_start_matches("sha256:");
-    let found = match current_catalog_install(state, entry, &backend.backend)? {
-        Some(install) => verified_derived_file_digest(
-            &state.store,
-            &install,
-            &format!("package/{expected}"),
-            expected,
-            &path,
-            hash_model_file,
-        )?,
-        None => settled_file_digest(&path, hash_model_file)?,
-    };
+    // A package that can't be read is no better than a wrong one. Unlike a
+    // download it can be made again here, so its read error mustn't end the load.
+    let read = |path: &Path| Ok::<_, std::io::Error>(hash_model_file(path).unwrap_or_default());
+    // The digest is also the package's name.
+    let found = package_file_digest(
+        state,
+        entry,
+        &backend.backend,
+        expected,
+        expected,
+        &path,
+        read,
+    )?;
     Ok(found.as_deref() == Some(expected))
 }
 

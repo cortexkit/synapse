@@ -1055,6 +1055,7 @@ fn ensure_host(
             Ok(())
         }
         Err(error) => {
+            distrust_built_files(state, entry, backend, &error);
             // A full disk is remembered too: each attempt converts the model anew.
             if matches!(error.code.as_str(), "engine_crashed" | "download_failed") {
                 let delay = error.retry_after_ms.unwrap_or(1000);

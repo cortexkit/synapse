@@ -19,26 +19,43 @@ pub(super) fn install_record(state: &ModuleState, entry: &catalog::CatalogEntry,
         .unwrap();
 }
 
-/// A converted package has up to 2.5 GB, and a model can be loaded many times a
-/// day, so an unchanged package is read once.
-#[test]
-fn a_converted_package_is_read_again_only_after_it_changed() {
-    let (root, state) = isolated_catalog_state("converted-package-read", false);
-    let entry = state
-        .runtime
-        .release_catalog
-        .entry("gte-modernbert-base")
-        .unwrap();
-    let backend = entry.backend("vulkan").unwrap();
-    let profile = CatalogProfile::load(backend.profile.as_deref().unwrap()).unwrap();
-    install_record(&state, entry, "vulkan");
-    let install = current_catalog_install(&state, entry, "vulkan")
+const GTE: &str = "gte-modernbert-base";
+
+fn vulkan_lane(state: &ModuleState) -> (&catalog::CatalogEntry, &catalog::CatalogBackend) {
+    let entry = state.runtime.release_catalog.entry(GTE).unwrap();
+    (entry, entry.backend("vulkan").unwrap())
+}
+
+fn verified_vulkan_spec(state: &ModuleState) -> Result<StoredModelConfig, WireOperationError> {
+    let (entry, backend) = vulkan_lane(state);
+    let profile = backend.profile.as_deref().unwrap();
+    catalog_profile_lane_spec(state, entry, backend, profile, true)
+}
+
+/// Notes that the package was found right, whatever it holds.
+fn trust_package(state: &ModuleState, package: &Path) {
+    let (entry, _) = vulkan_lane(state);
+    let install = current_catalog_install(state, entry, "vulkan")
         .unwrap()
         .unwrap();
-    let digest = profile.artifact_digest();
-    let package = state.model_cache.blob_path(&digest);
+    let digest = package.file_name().unwrap().to_str().unwrap();
+    let stamp = catalog_file_stamp(package).unwrap();
+    state
+        .store
+        .record_catalog_derived_verification(&install, &format!("package/{digest}"), digest, &stamp)
+        .unwrap();
+}
+
+/// An installed Vulkan lane without its download, with a trusted package that
+/// isn't the pinned one. Whoever reads the package finds that out, and fails,
+/// because it can't be converted again.
+fn wrong_trusted_package(label: &str) -> (PathBuf, Arc<ModuleState>, PathBuf) {
+    let (root, state) = isolated_catalog_state(label, false);
+    let (entry, backend) = vulkan_lane(&state);
+    install_record(&state, entry, "vulkan");
+    let profile = CatalogProfile::load(backend.profile.as_deref().unwrap()).unwrap();
+    let package = state.model_cache.blob_path(&profile.artifact_digest());
     fs::create_dir_all(package.parent().unwrap()).unwrap();
-    // Reading it would show that it isn't the pinned package.
     fs::write(&package, b"not read").unwrap();
     let tokenizer = &entry.backend_files("vulkan")["tokenizer"].sha256;
     fs::write(
@@ -46,24 +63,83 @@ fn a_converted_package_is_read_again_only_after_it_changed() {
         r#"{"version":"1.0","truncation":null,"padding":null,"added_tokens":[],"normalizer":null,"pre_tokenizer":null,"post_processor":null,"decoder":null,"model":{"type":"WordLevel","vocab":{"[UNK]":0},"unk_token":"[UNK]"}}"#,
     )
     .unwrap();
-    let expected = digest.trim_start_matches("sha256:");
-    state
-        .store
-        .record_catalog_derived_verification(
-            &install,
-            &format!("package/{expected}"),
-            expected,
-            &catalog_file_stamp(&package).unwrap(),
-        )
-        .unwrap();
-    let spec = || catalog_profile_lane_spec(&state, entry, backend, &profile.id, true);
-    assert_eq!(spec().unwrap().artifact_digest, digest);
+    trust_package(&state, &package);
+    (root, state, package)
+}
+
+/// A converted package has up to 2.5 GB, and a model can be loaded many times a
+/// day, so an unchanged package is read once.
+#[test]
+fn a_converted_package_is_read_again_only_after_it_changed() {
+    let (root, state, package) = wrong_trusted_package("converted-package-read");
+    let digest = package.file_name().unwrap().to_str().unwrap();
+    let spec = verified_vulkan_spec(&state).unwrap();
+    assert_eq!(spec.artifact_digest, format!("sha256:{digest}"));
 
     fs::write(&package, b"changed since").unwrap();
     assert!(
-        spec().is_err(),
+        verified_vulkan_spec(&state).is_err(),
         "without its source, a wrong package can't be converted again"
     );
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A dying disk changes bytes, or loses them, without a new time on the file.
+#[tokio::test]
+async fn a_package_that_a_worker_could_not_load_is_read_again() {
+    use worker_host::WorkerHostError;
+    let (root, state, package) = wrong_trusted_package("distrusted-package");
+    let spec = verified_vulkan_spec(&state).unwrap();
+    let lane = spec.model_id.clone();
+    register_runtime_catalog_model(&state.runtime, spec).unwrap();
+    let load_fails_with = |error: WorkerHostError| {
+        let error = error.to_engine_error(EngineErrorStage::Load);
+        let error = worker_error_to_wire(error, Some(&lane));
+        *state.runtime.injected_load_failure.lock().unwrap() = Some(error);
+        load_catalog_model_task(state.clone(), lane.clone())
+    };
+    let full_gpu = WorkerHostError::DeviceMemoryExhausted {
+        msg: "full".into(),
+        admission: false,
+    };
+    assert!(load_fails_with(full_gpu).await.is_err());
+    assert!(
+        verified_vulkan_spec(&state).is_ok(),
+        "a full GPU says nothing about the package"
+    );
+
+    let refused = WorkerHostError::WorkerErr {
+        code: synapse_core::ERR_PACKAGE_DIGEST_MISMATCH.into(),
+        msg: "wrong bytes".into(),
+    };
+    let died = WorkerHostError::EngineCrashed {
+        stage: "load".into(),
+        detail: "the worker ended".into(),
+        stderr_tail: String::new(),
+    };
+    for error in [refused, died] {
+        trust_package(&state, &package);
+        assert!(verified_vulkan_spec(&state).is_ok());
+        assert!(load_fails_with(error).await.is_err());
+        let converting = verified_vulkan_spec(&state).unwrap_err();
+        assert_eq!(converting.code, "artifact_invalid", "{converting:?}");
+    }
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A folder in the package's place stands in for a file that can't be read.
+#[test]
+fn an_unreadable_package_is_converted_again() {
+    let (root, state, package) = wrong_trusted_package("unreadable-package");
+    fs::remove_file(&package).unwrap();
+    fs::create_dir(&package).unwrap();
+    assert!(hash_model_file(&package).is_err());
+    // This permanent error comes from the conversion, which has no download to
+    // read. The package's own read error would be the transient `model_loading`.
+    let converting = verified_vulkan_spec(&state).unwrap_err();
+    assert_eq!(converting.code, "artifact_invalid", "{converting:?}");
     drop(state);
     fs::remove_dir_all(root).unwrap();
 }

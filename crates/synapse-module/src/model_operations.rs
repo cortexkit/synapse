@@ -133,6 +133,17 @@ impl RuntimeState {
             .clone()
     }
 
+    /// Forgets the worker crashes of a lane whose engine is gone, and with them
+    /// its rest.
+    pub(crate) fn end_lane_rest(&self, model_id: &str) {
+        let crashes = self.lane_crashes(model_id);
+        let rested = crashes.resting();
+        crashes.clear();
+        if rested {
+            self.findings_changed.notify_one();
+        }
+    }
+
     pub(crate) fn loaded_model_count(&self) -> usize {
         self.catalog
             .lock()
@@ -175,6 +186,14 @@ pub(crate) fn set_model_slot_state(
 ) {
     if let Ok(mut catalog) = runtime.catalog.lock() {
         if let Some(slot) = catalog.get_mut(model_id) {
+            if matches!(state, ModelRuntimeState::Failed(_)) {
+                // It's a new failure, which nobody has been told of.
+                runtime
+                    .told_load_failures
+                    .lock()
+                    .expect("told load failures")
+                    .remove(model_id);
+            }
             slot.enter(state, &runtime.findings_changed);
         }
     }
@@ -437,16 +456,11 @@ pub(crate) async fn model_unload(state: Arc<ModuleState>, params: Value) -> Hand
         Ok(loaded) => loaded,
         Err(error) => return result_outcome(error_payload(&state, error)),
     };
-    let crashes = state.runtime.lane_crashes(&params.model_id);
-    let findings_changed = Arc::clone(&state.runtime.findings_changed);
+    let (runtime, lane) = (Arc::clone(&state.runtime), params.model_id.clone());
     // The task owns the guards while it unloads, even if the caller has gone.
     let unload = tokio::task::spawn_blocking(move || {
         let unloaded = loaded.map_or(Ok(()), unload_embedding_model_blocking);
-        let rested = crashes.resting();
-        crashes.clear();
-        if rested {
-            findings_changed.notify_one();
-        }
+        runtime.end_lane_rest(&lane);
         unloaded.map(|()| guards)
     })
     .await
@@ -692,6 +706,8 @@ pub(crate) async fn load_catalog_model_task(
     };
     let ane_supervisor = direct_ane_supervisor(&state.runtime, &spec.engine);
     let is_catalog = state.runtime.release_catalog.is_reserved_id(&model_id);
+    let copy_digest = resolved_catalog_lane(&state.runtime, &model_id)
+        .map(|(entry, backend)| recorded_copy_digest(&state, entry, backend));
     let fault_lane = model_id.clone();
     #[cfg(test)]
     let injected = state.runtime.injected_load_failure.lock().unwrap().take();
@@ -707,6 +723,7 @@ pub(crate) async fn load_catalog_model_task(
             CatalogAwareModelSpec {
                 stored: spec,
                 catalog_lane: is_catalog.then_some(fault_lane),
+                copy_digest,
                 worker_load_context,
             },
             model_cache,
@@ -730,6 +747,9 @@ pub(crate) async fn load_catalog_model_task(
             Ok(model)
         }
         Err(error) => {
+            if let Some((entry, backend)) = resolved_catalog_lane(&state.runtime, &model_id) {
+                distrust_built_files(&state, entry, backend, &error);
+            }
             let error = if is_catalog && error.code == "download_failed" {
                 // In a load only a full disk has this code. Its caller has to
                 // know that somebody must free space.

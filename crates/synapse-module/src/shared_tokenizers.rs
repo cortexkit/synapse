@@ -98,6 +98,7 @@ mod tests {
             CatalogAwareModelSpec {
                 stored: spec,
                 catalog_lane: None,
+                copy_digest: None,
                 worker_load_context: WorkerLoadContext::new(0),
             },
             Arc::new(ModelCache::new(folder.join("cache"))),
