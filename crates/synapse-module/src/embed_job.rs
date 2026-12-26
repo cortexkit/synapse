@@ -60,12 +60,19 @@ pub(crate) struct JobTextReservation {
 
 impl JobTexts {
     pub(crate) fn reserve(&self, bytes: u64) -> Option<JobTextReservation> {
-        self.0
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
-                held.checked_add(bytes)
-                    .filter(|total| *total <= JOB_TEXT_BYTES)
-            })
-            .ok()?;
+        let mut held = self.0.load(Ordering::Relaxed);
+        loop {
+            let total = held
+                .checked_add(bytes)
+                .filter(|total| *total <= JOB_TEXT_BYTES)?;
+            match self
+                .0
+                .compare_exchange_weak(held, total, Ordering::Relaxed, Ordering::Relaxed)
+            {
+                Ok(_) => break,
+                Err(current) => held = current,
+            }
+        }
         Some(JobTextReservation {
             held: Arc::clone(&self.0),
             bytes,

@@ -428,7 +428,7 @@ async fn media_upload_file_work_holds_up_no_other_call() {
         } else {
             end.write(true);
         }
-        let mut end = end.open(&path).unwrap();
+        let mut end = end.open(path).unwrap();
         assert!(other.is_ok(), "{case}: media.status waited for the file");
         match case {
             // A pipe can't be cut to a length, so nothing was written.
