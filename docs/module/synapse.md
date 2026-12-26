@@ -166,15 +166,17 @@ Speech-to-text takes WAV files (16-bit PCM or 32-bit float) at 8 to 192 kHz with
 | Backend | Longest recording |
 | --- | --- |
 | Metal | 10 minutes (600,000 ms) |
-| Neural Engine | 81.85 seconds (81,850 ms) |
+| Neural Engine | 10 minutes (600,000 ms) |
 | CUDA | 10 minutes (600,000 ms) |
 | Vulkan | 10 minutes (600,000 ms) |
 
-The Neural Engine limit is shorter because it is the longest length tested on that hardware. Longer audio is refused before any work starts; it is not cut or split. Each speech lane runs one recording at a time and queues at most 16 jobs. Stored recordings are limited to 1 GiB in total. If a new one doesn't fit, the engine first deletes recordings it has already transcribed, then uploads that stopped at least 10 minutes ago; if that isn't enough, it refuses the new one and says when to try again. A recording that it refuses deletes nothing. There is no live (streaming) transcription.
+Parakeet splits recordings longer than 30 seconds at quiet points. It joins the text and keeps word times relative to the original recording. The engine refuses recordings over 10 minutes before transcribing them. Each speech lane runs one recording at a time and queues at most 16 jobs. Stored recordings are limited to 1 GiB in total. If a new one doesn't fit, the engine first deletes recordings it has already transcribed, then uploads that stopped at least 10 minutes ago; if that isn't enough, it refuses the new one and says when to try again. A recording that it refuses deletes nothing. There is no live (streaming) transcription.
+
+**Word times.** Parakeet includes word times. Qwen3-ASR returns text without word times by default. When the media declaration advertises `word_times`, callers can ask for `input.words: true`. Qwen3-ASR can then use Parakeet on the same backend to add those times. It still returns its own text if Parakeet cannot provide them.
 
 **Lists of names.** `qwen3-asr-1.7b` takes up to 30 names or terms with a recording. If the list is longer, it uses the first 30, and the answer says how many it left out. `parakeet-tdt-0.6b-v3` refuses a recording that comes with a list.
 
-**GPU memory.** Before a recording starts, the engine checks that the GPU has enough free memory for it. If not, it refuses the recording, and the caller can try again after 30 seconds. `qwen3-asr-1.7b` works together with `parakeet-tdt-0.6b-v3`. If the two don't fit on the GPU at the same time, they take turns: the one that isn't working is unloaded first. A speech model that nobody used for 10 minutes is unloaded, and the next recording loads it again.
+**GPU memory.** The engine checks that the GPU has enough free memory to transcribe. Parakeet checks each piece rather than the whole recording. If the two models don't fit on the GPU at the same time, they can take turns: the one without work is unloaded first. A speech model that nobody used for 10 minutes is unloaded, and the next recording loads it again.
 
 ### Self-checks
 
@@ -696,7 +698,11 @@ A text is longer than the model's 8,192-token limit. The engine refuses it rathe
 
 #### `input_too_large` (speech)
 
-The recording is longer than the chosen backend allows, or the file is larger than 256 MiB. On the Neural Engine the limit is 81.85 seconds; on Metal, CUDA and Vulkan it is 10 minutes. Split the recording, or use a GPU lane for long recordings.
+The recording is longer than 10 minutes or the file is larger than 256 MiB. Split the recording and send the pieces separately.
+
+#### `language_not_supported` (speech)
+
+Qwen3-ASR recognized a language that this model was not tested for. The failure gives the language code in `detail.language`. Choose a model that lists that language.
 
 #### `queue_full` (speech)
 

@@ -58,30 +58,57 @@ pub(crate) fn ensure_host(
     entry: &CatalogEntry,
     backend: &CatalogBackend,
 ) -> Result<Host, WireOperationError> {
+    ensure_host_with(state, entry, backend, None, false)
+}
+
+pub(crate) fn ensure_host_with(
+    state: &ModuleState,
+    entry: &CatalogEntry,
+    backend: &CatalogBackend,
+    cached: Option<Host>,
+    background: bool,
+) -> Result<Host, WireOperationError> {
     let lane = catalog_transcribe_lane(entry, backend)?;
     media_jobs::track_load(&state.runtime, &backend.lane_id(&entry.id), || {
-        transcribe_self_check::ensure_direct(
-            state,
-            &lane,
-            reference::load,
-            || {
-                // Removal finds this load by its lease until the engine has read the
-                // files, so none of the slow work below needs the catalog_disk lock.
-                let (install, _lease) = catalog_disk::begin_catalog_load(state, entry, backend)?;
-                let digests = InstallDigests {
-                    state,
-                    install: &install,
-                };
-                Host::load(state, entry, backend, &digests)
-            },
-            |_| {},
-            |host, cases, phase| {
+        let load = || {
+            if let Some(host) = cached {
+                return Ok(host);
+            }
+            // The load lease protects artifact reads without holding the disk lock.
+            let (install, _lease) = catalog_disk::begin_catalog_load(state, entry, backend)?;
+            let digests = InstallDigests {
+                state,
+                install: &install,
+            };
+            Host::load(state, entry, backend, &digests)
+        };
+        let check =
+            |host: &mut Host, cases: &[reference::Case], phase: &mut dyn FnMut(&'static str)| {
                 phase("self_check");
                 check_cases(&host.tokenizer, cases, |request| {
                     host.backend.transcribe(request, None)
                 })
-            },
-        )
+            };
+        if background {
+            transcribe_self_check::ensure_direct_measured(
+                state,
+                &lane,
+                reference::load,
+                load,
+                |_| {},
+                |host, cases, phase| check(host, cases, phase),
+                |host| media_jobs::speed::while_installed(state, entry, backend, || host.measure()),
+            )
+        } else {
+            transcribe_self_check::ensure_direct(
+                state,
+                &lane,
+                reference::load,
+                load,
+                |_| {},
+                |host, cases, phase| check(host, cases, phase),
+            )
+        }
     })
 }
 
@@ -293,6 +320,48 @@ impl Host {
     ) -> Result<qwen::ParsedTranscript, WireOperationError> {
         transcribe_samples(samples_16khz, terms, language, &self.tokenizer, |request| {
             self.backend.transcribe(request, Some(lane))
+        })
+    }
+
+    fn measure(&mut self) -> Option<Duration> {
+        let samples = transcribe_self_check::measurement_pcm();
+        let token = *self.tokenizer.encode(" the").ok()?.first()?;
+        // Repeated audio can make free decoding loop. A minute of speech costs
+        // about 200 generated tokens, so keep the decoder work reproducible.
+        let ids = [token; 200];
+        transcribe_self_check::measure_second_run(|| {
+            let features = Frontend::new()
+                .process_samples(&samples)
+                .map_err(|error| artifact_invalid_error(error.to_string()))?;
+            let prompt = self
+                .tokenizer
+                .render(PromptRequest {
+                    terms: &[],
+                    prompt: None,
+                    language: None,
+                    audio_tokens: features.audio_tokens,
+                    bias_limit: 0,
+                })
+                .map_err(|error| artifact_invalid_error(error.to_string()))?;
+            self.backend
+                .transcribe(
+                    AsrTranscribeRequest {
+                        mel: &features.values,
+                        mel_frames: features.mel_frames,
+                        valid_mel_frames: features.valid_mel_frames,
+                        prompt_ids: &prompt.ids,
+                        span: AsrAudioSpan {
+                            start: prompt.span.start,
+                            len: prompt.span.len,
+                        },
+                        // The engines predict one token after the last forced one.
+                        max_new_tokens: ids.len() + 1,
+                        observe: true,
+                        forced_ids: Some(&ids),
+                    },
+                    None,
+                )
+                .map(|_| ())
         })
     }
 

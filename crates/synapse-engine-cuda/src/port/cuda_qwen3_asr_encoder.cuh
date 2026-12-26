@@ -212,7 +212,7 @@ struct Encoder {
             head_layout<float, false><<<grid(count), threads, 0, g.stream>>>(projection.pointer, qh.pointer, n, n, heads, audio_dim, 1);
             // The model was trained with attention inside windows of eight
             // seconds, and a tile is one window. The official package passes them
-            // only to flash attention; its eager path drops them, and then long
+            // only to flash attention; its other paths drop them, and then long
             // recordings lose text or repeat themselves.
             attention.run(g, qh.pointer, kh.pointer + start * audio_dim, vh.pointer + start * audio_dim,
                 mixed.pointer, n, n, tokens, audio_dim, heads, 1, -1);

@@ -241,8 +241,8 @@ static AudioPlan *attention_plan(NSUInteger rows) {
     MPSGraphTensor *k = reshape(g, input(p, @"key", shape, MPSDataTypeFloat32), split);
     MPSGraphTensor *v = reshape(g, input(p, @"value", shape, MPSDataTypeFloat32), split);
     // The model was trained with attention inside windows of eight seconds.
-    // The official package passes them only to flash attention; its eager path
-    // drops them, and then long recordings lose text or repeat themselves.
+    // The official package passes them only to flash attention; its other paths
+    // drop them, and then long recordings lose text or repeat themselves.
     MPSGraphTensor *kt = [g transposeTensor:k dimension:2 withDimension:3 name:nil];
     check_shape(kt, @[@(HEADS), @(count), @(HEAD_DIM), @(span)], @"transposed attention keys");
     MPSGraphTensor *scores = mm(g, q, kt);

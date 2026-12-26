@@ -25,6 +25,13 @@ impl Tokenizer {
                 language: language_code(name).map(str::to_owned),
             });
         }
+        // The model can stop immediately when there is nothing to transcribe.
+        if decoded.trim().is_empty() {
+            return Ok(ParsedTranscript {
+                text: String::new(),
+                language: None,
+            });
+        }
         let (prefix, text) = decoded
             .split_once("<asr_text>")
             .ok_or(Error::InvalidAsrOutput("missing <asr_text> marker"))?;

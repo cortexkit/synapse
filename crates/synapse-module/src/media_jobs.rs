@@ -18,10 +18,12 @@ use transcribe_host::Recording;
 mod asr;
 mod lane_state;
 mod pair;
+mod parakeet;
 mod persistence;
 mod removal;
 mod residency;
 mod results;
+pub(crate) mod speed;
 #[cfg(test)]
 mod tests;
 use lane_state::set_lane_state;
@@ -52,7 +54,7 @@ pub(super) struct Runtime {
     /// Uploads whose file is being written or checked.
     uploads: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
     store_cleaned_ms: Mutex<Option<u64>>,
-    /// Signalled when a queued job is cancelled or passes its deadline.
+    /// Signalled when a job is cancelled or passes its deadline.
     changed: tokio::sync::Notify,
     /// Submits per lane that passed the install check but have not yet
     /// recorded their job; catalog removal treats them as holders.
@@ -67,6 +69,8 @@ pub(super) struct Runtime {
     asr_engine: Mutex<Option<Arc<asr::TestEngine>>>,
     #[cfg(test)]
     asr_loader: Mutex<Option<Arc<asr::TestHostLoader>>>,
+    #[cfg(test)]
+    asr_words: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     admission_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     #[cfg(test)]
@@ -249,16 +253,27 @@ fn engine(
         LatencyClass::Batch,
     )
     .with_max_input_bytes(UPLOAD_MAX)
-    .with_max_duration_ms(backend.effective_max_duration_ms().unwrap_or(0));
-    if backend.asr.is_some() {
-        return engine
-            .with_languages(asr::languages(runtime, backend))
-            .with_bias_limit(asr::bias_limit());
-    }
+    .with_max_duration_ms(longest_recording_ms(backend, runtime.certify_observation).unwrap_or(0));
     if let Some(languages) = &entry.languages {
         engine = engine.with_languages(languages.clone());
     }
+    if backend.asr.is_some() {
+        engine = engine.with_bias_limit(asr::bias_limit());
+    }
     engine
+}
+
+/// Parakeet's certified limit applies to one pass, not to ordinary jobs that
+/// split a long recording into pieces.
+pub(crate) fn longest_recording_ms(
+    backend: &catalog::CatalogBackend,
+    certify_observation: bool,
+) -> Option<u64> {
+    if backend.asr.is_none() && !certify_observation {
+        backend.max_duration_ms
+    } else {
+        backend.effective_max_duration_ms()
+    }
 }
 fn engines(runtime: &RuntimeState) -> Vec<Engine> {
     let mut engines = Vec::new();
@@ -431,10 +446,7 @@ fn select(
     let backend = if let Some(pinned) = pinned {
         entry.backend(pinned)
     } else {
-        entry.backends.iter().find(|b| {
-            catalog_lane_backend_reason(&state.runtime, entry, b, synapse_core::Platform::current())
-                .is_none()
-        })
+        catalog_runtime::default_speech_backend(&state.runtime, entry)
     }
     .ok_or_else(|| unsupported("model"))?;
     if catalog_lane_backend_reason(
@@ -504,13 +516,13 @@ async fn run_job(
     let Some(mut owner) = wait_for_lane(&state, &job_id, &lane).await else {
         return;
     };
-    let asr = if let Some((options, duration_ms)) =
-        asr_options.filter(|_| duration_failure.is_none())
-    {
-        let Some(pass) = asr::wait(&state, &job_id, &backend, options, duration_ms).await else {
+    let permit = if asr_options.is_some() && duration_failure.is_none() {
+        let Some(permit) =
+            wait_while_active(&state, &job_id, "queued", speech_permit(&state)).await
+        else {
             return;
         };
-        Some(pass)
+        Some(permit)
     } else {
         None
     };
@@ -533,13 +545,27 @@ async fn run_job(
                     return;
                 }
             }
-            let result = audio.and_then(decode).and_then(|recording| match asr {
-                Some(pass) => asr::run(&state, &entry, &backend, &recording, cached, pass?),
-                None => run(&state, &entry, &backend, &recording, cached, true),
-            });
+            let result = audio
+                .and_then(decode)
+                .and_then(|recording| match asr_options {
+                    Some((options, duration_ms)) => asr::Pass {
+                        state: &state,
+                        entry: &entry,
+                        backend: &backend,
+                        audio: &recording,
+                        job: &job_id,
+                    }
+                    .run(
+                        cached,
+                        options,
+                        duration_ms,
+                        permit.expect("Qwen3-ASR permit")?,
+                    ),
+                    None => run(&state, &entry, &backend, &recording, cached, Some(&job_id)),
+                });
             // Before the job shows as done, so whoever sees it done also sees
             // its lane as just used.
-            residency::finished(&state, lane, &backend);
+            residency::finished(&state, lane);
             results::finish(&state, &job_id, result);
         })
         .await
@@ -549,7 +575,7 @@ async fn run_job(
         // stay running, and keep its place in the lane, until a restart.
         tracing::error!(%job_id, lane_id = %lane, %error, "speech job ended without a result");
         let _ = blocking(move || {
-            residency::finished(&state, lane, &backend);
+            residency::finished(&state, lane);
             results::finish(&state, &job_id, Err(fault("engine_crashed", None)));
             Ok(())
         })
@@ -734,18 +760,16 @@ fn admit_submission(state: &Arc<ModuleState>, owner: &str, params: Value) -> Ans
     if !cortexkit_role_media::describe::mime_matches("audio/wav", &audio.mime) {
         return Err(unsupported("input.audio.mime"));
     }
+    if input
+        .language
+        .as_ref()
+        .is_some_and(|hint| !knows_language(&entry, hint))
+    {
+        return Err(unsupported("input.language"));
+    }
     let asr_options = if backend.asr.is_some() {
-        Some(asr::Options::new(&state.runtime, &backend, input)?)
+        Some(asr::Options::new(&state.runtime, input)?)
     } else {
-        if input.language.as_ref().is_some_and(|hint| {
-            entry.languages.as_ref().is_none_or(|languages| {
-                !languages.iter().any(|language| {
-                    cortexkit_role_media::describe::language_matches(language, hint)
-                })
-            })
-        }) {
-            return Err(unsupported("input.language"));
-        }
         if input.bias.is_some() {
             return Err(unsupported("input.bias"));
         }
@@ -779,17 +803,8 @@ fn admit_submission(state: &Arc<ModuleState>, owner: &str, params: Value) -> Ans
     if synapse_speech::valid_mel_frames(samples) == 0 {
         return Err(invalid("audio"));
     }
-    let timing_backend = if backend.asr.is_some() {
-        asr::resolve_companion(&state.runtime, &backend)?.1
-    } else {
-        &backend
-    };
-    let profile =
-        transcribe_host::TranscribeProfile::pinned(timing_backend.profile.as_deref().unwrap_or(""))
-            .map_err(internal)?;
     let frames = synapse_speech::valid_encoder_frames(samples);
-    let max_duration_ms = backend
-        .effective_max_duration_ms()
+    let max_duration_ms = longest_recording_ms(&backend, state.runtime.certify_observation)
         .expect("transcribe duration");
     if audio
         .duration_ms
@@ -797,10 +812,7 @@ fn admit_submission(state: &Arc<ModuleState>, owner: &str, params: Value) -> Ans
     {
         return Err(input_limit("max_duration_ms"));
     }
-    // A lane certified below its profile's duration serves only up to that
-    // cap, so its frame limit is the cap's frame count, not the profile's.
-    let max_encoder_frames = synapse_speech::valid_encoder_frames(max_duration_ms * 16)
-        .min(profile.max_encoder_frames as u64);
+    let max_encoder_frames = synapse_speech::valid_encoder_frames(max_duration_ms * 16);
     let duration_failure = if wav.duration_ms() > max_duration_ms || frames > max_encoder_frames {
         let mut e = input_limit("max_duration_ms");
         e.0["detail"]["duration_ms"] = json!(wav.duration_ms());
@@ -871,12 +883,39 @@ async fn wait_for_lane(
     job: &str,
     lane: &str,
 ) -> Option<tokio::sync::OwnedMutexGuard<Lane>> {
-    wait_while_queued(state, job, lane_cache(&state.runtime, lane).lock_owned()).await
+    wait_while_active(
+        state,
+        job,
+        "queued",
+        lane_cache(&state.runtime, lane).lock_owned(),
+    )
+    .await
 }
 
-async fn wait_while_queued<T>(
+fn knows_language(entry: &catalog::CatalogEntry, hint: &str) -> bool {
+    entry.languages.as_ref().is_some_and(|languages| {
+        languages
+            .iter()
+            .any(|language| cortexkit_role_media::describe::language_matches(language, hint))
+    })
+}
+
+async fn speech_permit(state: &ModuleState) -> Answer<tokio::sync::OwnedSemaphorePermit> {
+    state
+        .runtime
+        .execution_turnstile
+        .wait(
+            QueueClass::Bulk,
+            state.runtime.execution.clone().acquire_owned(),
+        )
+        .await
+        .map_err(internal)
+}
+
+async fn wait_while_active<T>(
     state: &Arc<ModuleState>,
     job: &str,
+    status: &'static str,
     acquire: impl std::future::Future<Output = T>,
 ) -> Option<T> {
     // Created once so the job keeps its place in the lock's queue.
@@ -887,7 +926,7 @@ async fn wait_while_queued<T>(
         changed.as_mut().enable();
         let queued = {
             let (state, job) = (state.clone(), job.to_owned());
-            blocking(move || persistence::queued_deadline(&state, &job)).await
+            blocking(move || persistence::active_deadline(&state, &job, status)).await
         };
         let deadline = match queued {
             Ok(Some(deadline)) => deadline,
@@ -929,87 +968,60 @@ fn run(
     backend: &catalog::CatalogBackend,
     audio: &Recording,
     cached: &mut Lane,
-    observe: bool,
+    job: Option<&str>,
 ) -> Answer<Value> {
     #[cfg(test)]
     {
         let run = state.runtime.media.runner.lock().unwrap().clone();
-        if let Some(run) = run.filter(|_| observe) {
+        if let Some(run) = run.filter(|_| job.is_some()) {
             return checked_output(run(&backend.lane_id(&entry.id), &audio.wav)?);
         }
     }
-    let lane = catalog_transcribe_lane(entry, backend).map_err(wire)?;
     let id = backend.lane_id(&entry.id);
-    let step = || {
-        ensure_host(state, entry, backend, &lane, cached)
-            .map_err(|error| engine_fault(&state.runtime, &id, error))?;
-        let host = cached.host.as_ref().expect("loaded speech host");
-        let heard = if observe {
-            host.transcribe(audio, |_| {})
-        } else {
-            host.transcribe_self_check(audio, |_| {})
-        };
-        heard.map_err(|e| {
-            if let Some(refusal) = worker_error::transcribe_worker_memory_error(&e) {
-                return wire(refusal);
-            }
-            if let Some(retry) = state.runtime.lane_crashes(&id).rest_ms() {
-                return quarantined(&id, retry);
-            }
-            if let Some(refusal) = transcribe_host::in_process_memory_refusal(&e) {
-                return wire(refusal);
-            }
-            match e {
-                transcribe_host::TranscribeHostError::Audio(_)
-                | transcribe_host::TranscribeHostError::DurationLimit(_) => invalid("audio"),
-                error => {
-                    tracing::warn!(
-                        target: "media",
-                        lane_id = %catalog::lane_id(&entry.id, &backend.backend),
-                        audio_duration_ms = audio.duration_ms(),
-                        %error,
-                        "speech engine failed"
-                    );
-                    fault("engine_crashed", None)
-                }
-            }
-        })
+    let pass = parakeet::Pass {
+        state,
+        entry,
+        backend,
+        id: &id,
     };
-    let result = pair::with_room(step, || {
-        residency::dependents(&state.runtime, &id)
-            .any(|resting| pair::unload_resting(state, &resting))
-    })?;
-    let host = cached.host.as_ref().expect("loaded speech host");
-    if !observe {
+    let Some(job) = job else {
+        let result = pass.single_pass(audio, cached, false)?;
         return Ok(
             json!({"observe":false,"valid_encoder_frames":result.output.valid_encoder_frames,
             "triples":base64_encode(&result.transcript_frame)}),
         );
+    };
+    if !state.runtime.certify_observation {
+        let transcript = pass.serving(audio, cached, job, None)?;
+        return checked_output(parakeet_output(&transcript));
     }
-    let words = result
-        .transcript
+    let lane = catalog_transcribe_lane(entry, backend).map_err(wire)?;
+    let result = pass.single_pass(audio, cached, true)?;
+    let host = cached.host.as_ref().expect("loaded speech host");
+    let mut output = checked_output(parakeet_output(&result.transcript))?;
+    let self_check_wall_ms = transcribe_self_check::wall_ms(state, &lane).map_err(wire)?;
+    output["_measurements"] = measurement_snapshot(
+        &backend.backend,
+        &result,
+        self_check_wall_ms,
+        host.ane_shapes(),
+    );
+    output["_fingerprint"] = json!(backend.fingerprint);
+    if let Some(frames) = result.observation {
+        // Raw observation bytes are internal until completion atomically
+        // stores bounded pages and publishes only their descriptors.
+        output["_observation"] = json!({"lane_id":catalog::lane_id(&entry.id,&backend.backend),"fingerprint":backend.fingerprint,"valid_encoder_frames":result.output.valid_encoder_frames,"triples":base64_encode(&result.transcript_frame),"encoder_output":base64_encode(&frames.encoder_output),"decode_trace":base64_encode(&frames.decode_trace)});
+    }
+    Ok(output)
+}
+
+fn parakeet_output(transcript: &synapse_speech::Transcript) -> Value {
+    let words = transcript
         .words
         .iter()
         .map(|w| json!({"text":w.word,"start_ms":w.start_ms as u64,"end_ms":w.end_ms as u64}))
         .collect::<Vec<_>>();
-    let mut output = json!({"text":result.transcript.text,"words":words,"no_speech":result.transcript.no_speech});
-    output = checked_output(output)?;
-    if state.runtime.certify_observation {
-        let self_check_wall_ms = transcribe_self_check::wall_ms(state, &lane).map_err(wire)?;
-        output["_measurements"] = measurement_snapshot(
-            &backend.backend,
-            &result,
-            self_check_wall_ms,
-            host.ane_shapes(),
-        );
-        output["_fingerprint"] = json!(backend.fingerprint);
-        if let Some(frames) = result.observation {
-            // Raw observation bytes are internal until completion atomically
-            // stores bounded pages and publishes only their descriptors.
-            output["_observation"] = json!({"lane_id":catalog::lane_id(&entry.id,&backend.backend),"fingerprint":backend.fingerprint,"valid_encoder_frames":result.output.valid_encoder_frames,"triples":base64_encode(&result.transcript_frame),"encoder_output":base64_encode(&frames.encoder_output),"decode_trace":base64_encode(&frames.decode_trace)});
-        }
-    }
-    Ok(output)
+    json!({"text":transcript.text,"words":words,"no_speech":transcript.no_speech})
 }
 
 /// Loads the lane's host through its speech self-check unless one is cached
@@ -1020,15 +1032,24 @@ fn ensure_host(
     backend: &catalog::CatalogBackend,
     lane: &transcribe_self_check::Lane,
     cached: &mut Lane,
+    background: bool,
 ) -> Result<(), WireOperationError> {
     let (check, _) = transcribe_self_check::key(state, lane)?;
     cached.retire_outdated(&state.runtime, &backend.lane_id(&entry.id), &check);
-    if cached.host.is_some() {
+    if cached.host.is_some() && !background {
         return Ok(());
     }
+    let existing = cached.host.take();
     // Removal finds the load by this lease until the engine has its files.
-    let _lease = catalog_disk::begin_catalog_load(state, entry, backend)?;
+    let _lease = if existing.is_none() {
+        Some(catalog_disk::begin_catalog_load(state, entry, backend)?)
+    } else {
+        None
+    };
     let load = || {
+        if let Some(host) = existing {
+            return Ok(host);
+        }
         #[cfg(test)]
         {
             let loader = state.runtime.media.loader.lock().unwrap().clone();
@@ -1038,41 +1059,73 @@ fn ensure_host(
         }
         load_host(state, entry, backend)
     };
-    let loaded = transcribe_self_check::ensure(state, lane, load, |_| {});
+    let loaded = if background {
+        transcribe_self_check::ensure_measured(
+            state,
+            lane,
+            load,
+            |_| {},
+            |host| speed::while_installed(state, entry, backend, || parakeet::measure(host)),
+        )
+    } else {
+        transcribe_self_check::ensure(state, lane, load, |_| {})
+    };
     cached.host = Some(cached.finish_load(state, entry, backend, check, loaded)?);
     Ok(())
 }
 
-/// Startup revalidation of a speech lane whose earlier self-check pass no
-/// longer applies to the current key. It takes the guards `media.submit`
-/// takes and loads the host through the same lane owner and self-check. A
-/// Parakeet host stays cached for the lane's next job, a Qwen3-ASR host only if
-/// one was loaded before.
+/// Checks a speech install without keeping a new host in memory. A recording
+/// that reached the lane first can keep the host it already loaded.
 pub(super) async fn revalidate(
     state: Arc<ModuleState>,
     entry: catalog::CatalogEntry,
     backend: catalog::CatalogBackend,
 ) -> Result<(), WireOperationError> {
     let lane = backend.lane_id(&entry.id);
-    let pause = lane_pause::admit(&state.runtime, &lane)?;
-    let serving = lane_serving_gate(&state.runtime, &lane)
-        .try_read_owned()
-        .map_err(|_| {
-            WireOperationError::from_stable(
-                StableError::model_loading(Some(250)),
-                "speech lane is busy; revalidation skipped",
-            )
-        })?;
     let check = catalog_transcribe_lane(&entry, &backend)?;
-    let mut cached = lane_cache(&state.runtime, &lane).lock_owned().await;
+    let cache = lane_cache(&state.runtime, &lane);
+    let (mut cached, permit) = loop {
+        let cached = cache.clone().lock_owned().await;
+        match state.runtime.execution.clone().try_acquire_owned() {
+            Ok(permit) => break (cached, permit),
+            Err(tokio::sync::TryAcquireError::Closed) => return Ok(()),
+            Err(tokio::sync::TryAcquireError::NoPermits) => {}
+        }
+        // Leave the lane open to recordings and don't join the execution
+        // queue ahead of a recording or search that needs the next slot.
+        drop(cached);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     tokio::task::spawn_blocking(move || {
-        let _guards = (pause, serving);
+        let _permit = permit;
+        let _pause = lane_pause::admit(&state.runtime, &lane)?;
+        let _serving = lane_serving_gate(&state.runtime, &lane)
+            .try_read_owned()
+            .map_err(|_| {
+                WireOperationError::from_stable(
+                    StableError::model_loading(Some(250)),
+                    "speech lane is busy; revalidation skipped",
+                )
+            })?;
+        if !catalog_installed(&state, &entry, &backend.backend)? {
+            return Ok(());
+        }
+        if state.runtime.lane_crashes(&lane).resting() {
+            residency::finished(&state, lane);
+            return Ok(());
+        }
+        let (key, _) = transcribe_self_check::key(&state, &check)?;
+        cached.retire_outdated(&state.runtime, &lane, &key);
+        let already_loaded = cached.host.is_some() || cached.asr.is_some();
         let result = if backend.asr.is_some() {
-            asr::revalidate(&state, &entry, &backend, &mut cached)
+            asr::ensure_asr(&state, &entry, &backend, &mut cached, true)
         } else {
-            ensure_host(&state, &entry, &backend, &check, &mut cached)
+            ensure_host(&state, &entry, &backend, &check, &mut cached, true)
         };
-        residency::finished(&state, lane, &backend);
+        if !already_loaded && (cached.host.is_some() || cached.asr.is_some()) {
+            cached.release(&state.runtime, &lane);
+        }
+        residency::finished(&state, lane);
         result
     })
     .await
@@ -1152,10 +1205,10 @@ async fn run_rerun(
         let _guard = guard;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let recording = decode(bytes)?;
-            run(&state, &entry, &backend, &recording, &mut cached, false)
+            run(&state, &entry, &backend, &recording, &mut cached, None)
         }))
         .unwrap_or_else(|_| Err(fault("engine_crashed", None)));
-        residency::finished(&state, lane, &backend);
+        residency::finished(&state, lane);
         let _gate = state.runtime.media.gate.lock().expect("media gate");
         if let Err(error) = persistence::delete_rerun(&state, &claim.object) {
             tracing::warn!(error = %error.0,

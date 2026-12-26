@@ -493,7 +493,7 @@ is transient instead. Neural Engine pause (`lanes.pause` scope `neural_engine`)
 keeps the engine declared but refuses `lane_paused`, without selecting another
 backend. Installs use `models.download`; no probe or approval is required.
 
-#### Qwen3-ASR bias and companion
+#### Qwen3-ASR bias, languages and word times
 
 Qwen3-ASR declares `bias_limit: {unit: "phrase", max: 30}`. It validates the
 entire `bias` object before keeping at most the first 30 terms in array order.
@@ -503,42 +503,44 @@ forwarded. A result for accepted bias includes
 `bias_applied: {terms_used, terms_dropped, prompt_used: false}`, even on silence.
 Without bias, `bias_applied` is omitted.
 
-The declared hint languages are those supported by both Qwen3-ASR and its
-Parakeet companion. When Qwen3-ASR runs with a hint, it reports the canonical
-base language code (for example `en` for `en-GB`). Without a hint, it reports a
-recognized language code or omits `language` if none is recognized.
+Qwen3-ASR uses its own catalog language list. A hint steers decoding and the
+result reports the base language code (for example `en` for `en-GB`). Without
+a hint, the result reports the recognized language or omits `language` if the
+model did not recognize one.
 
-Each Qwen3-ASR lane requires the Parakeet lane on the same backend, never the
-Neural Engine lane. `models.download` for Qwen3-ASR also installs missing
-companions. For each job, Parakeet runs first on the same WAV. If it detects no
-speech, Qwen3-ASR is skipped and the job returns `no_speech: true`, empty
-`text` and `words`, and `language` only if a hint was provided (as supplied).
-Otherwise Qwen3-ASR supplies the text, and its words are aligned to Parakeet's
-timings. Words without a match get times interpolated between matching words
-or the recording boundaries. The job never falls back to Parakeet's text or
-returns a transcript without word timings.
+Qwen3-ASR transcribes without Parakeet. If it reports neither a language nor
+text, the result has `no_speech: true`, empty `text` and empty `words`. If it
+reports a language outside its list, the job fails without serving text.
+Parakeet jobs always return word times. Qwen3-ASR jobs return an empty `words`
+array by default. Callers can request `input.words: true` only when
+`role.describe` and the media declaration advertise `word_times` next to
+`jobs`. This version does not advertise `word_times`.
+
+When word times are requested, Qwen3-ASR uses Parakeet after transcription. Its
+words are aligned to Parakeet's times. Words without a match get times between
+matching words or the recording boundaries. Qwen3-ASR returns its own text with
+empty `words` if Parakeet is missing on that backend, does not support the
+recognized language, cannot run or hears no speech.
 
 These execution failures are reported in `media.status`:
 
 | `failure.code` | Class | Meaning |
 | --- | --- | --- |
-| `model_not_installed` | `permanent` | The required Parakeet install is missing. |
-| `self_check_failed` | `permanent` | The selected lane or its companion failed its self-check. |
-| `engine_crashed` | `transient` | The companion could not load or run, or an engine failed during execution. |
+| `model_not_installed` | `permanent` | The requested model is not installed on the selected backend. |
+| `self_check_failed` | `permanent` | The selected lane failed its self-check. |
+| `engine_crashed` | `transient` | The selected engine could not load or run. |
 | `model_loading` | `transient` | Qwen3-ASR's files could not be read or written at the moment. A worker or engine that fails is `engine_crashed` instead. |
 | `download_failed` | `transient` | `failure.detail.reason` is `storage_full`: the disk is full, so the model could not be prepared at its first use. A person has to free disk space. |
-| `engine_empty_result` | `transient` | The companion heard speech but the job could not produce text with timed words. |
+| `engine_empty_result` | `transient` | Qwen3-ASR reported a language but returned no text. |
+| `language_not_supported` | `permanent` | Qwen3-ASR recognized a language that this model was not tested for. `failure.detail.language` gives the language code. |
 | `decode_limit_reached` | `permanent` | Qwen3-ASR did not stop within its generation cap; no truncated result is returned. |
 | `store_failure` | `transient` | The outcome could not be written, for example because the disk is full, or the recording's file could not be read for several seconds. Submit the recording again as a new job. |
 | `store_failure`, `unknown_object` | `permanent` | The stored recording is damaged or missing. Upload it again. |
 | `artifact_invalid` | `permanent` | `failure.detail.reason` is `artifact_poisoned` if derived Qwen3-ASR artifacts did not match their pinned digests. |
 
-Companion failures include `failure.detail.companion_lane_id` and fail the
-whole job. A companion device-memory failure can report `engine_crashed` with
-`failure.detail.reason` set to `device_memory_exhausted`. If the GPU has too
-little memory for both models, the one that nobody uses is unloaded and the
-refused step runs once more; only a second refusal, or one while the other model
-is in use, fails the job.
+When the GPU has too little memory for both models, the engine can unload the
+model that has no work and retry the refused step once. Running out of memory
+during the optional Parakeet pass does not fail a Qwen3-ASR job.
 
 #### Admission limits and retention
 
@@ -565,28 +567,22 @@ inference. Duration failures also carry
 The byte limit uses `input_too_large {field: "input.audio", limit:
 "max_input_bytes"}`.
 
-`max_duration_ms` is the selected lane's certified limit, not a global promise
-of ten-minute support. Input duration is `ceil(sample_frames * 1000 / sample_rate)`
+`max_duration_ms` is the longest recording the selected lane accepts. Input
+duration is `ceil(sample_frames * 1000 / sample_rate)`
 before resampling. The resampled 16 kHz sample count also determines
-`valid_encoder_frames`. For Qwen3-ASR the frame check uses the companion's
-Parakeet profile and the selected Qwen3-ASR lane's duration limit.
-Both checks precede engine work; there is no silent truncation or hidden
-chunking. Zero-sample WAVs, clips shorter than one 10 ms mel hop (fewer than
+`valid_encoder_frames`. Both checks precede engine work. Zero-sample WAVs,
+clips shorter than one 10 ms mel hop (fewer than
 160 samples after resampling to 16 kHz, so no valid encoder frame), truncated
 chunks, other codecs/bit depths and out-of-range channel counts or rates are
 invalid audio, refused permanent `invalid_params {field: "audio"}` at submit.
 
-The direct Neural Engine Parakeet lane (`parakeet-tdt-0.6b-v3-ane`) currently
-serves audio up to 81,850 ms, the longest duration certified on hardware; Metal,
-CUDA and Vulkan Parakeet lanes keep their 600,000 ms limit. The Qwen3-ASR lanes
-on Metal, CUDA and Vulkan currently declare `max_duration_ms: 600000` (10 minutes),
-never above the respective Parakeet companion's limit. A catalog backend may
-declare a positive `certified_max_duration_ms` no greater than its profile's
-`max_duration_ms`; the serving limit is the smaller of the two, or the profile
-limit when no cap is declared. `role.describe`, `models.catalog` and
-`models.list` report this serving limit as `max_duration_ms`, and both duration
-checks above use it. The cap is serving policy only: it changes no lane
-fingerprint, profile digest or installed-byte manifest digest.
+For ordinary jobs, every speech lane accepts up to 600,000 ms (10 minutes).
+Outside certification mode, Parakeet splits recordings longer than 30 seconds
+at quiet points. It joins any text with spaces and reports word times relative
+to the whole recording. `no_speech` is true only if every piece reports silence.
+Parakeet checks memory per piece and checks cancellation and deadlines before
+starting another piece. Certification mode runs a single pass so the result
+can be compared with the reference. Its Neural Engine limit stays 81,850 ms.
 
 Audio and results of any size live only in owner-only `media-audio` beneath the
 data folder (0700 directory and 0600 files on Unix; the user data ACL on

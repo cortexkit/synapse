@@ -35,7 +35,7 @@ async fn preload(
         )
         .with_unload_hook_for_test(on_unload),
     );
-    finished(state, id, &backend);
+    finished(state, id);
     cache
 }
 
@@ -56,8 +56,9 @@ async fn speech_idle_release_reloads_and_reuses_persisted_check() {
     let loads = Arc::new(AtomicUsize::new(0));
     let inferences = Arc::new(AtomicUsize::new(0));
     let unloads = Arc::new(AtomicUsize::new(0));
+    let (prime, primed) = oneshot::channel();
     let (infer, inferred) = oneshot::channel();
-    let infer = Arc::new(Mutex::new(Some(infer)));
+    let infer = Arc::new(Mutex::new(vec![infer, prime]));
     *state.runtime.media.runner.lock().unwrap() = None;
     *state.runtime.media.loader.lock().unwrap() = Some(Arc::new({
         let (loads, unloads, inferences) = (loads.clone(), unloads.clone(), inferences.clone());
@@ -68,9 +69,13 @@ async fn speech_idle_release_reloads_and_reuses_persisted_check() {
             Ok(transcribe_host::TranscribeHost::in_process_for_test(
                 profile.clone(),
                 move |request| {
-                    inferences.fetch_add(1, Ordering::SeqCst);
-                    if let Some(infer) = infer.lock().unwrap().take() {
-                        let _ = infer.send(());
+                    // Track the short recordings submitted by the test, not
+                    // pieces of a background speed probe.
+                    if request.valid_mel_frames <= 300 {
+                        inferences.fetch_add(1, Ordering::SeqCst);
+                        if let Some(infer) = infer.lock().unwrap().pop() {
+                            let _ = infer.send(());
+                        }
                     }
                     Ok(synapse_core::TranscribeOutput {
                         valid_encoder_frames: request.valid_mel_frames.div_ceil(8),
@@ -107,6 +112,19 @@ async fn speech_idle_release_reloads_and_reuses_persisted_check() {
         .unwrap();
     assert_eq!(loads.load(Ordering::SeqCst), 1);
     assert_eq!(inferences.load(Ordering::SeqCst), 0);
+    assert!(
+        cache.try_lock().unwrap().host.is_none(),
+        "background-only loads must unload"
+    );
+    assert_eq!(unloads.load(Ordering::SeqCst), 1);
+
+    let first = call(&state, "alice", "media.submit", request("prime"))
+        .await
+        .unwrap()["job_id"]
+        .clone();
+    primed.await.unwrap();
+    drop(cache.lock().await);
+    assert_eq!(status(&state, first).await, "done");
     let id = lane_id.as_str();
     let state_name =
         || crate::model_runtime_state_name(&super::super::lane_state(&state.runtime, id));
@@ -122,7 +140,7 @@ async fn speech_idle_release_reloads_and_reuses_persisted_check() {
         "idle host should be evicted"
     );
     assert_eq!(state_name(), "unloaded");
-    assert_eq!(unloads.load(Ordering::SeqCst), 1);
+    assert_eq!(unloads.load(Ordering::SeqCst), 2);
 
     let id = call(&state, "alice", "media.submit", request("reload"))
         .await
@@ -131,10 +149,10 @@ async fn speech_idle_release_reloads_and_reuses_persisted_check() {
     inferred.await.unwrap();
     drop(cache.lock().await);
     assert_eq!(status(&state, id).await, "done");
-    assert_eq!(loads.load(Ordering::SeqCst), 2);
+    assert_eq!(loads.load(Ordering::SeqCst), 3);
     assert_eq!(
         inferences.load(Ordering::SeqCst),
-        1,
+        2,
         "only the requested audio"
     );
     assert_eq!(
@@ -281,7 +299,7 @@ async fn speech_idle_fences_new_admission_during_retirement() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn speech_idle_keeps_companion_during_queued_and_running_qwen_job() {
+async fn speech_idle_releases_parakeet_during_qwen_jobs_without_word_times() {
     let (root, state) = asr::tests::asr_fixture("speech-idle-companion", true);
     let model = catalog::qwen_asr::MODEL;
     let (_, backend) = select(&state, model).unwrap();
@@ -309,7 +327,10 @@ async fn speech_idle_keeps_companion_during_queued_and_running_qwen_job() {
     params["input"]["language"] = json!("en");
     let id = call(&state, "alice", "media.submit", params).await.unwrap()["job_id"].clone();
     sweep_once(&state).await;
-    assert!(cache.try_lock().unwrap().host.is_some(), "Qwen is queued");
+    assert!(
+        cache.try_lock().unwrap().host.is_none(),
+        "queued Qwen work does not keep Parakeet loaded"
+    );
     drop(queued);
 
     reached.await.unwrap();
@@ -320,21 +341,13 @@ async fn speech_idle_keeps_companion_during_queued_and_running_qwen_job() {
             .try_lock()
             .expect("Parakeet lane stays available")
             .host
-            .is_some(),
-        "Qwen is decoding"
+            .is_none(),
+        "Qwen decodes without loading Parakeet"
     );
     resume.send(()).unwrap();
     drop(primary.lock().await);
     assert_eq!(status(&state, id).await, "done");
 
-    advance(SPEECH_IDLE_LIMIT - Duration::from_secs(1)).await;
-    sweep_once(&state).await;
-    assert!(
-        cache.try_lock().unwrap().host.is_some(),
-        "Qwen reset the companion clock"
-    );
-    advance(Duration::from_secs(1)).await;
-    sweep_once(&state).await;
     assert!(cache.try_lock().unwrap().host.is_none());
     cleanup(root, state).await;
 }

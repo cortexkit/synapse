@@ -514,22 +514,23 @@ pub(super) fn discard(state: &ModuleState, id: &str) {
     remove_file(state, id);
 }
 
-/// The deadline of a job that is still queued, or `None` once it has left the
-/// queue (started, cancelled, expired or otherwise terminal).
-pub(super) fn queued_deadline(state: &ModuleState, id: &str) -> Answer<Option<Option<u64>>> {
+/// The deadline while the job is in the given active state, or `None` if it
+/// moved on, was cancelled or expired.
+pub(super) fn active_deadline(
+    state: &ModuleState,
+    id: &str,
+    status: &str,
+) -> Answer<Option<Option<u64>>> {
     let _gate = state.runtime.media.gate.lock().expect("media gate");
     check_deadline(state, id, clock_ms(state))?;
-    let row: Option<(String, Option<u64>)> = db(state, |c| {
+    db(state, |c| {
         c.query_row(
-            "SELECT state,deadline_ms FROM media_jobs WHERE id=?1",
-            [id],
-            |r| Ok((r.get(0)?, row_optional_u64(r, 1)?)),
+            "SELECT deadline_ms FROM media_jobs WHERE id=?1 AND state=?2",
+            params![id, status],
+            |r| row_optional_u64(r, 0),
         )
         .optional()
-    })?;
-    Ok(row
-        .filter(|(status, _)| status == "queued")
-        .map(|(_, deadline)| deadline))
+    })
 }
 
 pub(super) fn binding(p: &Value) -> Value {

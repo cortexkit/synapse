@@ -1,7 +1,7 @@
 use crate::{Error, Result};
 
-/// All 30 names from the pinned Qwen3-ASR config. The served catalog declaration
-/// narrows these languages to those supported by its Parakeet word-timing companion.
+/// All 30 names from the pinned Qwen3-ASR config. The catalog separately lists
+/// the languages tested for serving.
 /// Codes use ISO 639-1 when available, otherwise ISO 639-3.
 pub const LANGUAGES: &[(&str, &str)] = &[
     ("zh", "Chinese"),

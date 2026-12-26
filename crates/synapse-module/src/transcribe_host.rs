@@ -152,17 +152,31 @@ fn prepare(
     recording: &Recording,
     mode: ObservationMode,
 ) -> Result<PreparedTranscription, TranscribeHostError> {
-    let duration_ms = recording.duration_ms();
-    let samples = recording.samples.len() as u64;
-    let valid_encoder_frames = synapse_speech::valid_encoder_frames(samples) as usize;
+    prepare_samples(
+        profile,
+        &recording.samples,
+        recording.duration_ms(),
+        recording.source.sample_frames as f64 * 1000.0 / f64::from(recording.source.sample_rate),
+        mode,
+    )
+}
+
+fn prepare_samples(
+    profile: &TranscribeProfile,
+    samples: &[f32],
+    duration_ms: u64,
+    audio_duration_ms: f64,
+    mode: ObservationMode,
+) -> Result<PreparedTranscription, TranscribeHostError> {
+    let valid_encoder_frames = synapse_speech::valid_encoder_frames(samples.len() as u64) as usize;
     // A clip shorter than one mel hop leaves no valid frame for any engine to
     // encode. That is a property of the audio, so refuse it as invalid audio
     // here rather than let every engine reject it as a retryable fault.
-    if synapse_speech::valid_mel_frames(samples) == 0 {
+    if synapse_speech::valid_mel_frames(samples.len() as u64) == 0 {
         return Err(synapse_speech::Error::InvalidAudio("shorter than one mel hop").into());
     }
     // Keep the numerical profile intact for identity and worker negotiation;
-    // serving must also obey the independently certified catalog duration.
+    // a single pass must obey the independently certified catalog duration.
     let max_duration_ms = crate::catalog::compiled_catalog()
         .map_err(|error| TranscribeHostError::Profile(error.to_string()))?
         .models
@@ -180,7 +194,7 @@ fn prepare(
             max_encoder_frames: profile.max_encoder_frames,
         }));
     }
-    let features = Frontend::new().process_samples(&recording.samples)?;
+    let features = Frontend::new().process_samples(samples)?;
     Ok(PreparedTranscription {
         request: TranscribeRequest {
             mel: features.values,
@@ -190,8 +204,7 @@ fn prepare(
         },
         duration_ms,
         valid_encoder_frames,
-        audio_duration_ms: recording.source.sample_frames as f64 * 1000.0
-            / f64::from(recording.source.sample_rate),
+        audio_duration_ms,
     })
 }
 
@@ -484,6 +497,27 @@ impl TranscribeHost {
         metal_progress: impl FnMut(Progress),
     ) -> Result<TranscribeResult, TranscribeHostError> {
         self.transcribe_mode(recording, ObservationMode::Serving, metal_progress)
+    }
+
+    pub(crate) fn transcribe_piece(
+        &self,
+        samples: &[f32],
+        metal_progress: impl FnMut(Progress),
+    ) -> Result<TranscribeResult, TranscribeHostError> {
+        let start = std::time::Instant::now();
+        let prepared = prepare_samples(
+            &self.profile,
+            samples,
+            (samples.len() as u64).div_ceil(16),
+            samples.len() as f64 / 16.0,
+            ObservationMode::Serving,
+        )?;
+        let frontend = start.elapsed();
+        let mut result = self.transcribe_prepared(prepared, metal_progress)?;
+        result
+            .timing
+            .boundaries(frontend, std::time::Duration::ZERO);
+        Ok(result)
     }
 
     pub fn profile(&self) -> &TranscribeProfile {

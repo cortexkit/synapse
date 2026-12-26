@@ -520,7 +520,7 @@ fn a_loaded_speech_model_checks_itself_again_after_a_new_gpu_driver() {
     }));
     let recording = Recording::decode(audio()).unwrap();
     let mut cached = Lane::default();
-    let mut transcribe = || run(&state, entry, backend, &recording, &mut cached, false);
+    let mut transcribe = || run(&state, entry, backend, &recording, &mut cached, None);
     transcribe().unwrap();
     transcribe().unwrap();
     assert_eq!(loads.load(Ordering::SeqCst), 1);

@@ -147,9 +147,11 @@ fn speech_model_row(state: &ModuleState, lane: &SpeechLane<'_>) -> Value {
         .runtime
         .certified_lanes
         .project(&backend.engine, &mut row);
-    row["max_duration_ms"] = json!(backend
-        .effective_max_duration_ms()
-        .expect("transcribe duration"));
+    row["max_duration_ms"] = json!(media_jobs::longest_recording_ms(
+        backend,
+        state.runtime.certify_observation
+    )
+    .expect("transcribe duration"));
     row
 }
 
@@ -714,7 +716,9 @@ fn models_catalog_for(
                 if let Some(refusal) = refusal.filter(|r| !r.details.is_empty()) {
                     row["reason_details"] = json!(refusal.details);
                 }
-                if let Some(duration) = b.effective_max_duration_ms() {
+                if let Some(duration) =
+                    media_jobs::longest_recording_ms(b, state.runtime.certify_observation)
+                {
                     row["max_duration_ms"] = json!(duration);
                 }
                 if installed && entry.task == "transcribe" {

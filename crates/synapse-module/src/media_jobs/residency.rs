@@ -6,9 +6,6 @@ use tokio::time::Instant;
 
 const SPEECH_IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
 
-// Qwen finishes after releasing the companion's owner lock. Updating this
-// clock independently lets Parakeet serve other jobs during Qwen decoding.
-//
 // The wall time in milliseconds is kept beside the monotonic one, which stands
 // still while a Mac or Linux computer sleeps.
 pub(super) type LastFinished = Mutex<BTreeMap<String, (Instant, u64)>>;
@@ -40,8 +37,7 @@ pub(super) fn dependents<'a>(
         })
 }
 
-pub(super) fn finished(state: &ModuleState, lane: String, backend: &catalog::CatalogBackend) {
-    let companion = companion_lane(&state.runtime, backend);
+pub(super) fn finished(state: &ModuleState, lane: String) {
     let now = (Instant::now(), clock_ms(state));
     let mut last = state
         .runtime
@@ -50,9 +46,6 @@ pub(super) fn finished(state: &ModuleState, lane: String, backend: &catalog::Cat
         .lock()
         .expect("speech idle clock");
     last.insert(lane, now);
-    if let Some(companion) = companion {
-        last.insert(companion, now);
-    }
 }
 
 fn expired(state: &ModuleState, id: &str) -> Option<Duration> {
@@ -80,22 +73,12 @@ pub(super) fn sweep(state: &ModuleState) {
         }
 
         // A submit holds its serving read guard before recording the job and
-        // keeps it while queued and running. Include Qwen lanes that use this
-        // companion, even before a Qwen job acquires the companion owner.
-        let Some(_dependents) = dependents(runtime, &id)
-            .map(|dependent| {
-                lane_serving_gate(runtime, &dependent)
-                    .try_write_owned()
-                    .ok()
-            })
-            .collect::<Option<Vec<_>>>()
-        else {
-            continue;
-        };
+        // keeps it while queued and running. A Qwen job holds Parakeet's guard
+        // only when it actually requests timing from that lane.
         let Ok(_serving) = lane_serving_gate(runtime, &id).try_write_owned() else {
             continue;
         };
-        // A dependent job might have finished after the first clock check.
+        // A job might have finished after the first clock check.
         let Some(idle) = expired(state, &id) else {
             continue;
         };

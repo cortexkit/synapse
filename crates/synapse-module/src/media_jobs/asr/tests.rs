@@ -14,7 +14,16 @@ pub(in crate::media_jobs) fn asr_fixture(
     label: &str,
     companion_installed: bool,
 ) -> (PathBuf, Arc<ModuleState>) {
-    let (root, state) = fixture(label, companion_installed);
+    let (root, mut state) = fixture(label, companion_installed);
+    let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
+    // Include a language Qwen supports but Parakeet does not, and leave Thai untested.
+    runtime
+        .release_catalog
+        .models
+        .iter_mut()
+        .find(|entry| entry.id == ASR)
+        .unwrap()
+        .languages = Some(["en", "ja"].map(str::to_owned).to_vec());
     let entry = state.runtime.release_catalog.entry(ASR).unwrap();
     state
         .store
@@ -97,10 +106,14 @@ pub(in crate::media_jobs) fn heard_speech(
 }
 
 fn generated(text: &str, hinted: bool) -> Vec<u32> {
+    generated_in(text, (!hinted).then_some("English"))
+}
+
+fn generated_in(text: &str, language: Option<&str>) -> Vec<u32> {
     let tokenizer = qwen::Tokenizer::pinned();
     let mut ids = Vec::new();
-    if !hinted {
-        ids = tokenizer.encode("language English").unwrap();
+    if let Some(language) = language {
+        ids = tokenizer.encode(&format!("language {language}")).unwrap();
         ids.push(qwen::ASR_TEXT);
     }
     ids.extend(tokenizer.encode(text).unwrap());
@@ -116,7 +129,7 @@ async fn submit_and_wait(state: &Arc<ModuleState>, params: Value) -> (String, Va
 }
 
 #[tokio::test]
-async fn media_asr_declares_phrase_bias_and_companion_language_intersection() {
+async fn media_asr_declares_phrase_bias_and_entry_languages() {
     let (root, state) = asr_fixture("media-asr-declaration", true);
     let declaration = call(&state, "alice", "role.describe", json!({}))
         .await
@@ -129,27 +142,19 @@ async fn media_asr_declares_phrase_bias_and_companion_language_intersection() {
     assert!(qwen_engines.iter().any(|e| e["model"] == ASR));
     for engine in qwen_engines {
         let (_, backend) = select(&state, engine["model"].as_str().unwrap()).unwrap();
-        let (_, companion) = resolve_companion(&state.runtime, &backend).unwrap();
         assert_eq!(engine["bias_limit"], json!({"unit":"phrase","max":30}));
         assert_eq!(
             engine["max_duration_ms"],
             backend.effective_max_duration_ms().unwrap()
         );
-        assert!(backend.effective_max_duration_ms() <= companion.effective_max_duration_ms());
-        assert_eq!(
-            engine["languages"],
-            json!([
-                "cs", "da", "de", "el", "en", "es", "fi", "fr", "hu", "it", "nl", "pl", "pt", "ro",
-                "ru", "sv"
-            ])
-        );
+        assert_eq!(engine["languages"], json!(["en", "ja"]));
     }
     assert!(actual
         .iter()
         .filter(|e| e["model"].as_str().unwrap().starts_with(MODEL))
         .all(|e| e.get("bias_limit").is_none()));
     let mut params = asr_request("unsupported-language");
-    params["input"]["language"] = json!("ja");
+    params["input"]["language"] = json!("th");
     let refusal = call(&state, "alice", "media.submit", params)
         .await
         .unwrap_err();
@@ -170,21 +175,22 @@ fn with_bias(params: &mut Value) {
 }
 
 #[tokio::test]
-async fn media_asr_companion_silence_skips_qwen_and_keeps_trim_receipt_and_only_hint() {
+async fn media_asr_silence_skips_word_timing_and_keeps_trim_receipt() {
     let (root, state) = asr_fixture("media-asr-silence", true);
     let asr_calls = Arc::new(AtomicUsize::new(0));
-    let count = asr_calls.clone();
-    *state.runtime.media.asr_engine.lock().unwrap() = Some(Arc::new(move |_, _| {
-        count.fetch_add(1, Ordering::SeqCst);
-        Ok(generated("unexpected speech", false))
-    }));
-    preload_companion(&state, |request| Ok(output(request, vec![]))).await;
-    for (id, hint) in [("hinted", Some("en-GB")), ("unhinted", None)] {
-        let mut params = asr_request(id);
+    state.runtime.media.asr_words.store(true, Ordering::Relaxed);
+    preload_companion(&state, |_| panic!("silence does not need word times")).await;
+    for (name, ids) in [
+        ("language-none", generated_in("", Some("None"))),
+        ("immediate-stop", vec![151645]),
+    ] {
+        let count = asr_calls.clone();
+        *state.runtime.media.asr_engine.lock().unwrap() = Some(Arc::new(move |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(ids.clone())
+        }));
+        let mut params = asr_request(name);
         with_bias(&mut params);
-        if let Some(hint) = hint {
-            params["input"]["language"] = json!(hint);
-        }
         let (id, status) = submit_and_wait(&state, params).await;
         assert_eq!(status["status"], "done", "{status}");
         let result = call(&state, "alice", "media.result", json!({"job_id":id}))
@@ -193,19 +199,20 @@ async fn media_asr_companion_silence_skips_qwen_and_keeps_trim_receipt_and_only_
         assert_eq!(result["no_speech"], true);
         assert_eq!(result["text"], "");
         assert_eq!(result["words"], json!([]));
-        assert_eq!(result.get("language").and_then(Value::as_str), hint);
+        assert!(result.get("language").is_none());
         assert_eq!(
             result["bias_applied"],
             json!({"terms_used":30,"terms_dropped":2,"prompt_used":false})
         );
     }
-    assert_eq!(asr_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(asr_calls.load(Ordering::SeqCst), 2);
     cleanup(root, state).await;
 }
 
 #[tokio::test]
-async fn media_asr_aligns_words_after_companion_with_one_shared_execution_permit() {
+async fn media_asr_aligns_requested_words_after_qwen() {
     let (root, state) = asr_fixture("media-asr-speech", true);
+    state.runtime.media.asr_words.store(true, Ordering::Relaxed);
     assert_eq!(state.runtime.execution.available_permits(), 2);
     let (_, backend) = select(&state, ASR).unwrap();
     let lane = backend.lane_id(ASR);
@@ -225,7 +232,11 @@ async fn media_asr_aligns_words_after_companion_with_one_shared_execution_permit
         let _embed_permit = execution
             .try_acquire()
             .expect("second permit is free during companion pass");
-        companion_calls.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(
+            companion_calls.fetch_add(1, Ordering::SeqCst),
+            1,
+            "Qwen must run first, once"
+        );
         heard_speech(request)
     })
     .await;
@@ -246,11 +257,7 @@ async fn media_asr_aligns_words_after_companion_with_one_shared_execution_permit
         .unwrap();
     *state.runtime.media.asr_engine.lock().unwrap() = Some(Arc::new(move |selected, request| {
         assert_eq!(selected, lane);
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            1,
-            "Parakeet must run first, once"
-        );
+        assert_eq!(calls.fetch_add(1, Ordering::SeqCst), 0);
         assert_eq!(execution.available_permits(), 1);
         let _embed_permit = execution
             .try_acquire()
@@ -285,15 +292,18 @@ async fn media_asr_aligns_words_after_companion_with_one_shared_execution_permit
 }
 
 #[tokio::test]
-async fn media_asr_companion_failures_are_typed_and_prevent_qwen() {
-    for (mode, code) in [
-        ("missing", "model_not_installed"),
-        ("self-check", "self_check_failed"),
-        ("inference", "engine_crashed"),
-        ("metal-load-memory", "engine_crashed"),
-        ("metal-request-memory", "engine_crashed"),
+async fn media_asr_companion_failures_leave_requested_words_empty() {
+    for mode in [
+        "missing",
+        "self-check",
+        "inference",
+        "silence",
+        "language",
+        "metal-load-memory",
+        "metal-request-memory",
     ] {
         let (root, state) = asr_fixture(&format!("media-asr-companion-{mode}"), mode != "missing");
+        state.runtime.media.asr_words.store(true, Ordering::Relaxed);
         let (entry, backend) = companion_backend(&state);
         let companion = backend.lane_id(&entry.id);
         let profile = TranscribeProfile::pinned(backend.profile.as_deref().unwrap()).unwrap();
@@ -301,7 +311,14 @@ async fn media_asr_companion_failures_are_typed_and_prevent_qwen() {
         let count = qwen_calls.clone();
         *state.runtime.media.asr_engine.lock().unwrap() = Some(Arc::new(move |_, _| {
             count.fetch_add(1, Ordering::SeqCst);
-            Ok(generated("unexpected speech", false))
+            Ok(generated_in(
+                "Qwen heard speech",
+                Some(if mode == "language" {
+                    "Japanese"
+                } else {
+                    "English"
+                }),
+            ))
         }));
         if mode == "self-check" {
             let companion = companion.clone();
@@ -333,26 +350,21 @@ async fn media_asr_companion_failures_are_typed_and_prevent_qwen() {
                 })
             })
             .await;
+        } else if mode == "silence" {
+            preload_companion(&state, |request| Ok(output(request, vec![]))).await;
         } else {
-            *state.runtime.media.loader.lock().unwrap() =
-                Some(Arc::new(|_| panic!("missing companion must not load")));
+            *state.runtime.media.loader.lock().unwrap() = Some(Arc::new(|_| {
+                panic!("absent or incompatible companion must not load")
+            }));
         }
         let (id, status) = submit_and_wait(&state, asr_request(mode)).await;
-        assert_eq!(status["status"], "failed", "{mode}: {status}");
-        assert_eq!(status["failure"]["code"], code, "{mode}: {status}");
-        assert_eq!(status["failure"]["detail"]["companion_lane_id"], companion);
-        if matches!(mode, "metal-load-memory" | "metal-request-memory") {
-            assert_eq!(
-                status["failure"]["detail"]["reason"],
-                "device_memory_exhausted"
-            );
-            assert_eq!(status["failure"]["retry_after_ms"], 30_000);
-            assert!(status["failure"]["detail"].get("quarantined").is_none());
-        }
-        assert!(call(&state, "alice", "media.result", json!({"job_id":id}))
+        assert_eq!(status["status"], "done", "{mode}: {status}");
+        let result = call(&state, "alice", "media.result", json!({"job_id":id}))
             .await
-            .is_err());
-        assert_eq!(qwen_calls.load(Ordering::SeqCst), 0);
+            .unwrap();
+        assert_eq!(result["text"], "Qwen heard speech");
+        assert_eq!(result["words"], json!([]));
+        assert_eq!(qwen_calls.load(Ordering::SeqCst), 1);
         cleanup(root, state).await;
     }
 }
@@ -405,7 +417,7 @@ async fn media_asr_full_disk_at_first_use_is_named_and_remembered() {
         let refused = refused.unwrap_err().0;
         assert_eq!(refused["code"], "download_failed", "{refused}");
         assert_eq!(refused["detail"]["reason"], "storage_full");
-        assert_eq!(passes.load(Ordering::SeqCst), 1);
+        assert_eq!(passes.load(Ordering::SeqCst), 0);
         assert_eq!(loads.load(Ordering::SeqCst), 1);
         cleanup(root, state).await;
     }
@@ -440,7 +452,7 @@ async fn media_asr_recording_that_waited_gets_its_own_try_after_a_failed_load() 
 }
 
 #[tokio::test]
-async fn media_asr_empty_text_over_companion_speech_fails_without_fallback() {
+async fn media_asr_known_language_with_empty_text_fails_without_fallback() {
     let (root, state) = asr_fixture("media-asr-empty", true);
     preload_companion(&state, heard_speech).await;
     *state.runtime.media.asr_engine.lock().unwrap() =
@@ -488,10 +500,51 @@ async fn media_asr_unhinted_output_exposes_only_stopped_and_parsed_text() {
             let result = result.unwrap();
             assert_eq!(result["language"], "en");
             assert_eq!(result["text"], "the and");
-            assert_eq!(result["words"].as_array().unwrap().len(), 2);
+            assert_eq!(result["words"], json!([]));
             assert!(result.get("bias_applied").is_none());
         }
     }
+    cleanup(root, state).await;
+}
+
+#[tokio::test]
+async fn media_asr_refuses_an_untested_recognized_language() {
+    let (root, state) = asr_fixture("media-asr-refused-language", false);
+    *state.runtime.media.asr_engine.lock().unwrap() = Some(Arc::new(|_, _| {
+        Ok(generated_in("transcribed", Some("Thai")))
+    }));
+    let (_, status) = submit_and_wait(&state, asr_request("thai")).await;
+    assert_eq!(status["status"], "failed");
+    assert_eq!(status["failure"]["code"], "language_not_supported");
+    assert_eq!(status["failure"]["class"], "permanent");
+    assert_eq!(status["failure"]["detail"]["language"], "th");
+    assert_eq!(
+        status["failure"]["message"],
+        "The recording is in Thai (th), which this model isn't tested for."
+    );
+    cleanup(root, state).await;
+}
+
+#[tokio::test]
+async fn media_asr_without_words_does_not_wait_for_busy_parakeet() {
+    let (root, state) = asr_fixture("media-asr-busy-companion", true);
+    let (entry, backend) = companion_backend(&state);
+    let _busy = lane_cache(&state.runtime, &backend.lane_id(&entry.id))
+        .lock_owned()
+        .await;
+    *state.runtime.media.asr_engine.lock().unwrap() = Some(Arc::new(|_, _| {
+        Ok(generated_in("transcribed", Some("None")))
+    }));
+    let (id, status) = submit_and_wait(&state, asr_request("no-timing")).await;
+    assert_eq!(status["status"], "done");
+    let result = call(&state, "alice", "media.result", json!({"job_id":id}))
+        .await
+        .unwrap();
+    assert_eq!(
+        result,
+        json!({"text":"transcribed", "no_speech":false, "words":[]})
+    );
+    drop(_busy);
     cleanup(root, state).await;
 }
 
@@ -602,6 +655,8 @@ async fn media_asr_startup_check_leaves_a_model_alone_that_a_recording_loaded_me
     let (entry, backend) = select(&state, ASR).unwrap();
     let lane = backend.lane_id(&entry.id);
     let check = catalog_self_check_key(&state, &entry, &backend).unwrap().0;
+    *state.runtime.media.asr_loader.lock().unwrap() =
+        Some(Arc::new(|| panic!("a recording already loaded this lane")));
     let mut recording = lane_cache(&state.runtime, &lane).lock_owned().await;
     let recheck = revalidate_catalog_lane(state.clone(), entry, backend);
     let (checked, ()) = tokio::join!(recheck, async {
@@ -764,6 +819,11 @@ async fn media_parakeet_without_gpu_memory_unloads_a_resting_qwen_model() {
         let lane = backend.lane_id(&entry.id);
         let qwen = lane_cache(&state.runtime, &lane);
         qwen.lock().await.asr = Some(stand_in(&state, &lane, false));
+        if model == ASR {
+            state.runtime.media.asr_words.store(true, Ordering::Relaxed);
+            *state.runtime.media.asr_engine.lock().unwrap() =
+                Some(Arc::new(|_, _| Ok(generated("the and", false))));
+        }
         let mut params = request(model);
         params["model"] = json!(model);
         let (_, status) = submit_and_wait(&state, params).await;

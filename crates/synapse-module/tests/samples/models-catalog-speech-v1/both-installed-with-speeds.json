@@ -33,7 +33,7 @@
               "fingerprint": "716c0d8eb47500d371fe218beaa0e89853c105530fb457e425653375139abc19",
               "installed": true,
               "lane_id": "parakeet-tdt-0.6b-v3-ane",
-              "max_duration_ms": 81850,
+              "max_duration_ms": 600000,
               "reason": null,
               "runnable": true,
               "seconds_per_minute": 1.4,

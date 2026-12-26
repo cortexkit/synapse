@@ -2,7 +2,6 @@ use super::*;
 use transcribe_host::{TranscribeHost, TranscribeHostError};
 
 /// Both speech engines hear the same minute, independent of user recordings.
-#[allow(dead_code)]
 pub(crate) fn measurement_pcm() -> Vec<f32> {
     const CLIP: &[u8] = include_bytes!(
         "../../../bench/parity/fixtures/parakeet-tdt-0.6b-v3/self-check/speech-clean.wav"
@@ -15,7 +14,6 @@ pub(crate) fn measurement_pcm() -> Vec<f32> {
 
 /// First use can compile GPU programs or prepare a new shape. Report only
 /// the steady-state run, and omit the measurement if either attempt refuses.
-#[allow(dead_code)]
 pub(crate) fn measure_second_run<E>(mut run: impl FnMut() -> Result<(), E>) -> Option<Duration> {
     run().ok()?;
     let start = Instant::now();
@@ -110,7 +108,6 @@ pub(crate) fn ensure(
     )
 }
 
-#[allow(dead_code)]
 pub(crate) fn ensure_measured(
     state: &ModuleState,
     lane: &Lane,
@@ -287,7 +284,6 @@ pub(crate) fn ensure_direct<T, C>(
     )
 }
 
-#[allow(dead_code)]
 pub(crate) fn ensure_direct_measured<T, C>(
     state: &ModuleState,
     lane: &Lane,

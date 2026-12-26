@@ -172,7 +172,7 @@ async fn media_engine_crash_warns_with_original_error_lane_and_audio_length() {
                 &backend,
                 &Recording::decode(wav(4008)).unwrap(),
                 &mut cached,
-                false,
+                None,
             )
         })
         .unwrap_err();

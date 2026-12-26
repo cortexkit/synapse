@@ -231,8 +231,11 @@ async fn certify_snapshot_includes_a_loaded_transcribe_only_lane() {
     );
 }
 
-fn ane_fixture(label: &str) -> (PathBuf, Arc<ModuleState>) {
-    let (root, state) = fixture(label, true);
+fn ane_fixture(label: &str, certify_observation: bool) -> (PathBuf, Arc<ModuleState>) {
+    let (root, mut state) = fixture(label, true);
+    Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime)
+        .unwrap()
+        .certify_observation = certify_observation;
     state.runtime.backends.set_runnable(["ane"]);
     (root, state)
 }
@@ -288,7 +291,7 @@ pub(super) async fn duration_request(
 
 #[tokio::test]
 async fn media_ane_certified_duration_refuses_before_host_or_shape_admission() {
-    let (root, state) = ane_fixture("media-ane-over-cap");
+    let (root, state) = ane_fixture("media-ane-over-cap", true);
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
     // The inference hook runs before loading a host or asking the Neural Engine
@@ -321,7 +324,7 @@ async fn media_ane_certified_duration_refuses_before_host_or_shape_admission() {
 
 #[tokio::test]
 async fn media_ane_certified_duration_stated_refusal_and_declaration() {
-    let (root, state) = ane_fixture("media-ane-stated-cap");
+    let (root, state) = ane_fixture("media-ane-stated-cap", true);
     let described = call(&state, "alice", "role.describe", json!({}))
         .await
         .unwrap();
@@ -351,7 +354,7 @@ async fn media_ane_certified_duration_stated_refusal_and_declaration() {
 
 #[tokio::test]
 async fn media_ane_certified_duration_accepts_exact_cap() {
-    let (root, state) = ane_fixture("media-ane-exact-cap");
+    let (root, state) = ane_fixture("media-ane-exact-cap", true);
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
     *state.runtime.media.runner.lock().unwrap() = Some(Arc::new(move |lane, _| {
@@ -367,6 +370,58 @@ async fn media_ane_certified_duration_accepts_exact_cap() {
     let status = done(&state, job["job_id"].as_str().unwrap()).await;
     assert_eq!(status["status"], "done");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+    cleanup(root, state).await;
+}
+
+#[tokio::test]
+async fn media_ane_serves_pieces_past_the_single_pass_limit() {
+    let (root, state) = ane_fixture("media-ane-long-recording", false);
+    let result = call(&state, "alice", "role.describe", json!({}))
+        .await
+        .unwrap();
+    assert!(result["engines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e["max_duration_ms"] == 600_000));
+    let lane = &format!("{MODEL}-ane");
+    let (_, backend) = select(&state, lane).unwrap();
+    let profile =
+        transcribe_host::TranscribeProfile::pinned(backend.profile.as_deref().unwrap()).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let host = transcribe_host::TranscribeHost::in_process_for_test(profile, move |request| {
+        assert!(request.valid_mel_frames <= 3000);
+        match count.fetch_add(1, Ordering::SeqCst) {
+            // All-zero energy picks the first window at 15.0–15.4 s.
+            0 | 2 => asr::tests::heard_speech(request),
+            _ => Ok(synapse_core::TranscribeOutput {
+                valid_encoder_frames: request.valid_mel_frames.div_ceil(8),
+                ..Default::default()
+            }),
+        }
+    });
+    lane_cache(&state.runtime, lane).lock().await.host = Some(host);
+    *state.runtime.media.runner.lock().unwrap() = None;
+    let params = duration_request(&state, "past-single-pass-limit", 82_000).await;
+    let job = call(&state, "alice", "media.submit", params).await.unwrap();
+    let id = job["job_id"].as_str().unwrap();
+    let status = done(&state, id).await;
+    assert_eq!(status["status"], "done", "{status}");
+    assert_eq!(calls.load(Ordering::SeqCst), 5);
+    let result = call(&state, "alice", "media.result", json!({"job_id":id}))
+        .await
+        .unwrap();
+    assert_eq!(result["text"], "the and the and");
+    assert_eq!(result["no_speech"], false);
+    assert_eq!(
+        result["words"][0],
+        json!({"text":"the","start_ms":80,"end_ms":160})
+    );
+    assert_eq!(
+        result["words"][2],
+        json!({"text":"the","start_ms":30_480,"end_ms":30_560})
+    );
     cleanup(root, state).await;
 }
 
