@@ -770,12 +770,9 @@ async fn compiled_catalog_listing_is_frozen_sorted_and_filters_intersect() {
             assert_eq!(backend["installed"], false);
             assert_eq!(backend["self_check"], Value::Null);
             if row["task"] == "transcribe" {
-                // A lane certified for shorter audio than the profile allows serves only
-                // its certified length.
-                let served = declared
-                    .get("certified_max_duration_ms")
-                    .unwrap_or(&declared["max_duration_ms"]);
-                assert_eq!(backend["max_duration_ms"], *served);
+                // Not `certified_max_duration_ms`, which limits one pass: longer
+                // recordings go through in pieces.
+                assert_eq!(backend["max_duration_ms"], declared["max_duration_ms"]);
                 for field in [
                     "max_tokens",
                     "attention_units",
@@ -789,20 +786,10 @@ async fn compiled_catalog_listing_is_frozen_sorted_and_filters_intersect() {
             }
         }
         // Download bytes count only files a runnable backend would fetch.
-        let files = if row["id"] == "qwen3-asr-1.7b" {
-            let companion = compiled["models"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|e| e["id"] == "parakeet-tdt-0.6b-v3")
-                .unwrap();
-            vec![&entry["files"], &companion["files"]]
-        } else {
-            vec![&entry["files"]]
-        };
-        let total: u64 = files
-            .into_iter()
-            .flat_map(|files| files.as_array().unwrap().iter())
+        let total: u64 = entry["files"]
+            .as_array()
+            .unwrap()
+            .iter()
             .filter(|f| {
                 f["backends"]
                     .as_array()
