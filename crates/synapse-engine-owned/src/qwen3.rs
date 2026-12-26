@@ -802,7 +802,7 @@ fn causal_gqa(
                         *score * scale
                     };
                 }
-                super::softmax(row);
+                softmax(row);
             }
             provider.matmul(
                 seq,
@@ -822,6 +822,19 @@ fn causal_gqa(
         }
     }
     Ok(output)
+}
+
+fn softmax(row: &mut [f32]) {
+    let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mut sum = 0.0f32;
+    for value in row.iter_mut() {
+        *value = (*value - max).exp();
+        sum += *value;
+    }
+    let inv_sum = 1.0 / sum.max(1e-20);
+    for value in row {
+        *value *= inv_sum;
+    }
 }
 
 fn silu(value: f32) -> f32 {
