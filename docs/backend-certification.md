@@ -82,7 +82,8 @@ target/release/ckdev-synapse-certify serve \
   --row "$ROW" --assets "$ASSETS" --scratch "$SCRATCH"
 ```
 
-It prints the connection file for `subc_call --subc` and stops when its standard
+It prints the connection file for `subc_call --subc`, answers each line
+`{"method", "params"}` on its standard input with one line, and stops when that
 input is closed. Models are downloaded from the public server into `$SCRATCH`, and
 a second start on that folder is a restart with the models still there.
 

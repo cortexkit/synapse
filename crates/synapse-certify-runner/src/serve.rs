@@ -6,14 +6,16 @@
 //! programs talk to a private service, and everything they keep is in `--scratch`.
 //! A second start on the same folder is a restart with the models still there.
 use crate::{assets::Layout, live, refuse, Error};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{ffi::OsString, path::PathBuf};
 use synapse_certify::Result;
+use tokio::io::{AsyncBufReadExt, BufReader};
 
 pub const USAGE: &str =
     "usage: ckdev-synapse-certify serve --row <row-id> --assets <aggregate-dir> --scratch <dir>
-Prints one JSON line with the connection file for `subc_call --subc`, and stops when
-its standard input is closed.";
+Prints one JSON line with the connection file for `subc_call --subc`. Then it answers
+each line {\"method\", \"params\"} on its standard input with one line, and stops when
+that input is closed.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Options {
@@ -58,28 +60,37 @@ pub fn run(options: &Options) -> Result<()> {
         std::fs::remove_dir_all(&programs).map_err(err)?;
     }
     let layout = Layout::new(&assets, &programs, &options.row)?;
-    tokio::runtime::Runtime::new()
-        .map_err(err)?
-        .block_on(async {
-            let mut session =
-                live::start_with(&layout, &scratch, &scratch.join("model-cache"), &json!({}))
-                    .await?;
-            println!(
-                "{}",
-                json!({"connection": scratch.join(live::CONNECTION_FILE)})
-            );
-            let (mut input, mut nowhere) = (tokio::io::stdin(), tokio::io::sink());
-            tokio::select! {
+    let runtime = tokio::runtime::Runtime::new().map_err(err)?;
+    let served = runtime.block_on(async {
+        let mut session =
+            live::start_with(&layout, &scratch, &scratch.join("model-cache"), &json!({})).await?;
+        println!(
+            "{}",
+            json!({"connection": scratch.join(live::CONNECTION_FILE)})
+        );
+        let mut calls = BufReader::new(tokio::io::stdin()).lines();
+        loop {
+            let call = tokio::select! {
                 ended = session.ended() => {
                     ended?;
-                    Err(refuse("the engine stopped by itself; its log says why"))
+                    return Err(refuse("the engine stopped by itself; its log says why"));
                 }
-                closed = tokio::io::copy(&mut input, &mut nowhere) => {
-                    closed.map_err(err)?;
-                    session.shutdown().await
-                }
-            }
-        })
+                line = calls.next_line() => line.map_err(err)?,
+            };
+            let Some(call) = call else {
+                return session.shutdown().await;
+            };
+            let mut call: Value = serde_json::from_str(&call).map_err(|_| refuse(USAGE))?;
+            let method = call["method"]
+                .as_str()
+                .ok_or_else(|| refuse(USAGE))?
+                .to_owned();
+            println!("{}", session.request(&method, call["params"].take()).await?);
+        }
+    });
+    // Dropping it would wait for the thread that still reads standard input.
+    runtime.shutdown_background();
+    served
 }
 
 #[cfg(test)]

@@ -244,7 +244,7 @@ impl Session {
     pub(crate) async fn ended(&mut self) -> Result<()> {
         self.child.wait().await.map_err(err).map(|_| ())
     }
-    async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+    pub(crate) async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
         self.corr += 1;
         let value = rpc(
             &mut self.stream,
