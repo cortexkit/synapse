@@ -74,6 +74,18 @@ target/release/ckdev-synapse-certify run \
   --checkout "$PWD" --mirror "$MODEL_MIRROR"
 ```
 
+To try the same packages in ordinary use, with downloads, background checks and long
+recordings, start them beside the installed ones. This writes no evidence:
+
+```sh
+target/release/ckdev-synapse-certify serve \
+  --row "$ROW" --assets "$ASSETS" --scratch "$SCRATCH"
+```
+
+It prints the connection file for `subc_call --subc` and stops when its standard
+input is closed. Models are downloaded from the public server into `$SCRATCH`, and
+a second start on that folder is a restart with the models still there.
+
 Use the row's supported hardware and required native toolchain. For ANE, obtain an
 exclusive slot and unset a custom `TMPDIR`; never bypass another process's lock.
 The mirror layout is `<hf_repo>/resolve/<revision>/<file>`. The runner downloads

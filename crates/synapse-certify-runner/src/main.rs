@@ -10,6 +10,23 @@ fn main() {
         ));
         return;
     }
+    if arguments
+        .first()
+        .is_some_and(|argument| argument == "serve")
+    {
+        let options = match synapse_certify_runner::serve::parse(&arguments[1..]) {
+            Ok(options) => options,
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(2);
+            }
+        };
+        if let Err(error) = synapse_certify_runner::serve::run(&options) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let command = match synapse_certify_runner::command::parse(&arguments) {
         Ok(command) => command,
         Err(error) => {

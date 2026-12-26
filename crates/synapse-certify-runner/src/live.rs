@@ -240,6 +240,10 @@ impl Session {
         self.daemon.0.abort();
         Ok(())
     }
+    /// Waits until the candidate ends by itself.
+    pub(crate) async fn ended(&mut self) -> Result<()> {
+        self.child.wait().await.map_err(err).map(|_| ())
+    }
     async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
         self.corr += 1;
         let value = rpc(
@@ -305,6 +309,18 @@ pub(crate) async fn start_in(
     root: &Path,
     endpoint: &str,
 ) -> Result<Session> {
+    let settings = crate::assets::config(endpoint);
+    start_with(layout, root, &layout.root.join("model-cache"), &settings).await
+}
+
+pub(crate) const CONNECTION_FILE: &str = "connection.json";
+
+pub(crate) async fn start_with(
+    layout: &crate::assets::Layout,
+    root: &Path,
+    model_cache: &Path,
+    settings: &Value,
+) -> Result<Session> {
     std::fs::create_dir_all(root.join("data")).map_err(err)?;
     std::fs::create_dir_all(root.join(layout.runtime.file_name().expect("IPC directory")))
         .map_err(err)?;
@@ -321,7 +337,7 @@ pub(crate) async fn start_in(
         daemon_ver: "synapse-certify".into(),
         wire_version: Some(subc_protocol::PROTOCOL_VERSION),
     };
-    let conn_path = root.join("connection.json");
+    let conn_path = root.join(CONNECTION_FILE);
     write_atomic(&conn_path, &conn).map_err(err)?;
     let registry = Arc::new(Registry::default());
     let control = ControlHandler::new(registry).with_storage_config(Some(StorageConfig::Sqlite {
@@ -333,15 +349,11 @@ pub(crate) async fn start_in(
         serve_listener(listener, router, auth).await.map_err(err)
     }));
     let config = root.join("config.json");
-    std::fs::write(
-        &config,
-        serde_json::to_vec(&crate::assets::config(endpoint)).map_err(err)?,
-    )
-    .map_err(err)?;
+    std::fs::write(&config, serde_json::to_vec(settings).map_err(err)?).map_err(err)?;
     let child = candidate_command(
         &layout.candidate,
         root,
-        &layout.root.join("model-cache"),
+        model_cache,
         layout.environment(),
         &conn_path,
         &config,
