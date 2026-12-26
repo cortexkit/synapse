@@ -645,7 +645,7 @@ Shows how many requests are running and waiting in the whole engine, typical wai
 
 - **Programs.** Every worker program that belongs to this kind of computer is there. If one is missing, run `ck setup synapse`. The program for NVIDIA GPUs is needed only if NVIDIA's driver is installed.
 - **GPU.** A supported GPU is there and its driver and libraries are found. A computer without a supported GPU gets a note, not an error.
-- **Store.** The store isn't newer than the installed program. While the engine is running, this check and the next one are skipped with a note. They run when the engine is stopped.
+- **Store.** The store isn't newer than the installed program. If the store is or may be in use, `ck doctor` shows `store.in_use`. If it can't read the store safely for another reason, it shows `store.not_checked`. Both are notes. They mean the store and model files were not checked. You don't need to do anything.
 - **Models.** The files of every installed model are there and have the right size. The complete check, `ck doctor --full`, also compares their checksums. If a file is missing or damaged, run `ck synapse models download <catalog-id>` again. A file that can't be read is reported separately: check that your user account may read it and that the disk works.
 
 The engine also reports the problems below as findings.

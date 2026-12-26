@@ -55,8 +55,8 @@ fn check(mode: Mode) -> Result<Vec<Finding>, CheckError> {
             .map(|home| dunce::simplified(Path::new(&home)).to_path_buf())
         {
             if home.is_absolute() {
-                let engine = engine::EngineFolders::from_process(&home).ok_or(CheckError)?;
-                findings.extend(store::check(&home, &engine, mode)?);
+                let models = engine::models_from_process(&home).ok_or(CheckError)?;
+                findings.extend(store::check(&home, &models, mode)?);
             }
         }
         Ok::<_, CheckError>(findings)

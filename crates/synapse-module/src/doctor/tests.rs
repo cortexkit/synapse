@@ -6,19 +6,14 @@ use std::{
 };
 
 use cortexkit_doctor::{EvidenceValue, Finding, FixClass, Mode, Severity};
-use cortexkit_lease::{FileLeaseStore, LeaseKey, LeaseStore};
+use cortexkit_store_types::{Isolation, StorageBackend, StorageDescriptor};
 use rusqlite::{config::DbConfig, params, Connection};
-use synapse_core::Platform;
+use synapse_core::{DataRoot, Platform};
 
-use super::{
-    backend,
-    engine::{self, EngineFolders, LockState},
-    models, store,
-};
+use super::{backend, engine, models, store};
 use crate::{
     backend_check::BackendStatus,
     catalog::{compiled_catalog, Catalog},
-    startup::SYNAPSE_SINGLETON_LEASE_SCOPE,
     DEFAULT_MODULE_ID,
 };
 
@@ -37,19 +32,8 @@ fn store_home() -> (tempfile::TempDir, PathBuf, PathBuf) {
     (temp, home, db)
 }
 
-fn engine_folders(home: &Path) -> EngineFolders {
-    EngineFolders {
-        leases: home.join("cortexkit/leases"),
-        models: home.join("cortexkit/models"),
-    }
-}
-
 fn check_store(home: &Path) -> Vec<Finding> {
-    store::check(home, &engine_folders(home), Mode::Quick).unwrap()
-}
-
-fn singleton_key() -> LeaseKey {
-    LeaseKey::new(DEFAULT_MODULE_ID, "file", SYNAPSE_SINGLETON_LEASE_SCOPE)
+    store::check(home, &home.join("cortexkit/models"), Mode::Quick).unwrap()
 }
 
 fn folder_contents(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -61,40 +45,17 @@ fn folder_contents(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 #[test]
-fn a_running_engine_is_recognized_by_its_lock_and_its_store_left_alone() {
-    let (_temp, home, db) = store_home();
-    // Not even a SQLite header: attempting to read it would fail the check.
-    fs::write(&db, b"store contents").unwrap();
-    let folders = engine_folders(&home);
-    assert_eq!(folders.lock_state(), LockState::Missing);
-
-    // The engine's own way to take the lock, so this also pins the file name.
-    let running = FileLeaseStore::new(&folders.leases)
-        .acquire(&singleton_key())
-        .unwrap();
-    assert!(folders
-        .leases
-        .join(engine::singleton_lease_file())
-        .is_file());
-    assert_eq!(folders.lock_state(), LockState::Held);
-    let found = check_store(&home);
-    assert_eq!(found.len(), 1);
-    assert_finding(&found[0], "store.in_use", Severity::Info);
-    assert_eq!(fs::read(&db).unwrap(), b"store contents");
-
-    drop(running);
-    assert_eq!(folders.lock_state(), LockState::Free);
-}
-
-#[test]
 fn a_stopped_engines_store_is_read_with_its_leftover_log_and_not_changed() {
     let (_temp, home, db) = store_home();
-    let folders = engine_folders(&home);
-    drop(
-        FileLeaseStore::new(&folders.leases)
-            .acquire(&singleton_key())
-            .unwrap(),
-    );
+    let descriptor = StorageDescriptor {
+        module_id: DEFAULT_MODULE_ID.into(),
+        storage_namespace: "default".into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: db.to_str().unwrap().into(),
+        },
+    };
+    drop(cortexkit_store::acquire_store_lease(&descriptor).unwrap());
     let conn = Connection::open(&db).unwrap();
     conn.pragma_update(None, "journal_mode", "wal").unwrap();
     conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
@@ -120,34 +81,62 @@ fn a_stopped_engines_store_is_read_with_its_leftover_log_and_not_changed() {
     assert_finding(&found[0], "store.newer_than_program", Severity::Error);
     assert_eq!(folder_contents(folder), before);
 
-    // A log without any lock file belongs to an engine this check can't see.
-    fs::remove_dir_all(&folders.leases).unwrap();
+    // Without an index, reading the log could create a file.
+    fs::remove_file(db.with_file_name("store.db-shm")).unwrap();
+    let without_index = folder_contents(folder);
+    assert_finding(&check_store(&home)[0], "store.not_checked", Severity::Info);
+    assert_eq!(folder_contents(folder), without_index);
+
+    // Without a lease file, the check can't tell if the log's writer still runs.
+    let lease = before
+        .keys()
+        .find(|path| path.extension().is_some_and(|ext| ext == "lease"))
+        .unwrap();
+    fs::remove_file(lease).unwrap();
     assert_finding(&check_store(&home)[0], "store.in_use", Severity::Info);
 }
 
 #[test]
-fn engine_folders_follow_the_engines_rule_on_every_system() {
-    let folders = |platform, data_home: &str, person_home: &str| {
-        let folders = EngineFolders::resolve(platform, |name| {
+fn a_skipped_interrupted_write_is_distinct_from_a_sqlite_read_error() {
+    let (_temp, home, db) = store_home();
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch("CREATE TABLE fixture (value INTEGER);")
+        .unwrap();
+    drop(conn);
+    let journal = db.with_file_name("store.db-journal");
+    // A nonzero first byte tells SQLite the journal may need to be replayed.
+    fs::write(&journal, [0xd9]).unwrap();
+    let folder = db.parent().unwrap();
+    let before = folder_contents(folder);
+    let found = check_store(&home);
+    assert_eq!(found.len(), 1);
+    assert_finding(&found[0], "store.not_checked", Severity::Info);
+    assert_eq!(folder_contents(folder), before);
+
+    fs::remove_file(journal).unwrap();
+    // Keep the magic so the header read succeeds, but SQLite cannot read it.
+    let mut damaged = [0; 512];
+    damaged[..16].copy_from_slice(b"SQLite format 3\0");
+    fs::write(db, damaged).unwrap();
+    assert!(store::check(&home, &home.join("cortexkit/models"), Mode::Quick).is_err());
+}
+
+#[test]
+fn model_folders_follow_the_engines_rule_on_each_unix_system() {
+    let models = |platform, data_home: &str, person_home: &str| {
+        synapse_core::resolve_data_root(DataRoot::ModelCache, platform, |name| {
             engine::stand_in(name, Path::new(data_home), Some(Path::new(person_home)))
         })
-        .unwrap();
-        (folders.leases, folders.models)
+        .unwrap()
     };
     // On a Mac the engine reads XDG_DATA_HOME only for its store.
     assert_eq!(
-        folders(Platform::MacOs, "/volume/data", "/Users/ada"),
-        (
-            "/Users/ada/.local/share/cortexkit/leases".into(),
-            "/Users/ada/.local/share/cortexkit/models".into()
-        )
+        models(Platform::MacOs, "/volume/data", "/Users/ada"),
+        Path::new("/Users/ada/.local/share/cortexkit/models")
     );
     assert_eq!(
-        folders(Platform::Linux, "/volume/data", "/home/ada"),
-        (
-            "/volume/data/cortexkit/leases".into(),
-            "/volume/data/cortexkit/models".into()
-        )
+        models(Platform::Linux, "/volume/data", "/home/ada"),
+        Path::new("/volume/data/cortexkit/models")
     );
 }
 

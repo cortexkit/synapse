@@ -6,7 +6,9 @@ use std::{
 
 use cortexkit_doctor::{CheckOutput, FixClass, Severity};
 use cortexkit_doctor_conformance::{Adapter, Outcome};
+use cortexkit_store_types::{Isolation, StorageBackend, StorageDescriptor};
 use rusqlite::{params, Connection};
+use synapse_store::SynapseStore;
 
 const MODEL: &str = "gte-modernbert-base";
 const MANIFEST: &str = "fcfcb22cb62a099048c6c99daac7bd745c56f8ece1260043df854f161d6a967f";
@@ -49,6 +51,29 @@ impl Adapter for Synapse {
         }
         Ok(())
     }
+}
+
+fn check(
+    program: &Path,
+    data: &Path,
+    config: &Path,
+    person: &Path,
+    local_app_data: &Path,
+) -> CheckOutput {
+    let output = Command::new(program)
+        .env_clear()
+        .env("XDG_DATA_HOME", data)
+        .env("XDG_CONFIG_HOME", config)
+        // Keep the real user's data and model paths out of the check.
+        .env("HOME", person)
+        .env("LOCALAPPDATA", local_app_data)
+        .args(["doctor", "check", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    print!("{}", std::str::from_utf8(&output.stdout).unwrap());
+    CheckOutput::decode(&output.stdout).unwrap()
 }
 
 #[test]
@@ -96,20 +121,13 @@ fn production_doctor_passes_read_only_conformance() {
     let data = temp.path().join("data");
     let config = temp.path().join("config");
     adapter.seed(&data, &config).unwrap();
-    let output = Command::new(adapter.program())
-        .env_clear()
-        .env("XDG_DATA_HOME", &data)
-        .env("XDG_CONFIG_HOME", config)
-        // The person's own engine must not be found: it keeps its lock and its
-        // models under these folders on macOS and Windows.
-        .env("HOME", temp.path().join("person"))
-        .env("LOCALAPPDATA", &data)
-        .args(["doctor", "check", "--json"])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert!(output.stderr.is_empty(), "{output:?}");
-    let document = CheckOutput::decode(&output.stdout).unwrap();
+    let document = check(
+        adapter.program(),
+        &data,
+        &config,
+        &temp.path().join("person"),
+        &data,
+    );
     let finding = document
         .findings()
         .iter()
@@ -118,5 +136,40 @@ fn production_doctor_passes_read_only_conformance() {
     assert_eq!(finding.severity(), Severity::Error);
     assert_eq!(finding.fix().class(), FixClass::None);
     assert_eq!(finding.summary(), "The model gte-modernbert-base has missing or damaged files. Run `ck synapse models download gte-modernbert-base` to download them again.");
-    print!("{}", std::str::from_utf8(&output.stdout).unwrap());
+}
+
+#[test]
+fn doctor_recognizes_a_running_engine_by_its_open_store() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let program =
+        synapse_core::dev_binary::ckdev_binary(env!("CARGO_BIN_EXE_ck-synapse"), root).unwrap();
+    let data = root.join("data");
+    let descriptor = StorageDescriptor {
+        module_id: "synapse".into(),
+        storage_namespace: "default".into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: data
+                .join("cortexkit/synapse/store.db")
+                .to_str()
+                .unwrap()
+                .into(),
+        },
+    };
+    // The engine keeps this store open in its own process. Doctor must ask
+    // from another process so it never interferes with the store's locks.
+    let running = SynapseStore::open(&descriptor).unwrap();
+    // Even on Windows, doctor checks the runner's data home, not LOCALAPPDATA.
+    let person = root.join("person");
+    let document = check(&program, &data, &root.join("config"), &person, &person);
+    let finding = document
+        .findings()
+        .iter()
+        .find(|finding| finding.id().as_str() == "store.in_use")
+        .unwrap();
+    assert_eq!(finding.severity(), Severity::Info);
+    assert_eq!(finding.fix().class(), FixClass::None);
+    assert!(!finding.fix().needs_stop());
+    drop(running);
 }
