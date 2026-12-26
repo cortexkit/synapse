@@ -9546,7 +9546,7 @@
     "model": "qwen3-asr-1.7b",
     "path": "fixtures/qwen3-asr-1.7b/reference.json",
     "seed": 0,
-    "sha256": "2fd7eda40227674a3f2389c734afdda30bf130add2320fad0ad4b51f4b007d54",
+    "sha256": "aebdbf7209cd05d53e5b376ce8f8d8b39ca254063e264192cdef10419b07e564",
     "transformers_version": "4.57.6"
   },
   "qwen3-embedding-0.6b.ref-v1.transformers-5.16.1.seed-0": {

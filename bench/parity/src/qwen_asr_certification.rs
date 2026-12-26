@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::{perr, Result};
 
 pub const MODEL: &str = "qwen3-asr-1.7b";
-pub const CORPUS_SHA256: &str = "8e5a4f2bd7190562c782d0e67bb2d997c610cbc77b261251d32cbd10cc519198";
+pub const CORPUS_SHA256: &str = "7f65e651c178278e3effeec8e029685cd507c28df15da511857e1855ea1b6976";
 pub const PROFILE_BYTES: &[u8] = include_bytes!("../reference/qwen3-asr-quant-profile.json");
 pub const ENCODER_WIDTH: usize = 2048;
 pub const MIN_COSINE: f64 = 0.999;
