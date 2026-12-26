@@ -1185,7 +1185,8 @@ fn catalog_self_check_generation_fences_late_completion_and_projects_mirrors() {
 /// After an OS update the self-check key changes, so a lane that served
 /// before reads `pending`. Startup must pick it up for revalidation (a
 /// consumer gating on `certified` would never load it), but must not
-/// auto-load a fresh install that never passed.
+/// auto-load a fresh install that never passed. A speech model is different: its
+/// callers wait for the speed that only this check finds out.
 #[test]
 fn catalog_startup_revalidates_earlier_passes_and_measures_unmeasured_speech() {
     let (root, state) = isolated_catalog_state("revalidate-after-os-update", true);
@@ -1210,9 +1211,13 @@ fn catalog_startup_revalidates_earlier_passes_and_measures_unmeasured_speech() {
                 Ok(())
             })
             .unwrap();
-        assert!(
-            selected(&state).is_empty(),
-            "fresh installs load on first use"
+        assert_eq!(
+            selected(&state),
+            if entry.task == "transcribe" {
+                vec![format!("{model}-metal")]
+            } else {
+                vec![] // It loads on its first use.
+            }
         );
         let (id, key) = catalog_self_check_key(&state, entry, backend).unwrap();
         let mut old_key = key.clone();

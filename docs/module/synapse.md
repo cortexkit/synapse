@@ -180,7 +180,7 @@ Parakeet splits recordings longer than 30 seconds at quiet points. It joins the 
 
 ### Self-checks
 
-Before a model serves its first result on a computer, it runs a numerical self-check against reference results that ship with the catalog. A model that fails is not used and leaves memory again. After an operating-system update, each installed model checks itself again: models that had passed before re-check when the engine starts, and the others on their next load. On Linux and Windows, a new graphics driver or another GPU does the same for the models that run on CUDA and Vulkan, also for a model that failed under the old driver.
+Before a model serves its first result on a computer, it runs a numerical self-check against reference results that ship with the catalog. A model that fails is not used and leaves memory again. After an operating-system update, each installed model checks itself again: models that had passed before re-check when the engine starts, and the others on their next load. A speech model that needs a new check, for example after an update of the engine, always gets it when the engine starts. On Linux and Windows, a new graphics driver or another GPU does the same for the models that run on CUDA and Vulkan, also for a model that failed under the old driver.
 
 ### Neural Engine compiling
 

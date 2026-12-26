@@ -772,7 +772,11 @@ mod speech_tests;
 
 /// A pass under an older OS or driver won't make a lane ready for consumers
 /// that gate on readiness, so startup rechecks it before they send work.
-/// Speech lanes with a current pass but no speed also get a background run.
+///
+/// A model's default speech lane is checked and measured even if it never passed,
+/// as it is after its download: an update that changes its fingerprint, or a
+/// restart during that check, leaves it without either. Voice and Media sends
+/// recordings only to a lane whose speed is known, so no request would start it.
 pub(crate) fn catalog_lanes_needing_revalidation(
     state: &ModuleState,
 ) -> Result<Vec<(catalog::CatalogEntry, catalog::CatalogBackend)>, WireOperationError> {
@@ -798,6 +802,13 @@ pub(crate) fn catalog_lanes_needing_revalidation(
                 }
             }
             if check["state"] != "pending" {
+                continue;
+            }
+            if entry.task == "transcribe"
+                && default_speech_backend(&state.runtime, entry)
+                    .is_some_and(|default| default.backend == backend.backend)
+            {
+                lanes.push((entry.clone(), backend.clone()));
                 continue;
             }
             let passed_before: bool = state
