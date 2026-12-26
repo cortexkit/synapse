@@ -8,6 +8,11 @@
     "interop_threads": 1,
     "deterministic_algorithms": true,
     "attention_implementation": "eager",
+    "attention_patch": {
+      "revision": "synapse-qwen3-asr-mask-fix-v1",
+      "file": "qwen3_asr_mask_fix.py",
+      "operation": "Pass the audio tower's _prepare_attention_mask to each eager encoder layer for multiple windows (104 rows per full window); keep single-window eager attention unchanged."
+    },
     "mkldnn": false,
     "seed": 0,
     "qwen_asr_version": "0.0.6",

@@ -220,6 +220,8 @@ class Reference:
             str(model_directory), dtype=self.torch.float32, device_map="cpu",
             attn_implementation="eager", max_inference_batch_size=1)
         self.model = self.wrapper.model.eval()
+        from qwen3_asr_mask_fix import install
+        self.remove_audio_mask = install(self.model.thinker.audio_tower)
         self.processor = self.wrapper.processor
         if any(p.dtype != self.torch.float32 for p in self.model.parameters()):
             raise ValueError("reference contains non-fp32 parameters")
