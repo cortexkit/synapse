@@ -3,7 +3,8 @@
 #include "asr_common.glsl"
 
 layout(local_size_x=8, local_size_y=8) in;
-// Encoder attention: every query sees all keys.
+// Encoder attention: every query sees all keys of its own window, so queries
+// and keys start at the same row.
 layout(std430, binding=0) readonly buffer Q { float q[]; };
 layout(std430, binding=1) readonly buffer K { float k[]; };
 layout(std430, binding=2) writeonly buffer Scores { float scores[]; };
@@ -23,7 +24,7 @@ void main() {
         for (uint j = x; j < 16; j += 8) {
             uint at = p.src + (qi * p.a + h) * p.inner + d + j;
             queries[y][j] = qi < p.rows ? q[at] : 0.0;
-            uint keyAt = (loadedK * p.a + h) * p.inner + d + j;
+            uint keyAt = p.src + (loadedK * p.a + h) * p.inner + d + j;
             keys[y][j] = loadedK < p.cols ? k[keyAt] : 0.0;
         }
         barrier();

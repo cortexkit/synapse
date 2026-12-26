@@ -17,7 +17,10 @@ pub(super) const BINS: u32 = 128;
 const CNN_FRAMES: u32 = 100;
 const CNN_TOKENS: u32 = 13;
 const CHUNKS_PER_WINDOW: usize = 8;
-const QUERY_TILE: u32 = 96;
+/// The model was trained with attention inside windows of eight seconds. The
+/// official package passes them only to flash attention; its eager path drops
+/// them, and then long recordings lose text or repeat themselves.
+const ATTENTION_WINDOW: u32 = CNN_TOKENS * CHUNKS_PER_WINDOW as u32;
 const NORM_EPS: f32 = 1e-5;
 
 pub(super) fn scratch(output_rows: u32) -> Vec<Buffer> {
@@ -30,15 +33,15 @@ pub(super) fn scratch(output_rows: u32) -> Vec<Buffer> {
         f32s("conv_flat", CNN_TOKENS * 16 * CHANNELS),
         f32s("conv_hidden", CNN_TOKENS * WIDTH),
         f32s("x", output_rows * WIDTH),
-        f32s("n", QUERY_TILE * WIDTH),
+        f32s("n", ATTENTION_WINDOW * WIDTH),
         f32s("q", output_rows * WIDTH),
         f32s("k", output_rows * WIDTH),
         f32s("v", output_rows * WIDTH),
-        f32s("mix", QUERY_TILE * WIDTH),
-        f32s("y", QUERY_TILE * WIDTH),
-        f32s("ff1", QUERY_TILE * FF),
-        f32s("act", QUERY_TILE * FF),
-        f32s("scores", QUERY_TILE * output_rows * HEADS),
+        f32s("mix", ATTENTION_WINDOW * WIDTH),
+        f32s("y", ATTENTION_WINDOW * WIDTH),
+        f32s("ff1", ATTENTION_WINDOW * FF),
+        f32s("act", ATTENTION_WINDOW * FF),
+        f32s("scores", ATTENTION_WINDOW * ATTENTION_WINDOW * HEADS),
         f32s("encoded", output_rows * super::decoder::WIDTH),
     ]
 }
@@ -80,8 +83,8 @@ impl Encoder<'_> {
             self.layer(layer, total)?;
             progress()?;
         }
-        for start in (0..total).step_by(QUERY_TILE as usize) {
-            let rows = QUERY_TILE.min(total - start);
+        for start in (0..total).step_by(ATTENTION_WINDOW as usize) {
+            let rows = ATTENTION_WINDOW.min(total - start);
             self.layer_norm(&format!("{TOWER}.ln_post"), rows, start * WIDTH, "x", "n")?;
             self.linear(
                 &format!("{TOWER}.proj1"),
@@ -186,8 +189,8 @@ impl Encoder<'_> {
 
     fn layer(&mut self, layer: u32, total: u32) -> Result<()> {
         let root = format!("{TOWER}.layers.{layer}");
-        for start in (0..total).step_by(QUERY_TILE as usize) {
-            let rows = QUERY_TILE.min(total - start);
+        for start in (0..total).step_by(ATTENTION_WINDOW as usize) {
+            let rows = ATTENTION_WINDOW.min(total - start);
             self.layer_norm(
                 &format!("{root}.self_attn_layer_norm"),
                 rows,
@@ -211,17 +214,16 @@ impl Encoder<'_> {
             self.gpu.flush()?;
         }
         let m = self.mem;
-        // The pinned eager reference is bidirectional over the whole sequence.
-        // Tile only the queries; restricting keys would change the model.
-        for start in (0..total).step_by(QUERY_TILE as usize) {
-            let rows = QUERY_TILE.min(total - start);
+        // Every row in a window sees the whole window, and nothing outside it.
+        for start in (0..total).step_by(ATTENTION_WINDOW as usize) {
+            let rows = ATTENTION_WINDOW.min(total - start);
             let offset = start * WIDTH;
             self.gpu.encoder_attention(
                 Params {
                     a: HEADS,
                     b: HEADS,
                     src: offset,
-                    ..shape(rows, total, HEAD)
+                    ..shape(rows, rows, HEAD)
                 }
                 .encoder_f32(),
                 (m, "q"),

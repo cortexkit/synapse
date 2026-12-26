@@ -73,15 +73,15 @@ fn asr_encoder_preserves_fp32_activations_with_f16_weights() {
 
 #[test]
 #[ignore = "requires a Vulkan software adapter (e.g. lavapipe)"]
-fn asr_encoder_attention_preserves_fp32_keys_values_and_probabilities() {
+fn asr_encoder_attention_stays_in_its_window_and_in_fp32() {
     let device = Device::software_for_tests().unwrap();
     let mut gpu = Compute::new(device.clone()).unwrap();
     let mem = Memory::new(
         &device,
         vec![
-            buffer("query", 16 * 4),
-            buffer("key", 3 * 16 * 4),
-            buffer("value", 3 * 16 * 4),
+            buffer("query", 2 * 16 * 4),
+            buffer("key", 4 * 16 * 4),
+            buffer("value", 4 * 16 * 4),
             buffer("score", 3 * 4),
             buffer("out", 16 * 4),
         ],
@@ -90,10 +90,12 @@ fn asr_encoder_attention_preserves_fp32_keys_values_and_probabilities() {
     let query = 4.00012f32;
     let keys = [1.00013f32, -0.50007, 0.00029];
     let values = [1.0027f32, -7.11, 4.03105];
+    // Row 0 belongs to the window before. If it counted, it would win.
+    let before = 100.0f32;
     for (name, first_columns) in [
-        ("query", std::slice::from_ref(&query)),
-        ("key", &keys),
-        ("value", &values),
+        ("query", &[before, query][..]),
+        ("key", &[before, keys[0], keys[1], keys[2]]),
+        ("value", &[before, values[0], values[1], values[2]]),
     ] {
         let mut bytes = vec![0; first_columns.len() * 16 * 4];
         for (row, &value) in first_columns.iter().enumerate() {
@@ -105,6 +107,7 @@ fn asr_encoder_attention_preserves_fp32_keys_values_and_probabilities() {
     gpu.encoder_attention(
         Params {
             a: 1,
+            src: 16,
             ..shape(1, 3, 16)
         }
         .encoder_f32(),

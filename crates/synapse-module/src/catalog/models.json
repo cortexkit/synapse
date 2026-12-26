@@ -477,7 +477,7 @@
           "backend": "metal", "engine": "owned-metal", "profile": "qwen3-asr-1.7b.owned-metal",
           "family": "qwen3-asr", "dtype": "q8_0", "execution": "explicit", "max_duration_ms": 600000,
           "asr": {
-            "revision": "qwen3-asr-metal-v1", "companion": "parakeet-tdt-0.6b-v3",
+            "revision": "qwen3-asr-metal-v2", "companion": "parakeet-tdt-0.6b-v3",
             "q8_0_digest": "sha256:c7555f746972f0433121e05ed9accf2f69d8d15cbf32b5ca0b46e9727c1db1e9",
             "f16_digest": "sha256:a51f2c7bf8ecca63e25d74e5b7044cfaa2cd65d7ecb9a3e480dc2ea7a7f29bf3",
             "lineage_digest": "sha256:4ea013542ae50902a197fe07413f830a81b7df6b5c3388d283491a5be4e40a08",
@@ -492,7 +492,7 @@
           "backend": "cuda", "engine": "owned-cuda", "profile": "qwen3-asr-1.7b.owned-cuda",
           "family": "qwen3-asr", "dtype": "q8_0", "execution": "supervised", "max_duration_ms": 600000,
           "asr": {
-            "revision": "qwen3-asr-cuda-v1", "companion": "parakeet-tdt-0.6b-v3",
+            "revision": "qwen3-asr-cuda-v2", "companion": "parakeet-tdt-0.6b-v3",
             "q8_0_digest": "sha256:c7555f746972f0433121e05ed9accf2f69d8d15cbf32b5ca0b46e9727c1db1e9",
             "f16_digest": "sha256:a51f2c7bf8ecca63e25d74e5b7044cfaa2cd65d7ecb9a3e480dc2ea7a7f29bf3",
             "lineage_digest": "sha256:4ea013542ae50902a197fe07413f830a81b7df6b5c3388d283491a5be4e40a08",

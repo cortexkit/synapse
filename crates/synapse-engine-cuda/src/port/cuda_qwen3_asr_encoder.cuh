@@ -181,7 +181,7 @@ struct Encoder {
         projection(norm.count), qh(norm.count), kh(state.count), vh(state.count),
         inner(encoder_tile * audio_ffn), mixed(encoder_tile * hidden),
         expanded(audio_width * conv_channels * 16),
-        attention(std::min(encoder_tile, n), n, heads, audio_dim),
+        attention(std::min(encoder_tile, n), std::min(encoder_tile, n), heads, audio_dim),
         convolution(new Convolution), tokens(n) {}
 
     void linear(const Gpu &g, const AudioLinear &w, const float *x, float *y, int n,
@@ -210,10 +210,12 @@ struct Encoder {
             audio_norm<<<n, threads, 0, g.stream>>>(x, w.attention_norm.weight.pointer, w.attention_norm.bias.pointer, norm.pointer);
             linear(g, w.q, norm.pointer, projection.pointer, n, audio_width, audio_width);
             head_layout<float, false><<<grid(count), threads, 0, g.stream>>>(projection.pointer, qh.pointer, n, n, heads, audio_dim, 1);
-            // The pinned eager reference is bidirectional over the whole audio
-            // sequence: token 0 attends to token 104 and vice versa. The query
-            // tile bounds score storage, not which keys are visible to a query.
-            attention.run(g, qh.pointer, kh.pointer, vh.pointer, mixed.pointer, n, tokens, tokens, audio_dim, heads, 1, -1);
+            // The model was trained with attention inside windows of eight
+            // seconds, and a tile is one window. The official package passes them
+            // only to flash attention; its eager path drops them, and then long
+            // recordings lose text or repeat themselves.
+            attention.run(g, qh.pointer, kh.pointer + start * audio_dim, vh.pointer + start * audio_dim,
+                mixed.pointer, n, n, tokens, audio_dim, heads, 1, -1);
             linear(g, w.out, mixed.pointer, projection.pointer, n, audio_width, audio_width);
             audio_residual<<<grid(count), threads, 0, g.stream>>>(projection.pointer, x, count);
             audio_norm<<<n, threads, 0, g.stream>>>(x, w.mlp_norm.weight.pointer, w.mlp_norm.bias.pointer, norm.pointer);

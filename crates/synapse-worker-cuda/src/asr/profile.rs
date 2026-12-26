@@ -11,7 +11,7 @@ use synapse_speech::qwen::{audio_tokens, mel_frames};
 
 pub(crate) const MODEL: &str = "qwen3-asr-1.7b";
 pub(super) const PROFILE: &str = "qwen3-asr-1.7b.owned-cuda";
-pub(super) const REVISION: &str = "qwen3-asr-cuda-v1";
+pub(super) const REVISION: &str = "qwen3-asr-cuda-v2";
 const MAX_DURATION_MS: u64 = 600_000;
 const MAX_MANIFEST_BYTES: u64 = 4096;
 const LINEAGE_DIGEST: &str =

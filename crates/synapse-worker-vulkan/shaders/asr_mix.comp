@@ -4,6 +4,7 @@
 
 layout(local_size_x=128) in;
 layout(std430, binding=0) readonly buffer Scores { float scores[]; };
+// p.src = where the window starts in the values.
 layout(std430, binding=1) readonly buffer V { float values[]; };
 layout(std430, binding=2) writeonly buffer Output { float ys[]; };
 shared float reduce[128];
@@ -41,7 +42,7 @@ void main() {
         barrier();
         if (lane < p.inner) {
             for (uint j = 0; j < min(128, end - start); ++j) {
-                acc = fma(reduce[j], values[((start + j) * p.a + h) * p.inner + lane], acc);
+                acc = fma(reduce[j], values[p.src + ((start + j) * p.a + h) * p.inner + lane], acc);
             }
         }
         barrier();

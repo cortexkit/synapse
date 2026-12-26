@@ -4,8 +4,10 @@
 #include <stdio.h>
 #include <string.h>
 
+// A convolution window is one second of sound and becomes 13 rows. Attention
+// reaches over eight of them.
 enum { MEL = 128, WINDOW = 100, AUDIO_ROWS = 13, CONV_BATCH = 16,
-       QUERY_TILE = 128, CHANNELS = 480, HIDDEN = 1024, OUTPUT = 2048, HEADS = 16,
+       ATTENTION_ROWS = 8 * AUDIO_ROWS, CHANNELS = 480, HIDDEN = 1024, OUTPUT = 2048, HEADS = 16,
        HEAD_DIM = HIDDEN / HEADS };
 
 @interface AudioPlan : NSObject
@@ -35,8 +37,8 @@ enum { MEL = 128, WINDOW = 100, AUDIO_ROWS = 13, CONV_BATCH = 16,
 @property(nonatomic, strong) AudioEncoder *model;
 @property(nonatomic, strong) MPSGraphTensorData *hidden;
 @property(nonatomic, strong) MPSGraphTensorData *keyMask;
-@property(nonatomic, strong) id<MTLBuffer> query, key, value, context, tileQuery, tileContext;
-@property(nonatomic) NSUInteger rows, rung, tile;
+@property(nonatomic, strong) id<MTLBuffer> query, key, value, context;
+@property(nonatomic) NSUInteger rows, rung;
 @end
 @implementation AudioRequest
 @end
@@ -226,30 +228,33 @@ static AudioPlan *qkv_plan(NSUInteger rows) {
     return p;
 }
 
-static AudioPlan *attention_plan(NSUInteger rows, NSUInteger tile) {
+static NSUInteger attention_rows(NSUInteger rung) { return MIN(ATTENTION_ROWS, rung); }
+
+static AudioPlan *attention_plan(NSUInteger rows) {
     AudioPlan *p = plan(@"attention");
     MPSGraph *g = p.graph;
+    NSUInteger span = attention_rows(rows), count = rows / span;
     MPSShape *shape = @[@(HEADS), @(rows), @(HEAD_DIM)];
-    MPSShape *tileShape = @[@(HEADS), @(tile), @(HEAD_DIM)];
-    MPSShape *scoreShape = @[@(HEADS), @(tile), @(rows)];
-    MPSGraphTensor *q = input(p, @"query", tileShape, MPSDataTypeFloat32);
-    MPSGraphTensor *k = input(p, @"key", shape, MPSDataTypeFloat32);
-    MPSGraphTensor *v = input(p, @"value", shape, MPSDataTypeFloat32);
-    // Each query tile attends to the entire valid audio sequence. The eager
-    // reference doesn't use the segmentation metadata passed to flash attention.
-    // Scores occupy HEADS * tile * rows, never HEADS * rows * rows for long audio.
-    MPSGraphTensor *kt = [g transposeTensor:k dimension:1 withDimension:2 name:nil];
-    check_shape(kt, @[@(HEADS), @(HEAD_DIM), @(rows)], @"transposed attention keys");
+    MPSShape *split = @[@(HEADS), @(count), @(span), @(HEAD_DIM)];
+    MPSShape *scoreShape = @[@(HEADS), @(count), @(span), @(span)];
+    MPSGraphTensor *q = reshape(g, input(p, @"query", shape, MPSDataTypeFloat32), split);
+    MPSGraphTensor *k = reshape(g, input(p, @"key", shape, MPSDataTypeFloat32), split);
+    MPSGraphTensor *v = reshape(g, input(p, @"value", shape, MPSDataTypeFloat32), split);
+    // The model was trained with attention inside windows of eight seconds.
+    // The official package passes them only to flash attention; its eager path
+    // drops them, and then long recordings lose text or repeat themselves.
+    MPSGraphTensor *kt = [g transposeTensor:k dimension:2 withDimension:3 name:nil];
+    check_shape(kt, @[@(HEADS), @(count), @(HEAD_DIM), @(span)], @"transposed attention keys");
     MPSGraphTensor *scores = mm(g, q, kt);
     check_shape(scores, scoreShape, @"attention scores");
     scores = mul(g, scores, scalar(g, 0.125));
-    scores = add(g, scores, input(p, @"key_mask", @[@1, @1, @(rows)], MPSDataTypeFloat32));
-    scores = reshape(g, scores, @[@(HEADS * tile), @(rows)]);
+    scores = add(g, scores, input(p, @"key_mask", @[@1, @(count), @1, @(span)], MPSDataTypeFloat32));
+    scores = reshape(g, scores, @[@(HEADS * rows), @(span)]);
     MPSGraphTensor *probabilities = [g softMaxWithTensor:scores axis:1 name:nil];
     probabilities = reshape(g, probabilities, scoreShape);
     // MPSGraph does not always infer a result shape through the softmax and
     // batched matmul. The preallocated Metal destination has this exact layout.
-    p.outputs = @[reshape(g, mm(g, probabilities, v), tileShape)];
+    p.outputs = @[reshape(g, mm(g, probabilities, v), shape)];
     return p;
 }
 
@@ -306,7 +311,7 @@ int synapse_asr_encoder_check_feeds(const uint8_t *inventory, size_t length) {
     @autoreleasepool { @try {
         NSDictionary *shapes = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:inventory length:length] options:0 error:NULL];
         NSMutableSet *resolved = [NSMutableSet new];
-        for (AudioPlan *p in @[subsample(1), qkv_plan(16), attention_plan(16, 16), layer_tail(16), project(16)]) {
+        for (AudioPlan *p in @[subsample(1), qkv_plan(16), attention_plan(16), layer_tail(16), project(16)]) {
             check_static_outputs(p);
             for (NSString *parameter in p.inputs) {
                 MPSGraphTensor *t = p.inputs[parameter];
@@ -395,7 +400,7 @@ static NSString *plan_key(NSString *stage, NSUInteger size) {
     return [NSString stringWithFormat:@"%@/%lu", stage, (unsigned long)size];
 }
 
-static NSUInteger subsample_batch(AudioEncoder *model, const float *mel, NSUInteger frames,
+static NSUInteger subsample_batch(AudioEncoder *model, const float *mel, NSUInteger frames, NSUInteger extent,
                                    NSUInteger first, NSUInteger count, float *hidden) {
     NSMutableData *packed = [NSMutableData dataWithLength:count * MEL * WINDOW * sizeof(float)];
     float *melOut = packed.mutableBytes;
@@ -412,7 +417,6 @@ static NSUInteger subsample_batch(AudioEncoder *model, const float *mel, NSUInte
     // The reference pads chunks to the longest chunk in the utterance. When
     // there is only one short chunk, enforce that shorter convolution extent
     // between stages so padded outputs (including their biases) cannot leak in.
-    NSUInteger extent = MIN(frames, WINDOW);
     float mask1[50], mask2[25];
     for (NSUInteger i = 0; i < 50; ++i) mask1[i] = i < (extent + 1) / 2;
     for (NSUInteger i = 0; i < 25; ++i) mask2[i] = i < (extent + 3) / 4;
@@ -451,8 +455,9 @@ static NSUInteger audio_rows(NSUInteger frames) {
     return frames / WINDOW * AUDIO_ROWS + (frames % WINDOW + 7) / 8;
 }
 
+// Whole attention windows, or a part of a single one.
 static NSUInteger audio_rung(NSUInteger rows) {
-    NSUInteger rung = 16;
+    NSUInteger rung = rows > 64 ? ATTENTION_ROWS : 16;
     while (rung < rows) rung *= 2;
     return rung;
 }
@@ -467,23 +472,23 @@ uint64_t synapse_asr_encoder_explicit_bytes(size_t frames) {
     // The GPU mel feed copies the packed host mel. The small mask sources are
     // stack arrays; the subsampled rows are read back through a host buffer.
     NSUInteger subsample = rung * HIDDEN + 2 * count * MEL * WINDOW + 50 + 25 + count * AUDIO_ROWS * HIDDEN;
-    // Count the hidden buffer, four full-row buffers, the two attention tile
-    // buffers, the key mask, and the projection's host readback.
-    NSUInteger encoder = 5 * rung * HIDDEN + 2 * MIN(QUERY_TILE, rung) * HIDDEN + rung;
+    // Count the hidden buffer, four full-row buffers, the key mask, and the
+    // projection's host readback.
+    NSUInteger encoder = 5 * rung * HIDDEN + rung;
     NSUInteger output = (rung + rows) * OUTPUT;
     return MAX(subsample, encoder + output) * sizeof(float);
 }
 
-void *synapse_asr_encoder_begin(void *raw, const float *mel, size_t frames) {
+// `extent` is the length of the longest convolution window of the recording,
+// of which `mel` may be only a part.
+void *synapse_asr_encoder_begin(void *raw, const float *mel, size_t frames, size_t extent) {
     @autoreleasepool { @try {
         AudioRequest *request = [AudioRequest new];
         AudioEncoder *model = request.model = (__bridge AudioEncoder *)raw;
         request.rows = audio_rows(frames);
         NSUInteger rung = audio_rung(request.rows);
         request.rung = rung;
-        request.tile = MIN(QUERY_TILE, rung);
         NSUInteger bytes = rung * HIDDEN * sizeof(float);
-        NSUInteger tileBytes = request.tile * HIDDEN * sizeof(float);
         id<MTLBuffer> hidden = buffer(model, bytes, MTLResourceStorageModeShared);
         float *hiddenRows = hidden.contents;
         memset(hiddenRows, 0, bytes);
@@ -491,7 +496,7 @@ void *synapse_asr_encoder_begin(void *raw, const float *mel, size_t frames) {
         for (NSUInteger first = 0; first < frames;) {
             @autoreleasepool {
                 NSUInteger count = MIN(CONV_BATCH, (frames - first + WINDOW - 1) / WINDOW);
-                written += subsample_batch(model, mel, frames, first, count, hiddenRows + written * HIDDEN);
+                written += subsample_batch(model, mel, frames, extent, first, count, hiddenRows + written * HIDDEN);
                 first += count * WINDOW;
             }
         }
@@ -499,19 +504,15 @@ void *synapse_asr_encoder_begin(void *raw, const float *mel, size_t frames) {
         request.hidden = [[MPSGraphTensorData alloc] initWithMTLBuffer:hidden shape:@[@1, @(rung), @(HIDDEN)] dataType:MPSDataTypeFloat32];
         NSMutableData *mask = [NSMutableData dataWithLength:rung * sizeof(float)];
         float *keys = mask.mutableBytes;
-        for (NSUInteger row = written; row < rung; ++row) keys[row] = -INFINITY;
-        request.keyMask = tensor(model, keys, @[@1, @1, @(rung)]);
+        // Hide the padding of the last window. Windows of padding alone stay
+        // open, because a softmax over nothing isn't a number.
+        NSUInteger span = attention_rows(rung), end = (written + span - 1) / span * span;
+        for (NSUInteger row = written; row < end; ++row) keys[row] = -INFINITY;
+        request.keyMask = tensor(model, keys, @[@1, @(rung / span), @1, @(span)]);
         request.query = buffer(model, bytes, MTLResourceStorageModePrivate);
         request.key = buffer(model, bytes, MTLResourceStorageModePrivate);
         request.value = buffer(model, bytes, MTLResourceStorageModePrivate);
         request.context = buffer(model, bytes, MTLResourceStorageModePrivate);
-        request.tileQuery = buffer(model, tileBytes, MTLResourceStorageModePrivate);
-        request.tileContext = buffer(model, tileBytes, MTLResourceStorageModePrivate);
-        // Padded query rows past the last tile remain finite in later layers.
-        id<MTLCommandBuffer> command = [model.queue commandBuffer];
-        id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
-        [blit fillBuffer:request.context range:NSMakeRange(0, bytes) value:0];
-        complete(command, blit);
         return (__bridge_retained void *)request;
     } @catch (NSException *exception) { fail(exception); return NULL; } }
 }
@@ -521,42 +522,21 @@ static MPSGraphTensorData *head_tensor(id<MTLBuffer> buffer, NSUInteger rows) {
                                                dataType:MPSDataTypeFloat32];
 }
 
-static void copy_tile(AudioRequest *r, NSUInteger start, BOOL output) {
-    id<MTLCommandBuffer> command = [r.model.queue commandBuffer];
-    id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
-    const NSUInteger rowBytes = HEAD_DIM * sizeof(float);
-    const NSUInteger tileBytes = r.tile * rowBytes;
-    for (NSUInteger head = 0; head < HEADS; ++head) {
-        NSUInteger source = (head * r.rung + start) * rowBytes;
-        NSUInteger tile = head * tileBytes;
-        if (output) [blit copyFromBuffer:r.tileContext sourceOffset:tile toBuffer:r.context destinationOffset:source size:tileBytes];
-        else [blit copyFromBuffer:r.query sourceOffset:source toBuffer:r.tileQuery destinationOffset:tile size:tileBytes];
-    }
-    complete(command, blit);
-}
-
 int synapse_asr_encoder_layer(void *raw, size_t layer) {
     @autoreleasepool { @try {
         AudioRequest *request = (__bridge AudioRequest *)raw;
         AudioEncoder *model = request.model;
-        NSUInteger rung = request.rung, tile = request.tile;
+        NSUInteger rung = request.rung;
         NSString *qkvKey = plan_key(@"qkv", rung), *attnKey = plan_key(@"attn", rung), *tailKey = plan_key(@"tail", rung);
         AudioPlan *qkv = model.plans[qkvKey], *attention = model.plans[attnKey], *tail = model.plans[tailKey];
         if (!qkv) model.plans[qkvKey] = qkv = qkv_plan(rung);
-        if (!attention) model.plans[attnKey] = attention = attention_plan(rung, tile);
+        if (!attention) model.plans[attnKey] = attention = attention_plan(rung);
         if (!tail) model.plans[tailKey] = tail = layer_tail(rung);
         MPSGraphTensorData *q = head_tensor(request.query, rung), *k = head_tensor(request.key, rung), *v = head_tensor(request.value, rung);
         run(model, qkv, @{@"hidden": request.hidden}, layer, @[q, k, v]);
-        NSDictionary *feeds = @{@"query": head_tensor(request.tileQuery, tile), @"key": k, @"value": v, @"key_mask": request.keyMask};
-        NSArray *target = @[head_tensor(request.tileContext, tile)];
-        for (NSUInteger start = 0; start < request.rows; start += tile) {
-            @autoreleasepool {
-                copy_tile(request, start, NO);
-                run(model, attention, feeds, layer, target);
-                copy_tile(request, start, YES);
-            }
-        }
-        request.hidden = run(model, tail, @{@"hidden": request.hidden, @"context": head_tensor(request.context, rung)}, layer, nil);
+        MPSGraphTensorData *context = head_tensor(request.context, rung);
+        run(model, attention, @{@"query": q, @"key": k, @"value": v, @"key_mask": request.keyMask}, layer, @[context]);
+        request.hidden = run(model, tail, @{@"hidden": request.hidden, @"context": context}, layer, nil);
         return 0;
     } @catch (NSException *exception) { return fail(exception); } }
 }

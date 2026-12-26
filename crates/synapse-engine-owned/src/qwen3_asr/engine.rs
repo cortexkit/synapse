@@ -15,8 +15,10 @@ use synapse_quant::{
 use crate::speech_memory::{self, MemoryRefusal, ReadFreeBytes, READ_FREE_BYTES};
 
 use super::{
-    encoder::MetalEncoder, metal::rss, report_decode_progress, validate_mel, DecodeInput,
-    DecodeLimitReached, DecodeProgress, LoadMemory, MetalDecoder,
+    encoder::{MetalEncoder, SEGMENT_FRAMES},
+    metal::rss,
+    report_decode_progress, validate_mel, DecodeInput, DecodeLimitReached, DecodeProgress,
+    LoadMemory, MetalDecoder,
 };
 
 // Device measurements from the 600-second Metal lane in catalog/models.json.
@@ -125,24 +127,26 @@ fn asr_refusal(error: MemoryRefusal) -> AsrEngineError {
 }
 
 unsafe extern "C" {
-    fn synapse_asr_encoder_rung(frames: usize) -> usize;
+    pub(super) fn synapse_asr_encoder_rung(frames: usize) -> usize;
     fn synapse_asr_encoder_explicit_bytes(frames: usize) -> u64;
 }
 
 fn request_memory_bytes(frames: usize, rows: usize, decoder_bytes: u64) -> u64 {
     // SAFETY: these sizing functions only do integer arithmetic, and frames
     // is bounded by the validated mel envelope.
+    let segment = frames.min(SEGMENT_FRAMES);
     let (rung, max_rung, encoder) = unsafe {
         (
-            synapse_asr_encoder_rung(frames),
-            synapse_asr_encoder_rung(super::MAX_MEL_FRAMES),
-            synapse_asr_encoder_explicit_bytes(frames),
+            synapse_asr_encoder_rung(segment),
+            synapse_asr_encoder_rung(SEGMENT_FRAMES),
+            synapse_asr_encoder_explicit_bytes(segment),
         )
     };
     let audio_vectors = (rows * synapse_core::ASR_ENCODER_WIDTH * size_of::<f32>()) as u64;
-    // The encoder workspace drops before allocating the decoder buffers.
-    // Only the encoded audio is live in both phases.
-    encoder.max(decoder_bytes + audio_vectors)
+    // The encoder takes a long recording in segments, and its workspace drops
+    // before the decoder allocates. The encoded audio is live in both phases.
+    audio_vectors
+        + encoder.max(decoder_bytes)
         + speech_memory::graph_allowance(
             MEASURED_PEAK_DEVICE_BYTES,
             MEASURED_RESIDENT_DEVICE_BYTES,
