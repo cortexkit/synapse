@@ -1115,19 +1115,6 @@ impl SynapseStore {
             Ok(false)
         }
     }
-
-    // Staged storage API consumed by the epic's runtime slice; remove this allow there.
-    #[allow(dead_code)]
-    pub fn open_with_profile(
-        descriptor: &StorageDescriptor,
-        profile: &MachineProfile,
-        observed_at_ms: u64,
-        module_generation: u64,
-    ) -> Result<Self, SynapseStoreError> {
-        let store = Self::open(descriptor)?;
-        store.observe_profile(profile, observed_at_ms, module_generation)?;
-        Ok(store)
-    }
 }
 
 fn unix_now_ms() -> u64 {

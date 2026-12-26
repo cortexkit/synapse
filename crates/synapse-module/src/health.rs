@@ -108,7 +108,7 @@ pub(crate) fn module_health(state: &ModuleState) -> ModuleHealth {
         status: "ok".to_string(),
         module_generation: state.module_generation,
         loaded_models: state.runtime.loaded_model_count(),
-        machine_profile_hash: state.legacy_machine_profile_hash.clone(),
+        machine_profile_hash: state.machine_profile_hash.clone(),
         lanes,
         previous_revisioned_machine_profile_hash: storage.previous_revisioned_machine_profile_hash,
         current_revisioned_machine_profile_hash: storage

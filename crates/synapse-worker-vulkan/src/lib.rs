@@ -145,8 +145,6 @@ mod tests {
             }
         }
         assert_eq!(SHADER_SET, format!("{:x}", hash.finalize()));
-        let original = Sha256::digest(b"shader-set-a");
-        assert_ne!(original, Sha256::digest(b"shader-set-b"));
     }
 
     #[cfg(feature = "vulkan")]

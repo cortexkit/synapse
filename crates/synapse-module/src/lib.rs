@@ -193,9 +193,8 @@ struct ModuleState {
     store: Arc<SynapseStore>,
     module_generation: u64,
     machine_profile: MachineProfile,
+    /// `MachineProfile::hash()`, for the health field of that name.
     machine_profile_hash: String,
-    /// Legacy MachineProfile::hash() retained for the existing health field.
-    legacy_machine_profile_hash: String,
     /// Revisioned hash used by catalog self-checks and rotation health.
     revisioned_machine_profile_hash: String,
     profile_activation_epoch: u64,

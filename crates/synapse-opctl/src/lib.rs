@@ -930,15 +930,6 @@ fn verify_submitted_echo(text: &str, echoed: &str) -> Result<String> {
 }
 
 #[cfg(test)]
-fn verify_content_echo(text: &str, echoed: &str) -> Result<String> {
-    let expected = hex::encode(Sha256::digest(text.as_bytes()));
-    if echoed != expected {
-        bail!("content_sha256 mismatch: submitted={expected} echoed={echoed}");
-    }
-    Ok(expected)
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1106,23 +1097,6 @@ mod tests {
         });
         let error = verify_embedding_response(&response, &submitted).unwrap_err();
         assert!(error.to_string().contains("diverged"));
-    }
-
-    #[test]
-    fn content_echo_accepts_exact_submitted_utf8() {
-        let text = "memory: café ☕\nsecond line";
-        let expected = hex::encode(Sha256::digest(text.as_bytes()));
-        assert_eq!(verify_content_echo(text, &expected).unwrap(), expected);
-    }
-
-    #[test]
-    fn content_echo_rejects_changed_content() {
-        let echoed = hex::encode(Sha256::digest(b"normalized text"));
-        let error = verify_content_echo("original text", &echoed).unwrap_err();
-        let message = error.to_string();
-        assert!(message.contains("content_sha256 mismatch"));
-        assert!(message.contains("submitted="));
-        assert!(message.contains("echoed="));
     }
 
     #[test]

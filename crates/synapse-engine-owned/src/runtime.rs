@@ -98,15 +98,6 @@ impl MetalExecutionConfig {
         self.f16_projections
     }
 
-    #[allow(dead_code)]
-    fn optimization_level(&self) -> i32 {
-        if std::env::var_os("SYNAPSE_MPS_COMPILE_O1").is_some_and(|v| v == "1") {
-            1
-        } else {
-            0
-        }
-    }
-
     fn package_path(&self, batch: usize, seq: usize) -> Option<PathBuf> {
         self.package_root
             .as_ref()

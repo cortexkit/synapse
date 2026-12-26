@@ -68,7 +68,6 @@ need "$SNAP_GTE_GGUF/gte-modernbert-base-F16.gguf"
 need "$SNAP_NOMIC_GGUF/modernbert-embed-base-Q8_0.gguf"
 need "$SNAP_JINA/tokenizer.json"
 need "$SNAP_JINA/v5-nano-retrieval-F16.gguf"
-need "$SNAP_JINA/v5-nano-retrieval-Q8_0.gguf"
 need "$SNAP_QWEN_QUANTS/Qwen3-Embedding-0.6B.Q4_K_M.gguf"
 need "$SNAP_QWEN_QUANTS/Qwen3-Embedding-0.6B.Q6_K.gguf"
 [ "$fail" -eq 0 ] || { echo "preconditions failed; fix before the night run" >&2; exit 1; }

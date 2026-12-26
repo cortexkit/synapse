@@ -402,7 +402,6 @@ impl SynapseHandler {
         let machine_profile = machine_profile_with_overrides(collected);
         let (machine_profile_hash, revisioned_machine_profile_hash) =
             module_state_machine_profile_hashes(&machine_profile);
-        let legacy_machine_profile_hash = machine_profile_hash.clone();
         let profile_activation =
             store.observe_profile(&machine_profile, now_ms(), module_generation)?;
         let profile_activation_epoch = profile_activation
@@ -419,7 +418,6 @@ impl SynapseHandler {
             module_generation,
             machine_profile,
             machine_profile_hash,
-            legacy_machine_profile_hash,
             revisioned_machine_profile_hash,
             profile_activation_epoch,
             runtime,
