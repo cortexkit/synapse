@@ -30,7 +30,7 @@ fn vulkan_speech_time_ladder_encoder() {
     );
     let started = Instant::now();
     let parity = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bench/parity");
-    let fixtures = speech::load_transcribe_fixtures(&parity, &crate::manifest()).unwrap();
+    let fixtures = speech::load_transcribe_fixtures(&parity, crate::manifest()).unwrap();
     let fixture = fixtures
         .iter()
         .find(|f| f.id == id)

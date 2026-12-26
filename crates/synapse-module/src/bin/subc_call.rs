@@ -30,7 +30,7 @@ usage: subc_call --module <id> --method <name> [--params <json>] [--subc <path>]
 
   --module <id>       target module id (required)
   --method <name>     management-surface method (required)
-  --params <json>     JSON object params (default: {})
+  --params <json>     JSON object params (default: {}); `-` reads them from standard input
   --subc <path>       explicit connection file (otherwise $SUBC_CONNECTION_FILE or daemon discovery)
   --identity <h>:<s>  override bind harness:session (chair verbs; exact bytes)
   --help, -h          show this help
@@ -137,8 +137,12 @@ where
             }
             "--params" => {
                 let raw = iter.next().context("--params value")?;
-                params =
-                    serde_json::from_str(raw.as_ref()).context("--params must be a JSON object")?;
+                params = match raw.as_ref() {
+                    // Systems limit the length of an argument, 32 KiB on Windows.
+                    "-" => serde_json::from_reader(std::io::stdin().lock()),
+                    raw => serde_json::from_str(raw),
+                }
+                .context("--params must be a JSON object")?;
             }
             "--identity" => {
                 let raw = iter.next().context("--identity value")?;

@@ -62,6 +62,7 @@ pub(crate) struct ModernBertModel {
     pub(crate) pad_token_id: u32,
     pub(crate) embeddings: Tensor,
     pub(crate) embedding_norm: Vec<f32>,
+    /// Empty once the card has them.
     pub(crate) layers: Vec<ModernBertLayer>,
     pub(crate) final_norm: Vec<f32>,
     profile: Option<crate::manifest::Profile>,
@@ -424,8 +425,9 @@ impl ModernBertModel {
         })
     }
 
+    /// Takes `&mut self` because the first success drops the layers.
     pub(crate) fn embed(
-        &self,
+        &mut self,
         context: &mut ModernBertContext,
         sequences: &[Vec<u32>],
         precision: Precision,
@@ -460,9 +462,8 @@ impl ModernBertModel {
             &vec![0.0; self.hidden],
             self.epsilon,
         );
-        let mut output = vec![0.0; real_batch * states_per_row * self.hidden];
         context.forward(
-            &hidden,
+            &mut hidden,
             &mask,
             positions.as_deref(),
             real_batch,
@@ -476,11 +477,14 @@ impl ModernBertModel {
             self.local_attention / 2,
             &self.layers,
             &self.final_norm,
-            &mut output,
         )?;
+        // The card has the layers now, and nothing here reads their 400 MB
+        // again. After a failure they stay, for the upload at the next try.
+        self.layers = Vec::new();
         let mut vectors = Vec::with_capacity(real_batch);
-        for (row, states) in output
+        for (row, states) in hidden
             .chunks_exact(states_per_row * self.hidden)
+            .take(real_batch)
             .enumerate()
         {
             let mut vector = if positions.is_some() {

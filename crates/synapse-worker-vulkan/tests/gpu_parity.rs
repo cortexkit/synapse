@@ -164,7 +164,7 @@ fn four_models_match_reference_vectors_scores_window_and_padding() {
             "must exercise padding"
         );
         let sequences: Vec<_> = selected.iter().map(|c| c.input_ids.clone()).collect();
-        let engine = load_engine(&manifest, &root, slug);
+        let engine = load_engine(manifest, &root, slug);
         let actual = engine.infer(&sequences).unwrap();
         assert!(actual.iter().all(|v| v.is_finite()));
         if model.operation == Operation::Embed {
@@ -324,7 +324,7 @@ fn mixed_length_rows_match_singletons_bit_for_bit() {
                 .map(|id| tokens(id).clone())
                 .into()
         };
-        let engine = load_engine(&manifest, &packages, slug);
+        let engine = load_engine(manifest, &packages, slug);
         check_row_bits(&engine, slug, dim, &rows, output_dir.as_deref());
         // Keep the longer timing case opt-in; software Vulkan is much slower.
         if output_dir.is_some() && slug == "gte-reranker-modernbert-base" {

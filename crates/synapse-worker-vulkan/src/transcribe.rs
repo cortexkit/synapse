@@ -789,16 +789,14 @@ mod tests {
         );
         // The model-less backend probe covers embedding and reranking only:
         // at most Qwen3's 1.76 GB floor, not the speech lane's 3.28 GB.
-        let global = crate::admission::search_requirements(&manifest)
-            .unwrap()
-            .all;
+        let global = crate::admission::search_requirements(manifest).unwrap().all;
         assert_eq!(global.min_device_local_bytes, 1_764_145_408);
         assert_eq!(global.min_storage_buffer_range, 310_618_112);
         assert_eq!(
-            crate::admission::requirements(&manifest, "parakeet-tdt-0.6b-v3").unwrap(),
+            crate::admission::requirements(manifest, "parakeet-tdt-0.6b-v3").unwrap(),
             required
         );
-        let mut broken = manifest;
+        let mut broken = manifest.clone();
         broken
             .profiles
             .get_mut("parakeet-tdt-0.6b-v3.owned-vulkan")

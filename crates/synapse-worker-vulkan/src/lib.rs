@@ -2,11 +2,16 @@ pub mod admission;
 pub mod allocation;
 #[cfg(feature = "vulkan")]
 mod asr;
-#[cfg(feature = "vulkan")]
+// Rules that need no device are also tested in builds without the Vulkan SDK.
+#[cfg(any(feature = "vulkan", test))]
 mod driver_failure;
 pub mod protocol;
 #[cfg(feature = "vulkan")]
 pub mod runtime;
+#[cfg(any(feature = "vulkan", test))]
+mod speech_batch_policy;
+#[cfg(any(feature = "vulkan", test))]
+mod speech_memory;
 pub mod transcribe;
 #[cfg(feature = "vulkan")]
 mod transcribe_gemv;
@@ -37,9 +42,11 @@ pub(crate) fn norm_epsilon(model: &synapse_parity::manifest::Model) -> synapse_p
         .map(|value| value as f32)
 }
 
-pub fn manifest() -> Manifest {
-    Manifest::from_slice(include_bytes!(concat!(env!("OUT_DIR"), "/manifest.json")))
+/// The model manifest. Every request reads its limits, so it is parsed only once.
+pub fn manifest() -> &'static Manifest {
+    &synapse_parity::manifest::compiled()
         .expect("build-validated embedded manifest")
+        .typed
 }
 
 pub fn enumerate() -> Result<Vec<admission::Adapter>, String> {
@@ -145,6 +152,12 @@ mod tests {
             }
         }
         assert_eq!(SHADER_SET, format!("{:x}", hash.finalize()));
+    }
+
+    #[test]
+    fn requests_share_one_parsed_manifest() {
+        let (first, second): (&Manifest, &Manifest) = (manifest(), manifest());
+        assert!(std::ptr::eq(first, second));
     }
 
     #[cfg(feature = "vulkan")]

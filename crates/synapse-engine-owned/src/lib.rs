@@ -36,10 +36,10 @@ pub mod transcribe;
 pub use memory_relief::release_freed_memory;
 
 pub const ENGINE_VERSION: &str = "owned-metal-v1";
-// Bump whenever a compiled MPSGraph changes structure (ops added, removed, or reordered).
-// The revision is part of both the explicit-executable package cache key and the engine
-// identity, so raising it invalidates stale cached executables that still encode the old
-// graph and moves the provenance fingerprint to match the new one.
+// Names the numerical results of the graphs. It is part of the engine identity and so of
+// every stored vector's fingerprint, which has to stay as it is for a released lane:
+// a graph with other results is a new lane. Raising this doesn't invalidate compiled
+// graphs in the package cache; `PACKAGE_REVISION` does.
 pub const GRAPH_REVISION: u32 = 4;
 // Graph revision of the f16 ModernBERT graph whose weight projections (QKV, attention
 // output, MLP) multiply in f16. Only lanes that opt in with `projection_dtype = f16`

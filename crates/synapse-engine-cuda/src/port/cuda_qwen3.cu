@@ -1,7 +1,6 @@
 #include "cuda_family_common.cuh"
 
 #include <cfloat>
-#include <list>
 #include <cstdio>
 
 using namespace synapse_cuda_family;
@@ -214,11 +213,31 @@ __global__ void embed_gather(const uint32_t *token_ids, const half *table, half 
 
 struct QwenContext;
 
+struct PlanSizes {
+    size_t rows, hidden_values, q_values, kv_values, scores_count, intermediate_values;
+    size_t arena_bytes;
+    // All device memory of a plan but the cuBLASLt workspace, whose size is
+    // known only once the algorithms are chosen. It is at most 64 MiB.
+    size_t device_bytes;
+
+    PlanSizes(size_t batch, size_t seq, size_t hidden, size_t query_heads, size_t kv_heads, size_t head_dim, size_t intermediate) {
+        rows = batch * seq;
+        hidden_values = rows * hidden;
+        q_values = rows * query_heads * head_dim;
+        kv_values = rows * kv_heads * head_dim;
+        scores_count = batch * query_heads * seq * seq;
+        intermediate_values = rows * intermediate;
+        size_t total = hidden_values * 7 + q_values * 3 + kv_values * 4 + scores_count + intermediate_values * 3;
+        arena_bytes = total * sizeof(half) + 20 * 256;
+        device_bytes = arena_bytes + rows * (sizeof(uint8_t) + sizeof(uint32_t)) + (hidden_values + 2 * seq * head_dim) * sizeof(float);
+    }
+};
+
 struct ShapePlan {
     QwenContext *context;
     int batch, seq, hidden, query_heads, kv_heads, head_dim, intermediate, layer_count;
     float epsilon;
-    size_t arena_bytes = 0;
+    size_t arena_bytes = 0, device_bytes = 0;
     DeviceAllocation<unsigned char> arena, workspace;
     DeviceAllocation<uint8_t> mask;
     DeviceAllocation<uint32_t> token_ids;
@@ -258,27 +277,13 @@ struct QwenContext {
     // Bounded shape-plan retention. Every forward returns only after
     // cudaStreamSynchronize on this context's single stream, so the stream is
     // idle at the FFI boundary and a dropped plan frees buffers no kernel is
-    // still referencing. Retain two warm embedding shapes; misses evict
-    // before allocation so a third full arena cannot raise the cache peak.
-    static constexpr size_t max_plans = 2;
+    // still referencing. A miss makes room before it allocates (see plan_room.h).
     std::list<std::string> plan_lru;
 
-    // Promotes `key` to most-recently-used, then trims the
-    // least-recently-used plan until at most max_plans remain. The guard
-    // makes the invariant explicit: forward only touches a key it just
-    // inserted or found, so the just-used plan is at the front and is never
-    // the eviction victim. Erasing a map entry destroys the unique_ptr,
-    // running ShapePlan::~ShapePlan: graph_exec, then graph, then every
-    // DeviceAllocation (cudaFree) via their own destructors.
+    // Promotes the key of a cached plan to most-recently-used.
     void touch_plan(const std::string &key) {
-        if (plans.find(key) == plans.end()) return;
         plan_lru.remove(key);
         plan_lru.push_front(key);
-        while (plan_lru.size() > max_plans) {
-            std::string victim = plan_lru.back();
-            plan_lru.pop_back();
-            plans.erase(victim);
-        }
     }
 
     explicit QwenContext(bool graphs) : graphs_enabled(graphs) {
@@ -346,14 +351,11 @@ struct QwenContext {
 
 ShapePlan::ShapePlan(QwenContext *owner, int b, int s, int h, int qh_count, int kvh, int hd, int inter, int layers_count, float eps, float theta)
     : context(owner), batch(b), seq(s), hidden(h), query_heads(qh_count), kv_heads(kvh), head_dim(hd), intermediate(inter), layer_count(layers_count), epsilon(eps) {
-    size_t rows = static_cast<size_t>(batch) * seq;
-    size_t hidden_values = rows * hidden;
-    size_t q_values = rows * query_heads * head_dim;
-    size_t kv_values = rows * kv_heads * head_dim;
-    size_t scores_count = static_cast<size_t>(batch) * query_heads * seq * seq;
-    size_t intermediate_values = rows * intermediate;
-    size_t total = hidden_values * 7 + q_values * 3 + kv_values * 4 + scores_count + intermediate_values * 3;
-    arena_bytes = total * sizeof(half) + 20 * 256;
+    const PlanSizes sizes(batch, seq, hidden, query_heads, kv_heads, head_dim, intermediate);
+    const size_t rows = sizes.rows, hidden_values = sizes.hidden_values, q_values = sizes.q_values, kv_values = sizes.kv_values;
+    const size_t scores_count = sizes.scores_count, intermediate_values = sizes.intermediate_values;
+    arena_bytes = sizes.arena_bytes;
+    device_bytes = sizes.device_bytes;
     arena.allocate(arena_bytes);
     mask.allocate(rows);
     token_ids.allocate(rows);
@@ -637,12 +639,8 @@ int32_t synapse_cuda_qwen3_forward(
         std::string key = shape_key(batch, seq);
         auto found = context->plans.find(key);
         if (found == context->plans.end()) {
-            if (context->plans.size() >= QwenContext::max_plans) {
-                FAMILY_CUDA_CHECK(cudaStreamSynchronize(context->stream));
-                const std::string victim = context->plan_lru.back();
-                context->plan_lru.pop_back();
-                context->plans.erase(victim);
-            }
+            const PlanSizes sizes(batch, seq, hidden, query_heads, kv_heads, head_dim, intermediate);
+            make_room_for_plan(sizes.device_bytes, context->plans, context->plan_lru, context->stream);
             auto plan = std::make_unique<ShapePlan>(context, batch, seq, hidden, query_heads, kv_heads, head_dim, intermediate, layer_count, epsilon, rope_theta);
             // The plan is cached only once its first forward has succeeded.
             plan->first_run(token_ids, attention_mask, positions, output);

@@ -138,14 +138,16 @@ operation rejection; other HTTP failures abort. Non-measured cells have all
 metrics null. Even dropped owned combinations still probe each competitor.
 
 Synapse bridge config adds `model_id`, `fingerprint`, and `rpc_command`, an argv
-array containing `{method}` and `{params}` placeholders. The command must invoke
+array containing `{method}` and `{params}` placeholders. `{params}` becomes `-`,
+and the command gets the params as JSON on standard input, because a batch is longer
+than an argument may be. The command must invoke
 the candidate module's SUBC management route (JSON `{method, params}` requests
 addressed to module `synapse`) and return its JSON body
 (or a SUBC envelope with a `body` JSON string/byte array). For example, use the
 repository's `subc_call --module synapse --method {method} --params {params}` with
-an explicit connection file. The adapter issues `embed.batch`, waits for durable
-jobs through `embed.result`, fetches every result page, and issues `rerank.score`
-for each split. Each embedding sample uses a fresh `request_key` and fresh item
+an explicit connection file. The adapter issues `embed.batch`, reads each page of a
+durable job once through `embed.result`, as soon as it's there, and issues
+`rerank.score` for each split. Each embedding sample uses a fresh `request_key` and fresh item
 ids so that repeats measure inference rather than reusing checkpointed results.
 The adapter pins `required_fingerprint`, verifies actual inline/job routing and
 scores/vector counts, and includes job completion/delivery in elapsed time.

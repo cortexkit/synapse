@@ -34,5 +34,8 @@ sha2.workspace = true
 synapse-parity = { path = "../../bench/parity", default-features = false }
 
 [dev-dependencies]
+# For the driver's error codes in tests without the `vulkan` feature. ash needs
+# neither the SDK nor a driver to compile.
+ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }
 tempfile = "3"
 tokio.workspace = true

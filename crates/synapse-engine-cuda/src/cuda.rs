@@ -420,6 +420,8 @@ mod enabled {
         binding: DeviceBinding,
         raw: NonNull<c_void>,
         precision: Precision,
+        /// From the last call that had the layers; later ones come without.
+        layer_count: usize,
     }
 
     impl ModernBertContext {
@@ -432,15 +434,21 @@ mod enabled {
                 binding,
                 raw: NonNull::new(raw).ok_or_else(last_error)?,
                 precision,
+                layer_count: 0,
             })
         }
 
-        /// `positions` names the one hidden state per sequence to return;
-        /// `None` returns the states of all padded positions.
+        /// Replaces the input with the answer, so that a batch needs no second
+        /// buffer of its size. `positions` names the one hidden state per
+        /// sequence to return; they follow each other at the start, and the rest
+        /// has no meaning. `None` returns the states of all padded positions.
+        ///
+        /// After the first success the card has the weights, and `layers` may
+        /// be empty.
         #[allow(clippy::too_many_arguments)]
         pub fn forward(
             &mut self,
-            hidden_states: &[f32],
+            hidden_states: &mut [f32],
             attention_mask: &[u8],
             positions: Option<&[u32]>,
             batch: usize,
@@ -454,13 +462,12 @@ mod enabled {
             local_half_window: usize,
             layers: &[ModernBertLayer],
             final_norm: &[f32],
-            output: &mut [f32],
         ) -> Result<()> {
             self.binding.bind()?;
             ensure!(hidden_states.len() == batch * seq * hidden);
             ensure!(attention_mask.len() == batch * seq);
             ensure!(final_norm.len() == hidden);
-            ensure!(output.len() == output_states(positions, batch, seq)? * hidden);
+            ensure!(output_states(positions, batch, seq)? * hidden <= hidden_states.len());
             let params = layers
                 .iter()
                 .map(|layer| ModernBertLayerParams {
@@ -476,11 +483,24 @@ mod enabled {
                     attention_type: i32::from(layer.sliding_attention),
                 })
                 .collect::<Vec<_>>();
+            if !params.is_empty() {
+                self.layer_count = params.len();
+            }
+            ensure!(
+                self.layer_count > 0,
+                "ModernBERT CUDA forward requires layer weights on the first call"
+            );
+            let layers_ptr = if params.is_empty() {
+                std::ptr::null()
+            } else {
+                params.as_ptr()
+            };
             let input_f16 = matches!(self.precision, Precision::F16)
                 .then(|| crate::encode_f16_bits(hidden_states));
+            let output = hidden_states.as_mut_ptr();
             let input = input_f16
                 .as_ref()
-                .map_or(hidden_states.as_ptr().cast(), |v| v.as_ptr().cast());
+                .map_or(output.cast_const().cast(), |v| v.as_ptr().cast());
             let status = unsafe {
                 synapse_cuda_modernbert_forward(
                     self.raw.as_ptr(),
@@ -489,17 +509,17 @@ mod enabled {
                     hidden as u64,
                     heads as u64,
                     intermediate as u64,
-                    params.len() as u64,
+                    self.layer_count as u64,
                     epsilon,
                     global_theta,
                     local_theta,
                     local_half_window as u64,
                     input,
                     attention_mask.as_ptr(),
-                    params.as_ptr(),
+                    layers_ptr,
                     final_norm.as_ptr(),
                     positions.map_or(std::ptr::null(), <[u32]>::as_ptr),
-                    output.as_mut_ptr(),
+                    output,
                 )
             };
             check_status(status)
@@ -809,7 +829,7 @@ mod enabled {
         #[allow(clippy::too_many_arguments)]
         pub fn forward(
             &mut self,
-            _hidden_states: &[f32],
+            _hidden_states: &mut [f32],
             _attention_mask: &[u8],
             _positions: Option<&[u32]>,
             _batch: usize,
@@ -823,7 +843,6 @@ mod enabled {
             _local_half_window: usize,
             _layers: &[ModernBertLayer],
             _final_norm: &[f32],
-            _output: &mut [f32],
         ) -> Result<()> {
             bail!("owned CUDA is unavailable in this build")
         }

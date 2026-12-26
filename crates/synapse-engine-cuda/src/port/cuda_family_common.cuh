@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <list>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -16,6 +17,8 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#include "plan_room.h"
 
 extern "C" {
 typedef struct SynapseCudaWeight {
@@ -456,6 +459,22 @@ inline void queue_output_copy(const float *output, const uint32_t *positions, in
 
 inline std::string shape_key(int batch, int seq) {
     return std::to_string(batch) + "x" + std::to_string(seq);
+}
+
+// Frees the longest unused plans until a new one of `bytes` may be built.
+// `lru` lists the keys of all `plans`, the last used first. Erasing a plan
+// frees its graph and device memory, so no queued kernel may still use them.
+template <typename Plans>
+void make_room_for_plan(size_t bytes, Plans &plans, std::list<std::string> &lru, cudaStream_t stream) {
+    std::vector<size_t> resting;
+    for (auto key = lru.rbegin(); key != lru.rend(); ++key) resting.push_back(plans.at(*key)->device_bytes);
+    size_t leaving = plans_to_free(resting, bytes);
+    if (leaving == 0) return;
+    FAMILY_CUDA_CHECK(cudaStreamSynchronize(stream));
+    for (; leaving > 0; --leaving) {
+        plans.erase(lru.back());
+        lru.pop_back();
+    }
 }
 
 }  // namespace synapse_cuda_family

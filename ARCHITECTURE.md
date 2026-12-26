@@ -60,11 +60,11 @@ for engine selection, limits and refusals.
 calls the machine profile needs on Windows, kept out of `synapse-core`.
 
 **Owned Metal engine** (`crates/synapse-engine-owned`, macOS). In-process embedding
-and reranking on Apple GPUs through MPSGraph (ModernBERT, Qwen3, MiniLM), padding
+and reranking on Apple GPUs through MPSGraph (ModernBERT, Qwen3), padding
 inputs to one of a fixed set of sequence lengths.
 
 **CUDA engine** (`crates/synapse-engine-cuda`). Embedding and reranking on NVIDIA
-GPUs (MiniLM, ModernBERT, Qwen3) from ported PTX kernels, with a hardware-floor
+GPUs (ModernBERT, Qwen3) from ported PTX kernels, with a hardware-floor
 check. The module does not link it; it runs only inside `ck-synapse-worker-cuda`.
 
 **Workers.** Each is a separate binary the module spawns, handshakes with, and

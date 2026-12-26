@@ -8,6 +8,7 @@ fn main() {
 
     for source in [
         "src/port/cuda_family_common.cuh",
+        "src/port/plan_room.h",
         "src/port/cuda_runtime_support.cu",
         "src/port/cuda_modernbert.cu",
         "src/port/cuda_qwen3.cu",

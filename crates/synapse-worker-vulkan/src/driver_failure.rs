@@ -109,5 +109,7 @@ mod tests {
         // Another failure says nothing about room, so nothing else is tried.
         let lost = room([Err(vk::Result::ERROR_DEVICE_LOST), Ok("plain")]).unwrap_err();
         assert!(is_fatal(&lost));
+        // A failed wait is fatal whatever its cause: the queue may still use the memory.
+        assert!(is_fatal(&QueueWaitFailed(FULL).into()));
     }
 }

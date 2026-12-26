@@ -20,14 +20,9 @@ use synapse_parity::{
 use crate::{
     admission::{Adapter, Required},
     driver_failure::{first_with_room, QueueWaitFailed},
+    speech_batch_policy::{SpeechBatchPolicy, SPEECH_BATCH_CAPACITY},
     Padded, SHADERS,
 };
-
-#[path = "speech_batch_policy.rs"]
-mod speech_batch_policy;
-#[path = "speech_memory.rs"]
-mod speech_memory;
-use speech_batch_policy::{SpeechBatchPolicy, SPEECH_BATCH_CAPACITY};
 
 #[cfg(test)]
 #[path = "transcribe_timing.rs"]
@@ -654,6 +649,39 @@ impl Device {
         };
         Ok(elapsed)
     }
+
+    fn speech_heap_budget(&self) -> Option<(u64, u64)> {
+        if !self.memory_budget_available {
+            return None;
+        }
+        let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+        let mut properties = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut budget);
+        unsafe {
+            self.instance
+                .raw
+                .get_physical_device_memory_properties2(self.physical, &mut properties)
+        };
+        let heap = self.heap_index as usize;
+        Some((budget.heap_budget[heap], budget.heap_usage[heap]))
+    }
+
+    fn with_speech_budget<T>(
+        &self,
+        needed: u64,
+        allocate: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        crate::speech_memory::before_allocation(
+            needed,
+            || {
+                self.speech_heap_budget().or_else(|| {
+                static WARN: std::sync::Once = std::sync::Once::new();
+                WARN.call_once(|| eprintln!("Vulkan speech: VK_EXT_memory_budget unavailable; using the static device heap limit"));
+                None
+            })
+            },
+            allocate,
+        )
+    }
 }
 
 struct TransferBuffer {
@@ -1176,7 +1204,7 @@ struct SpeechBatch {
     #[cfg(test)]
     dispatch_limit_override: Option<usize>,
     #[cfg(test)]
-    stats: speech_batch_policy::SubmissionStats,
+    stats: crate::speech_batch_policy::SubmissionStats,
     #[cfg(test)]
     timing: Option<speech_timing::Timing>,
 }

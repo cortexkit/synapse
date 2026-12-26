@@ -5,6 +5,7 @@ use std::{
     fs::{self, File},
     io::{BufWriter, Write},
     path::{Path, PathBuf},
+    sync::LazyLock,
 };
 
 use anyhow::{ensure, Context, Result};
@@ -29,6 +30,21 @@ pub struct AsrArtifactPins {
     pub q8_0_digest: String,
     pub f16_digest: String,
 }
+
+/// The checkpoint's digest and its artifact pins. Every load needs them, and
+/// parsing the whole manifest for them each time would be wasted work.
+static PINNED: LazyLock<(String, AsrArtifactPins)> = LazyLock::new(|| {
+    let manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../../../bench/parity/models.json"))
+            .expect("embedded manifest");
+    let model = &manifest["models"]["qwen3-asr-1.7b"];
+    let source_digest = model["checkpoint_digest"]
+        .as_str()
+        .expect("ASR checkpoint digest");
+    let pins =
+        serde_json::from_value(model["derived_artifacts"].clone()).expect("ASR artifact pins");
+    (source_digest.to_owned(), pins)
+});
 
 /// Paths may reach an engine only after both files have passed the pinned hashes.
 #[derive(Debug)]
@@ -59,14 +75,8 @@ pub fn load_verified_asr_artifacts(
     cache: &Path,
     digest: FileDigest<'_>,
 ) -> Result<VerifiedAsrArtifacts> {
-    let manifest: serde_json::Value =
-        serde_json::from_str(include_str!("../../../bench/parity/models.json"))?;
-    let model = &manifest["models"]["qwen3-asr-1.7b"];
-    let pins: AsrArtifactPins = serde_json::from_value(model["derived_artifacts"].clone())?;
-    let source_digest = model["checkpoint_digest"]
-        .as_str()
-        .context("missing ASR checkpoint digest")?;
-    load_with_pins(source, cache, source_digest, &pins, digest)
+    let (source_digest, pins) = &*PINNED;
+    load_with_pins(source, cache, source_digest, pins, digest)
 }
 
 fn load_with_pins(

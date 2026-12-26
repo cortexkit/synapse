@@ -2,7 +2,6 @@
 
 #include <cfloat>
 #include <cstdio>
-#include <list>
 
 using namespace synapse_cuda_family;
 
@@ -217,11 +216,31 @@ __global__ void to_float_kernel(const T *input, float *output, int count) {
 
 struct ModernContext;
 
+struct PlanSizes {
+    size_t rows, hidden_values, scores_count, mlp_values, activated_values;
+    size_t arena_bytes;
+    // All device memory of a plan but the cuBLASLt workspace, whose size is
+    // known only once the algorithms are chosen. It is at most 64 MiB.
+    size_t device_bytes;
+
+    PlanSizes(size_t batch, size_t seq, size_t hidden, size_t heads, size_t intermediate, size_t element_bytes) {
+        rows = batch * seq;
+        hidden_values = rows * hidden;
+        scores_count = batch * heads * seq * seq;
+        mlp_values = rows * intermediate * 2;
+        activated_values = rows * intermediate;
+        size_t total_elements = hidden_values * 12 + scores_count + mlp_values + activated_values;
+        arena_bytes = total_elements * element_bytes + 16 * 256;
+        // The band mask, four rotation tables and the output are f32.
+        device_bytes = arena_bytes + rows * sizeof(uint8_t) + (seq * seq + 4 * seq * (hidden / heads) + hidden_values) * sizeof(float);
+    }
+};
+
 struct ShapePlan {
     ModernContext *context;
     int batch, seq, hidden, heads, head_dim, intermediate, layer_count;
     float epsilon;
-    size_t arena_bytes = 0;
+    size_t arena_bytes = 0, device_bytes = 0;
     DeviceAllocation<unsigned char> arena;
     DeviceAllocation<unsigned char> workspace;
     DeviceAllocation<uint8_t> mask;
@@ -258,26 +277,15 @@ struct ModernContext {
     // exact (batch, seq) shape, including a heads x seq x seq score buffer
     // and a seq x seq band mask, so a long-lived lane serving many distinct
     // lengths would otherwise keep one such arena per length until VRAM runs
-    // out. Keep the same two warm shapes as the Qwen3 engine; a miss evicts
-    // the least-recently-used plan before allocating, so at most two arenas
-    // are ever resident.
-    static constexpr size_t max_plans = 2;
+    // out. A miss therefore makes room before it allocates (see plan_room.h).
     std::list<std::string> plan_lru;
 
-    // Promotes `key` to most-recently-used, then trims the least-recently-used
-    // plan until at most max_plans remain. Callers only touch a key they just
-    // inserted or found, so that plan is at the front and is never the victim.
-    // Erasing a map entry destroys the plan, which frees its graph and device
-    // allocations.
+    size_t element_bytes() const { return f16 ? sizeof(half) : sizeof(float); }
+
+    // Promotes the key of a cached plan to most-recently-used.
     void touch_plan(const std::string &key) {
-        if (plans.find(key) == plans.end()) return;
         plan_lru.remove(key);
         plan_lru.push_front(key);
-        while (plan_lru.size() > max_plans) {
-            std::string victim = plan_lru.back();
-            plan_lru.pop_back();
-            plans.erase(victim);
-        }
     }
 
     ModernContext(bool graphs, bool use_f16) : graphs_enabled(graphs), f16(use_f16) {
@@ -326,14 +334,12 @@ struct ModernContext {
 
 ShapePlan::ShapePlan(ModernContext *owner, int b, int s, int h, int nh, int inter, int layers_count, float eps, float global_theta, float local_theta, int half_window)
     : context(owner), batch(b), seq(s), hidden(h), heads(nh), head_dim(h / nh), intermediate(inter), layer_count(layers_count), epsilon(eps) {
-    size_t rows = static_cast<size_t>(batch) * seq;
-    size_t hidden_values = rows * hidden;
-    size_t scores_count = static_cast<size_t>(batch) * heads * seq * seq;
-    size_t mlp_values = rows * intermediate * 2;
-    size_t activated_values = rows * intermediate;
-    size_t element_bytes = context->f16 ? sizeof(half) : sizeof(float);
-    size_t total_elements = hidden_values * 12 + scores_count + mlp_values + activated_values;
-    arena_bytes = total_elements * element_bytes + 16 * 256;
+    const size_t element_bytes = context->element_bytes();
+    const PlanSizes sizes(batch, seq, hidden, heads, intermediate, element_bytes);
+    const size_t rows = sizes.rows, hidden_values = sizes.hidden_values, scores_count = sizes.scores_count;
+    const size_t mlp_values = sizes.mlp_values, activated_values = sizes.activated_values;
+    arena_bytes = sizes.arena_bytes;
+    device_bytes = sizes.device_bytes;
     arena.allocate(arena_bytes);
     mask.allocate(rows);
     output.allocate(hidden_values);
@@ -467,19 +473,29 @@ void ShapePlan::first_run(const void *input, const uint8_t *host_mask, const uin
 // requires one replay to match that forward's whole output bit for bit. If it
 // throws, the plan holds an unverified graph and has to be destroyed.
 void ShapePlan::capture_and_verify(const void *input, const uint8_t *host_mask, const uint32_t *positions, float *host_output) {
-    run(input, host_mask, positions, host_output);
-    std::vector<float> uncaptured(output.count);
-    FAMILY_CUDA_CHECK(cudaMemcpy(uncaptured.data(), output.pointer, output.count * sizeof(float), cudaMemcpyDeviceToHost));
+    upload(input, host_mask);
+    if (context->f16) compute<half>(); else compute<float>();
+    FAMILY_CUDA_CHECK(cudaStreamSynchronize(context->stream));
     FAMILY_CUDA_CHECK(cudaStreamBeginCapture(context->stream, cudaStreamCaptureModeThreadLocal));
     if (context->f16) compute<half>(); else compute<float>();
     FAMILY_CUDA_CHECK(cudaStreamEndCapture(context->stream, &graph));
     FAMILY_CUDA_CHECK(cudaGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+    // The replay's input goes up before the answer comes down, because
+    // host_output may be the memory that `input` is in. The upload leaves the
+    // answer alone: `output` isn't part of the arena.
     upload(input, host_mask);
+    FAMILY_CUDA_CHECK(cudaStreamSynchronize(context->stream));
+    queue_output_copy(output.pointer, positions, batch, seq, hidden, host_output, context->stream);
+    // Without positions the caller's answer is the whole output already.
+    std::vector<float> all_rows(positions ? output.count : 0);
+    if (positions) queue_output_copy(output.pointer, nullptr, batch, seq, hidden, all_rows.data(), context->stream);
+    const float *uncaptured = positions ? all_rows.data() : host_output;
+    FAMILY_CUDA_CHECK(cudaStreamSynchronize(context->stream));
     FAMILY_CUDA_CHECK(cudaGraphLaunch(graph_exec, context->stream));
     FAMILY_CUDA_CHECK(cudaStreamSynchronize(context->stream));
     std::vector<float> captured(output.count);
     FAMILY_CUDA_CHECK(cudaMemcpy(captured.data(), output.pointer, output.count * sizeof(float), cudaMemcpyDeviceToHost));
-    if (std::memcmp(uncaptured.data(), captured.data(), output.count * sizeof(float)) != 0) {
+    if (std::memcmp(uncaptured, captured.data(), output.count * sizeof(float)) != 0) {
         float maximum = 0.0f;
         size_t maximum_index = 0;
         for (size_t index = 0; index < output.count; ++index) {
@@ -504,6 +520,8 @@ void ShapePlan::upload(const void *input, const uint8_t *host_mask) {
 }
 
 // Serves one request, by graph replay once the plan has a verified graph.
+// host_output may be the memory that `input` is in: both copies run on the same
+// stream, so the upload is over before the answer is written.
 void ShapePlan::run(const void *input, const uint8_t *host_mask, const uint32_t *positions, float *host_output, StageProfile *profile) {
     upload(input, host_mask);
     if (graph_exec) FAMILY_CUDA_CHECK(cudaGraphLaunch(graph_exec, context->stream));
@@ -550,23 +568,18 @@ int32_t synapse_cuda_modernbert_forward(
     float *output
 ) {
     try {
-        if (!raw_context || !input || !attention_mask || !layers || !final_norm || !output) throw std::runtime_error("ModernBERT CUDA received a null pointer");
+        if (!raw_context || !input || !attention_mask || !final_norm || !output) throw std::runtime_error("ModernBERT CUDA received a null pointer");
         if (!batch || !seq || !hidden || !heads || hidden % heads || !layer_count) throw std::runtime_error("ModernBERT CUDA received invalid dimensions");
         ModernContext *context = static_cast<ModernContext *>(raw_context);
-        if (context->f16) context->load_weights<half>(hidden, intermediate, layer_count, layers, final_norm);
-        else context->load_weights<float>(hidden, intermediate, layer_count, layers, final_norm);
+        // The caller drops its layers after the first success and then passes null.
+        if (layers && context->f16) context->load_weights<half>(hidden, intermediate, layer_count, layers, final_norm);
+        else if (layers) context->load_weights<float>(hidden, intermediate, layer_count, layers, final_norm);
+        if (!context->weights_loaded) throw std::runtime_error("ModernBERT CUDA forward called before weights were uploaded");
         std::string key = shape_key(batch, seq);
         auto found = context->plans.find(key);
         if (found == context->plans.end()) {
-            if (context->plans.size() >= ModernContext::max_plans) {
-                // Make room before allocating so the new arena never coexists
-                // with a third one. Wait for the stream first so no queued
-                // kernel still uses the victim's buffers when they are freed.
-                FAMILY_CUDA_CHECK(cudaStreamSynchronize(context->stream));
-                const std::string victim = context->plan_lru.back();
-                context->plan_lru.pop_back();
-                context->plans.erase(victim);
-            }
+            const PlanSizes sizes(batch, seq, hidden, heads, intermediate, context->element_bytes());
+            make_room_for_plan(sizes.device_bytes, context->plans, context->plan_lru, context->stream);
             auto plan = std::make_unique<ShapePlan>(context, batch, seq, hidden, heads, intermediate, layer_count, epsilon, global_theta, local_theta, local_half_window);
             plan->first_run(input, attention_mask, positions, output);
             context->plans.emplace(key, std::move(plan));

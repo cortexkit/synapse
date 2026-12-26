@@ -172,7 +172,7 @@ impl Engine {
     #[cfg(test)]
     pub(crate) fn debug_submission_stats(
         &self,
-    ) -> (super::speech_batch_policy::SubmissionStats, usize) {
+    ) -> (crate::speech_batch_policy::SubmissionStats, usize) {
         let mut batch = self.batch.borrow_mut();
         (std::mem::take(&mut batch.stats), batch.dispatch_limit())
     }

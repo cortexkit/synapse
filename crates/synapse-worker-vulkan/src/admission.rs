@@ -258,7 +258,7 @@ mod tests {
     }
     #[test]
     fn ordered_vendor_refusal_and_selection() {
-        let required = search_requirements(&crate::manifest()).unwrap().smallest;
+        let required = search_requirements(crate::manifest()).unwrap().smallest;
         let mut intel = device();
         intel.vendor = 0x8086;
         let mut cpu = device();
@@ -284,7 +284,7 @@ mod tests {
     }
     #[test]
     fn each_missing_requirement_has_exact_code() {
-        let required = search_requirements(&crate::manifest()).unwrap().smallest;
+        let required = search_requirements(crate::manifest()).unwrap().smallest;
         type RefusalCase = (&'static str, Box<dyn Fn(&mut Adapter)>);
         let cases: Vec<RefusalCase> = vec![
             (
@@ -322,7 +322,7 @@ mod tests {
     #[test]
     fn pinned_byte_floors_use_largest_heap_not_sum() {
         for slug in synapse_parity::manifest::MODEL_SLUGS {
-            let required = requirements(&crate::manifest(), slug).unwrap();
+            let required = requirements(crate::manifest(), slug).unwrap();
             let mut a = device();
             a.max_storage_buffer_range = required.min_storage_buffer_range;
             a.device_local_heaps = vec![
@@ -340,10 +340,10 @@ mod tests {
     #[test]
     fn a_small_gpu_keeps_the_smallest_model_and_a_larger_one_is_preferred() {
         let manifest = crate::manifest();
-        let required = search_requirements(&manifest).unwrap();
+        let required = search_requirements(manifest).unwrap();
         assert_eq!(
             required.smallest,
-            requirements(&manifest, "gte-modernbert-base").unwrap()
+            requirements(manifest, "gte-modernbert-base").unwrap()
         );
         assert!(required.smallest.min_device_local_bytes < required.all.min_device_local_bytes);
         let mut small = device();

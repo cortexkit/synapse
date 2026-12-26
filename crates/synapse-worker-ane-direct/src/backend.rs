@@ -7,6 +7,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::LazyLock;
 use synapse_core::{AneExecutable, AnePlacementInventory};
 
 pub const REVISION: &str = "ane-direct-graph-v1";
@@ -28,8 +29,12 @@ pub struct Profile {
 }
 impl Profile {
     pub fn select(id: &str, operation: &str) -> Result<Self> {
-        let manifest: Value =
-            serde_json::from_slice(include_bytes!(concat!(env!("OUT_DIR"), "/models.json")))?;
+        // Every load selects a profile, and so do some compiles.
+        static MANIFEST: LazyLock<Value> = LazyLock::new(|| {
+            serde_json::from_slice(include_bytes!(concat!(env!("OUT_DIR"), "/models.json")))
+                .expect("embedded manifest")
+        });
+        let manifest = &*MANIFEST;
         let numeric = manifest["profiles"][id].clone();
         ensure!(numeric["lane"] == "ane-direct-worker", "model_unsupported");
         let model =

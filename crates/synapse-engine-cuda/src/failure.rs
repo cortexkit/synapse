@@ -43,12 +43,11 @@ impl CudaFailure {
 
     /// The error a kernel source reported as text.
     ///
-    /// Their checks of CUDA and cuBLAS calls write `<call> failed at
-    /// <file>:<line>: <CUDA's text>` or `... with cuBLAS status <number>`.
-    /// Their checks of our own arguments and state never contain ` failed at `;
-    /// those say nothing about the GPU and stay ordinary errors. The kernel
-    /// sources are pinned byte for byte, so the text is read here instead of
-    /// adding a status to their interface.
+    /// The kernel sources hand over only a text and no status, so their checks
+    /// and this function have to agree on it. Checks of CUDA and cuBLAS calls
+    /// write `<call> failed at <file>:<line>: <CUDA's text>` or `... with cuBLAS
+    /// status <number>`. Checks of our own arguments and state never contain
+    /// ` failed at `; those say nothing about the GPU and stay ordinary errors.
     #[cfg(any(test, all(feature = "cuda", not(target_os = "macos"))))]
     pub(crate) fn from_native(message: String) -> anyhow::Error {
         if !message.contains(" failed at ") {

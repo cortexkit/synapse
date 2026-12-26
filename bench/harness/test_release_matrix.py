@@ -269,10 +269,10 @@ class ProducerTests(unittest.TestCase):
 
     def test_owned_adapter_executes_each_large_sample_and_completes_all_pages(self):
         request = dict(self.base(), texts=['shared text'] * 128, request_path='job')
-        jobs, checkpoints, executions, pages = {}, set(), [], []
+        jobs, checkpoints, executions, pages, waited = {}, set(), [], [], set()
 
-        def run(argv, **kwargs):
-            method, params = argv[1], json.loads(argv[2])
+        def run(argv, *, input, **kwargs):
+            method, params = argv[1], json.loads(input)
             if method == 'embed.batch':
                 self.assertEqual(params['required_fingerprint'], 'fp')
                 key = params.get('request_key')
@@ -286,13 +286,18 @@ class ProducerTests(unittest.TestCase):
                     checkpoints.update(rows)
                     jobs[key] = items
                 value = {'job_id': key}
-            elif 'page' not in params:
-                value = {'state': 'done', 'page_count': 2}
             else:
-                job_id, page = params['job_id'], params['page']
-                pages.append((job_id, page))
-                value = {'vectors': [{'id': item['id'], 'vector': [0.1]}
-                                     for item in jobs[job_id][page * 64:(page + 1) * 64]]}
+                # As in the wire contract: page 0 is the default and readable while the job runs.
+                job_id, page = params['job_id'], params.get('page', 0)
+                if page == 1 and job_id not in waited:
+                    waited.add(job_id)
+                    value = {'state': 'running', 'pages_available': 1}
+                else:
+                    self.assertNotIn((job_id, page), pages, 'a page was delivered twice')
+                    pages.append((job_id, page))
+                    value = {'state': 'done' if page else 'running', 'page_count': page + 1,
+                             'vectors': [{'id': item['id'], 'vector': [0.1]}
+                                         for item in jobs[job_id][page * 64:(page + 1) * 64]]}
             return subprocess.CompletedProcess(argv, 0, json.dumps({'result': value}), '')
 
         cfg = {'rpc_command': ['rpc', '{method}', '{params}'], 'model_id': 'm', 'fingerprint': 'fp'}
@@ -308,6 +313,16 @@ class ProducerTests(unittest.TestCase):
             matrix.series(Adapter(), request, 'footprint')
         self.assertEqual(executions, [128] * 23)
         self.assertEqual(pages, [(key, page) for key in jobs for page in (0, 1)])
+
+    def test_a_batch_longer_than_an_argument_may_be_reaches_one_call(self):
+        child = ('import json, sys; assert sys.argv[1:] == ["embed.batch", "-"]; '
+                 'ids = {item["id"] for item in json.load(sys.stdin)["items"]}; '
+                 'print(json.dumps({"result": {"vectors": sorted(ids)}}))')
+        cfg = {'rpc_command': [sys.executable, '-c', child, '{method}', '{params}'],
+               'model_id': 'm', 'fingerprint': 'fp'}
+        request = dict(self.base(), request_key='sample', texts=['x' * 1024] * 128, request_path='inline')
+        # The adapter refuses any number of vectors but 128.
+        self.assertEqual(synapse.invoke(cfg, request)[1], 'inline')
 
     def test_owned_series_needs_and_records_controller_load_without_load_averages(self):
         request = dict(self.base(), request_path='inline')

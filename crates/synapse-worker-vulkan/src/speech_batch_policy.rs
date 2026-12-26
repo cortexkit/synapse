@@ -68,7 +68,7 @@ impl SpeechBatchPolicy {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "vulkan"))]
 #[derive(Default, serde::Serialize)]
 pub(crate) struct SubmissionStats {
     submissions: usize,
@@ -78,7 +78,7 @@ pub(crate) struct SubmissionStats {
     over_budget: usize,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "vulkan"))]
 impl SubmissionStats {
     pub(super) fn record(&mut self, dispatches: usize, elapsed: Duration) {
         self.submissions += 1;

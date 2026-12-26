@@ -322,7 +322,7 @@ fn transcribe_margin_findings_keep_head_pairs_and_reference_margin() {
 #[test]
 fn transcribe_wer_findings_preserve_failing_split_rates() {
     let parity = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bench/parity");
-    let mut fixture = speech::load_transcribe_fixtures(&parity, &crate::manifest())
+    let mut fixture = speech::load_transcribe_fixtures(&parity, crate::manifest())
         .unwrap()
         .remove(0);
     fixture.split = Some("test".into());
@@ -479,7 +479,7 @@ fn load_hardware() -> Loaded {
     {
         // This constructor is deliberately test-only. Production LOAD continues
         // to reject Apple Vulkan adapters, so no macOS Vulkan lane is exposed.
-        let required = requirements(&manifest, &profile.model).unwrap();
+        let required = requirements(manifest, &profile.model).unwrap();
         let prepared =
             crate::runtime::prepare_moltenvk_parity(&env_path("SYNAPSE_MOLTENVK_LOADER"), required)
                 .unwrap();
@@ -536,7 +536,7 @@ fn vulkan_transcribe_certifies_tensor_trace_wer_and_observation_invariance() {
     let profile: SpeechProfile =
         serde_json::from_value(document["profiles"][profile_id]["transcribe"].clone()).unwrap();
     let maximum = speech::frame_counts(profile.max_duration_ms * 16).2;
-    let fixtures = speech::load_transcribe_fixtures(&parity, &manifest).unwrap();
+    let fixtures = speech::load_transcribe_fixtures(&parity, manifest).unwrap();
     assert!(fixtures
         .iter()
         .any(|f| f.id.starts_with("ladder-") && f.duration_ms == profile.max_duration_ms));

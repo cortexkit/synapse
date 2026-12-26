@@ -66,9 +66,9 @@ fn main() -> Result<()> {
     if args.probe_floor {
         let manifest = synapse_worker_vulkan::manifest();
         let result = match args.model.as_deref() {
-            Some(model) => requirements(&manifest, model)
+            Some(model) => requirements(manifest, model)
                 .map(|required| probe(required, synapse_worker_vulkan::enumerate)),
-            None => search_requirements(&manifest)
+            None => search_requirements(manifest)
                 .map(|required| probe_backend(required, synapse_worker_vulkan::enumerate)),
         }
         .unwrap_or_else(|code| synapse_worker_vulkan::admission::Probe {

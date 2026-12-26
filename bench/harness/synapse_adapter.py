@@ -11,8 +11,9 @@ from release_matrix import require
 
 def invoke(config, request):
     def rpc(method, params):
-        argv = [part.replace('{method}', method).replace('{params}', json.dumps(params)) for part in config['rpc_command']]
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=config.get('timeout_seconds', 300), check=True)
+        # A batch is longer than Windows and Linux allow for an argument.
+        argv = [part.replace('{method}', method).replace('{params}', '-') for part in config['rpc_command']]
+        result = subprocess.run(argv, input=json.dumps(params), capture_output=True, text=True, timeout=config.get('timeout_seconds', 300), check=True)
         body = json.loads(result.stdout)
         # SUBC callers may return a transport envelope containing the JSON body.
         if 'body' in body:
@@ -34,19 +35,20 @@ def invoke(config, request):
         path = 'job' if 'job_id' in result else 'inline'
         if path == 'job':
             deadline = time.monotonic() + config.get('timeout_seconds', 300)
+            # Take every result page once, so job latency covers one delivery, not only enqueueing.
+            count = next_page = 0
             while True:
-                status = rpc('embed.result', {'job_id': result['job_id']})
-                require(status['state'] not in ('failed_transient', 'failed_permanent'), f'embed job failed: {status}')
-                if status['state'] == 'done':
+                reply = rpc('embed.result', {'job_id': result['job_id'], 'page': next_page})
+                require(reply['state'] not in ('failed_transient', 'failed_permanent'), f'embed job failed: {reply}')
+                has_rows = 'vectors' in reply
+                if has_rows:
+                    count += len(reply['vectors'])
+                    next_page += 1
+                if reply['state'] == 'done' and next_page == reply['page_count']:
                     break
                 require(time.monotonic() < deadline, 'embed job timeout')
-                time.sleep(0.01)
-            # Fetch every result page so job latency covers delivery, not enqueueing.
-            count = 0
-            for page_index in range(status['page_count']):
-                page = rpc('embed.result', {'job_id': result['job_id'], 'page': page_index})
-                require('vectors' in page, 'missing job result vectors')
-                count += len(page['vectors'])
+                if not has_rows:
+                    time.sleep(0.01)
             require(count == len(items), 'wrong job result count')
         if path == 'inline':
             require(len(result['vectors']) == len(items), 'wrong inline vector count')
