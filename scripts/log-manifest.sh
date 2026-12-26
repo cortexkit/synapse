@@ -11,7 +11,7 @@
 # it is built into target/, which CI caches.
 set -euo pipefail
 
-VERSION=0.3.4
+VERSION=0.3.5
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 mode="${1:-}"

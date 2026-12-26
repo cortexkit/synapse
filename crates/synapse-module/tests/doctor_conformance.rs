@@ -75,6 +75,7 @@ fn production_doctor_passes_read_only_conformance() {
         [
             "check.full",
             "check.read_only",
+            "check.unasked_members",
             "cli.help",
             "manifest.digest",
             "manifest.valid",
@@ -87,7 +88,7 @@ fn production_doctor_passes_read_only_conformance() {
             "fix.full_recheck",
             "fix.module_running",
             "fix.no_change_on_refusal",
-            "fix.no_terminal",
+            "fix.no_presence_prompt",
             "fix.stale_digest"
         ]
     );

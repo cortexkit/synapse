@@ -76,20 +76,20 @@ cortexkit-log = { workspace = true }
 cortexkit-tls = { workspace = true }
 # Without default features the helper links no presence (Touch ID) code;
 # every Synapse finding is fix `none`, so it never needs a confirmation.
-cortexkit-doctor = { version = "=0.5.0", default-features = false }
+cortexkit-doctor = { version = "=0.7.5", default-features = false }
 dunce = "1"
 # Exact releases keep the bus client and its naming/transport types version-aligned.
-cortexkit-bus-client = "=0.5.3"
-cortexkit-bus-naming = "=0.5.12"
-cortexkit-bus-nats = "=0.5.10"
-cortexkit-bus-trait = "=0.3.1"
+cortexkit-bus-client = "=0.7.4"
+cortexkit-bus-naming = "=0.5.33"
+cortexkit-bus-nats = "=0.5.11"
+cortexkit-bus-trait = "=0.3.2"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 cortexkit-role-media = "=0.3.3"
 base64 = "0.22"
 tracing = { workspace = true }
 
 [dev-dependencies]
-cortexkit-doctor-conformance = "=0.5.0"
+cortexkit-doctor-conformance = "=0.7.5"
 tempfile = "3"
 cortexkit-role-media-conformance = "=0.3.4"
 async-trait = "0.1"
@@ -97,7 +97,7 @@ async-trait = "0.1"
 tokio = { workspace = true, features = ["test-util"] }
 syn = { version = "2", features = ["full", "visit"] }
 rusqlite = { workspace = true }
-subc-config = "=0.1.24"
+subc-config = "=0.2.18"
 subc-control = { workspace = true }
 subc-daemon = { workspace = true }
 subc-os = { workspace = true }
