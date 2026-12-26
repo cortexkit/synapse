@@ -175,6 +175,62 @@ async fn a_transient_load_failure_is_tried_again_after_its_wait() {
     let _ = fs::remove_dir_all(root);
 }
 
+/// The engine ends with each failed load, but the lane must still know that its
+/// worker crashed twice in a row.
+#[tokio::test]
+async fn a_worker_that_dies_in_two_loads_in_a_row_gets_a_rest() {
+    let (root, state) = preload_state("cold-crashes", "embed", false);
+    let mock = crate::test_binaries::built_binary("synapse-worker-timeout-mock");
+    let runtime_dir = PathBuf::from("/tmp").join(format!("scc-{}", std::process::id()));
+    // The host names the socket first, so the log lies beside it.
+    let script = format!(
+        "#!/bin/sh\nexec '{}' --abort-on-load 1 --pid-log \"${{2%/*}}/starts\" \"$@\"\n",
+        mock.display()
+    );
+    let worker = synapse_core::dev_binary::ckdev_script("ck-dying-worker.sh", script.as_bytes());
+    {
+        let mut slots = state.runtime.catalog.lock().unwrap();
+        let spec = &mut slots.get_mut(PRELOAD).unwrap().spec;
+        let tokenizer = make_test_tokenizer(&root, spec.max_tokens);
+        spec.tokenizer_sanitized_digest = format!("sha256:{}", tokenizer.sanitized_sha256());
+        spec.tokenizer_locator = ModelAssetLocator::LocalPath {
+            path: root.join("tokenizer.json"),
+        };
+        spec.worker_bin = Some(worker.unwrap());
+        spec.worker_runtime_dir = Some(runtime_dir.clone());
+    }
+    let load = || async {
+        state.runtime.failed_load_waits.lock().unwrap().clear();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        ensure_model_loaded_until(state.clone(), PRELOAD, deadline, 60_000)
+            .await
+            .err()
+            .expect("every load of this test fails")
+    };
+    let starts = || {
+        let log = fs::read_to_string(runtime_dir.join("starts")).unwrap();
+        log.lines().count()
+    };
+    for _ in 0..2 {
+        let crashed = load().await;
+        assert_eq!(crashed.code, "engine_crashed", "{crashed:?}");
+        assert_eq!(crashed.details, None);
+    }
+    let resting = load().await;
+    assert_eq!(resting.code, "engine_crashed");
+    assert_eq!(resting.details, Some(json!({"quarantined": true})));
+    assert!(resting.retry_after_ms.unwrap() > 500_000, "{resting:?}");
+    assert_eq!(starts(), 2, "a resting lane starts no worker");
+
+    let reply = model_unload(state.clone(), json!({"model_id": PRELOAD})).await;
+    assert_eq!(response_result(reply, "model.unload")["state"], "unloaded");
+    assert_eq!(load().await.details, None, "an unload ends the rest");
+    assert_eq!(starts(), 3);
+    drop(state);
+    let _ = fs::remove_dir_all(runtime_dir);
+    let _ = fs::remove_dir_all(root);
+}
+
 #[test]
 fn a_catalog_load_keeps_the_reason_of_a_full_gpu() {
     let (root, state) = installed_catalog_boundary_state(GTE, "metal");

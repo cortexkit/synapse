@@ -109,6 +109,46 @@ fn ane_wire_errors_keep_resource_retry_and_uncertain_io_unsafe() {
     assert!(wire.safe_to_retry_same_request);
 }
 
+/// Other kernels give other numbers, so a worker that announces them must not
+/// serve under this module's fingerprint.
+#[test]
+#[cfg(unix)]
+fn a_profile_lane_refuses_a_worker_with_other_kernels() {
+    let mock = crate::test_binaries::built_binary("synapse-worker-timeout-mock");
+    let runtime_dir = PathBuf::from("/tmp").join(format!("swk-{}", std::process::id()));
+    let mut spec = catalog_fixture_config("gte-modernbert-base.owned-vulkan");
+    spec.worker_runtime_dir = Some(runtime_dir.clone());
+    let artifact = ValidatedArtifact {
+        digest: spec.artifact_digest.clone(),
+        format: spec.artifact_format.clone(),
+    };
+    let config = model_runtime_config(&spec, Path::new("package"), Path::new("cache"), 1);
+    // The mock announces what these variables name. The host sets them to what
+    // it expects, and `change` overrides one.
+    let mut load = |change: &str| {
+        let script = format!("#!/bin/sh\n{change}\nexec '{}' \"$@\"\n", mock.display());
+        let worker = synapse_core::dev_binary::ckdev_script("ck-worker.sh", script.as_bytes());
+        spec.worker_bin = Some(worker.unwrap());
+        let context = WorkerLoadContext::new(0);
+        load_worker_backend_blocking(&spec, &artifact, &config, context, None, None).map(drop)
+    };
+    load("").expect("a worker with the same kernels loads");
+    for (change, code) in [
+        (
+            "export SYNAPSE_WORKER_EXPECTED_KERNEL_REVISION=older",
+            "kernel_revision_mismatch",
+        ),
+        (
+            "export SYNAPSE_WORKER_EXPECTED_MANIFEST_DIGEST=older",
+            "manifest_mismatch",
+        ),
+    ] {
+        let error = load(change).expect_err(code);
+        assert!(error.message.contains(code), "{error:?}");
+    }
+    let _ = fs::remove_dir_all(runtime_dir);
+}
+
 #[test]
 fn cuda_floor_probe_retains_child_failure_and_rejects_bad_json() {
     let mut failed = std::process::Command::new(if cfg!(windows) { "cmd.exe" } else { "sh" });

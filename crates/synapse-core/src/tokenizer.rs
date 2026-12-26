@@ -18,7 +18,7 @@ impl Default for TokenizerConfig {
     }
 }
 
-#[derive(Debug, Error)]
+#[derive(Clone, Debug, Error)]
 pub enum TokenizationError {
     #[error("load tokenizer {path}: {message}")]
     Load { path: String, message: String },

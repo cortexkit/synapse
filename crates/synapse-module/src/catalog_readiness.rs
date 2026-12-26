@@ -501,37 +501,8 @@ pub(crate) fn select_catalog_lane(
 ) -> Result<(catalog::CatalogEntry, catalog::CatalogBackend), WireOperationError> {
     let (entry, backend) =
         catalog_default::select_requested(state, requested, task, required, target)?;
-    let lane = backend.lane_id(&entry.id);
-    let ready_model = model_slot_snapshot(&state.runtime, &lane)
-        .filter(|slot| matches!(slot.state, ModelRuntimeState::Ready))
-        .and_then(|slot| slot.loaded);
-    let ready_passed = ready_model
-        .as_ref()
-        .map(|model| validated_model_readiness(state, model))
-        .transpose()?
-        .unwrap_or(false);
-    if ready_passed {
-        // A numerical check can pass for a config preload even when the catalog's
-        // pinned files were never installed. Skip the install-row lookup only after
-        // this selector has found that row once for this model instance. Removal
-        // takes the model out of its Ready slot before it deletes the installation.
-        if state
-            .runtime
-            .validated_readiness
-            .lock()
-            .expect("validated readiness")
-            .models
-            .get(&lane)
-            .is_some_and(|passed| {
-                passed.install_validated
-                    && passed.model.upgrade().is_some_and(|current| {
-                        Arc::ptr_eq(&current, ready_model.as_ref().expect("passed Ready model"))
-                    })
-            })
-        {
-            return Ok((entry.clone(), backend.clone()));
-        }
-    }
+    // A loaded lane asks, too: a file of it can be found damaged while it serves,
+    // and then the installation is gone until the next download.
     if !catalog_installed(state, entry, &backend.backend)? {
         return Err(catalog_default::missing_install(
             state,
@@ -539,19 +510,8 @@ pub(crate) fn select_catalog_lane(
             Some(backend),
         ));
     }
-    if ready_passed {
-        let mut cache = state
-            .runtime
-            .validated_readiness
-            .lock()
-            .expect("validated readiness");
-        if let Some(passed) = cache.models.get_mut(&lane) {
-            if passed.model.upgrade().is_some_and(|current| {
-                Arc::ptr_eq(&current, ready_model.as_ref().expect("passed Ready model"))
-            }) {
-                passed.install_validated = true;
-            }
-        }
+    if profile_check_passed(state, &backend.lane_id(&entry.id))?.is_some() {
+        return Ok((entry.clone(), backend.clone()));
     }
     let check = catalog_self_check_projection(state, entry, backend)?;
     if check["state"] == "failed" {
@@ -929,7 +889,6 @@ pub(crate) fn validated_model_readiness(
             model: Arc::downgrade(model),
             check_id: id,
             generation,
-            install_validated: false,
         },
     );
     Ok(true)

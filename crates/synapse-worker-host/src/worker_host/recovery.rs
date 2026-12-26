@@ -1,6 +1,69 @@
 use super::*;
+use std::sync::{MutexGuard, PoisonError};
+
+/// The crashes in a row of one lane's workers, and the rest they lead to.
+///
+/// A host ends with a load that failed in it. So the owner of a lane keeps this
+/// and gives it to every host it starts for the lane; otherwise a worker that
+/// dies in each load would be started again without end.
+#[derive(Clone, Debug, Default)]
+pub struct LaneCrashes {
+    workers: Arc<Mutex<WorkerCrashes>>,
+    /// A direct Neural Engine lane counts in its connection, not in a host.
+    pub(super) ane: Arc<Mutex<ane_residency::ChannelFaults>>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct WorkerCrashes {
+    // Consecutive compute faults survive reloads and health PINGs. Only a
+    // fully drained successful serving call clears them, never caller expiry.
+    pub(super) strikes: HashMap<String, usize>,
+    pub(super) resting_until: HashMap<String, Instant>,
+}
+
+impl LaneCrashes {
+    fn workers(&self) -> MutexGuard<'_, WorkerCrashes> {
+        self.workers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn ane(&self) -> MutexGuard<'_, ane_residency::ChannelFaults> {
+        self.ane.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the lane's worker rests now. Never waits for a running request.
+    pub fn resting(&self) -> bool {
+        let now = Instant::now();
+        let worker = self.workers().resting_until.values().any(|end| now < *end);
+        worker || self.ane().remaining().is_some()
+    }
+
+    /// Forgets the crashes, so that the lane's next load is tried at once.
+    pub fn clear(&self) {
+        *self.workers() = WorkerCrashes::default();
+        self.ane().clear();
+    }
+}
 
 impl WorkerHost {
+    pub(super) fn crashes(&self) -> MutexGuard<'_, WorkerCrashes> {
+        self.config.lane_crashes.workers()
+    }
+
+    fn notify_findings(&self) {
+        if let Some(notify) = &self.config.findings_changed {
+            notify.notify_one();
+        }
+    }
+
+    /// Ends a model's rest and forgets its crashes.
+    pub(super) fn forget_crashes(&self, key: &str) {
+        let mut crashes = self.crashes();
+        crashes.strikes.remove(key);
+        if crashes.resting_until.remove(key).is_some() {
+            self.notify_findings();
+        }
+    }
+
     pub(super) async fn close_unusable_connection(&mut self) {
         if self
             .connection
@@ -23,7 +86,9 @@ impl WorkerHost {
 
     pub(super) async fn record_crash_and_maybe_restart(&mut self, key: String) {
         let quarantined = self.record_crash(key);
-        if !quarantined {
+        // Without a loaded model there is nothing to bring back: the first load
+        // failed, and this host ends with it.
+        if !quarantined && !self.loaded_models.is_empty() {
             let _ = self.start_worker().await;
         }
     }
@@ -36,22 +101,11 @@ impl WorkerHost {
         Instant::now()
     }
 
-    pub(super) fn quarantine_error(&mut self, key: &str) -> Option<WorkerHostError> {
-        if !self.quarantined.contains(key) {
-            return None;
-        }
-        let until = *self
-            .quarantine_until
-            .get(key)
-            .expect("quarantine has expiry");
+    pub(super) fn quarantine_error(&self, key: &str) -> Option<WorkerHostError> {
+        let until = *self.crashes().resting_until.get(key)?;
         let now = self.now();
         if now >= until {
-            self.quarantined.remove(key);
-            if let Some(notify) = &self.config.findings_changed {
-                notify.notify_one();
-            }
-            self.quarantine_until.remove(key);
-            self.crashes.remove(key);
+            self.forget_crashes(key);
             return None;
         }
         Some(WorkerHostError::Quarantined {
@@ -64,22 +118,19 @@ impl WorkerHost {
         })
     }
 
-    pub(super) fn record_crash(&mut self, key: String) -> bool {
+    pub(super) fn record_crash(&self, key: String) -> bool {
         let now = self.now();
-        let entries = self.crashes.entry(key.clone()).or_default();
-        *entries += 1;
-        if *entries >= self.config.crash_budget.max_crashes {
-            self.quarantine_until
-                .insert(key.clone(), now + QUARANTINE_COOLDOWN);
-            if self.quarantined.insert(key) {
-                if let Some(notify) = &self.config.findings_changed {
-                    notify.notify_one();
-                }
-            }
-            true
-        } else {
-            false
+        let mut crashes = self.crashes();
+        let strikes = crashes.strikes.entry(key.clone()).or_default();
+        *strikes += 1;
+        if *strikes < self.config.crash_budget.max_crashes {
+            return false;
         }
+        let resting = crashes.resting_until.insert(key, now + QUARANTINE_COOLDOWN);
+        if resting.is_none() {
+            self.notify_findings();
+        }
+        true
     }
 
     pub(super) fn forget_worker_model_refs(&mut self) {

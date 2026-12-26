@@ -8,7 +8,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
         Arc, LazyLock, Mutex, OnceLock,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -344,6 +344,9 @@ struct RuntimeState {
     /// Until when a model from the settings isn't loaded again, for models
     /// whose last load failed with an error that may be retried.
     failed_load_waits: Mutex<BTreeMap<String, tokio::time::Instant>>,
+    /// The worker crashes of each lane. They must outlive its engine, which
+    /// ends with a load that fails.
+    lane_crashes: Mutex<BTreeMap<String, worker_host::LaneCrashes>>,
     admission_telemetry: Arc<AdmissionTelemetry>,
     activity_telemetry: Arc<ActivityTelemetry>,
 }
@@ -375,7 +378,6 @@ struct ValidatedReadiness {
     model: std::sync::Weak<EmbeddingModel>,
     check_id: String,
     generation: u64,
-    install_validated: bool,
 }
 
 #[derive(Clone, Debug)]

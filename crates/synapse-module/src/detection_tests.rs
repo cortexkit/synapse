@@ -784,6 +784,11 @@ async fn late_driver_fixture() {
     );
     // Loading a CUDA model reads the new result too.
     ensure_owned_cuda_floor(Some(&cuda.worker)).unwrap();
+    // A later look for a new driver that fails takes nothing away from a GPU in
+    // use, so models must still load on it.
+    cuda.configure(refusing("cuda", "cuda_probe_failed"));
+    assert!(backend_check::look("cuda", CUDA_WORKER_ENGINE, true).is_err());
+    ensure_owned_cuda_floor(Some(&cuda.worker)).unwrap();
     // Vulkan gave a clear refusal, so it wasn't asked again after a minute.
     assert_eq!(vulkan.counts(), (1, 1));
     // The new result also starts background checks of installed models. Windows

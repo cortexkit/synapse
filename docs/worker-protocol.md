@@ -7,11 +7,15 @@ lives in `crates/synapse-worker-host/src/worker_host/`.
 ## 1. Authenticate the spawned worker
 
 The host creates a fresh worker nonce and verifies HELLO before accepting work.
-The protocol version and expected engine identity must also agree. The daemon's
+The protocol version and expected engine identity must also agree. A worker for
+an embedding or reranking profile must announce the model manifest and the kernel
+revision that the lane's fingerprint was made from: other kernels give other
+numbers, so such a worker is refused before LOAD. The daemon's
 launch credentials are removed from child environments: authenticating a worker
 must not delegate the module's launch authority.
 
 Checks: `worker_host::tests::rejects_stale_worker_nonce` in `synapse-worker-host`;
+`a_profile_lane_refuses_a_worker_with_other_kernels` in `synapse-module`;
 `wrong_engine_identity_and_old_protocol_are_rejected` in core Unix transport tests;
 `stripped_child_environment_contains_neither_launch_nonce_variable` and
 `stripped_tokio_child_environment_contains_neither_launch_nonce_variable` in

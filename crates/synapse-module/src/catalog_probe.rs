@@ -3,11 +3,12 @@
 //! `backend_availability` decides when to probe again.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    ffi::OsString,
     io::Read,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
-    sync::{Arc, LazyLock, Mutex, OnceLock},
+    sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -15,6 +16,8 @@ use serde_json::Value;
 
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const STDOUT_LIMIT: u64 = 4096;
+/// How long a caller waits for a killed probe to end.
+const KILL_GRACE: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum ProbeKind {
@@ -91,19 +94,19 @@ pub(crate) fn cached_probe(worker: &Path, kind: ProbeKind) -> ProbeResult {
     entry.get_or_init(|| probe_now(&worker, kind)).clone()
 }
 
-/// Probe again and keep the new result. Until it is there, `cached_probe` goes
-/// on answering with the old one.
-pub(crate) fn probe_again(worker: &Path, kind: ProbeKind) -> ProbeResult {
+/// Let `cached_probe` answer with these results from now on.
+pub(crate) fn keep_probes(worker: &Path, results: Vec<(ProbeKind, ProbeResult)>) {
     let worker = std::fs::canonicalize(worker).unwrap_or_else(|_| worker.to_path_buf());
-    let result = probe_now(&worker, kind);
-    PROBES
+    let mut probes = PROBES
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert((worker, kind), Arc::new(OnceLock::from(result.clone())));
-    result
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    for (kind, result) in results {
+        probes.insert((worker.clone(), kind), Arc::new(OnceLock::from(result)));
+    }
 }
 
-fn probe_now(worker: &Path, kind: ProbeKind) -> ProbeResult {
+/// Probe past the cached result, which stays as it is.
+pub(crate) fn probe_now(worker: &Path, kind: ProbeKind) -> ProbeResult {
     let mut command = synapse_core::without_launch_nonce(Command::new(worker));
     command.arg(kind.argument());
     run_probe(&mut command, PROBE_TIMEOUT)
@@ -136,14 +139,51 @@ pub(crate) fn forget_cached_probes(worker: &Path) {
         .retain(|(path, _), _| path != &worker);
 }
 
+/// Worker programs whose last probe was killed but hasn't ended.
+fn stuck_probes() -> MutexGuard<'static, HashSet<OsString>> {
+    static STUCK: LazyLock<Mutex<HashSet<OsString>>> = LazyLock::new(Mutex::default);
+    STUCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Collect a killed probe: `wait` returns when it has ended. A process that
+/// hangs in its driver doesn't end when it is killed, and the start of the whole
+/// engine waits here. So after `grace` a thread goes on waiting, and until the
+/// process is gone the same program isn't probed again.
+fn collect_killed(program: OsString, grace: Duration, wait: impl FnOnce() + Send + 'static) {
+    let (done, ended) = std::sync::mpsc::sync_channel(1);
+    let waited_for = program.clone();
+    std::thread::spawn(move || {
+        synapse_core::thread_guard::protect_current_thread_or_abort();
+        wait();
+        let mut stuck = stuck_probes();
+        stuck.remove(&waited_for);
+        let _ = done.send(());
+    });
+    if ended.recv_timeout(grace).is_err() {
+        // The thread reports under this lock, so it can't end in between.
+        let mut stuck = stuck_probes();
+        if ended.try_recv().is_err() {
+            stuck.insert(program);
+        }
+    }
+}
+
 pub(crate) fn run_probe(command: &mut Command, timeout: Duration) -> ProbeResult {
     let deadline = Instant::now() + timeout;
     // Take ownership of the caller's command to preserve its argv and environment
     // while stripping the daemon launch nonce and nonce-FD environment variables.
     // Worker probes must not inherit capabilities intended only for module boot.
     let program = command.get_program().to_os_string();
+    if stuck_probes().contains(&program) {
+        return Err(ProbeError {
+            reason: "probe_failed",
+            detail: "the last probe of this worker still hangs".into(),
+        });
+    }
     let mut command =
-        synapse_core::without_launch_nonce(std::mem::replace(command, Command::new(program)));
+        synapse_core::without_launch_nonce(std::mem::replace(command, Command::new(&program)));
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -210,7 +250,9 @@ pub(crate) fn run_probe(command: &mut Command, timeout: Duration) -> ProbeResult
     if result.is_err() {
         // Only this child is ours; never signal a process group or descendants.
         let _ = child.kill();
-        let _ = child.wait();
+        collect_killed(program, KILL_GRACE, move || {
+            let _ = child.wait();
+        });
     }
     let stderr = stderr_rx
         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -325,5 +367,33 @@ fn refusal_reason(kind: &str) -> &'static str {
         | "cuda_driver_too_old"
         | "cuda_compute_capability_too_low" => "device_below_floor",
         _ => "probe_failed",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_killed_probe_that_does_not_end_holds_nobody_up() {
+        let program = OsString::from("no-such-stuck-probe");
+        let probe = || {
+            let mut command = synapse_core::without_launch_nonce(Command::new(&program));
+            run_probe(&mut command, Duration::from_secs(1)).unwrap_err()
+        };
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        collect_killed(program.clone(), Duration::from_millis(10), move || {
+            let _ = ended.recv();
+        });
+        let refused = probe();
+        assert_eq!(refused.reason, "probe_failed");
+        assert!(refused.detail.contains("still hangs"), "{refused:?}");
+
+        drop(end);
+        // Once the process is gone the program is started again, and then it is
+        // found missing.
+        while probe().reason != "worker_missing" {
+            std::thread::yield_now();
+        }
     }
 }

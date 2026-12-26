@@ -539,6 +539,11 @@ impl ModuleMockControl {
         self.0.lock().unwrap().inference_gate = Some((started, release));
     }
 
+    /// The mock worker's process dies at its next inference.
+    pub fn fail_next_inference(&self) {
+        self.0.lock().unwrap().fail_inference = true;
+    }
+
     /// Compiles the mock worker has run for `shape`, on any model.
     pub fn compiles(&self, shape: usize) -> usize {
         self.0

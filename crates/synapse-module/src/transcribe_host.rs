@@ -453,7 +453,7 @@ impl TranscribeHost {
         match &self.backend {
             Backend::Worker(engine, model) => engine.transcribe_quarantine_retry_after_ms(model),
             #[cfg(unix)]
-            Backend::Ane(engine) => engine.serving.transcribe_quarantine_retry_after_ms(),
+            Backend::Ane(engine) => engine.serving.channel.cooldown_remaining(),
             _ => None,
         }
     }

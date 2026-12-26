@@ -1,6 +1,7 @@
 //! Backend detection shared by the standalone check and the serving catalog.
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     env,
     ffi::OsString,
@@ -171,13 +172,22 @@ pub(super) fn detected_catalog_backends() -> BackendDetection {
     detect_backends(resolve_catalog_worker, None)
 }
 
-/// Check one worker's backend again, past the cached probe results.
-pub(super) fn look(backend: &str, engine: &str) -> BackendLook {
+/// Check one worker's backend again, past the cached probe results. Loading a
+/// model reads those. So while the backend is `usable`, a look that fails leaves
+/// them alone, just as the backend stays usable then.
+pub(super) fn look(backend: &str, engine: &str, usable: bool) -> BackendLook {
     let worker = resolve_catalog_worker(engine)
         .ok_or_else(|| absent_worker(backend, nvidia_driver_installed()))?;
-    detect_worker_backend_with(backend, &worker, |kind| {
-        catalog_probe::probe_again(&worker, kind)
-    })?;
+    let probes = RefCell::new(Vec::new());
+    let found = detect_worker_backend_with(backend, &worker, |kind| {
+        let result = catalog_probe::probe_now(&worker, kind);
+        probes.borrow_mut().push((kind, result.clone()));
+        result
+    });
+    if found.is_ok() || !usable {
+        catalog_probe::keep_probes(&worker, probes.into_inner());
+    }
+    found?;
     Ok(floor_observation(&worker))
 }
 

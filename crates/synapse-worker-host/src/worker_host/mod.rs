@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -24,6 +24,7 @@ mod asr;
 pub use asr::{AsrTranscribeInput, AsrTranscription};
 mod engine;
 mod recovery;
+pub use recovery::LaneCrashes;
 mod request;
 mod spawn;
 #[cfg(test)]
@@ -74,6 +75,8 @@ pub struct WorkerHostConfig {
     /// Direct-ANE request timeout; catalog exchanges use fixed idle windows.
     pub request_timeout: Duration,
     pub crash_budget: CrashBudget,
+    /// The lane's crashes so far, shared with whoever starts its next host.
+    pub lane_crashes: LaneCrashes,
     pub extra_args: Vec<String>,
     pub pooling: WorkerPooling,
     pub normalize: bool,
@@ -110,6 +113,7 @@ impl WorkerHostConfig {
             handshake_timeout: Duration::from_secs(5),
             request_timeout: Duration::from_secs(30),
             crash_budget: CrashBudget::default(),
+            lane_crashes: LaneCrashes::default(),
             extra_args: Vec::new(),
             pooling: WorkerPooling::Mean,
             normalize: true,
@@ -212,17 +216,12 @@ pub struct WorkerHost {
     config: WorkerHostConfig,
     connection: Option<WorkerConnection>,
     loaded_models: HashMap<String, LoadedWorkerModel>,
-    quarantined: HashSet<String>,
-    quarantine_until: HashMap<String, Instant>,
     #[cfg(any(test, feature = "test-support"))]
     clock: Option<Instant>,
     #[cfg(any(test, feature = "test-support"))]
     test_idle_window: Option<Duration>,
     #[cfg(any(test, feature = "test-support"))]
     test_setup_window: Option<Duration>,
-    // Consecutive compute faults survive reloads and health PINGs. Only a
-    // fully drained successful serving call clears them, never caller expiry.
-    crashes: HashMap<String, usize>,
     last_placement_share: Option<f64>,
     request_counter: u64,
     model_counter: u64,
@@ -240,15 +239,12 @@ impl WorkerHost {
             config,
             connection: None,
             loaded_models: HashMap::new(),
-            quarantined: HashSet::new(),
-            quarantine_until: HashMap::new(),
             #[cfg(any(test, feature = "test-support"))]
             clock: None,
             #[cfg(any(test, feature = "test-support"))]
             test_idle_window: None,
             #[cfg(any(test, feature = "test-support"))]
             test_setup_window: None,
-            crashes: HashMap::new(),
             last_placement_share: None,
             request_counter: 0,
             model_counter: 0,
@@ -320,13 +316,7 @@ impl WorkerHost {
         let Some(loaded) = self.loaded_models.remove(&model.model_id) else {
             return Ok(());
         };
-        if self.quarantined.remove(&loaded.crash_key) {
-            if let Some(notify) = &self.config.findings_changed {
-                notify.notify_one();
-            }
-        }
-        self.quarantine_until.remove(&loaded.crash_key);
-        self.crashes.remove(&loaded.crash_key);
+        self.forget_crashes(&loaded.crash_key);
         let Some(worker_model_ref) = loaded.worker_model_ref else {
             return Ok(());
         };
@@ -420,7 +410,13 @@ impl WorkerHost {
     }
 
     pub fn health_snapshot(&mut self) -> WorkerHostHealth {
-        let crash_count_window = self.crashes.values().sum();
+        let (crash_count_window, quarantined_models) = {
+            let crashes = self.crashes();
+            (
+                crashes.strikes.values().sum::<usize>(),
+                crashes.resting_until.len(),
+            )
+        };
         let loaded_worker_models = self
             .loaded_models
             .values()
@@ -434,22 +430,10 @@ impl WorkerHost {
             tracked_models: self.loaded_models.len(),
             loaded_worker_models,
             crash_count_window,
-            quarantined_models: self.quarantined.len(),
-            degraded: crash_count_window > 0 || !self.quarantined.is_empty(),
+            quarantined_models,
+            degraded: crash_count_window > 0 || quarantined_models > 0,
             placement_share: self.last_placement_share,
         }
-    }
-
-    fn model_quarantined(&self, model: &LoadedModel) -> bool {
-        self.loaded_models
-            .get(&model.model_id)
-            .is_some_and(|loaded| {
-                self.quarantined.contains(&loaded.crash_key)
-                    && self
-                        .quarantine_until
-                        .get(&loaded.crash_key)
-                        .is_none_or(|until| self.now() < *until)
-            })
     }
 
     pub(super) async fn ensure_worker_model(
@@ -618,18 +602,9 @@ impl WorkerEngine {
             .map(|mut host| host.health_snapshot())
     }
 
-    /// Reads this model's crash fence without expiring it or restarting a worker.
-    pub fn model_quarantined(&self, model: &LoadedModel) -> Result<bool, WorkerHostError> {
-        Ok(self.lock_host()?.model_quarantined(model))
-    }
-
-    /// Like [`Self::model_quarantined`], but `None` instead of waiting while a
-    /// request or teardown holds the host.
-    pub fn try_model_quarantined(&self, model: &LoadedModel) -> Option<bool> {
-        self.host
-            .try_lock()
-            .ok()
-            .map(|host| host.model_quarantined(model))
+    /// The lane's crashes. Keep them to ask about a rest while the host works.
+    pub fn lane_crashes(&self) -> Result<LaneCrashes, WorkerHostError> {
+        Ok(self.lock_host()?.config.lane_crashes.clone())
     }
 
     pub fn ping(&self) -> Result<WorkerPing, WorkerHostError> {

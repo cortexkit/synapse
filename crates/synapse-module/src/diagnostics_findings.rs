@@ -78,7 +78,7 @@ struct Inputs {
     quarantined: Vec<(u64, Value)>,
 }
 
-fn inputs(state: &ModuleState, generated_at_ms: u64, read: EngineRead) -> Result<Inputs, ()> {
+fn inputs(state: &ModuleState, generated_at_ms: u64) -> Result<Inputs, ()> {
     // Unlike a diagnosis, an unreadable store is a failed query, not healthy evidence.
     state.store.storage_health_inputs().map_err(|_| ())?;
     let mut failed_checks = Vec::new();
@@ -103,12 +103,13 @@ fn inputs(state: &ModuleState, generated_at_ms: u64, read: EngineRead) -> Result
         let InventoryModel::Text(slot) = model else {
             continue;
         };
-        let active = slot
-            .loaded
-            .as_ref()
-            .is_some_and(|model| model.worker_quarantined(read));
-        // Cold load failures retain a quarantine refusal but no fence expiry.
-        // Label that cached evidence instead of claiming the fence is still active.
+        // A lane whose worker died in two loads in a row rests without a model.
+        let active = match &slot.loaded {
+            Some(model) => model.worker_quarantined(),
+            None => state.runtime.lane_crashes(&lane_id).resting(),
+        };
+        // A load that a rest refused leaves that refusal in the slot, and it can
+        // stay there after the rest. Then it's labelled as cached evidence.
         let cached = cached_quarantine(&slot.state);
         if active || cached {
             quarantined.push((
@@ -134,7 +135,7 @@ fn reply(state: &ModuleState, window_ms: u64, generated_at_ms: u64) -> Result<Va
     let Inputs {
         failed_checks,
         quarantined,
-    } = inputs(state, generated_at_ms, EngineRead::Now)?;
+    } = inputs(state, generated_at_ms)?;
     let mut findings = Vec::new();
     findings.extend(finding(
         "catalog_self_check_failed",
@@ -169,9 +170,8 @@ fn reply(state: &ModuleState, window_ms: u64, generated_at_ms: u64) -> Result<Va
     Ok(body["result"].take())
 }
 
-/// Recomputes the stored findings. It waits for a busy engine, because a worker
-/// signals its quarantine while the failed request still holds the engine, so
-/// call it from a thread that may block.
+/// Recomputes the stored findings. It reads the store, so call it from a thread
+/// that may block.
 pub(super) fn refresh(state: &ModuleState) {
     let _guard = state
         .runtime
@@ -182,7 +182,7 @@ pub(super) fn refresh(state: &ModuleState) {
         let Inputs {
             failed_checks,
             quarantined,
-        } = inputs(state, now_ms(), EngineRead::AfterRequest)?;
+        } = inputs(state, now_ms())?;
         let worst = if !failed_checks.is_empty() || !quarantined.is_empty() {
             "warn"
         } else {

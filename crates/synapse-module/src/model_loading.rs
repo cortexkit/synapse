@@ -182,6 +182,7 @@ fn record_owned_package_roles(
 #[derive(Clone)]
 pub(crate) struct WorkerLoadContext {
     pub(crate) findings_changed: Option<Arc<Notify>>,
+    pub(crate) lane_crashes: worker_host::LaneCrashes,
     pub(crate) forward_lines_per_sec: u32,
 }
 
@@ -189,6 +190,7 @@ impl WorkerLoadContext {
     pub(crate) fn new(forward_lines_per_sec: u32) -> Self {
         Self {
             findings_changed: None,
+            lane_crashes: worker_host::LaneCrashes::default(),
             forward_lines_per_sec,
         }
     }
@@ -568,7 +570,7 @@ pub(crate) fn acquire_runtime_ane_supervisor(
     Ok(supervisor)
 }
 
-fn load_worker_backend_blocking(
+pub(crate) fn load_worker_backend_blocking(
     spec: &StoredModelConfig,
     artifact: &ValidatedArtifact,
     runtime_config: &RuntimeConfig,
@@ -603,8 +605,14 @@ fn load_worker_backend_blocking(
     config.model_id = Some(spec.model_id.clone());
     config.catalog_lane = catalog_lane.map(str::to_owned);
     config.findings_changed = worker_load_context.findings_changed;
+    config.lane_crashes = worker_load_context.lane_crashes;
     config.worker_forward_lines_per_sec = worker_load_context.forward_lines_per_sec;
     config.engine_identity = Some(spec.engine_identity.clone());
+    if let Some(id) = release_profile(&spec.engine_identity) {
+        let profile =
+            CatalogProfile::load(id).map_err(|error| artifact_invalid_error(error.to_string()))?;
+        config.expected_hello_binding = Some(profile.expected_hello());
+    }
     config.isolate_crash_key_by_worker_id = spec.engine == CUDA_WORKER_ENGINE;
     config.pooling =
         parse_pooling(&spec.pooling).map_err(|error| artifact_invalid_error(error.to_string()))?;
@@ -622,7 +630,7 @@ fn load_worker_backend_blocking(
             artifact,
             runtime_config,
         )
-        .map_err(ane_residency_error_to_wire)?;
+        .map_err(|error| ane_lane_error_to_wire(error, &spec.model_id))?;
         let loaded = LoadedModel {
             model_id: engine.serving.metadata.model_ref.clone(),
         };

@@ -85,10 +85,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AneWorkerChannel<S> {
         if self.generation() == generation {
             match &result {
                 Ok(_) if !self.faulted.load(Ordering::Acquire) => {
-                    let mut faults = self.faults.lock().unwrap_or_else(|p| p.into_inner());
-                    faults.strikes = 0;
-                    faults.last_generation = None;
-                    faults.until = None;
+                    self.faults
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .clear();
                 }
                 Err(AneResidencyError::Channel(_))
                     if !self.faulted.swap(true, Ordering::AcqRel) =>
@@ -104,10 +104,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AneWorkerChannel<S> {
 
 #[cfg(unix)]
 impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AneServing<S> {
-    pub fn transcribe_quarantine_retry_after_ms(&self) -> Option<u64> {
-        self.channel.cooldown_remaining()
-    }
-
     async fn admit_self_check(&self, frames: usize) -> Result<AneShapeLease, AneResidencyError> {
         if self.channel.retired.load(Ordering::Acquire) {
             return Err(AneResidencyError::Channel("worker is retired".into()));

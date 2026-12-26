@@ -549,6 +549,7 @@ impl RuntimeState {
             control_loads: Arc::new(Semaphore::new(1)),
             catalog: Arc::new(Mutex::new(catalog)),
             failed_load_waits: Mutex::new(BTreeMap::new()),
+            lane_crashes: Mutex::new(BTreeMap::new()),
             admission_telemetry: Arc::new(AdmissionTelemetry::default()),
             activity_telemetry: Arc::new(ActivityTelemetry::default()),
         })

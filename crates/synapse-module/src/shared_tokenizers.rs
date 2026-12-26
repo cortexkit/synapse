@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use sha2::{Digest, Sha256};
 use synapse_core::{SanitizedTokenizer, TokenizationError, TokenizerConfig};
@@ -14,40 +14,65 @@ use synapse_core::{SanitizedTokenizer, TokenizationError, TokenizerConfig};
 /// The digest of the tokenizer file, and the settings it was loaded with.
 type Key = ([u8; 32], usize);
 
-/// Only the lanes own a tokenizer: it is gone with the last of them.
-static LOADED: LazyLock<Mutex<HashMap<Key, Weak<SanitizedTokenizer>>>> =
-    LazyLock::new(Mutex::default);
+type Parsed = Result<Arc<SanitizedTokenizer>, TokenizationError>;
+
+#[derive(Default)]
+struct Tokenizers {
+    /// Only the lanes own a tokenizer: it is gone with the last of them.
+    loaded: HashMap<Key, Weak<SanitizedTokenizer>>,
+    /// The parses that run now.
+    parsing: HashMap<Key, Arc<OnceLock<Parsed>>>,
+}
+
+static TOKENIZERS: LazyLock<Mutex<Tokenizers>> = LazyLock::new(Mutex::default);
 
 /// The tokenizer from the file at `path`, shared with every user that loaded a
 /// file with the same contents and the same settings.
-pub(crate) fn shared_tokenizer(
-    path: &Path,
-    config: TokenizerConfig,
-) -> Result<Arc<SanitizedTokenizer>, TokenizationError> {
+pub(crate) fn shared_tokenizer(path: &Path, config: TokenizerConfig) -> Parsed {
     // The digest comes from the bytes that are parsed, so a file that is being
     // replaced cannot be filed under the digest of the other version.
     let bytes = SanitizedTokenizer::read(path)?;
-    let TokenizerConfig { max_tokens } = config;
-    let key = (Sha256::digest(&bytes).into(), max_tokens);
-    if let Some(tokenizer) = loaded().get(&key).and_then(Weak::upgrade) {
-        return Ok(tokenizer);
-    }
-    // Parsing takes up to a second, so other models may load meanwhile. If two
-    // lanes parse the same file at once, the second takes the first one's.
-    let parsed = SanitizedTokenizer::from_bytes(path, &bytes, config)?;
-    let mut loaded = loaded();
-    if let Some(tokenizer) = loaded.get(&key).and_then(Weak::upgrade) {
-        return Ok(tokenizer);
-    }
-    let tokenizer = Arc::new(parsed);
-    loaded.retain(|_, tokenizer| tokenizer.strong_count() > 0);
-    loaded.insert(key, Arc::downgrade(&tokenizer));
-    Ok(tokenizer)
+    let key = (Sha256::digest(&bytes).into(), config.max_tokens);
+    share(key, || SanitizedTokenizer::from_bytes(path, &bytes, config))
 }
 
-fn loaded() -> std::sync::MutexGuard<'static, HashMap<Key, Weak<SanitizedTokenizer>>> {
-    // No code that holds the lock leaves the map half changed.
-    LOADED.lock().unwrap_or_else(PoisonError::into_inner)
+fn share(
+    key: Key,
+    parse: impl FnOnce() -> Result<SanitizedTokenizer, TokenizationError>,
+) -> Parsed {
+    let parsing = {
+        let mut tokenizers = tokenizers();
+        if let Some(tokenizer) = tokenizers.loaded.get(&key).and_then(Weak::upgrade) {
+            return Ok(tokenizer);
+        }
+        Arc::clone(tokenizers.parsing.entry(key).or_default())
+    };
+    // Every request to a cold model comes through here before anything limits
+    // their number, and each parse needs hundreds of megabytes. So the callers
+    // for one tokenizer wait for one parse. Others are parsed meanwhile.
+    let parsed = parsing.get_or_init(|| parse().map(Arc::new)).clone();
+    let mut tokenizers = tokenizers();
+    // The first one back files the result. A failed parse is only forgotten, so
+    // that the next caller tries again.
+    if tokenizers
+        .parsing
+        .get(&key)
+        .is_some_and(|current| Arc::ptr_eq(current, &parsing))
+    {
+        tokenizers.parsing.remove(&key);
+        if let Ok(tokenizer) = &parsed {
+            tokenizers
+                .loaded
+                .retain(|_, tokenizer| tokenizer.strong_count() > 0);
+            tokenizers.loaded.insert(key, Arc::downgrade(tokenizer));
+        }
+    }
+    parsed
+}
+
+fn tokenizers() -> MutexGuard<'static, Tokenizers> {
+    // No code that holds the lock leaves the maps half changed.
+    TOKENIZERS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(all(test, feature = "test-support"))]
@@ -123,5 +148,44 @@ mod tests {
                 .ids,
             [1]
         );
+    }
+
+    #[test]
+    fn a_burst_of_callers_parses_a_tokenizer_once() {
+        use std::sync::atomic::AtomicUsize;
+        const CALLERS: usize = 8;
+        let config = || TokenizerConfig { max_tokens: 16 };
+        // The digest of no file, so no other test shares this tokenizer.
+        let key = ([5; 32], 16);
+        let parses = AtomicUsize::new(0);
+        let burst = |fails: bool| {
+            let arrived = AtomicUsize::new(0);
+            let call = || {
+                arrived.fetch_add(1, Ordering::SeqCst);
+                super::share(key, || {
+                    parses.fetch_add(1, Ordering::SeqCst);
+                    while arrived.load(Ordering::SeqCst) < CALLERS {
+                        std::thread::yield_now();
+                    }
+                    // The last one is still between its arrival and the lock.
+                    std::thread::sleep(Duration::from_millis(50));
+                    if fails {
+                        return Err(TokenizationError::Sanitize("broken".into()));
+                    }
+                    SanitizedTokenizer::from_bytes(Path::new("burst"), FIRST.as_bytes(), config())
+                })
+            };
+            std::thread::scope(|scope| {
+                let callers = [(); CALLERS].map(|()| scope.spawn(call));
+                callers.map(|caller| caller.join().unwrap())
+            })
+        };
+        for refused in burst(true) {
+            assert!(matches!(refused, Err(TokenizationError::Sanitize(_))));
+        }
+        assert_eq!(parses.load(Ordering::SeqCst), 1);
+        let shared = burst(false).map(Result::unwrap);
+        assert_eq!(parses.load(Ordering::SeqCst), 2, "a failure is not kept");
+        assert!(shared.iter().all(|one| Arc::ptr_eq(one, &shared[0])));
     }
 }

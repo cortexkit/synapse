@@ -382,6 +382,32 @@ pub(super) async fn exchange_collect<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
+/// Decodes the vectors or scores of a reply and refuses useless ones: another
+/// width than the model's, or a value that isn't finite. `None` for a reply
+/// without them. A host asks this before it counts a reply as served work, or
+/// a worker that only computes garbage would never be given a rest.
+pub(super) fn served_values(
+    response: &WorkerResponse,
+    raw: Option<&[u8]>,
+    expected_dims: Option<usize>,
+) -> Result<Option<Vec<f32>>, String> {
+    match response {
+        WorkerResponse::Vectors { dims, .. } => {
+            if expected_dims.is_some_and(|expected| expected != *dims) {
+                return Err("inference output dimensions do not match the model".into());
+            }
+        }
+        WorkerResponse::Scores { .. } => {}
+        _ => return Ok(None),
+    }
+    let raw = raw.ok_or("missing inference raw frame")?;
+    let values = synapse_core::decode_f32_frame(raw).map_err(|error| error.to_string())?;
+    if values.iter().any(|value| !value.is_finite()) {
+        return Err("nonfinite inference output".into());
+    }
+    Ok(Some(values))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -2741,11 +2741,13 @@ impl Drop for HolderMark<'_> {
     }
 }
 
-#[derive(Default)]
-struct ChannelFaults {
+#[derive(Debug, Default)]
+pub(super) struct ChannelFaults {
     strikes: usize,
     last_generation: Option<u64>,
     until: Option<std::time::Instant>,
+    /// Told when a rest begins or ends.
+    findings_changed: Option<Arc<Notify>>,
     #[cfg(test)]
     clock: Option<std::time::Instant>,
 }
@@ -2758,13 +2760,23 @@ impl ChannelFaults {
         }
         std::time::Instant::now()
     }
-    fn remaining(&mut self) -> Option<u64> {
+    fn notify_findings(&self) {
+        if let Some(notify) = &self.findings_changed {
+            notify.notify_one();
+        }
+    }
+    pub(super) fn clear(&mut self) {
+        self.strikes = 0;
+        self.last_generation = None;
+        if self.until.take().is_some() {
+            self.notify_findings();
+        }
+    }
+    pub(super) fn remaining(&mut self) -> Option<u64> {
         let until = self.until?;
         let now = self.now();
         if now >= until {
-            self.strikes = 0;
-            self.last_generation = None;
-            self.until = None;
+            self.clear();
             None
         } else {
             Some(
@@ -2792,7 +2804,8 @@ pub struct AneWorkerChannel<S> {
     faulted: std::sync::atomic::AtomicBool,
     // Successful LOAD/PING/compile cannot hide broken serving. Only a
     // drained serving result clears consecutive faults on this generation.
-    faults: Mutex<ChannelFaults>,
+    // Shared with the lane, so that they outlive a load that fails.
+    faults: Arc<Mutex<ChannelFaults>>,
     exit_unconfirmed: std::sync::atomic::AtomicBool,
     retired: std::sync::atomic::AtomicBool,
     packed_enabled: std::sync::atomic::AtomicBool,
@@ -2835,7 +2848,7 @@ where
             connect,
             loaded_models: Mutex::new(BTreeMap::new()),
             faulted: std::sync::atomic::AtomicBool::new(false),
-            faults: Mutex::new(ChannelFaults::default()),
+            faults: Arc::default(),
             exit_unconfirmed: std::sync::atomic::AtomicBool::new(false),
             retired: std::sync::atomic::AtomicBool::new(false),
             packed_enabled: std::sync::atomic::AtomicBool::new(packed_enabled),
@@ -2867,12 +2880,16 @@ where
             faults.last_generation = Some(generation);
             faults.strikes += 1;
             if faults.strikes >= 2 {
-                faults.until = Some(faults.now() + super::QUARANTINE_COOLDOWN);
+                let until = faults.now() + super::QUARANTINE_COOLDOWN;
+                if faults.until.replace(until).is_none() {
+                    faults.notify_findings();
+                }
             }
         }
     }
 
-    fn cooldown_remaining(&self) -> Option<u64> {
+    /// How many milliseconds the worker still rests after two faults in a row.
+    pub fn cooldown_remaining(&self) -> Option<u64> {
         self.faults
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -3145,39 +3162,18 @@ where
             .exchange_locked(&mut guard, request, raw, generation, Some(io_timeout))
             .await;
         let result = result.and_then(|(response, raw)| {
-            let serving = match &response {
-                WorkerResponse::Vectors { dims, .. } => {
-                    if expected_dims.is_some_and(|expected| expected != *dims) {
-                        return Err(AneResidencyError::Channel(
-                            "inference output dimensions do not match the model".into(),
-                        ));
-                    }
-                    true
-                }
-                WorkerResponse::Scores { .. } => true,
-                _ => false,
-            };
-            let mut decoded = None;
-            if serving {
-                let values = synapse_core::decode_f32_frame(raw.as_deref().ok_or_else(|| {
-                    AneResidencyError::Channel("missing inference raw frame".into())
-                })?)
-                .map_err(|error| AneResidencyError::Channel(error.to_string()))?;
-                if values.iter().any(|value| !value.is_finite()) {
-                    return Err(AneResidencyError::Channel(
-                        "nonfinite inference output".into(),
-                    ));
-                }
+            let decoded = super::liveness::served_values(&response, raw.as_deref(), expected_dims)
+                .map_err(AneResidencyError::Channel)?;
+            if decoded.is_some() {
                 // Validation remains inside the stream lock: a later request
                 // or recovery cannot turn this generation's rejected result
                 // into a healthy completion and erase its preceding fault.
                 if self.generation() == generation && !self.faulted.load(Ordering::Acquire) {
-                    let mut faults = self.faults.lock().unwrap_or_else(|p| p.into_inner());
-                    faults.strikes = 0;
-                    faults.last_generation = None;
-                    faults.until = None;
+                    self.faults
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .clear();
                 }
-                decoded = Some(values);
             }
             Ok((response, raw, decoded))
         });
@@ -3836,6 +3832,16 @@ impl DirectAneEngine {
             .get("artifact_path")
             .cloned()
             .ok_or_else(|| AneResidencyError::Channel("missing artifact path".into()))?;
+        let faults = config.lane_crashes.ane.clone();
+        {
+            let mut faults = faults.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(retry_after_ms) = faults.remaining() {
+                return Err(AneResidencyError::Quarantined { retry_after_ms });
+            }
+            // The new connection counts its generations from zero again.
+            faults.last_generation = None;
+            faults.findings_changed = config.findings_changed.clone();
+        }
         config.worker_id = format!("{}-{}", config.worker_id, super::nonce_hex16());
         let runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
@@ -3851,8 +3857,9 @@ impl DirectAneEngine {
         let normalize = config.normalize;
         let timeout = config.request_timeout;
         let connector = direct_worker_connector(config, &supervisor);
-        let channel =
-            Arc::new(runtime.block_on(AneWorkerChannel::connect(id, max_frame, connector))?);
+        let mut channel = runtime.block_on(AneWorkerChannel::connect(id, max_frame, connector))?;
+        channel.faults = faults;
+        let channel = Arc::new(channel);
         let request = WorkerRequest::Load {
             req_id: channel.next_req_id("load"),
             artifact_path,

@@ -375,6 +375,34 @@ async fn embed_on_ane_lane(
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn a_resting_neural_engine_lane_is_a_finding() {
+    let fixture = installed_ready_ane_fixture().await;
+    let findings = || async {
+        let request = MethodEnvelope {
+            method: "diagnostics.findings".into(),
+            params: Value::Null,
+        };
+        let reply = dispatch_request(fixture.state.clone(), request).await;
+        response_result(reply, "diagnostics.findings")["findings"].clone()
+    };
+    for _ in 0..2 {
+        assert_eq!(findings().await, json!([]));
+        fixture.control.fail_next_inference();
+        embed_on_ane_lane(&fixture.state, 1, None)
+            .await
+            .expect_err("the worker dies");
+    }
+    let findings = findings().await;
+    assert_eq!(findings[0]["check"], "worker_quarantined", "{findings}");
+    assert_eq!(
+        findings[0]["samples"],
+        json!([{"lane_id": ANE_TEST_LANE, "cached": false}])
+    );
+    finish_ane_lane_fixture(fixture).await;
+}
+
+#[cfg(unix)]
 pub(crate) async fn finish_ane_lane_fixture(fixture: AneLaneFixture) {
     let AneLaneFixture {
         root,
@@ -738,8 +766,11 @@ async fn validated_catalog_readiness_is_fenced_by_model_key_and_generation() {
 
 #[tokio::test]
 #[cfg(unix)]
-async fn ready_passed_catalog_lane_still_requires_its_initial_install_validation() {
+async fn a_warm_catalog_lane_refuses_once_its_install_is_gone() {
     let fixture = installed_ready_ane_fixture().await;
+    resolve_ready_ane_request(fixture.state.clone(), 30_000)
+        .await
+        .unwrap();
     fixture
         .state
         .store
@@ -761,7 +792,7 @@ async fn ready_passed_catalog_lane_still_requires_its_initial_install_validation
     assert_eq!(
         result.unwrap_err().code,
         "model_not_installed",
-        "a preloaded Ready model must not bypass initial catalog installation validation"
+        "a loaded model does not stand for an installation"
     );
 }
 
@@ -784,50 +815,6 @@ async fn catalog_resolver_expiry_does_not_describe_a_failed_lane_as_loading() {
     assert_eq!(
         expired, failure,
         "a settled load failure must not become model_loading"
-    );
-}
-
-#[tokio::test]
-#[cfg(unix)]
-async fn validated_ready_catalog_selection_reuses_readiness_without_the_store_lock() {
-    let fixture = installed_ready_ane_fixture().await;
-    resolve_ready_ane_request(fixture.state.clone(), 30000)
-        .await
-        .unwrap();
-    let held = Arc::new(Notify::new());
-    let (release, wait) = std::sync::mpsc::channel();
-    let blocker = tokio::task::spawn_blocking({
-        let state = fixture.state.clone();
-        let held = held.clone();
-        move || {
-            state
-                .store
-                .sqlite()
-                .with_conn(|_| {
-                    held.notify_one();
-                    wait.recv_timeout(Duration::from_secs(10)).unwrap();
-                    Ok(())
-                })
-                .unwrap()
-        }
-    });
-    tokio::time::timeout(Duration::from_secs(2), held.notified())
-        .await
-        .unwrap();
-    let mut selected = tokio::task::spawn_blocking({
-        let state = fixture.state.clone();
-        move || select_catalog_lane(&state, Some(ANE_TEST_LANE), ModelTask::Embed, None, None)
-    });
-    let result = tokio::time::timeout(Duration::from_secs(1), &mut selected).await;
-    release.send(()).unwrap();
-    blocker.await.unwrap();
-    if result.is_err() {
-        let _ = selected.await;
-    }
-    finish_ane_lane_fixture(fixture).await;
-    assert!(
-        matches!(result, Ok(Ok(Ok(_)))),
-        "validated Ready selection must not wait on store work: {result:?}"
     );
 }
 

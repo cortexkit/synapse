@@ -135,7 +135,7 @@ impl WorkerHost {
             )) => {
                 let tokens = decode_asr_tokens_frame(&raw, count, observe)
                     .map_err(|error| WorkerHostError::Protocol(error.to_string()))?;
-                self.crashes.remove(&crash_key);
+                self.crashes().strikes.remove(&crash_key);
                 Ok(AsrTranscription {
                     tokens,
                     encoder_output: frames.parts.pop().map(|(_, raw)| raw),

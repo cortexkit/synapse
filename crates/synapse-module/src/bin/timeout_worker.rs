@@ -135,6 +135,9 @@ fn run_worker<S: Read + Write>(
         let request: WorkerRequest = serde_json::from_slice(&frame).context("decode request")?;
         match request {
             WorkerRequest::Load { req_id, .. } => {
+                if optional_count("--abort-on-load")? != 0 {
+                    return Ok(());
+                }
                 thread::sleep(Duration::from_millis(load_sleep_ms));
                 write_json_frame(
                     stream,

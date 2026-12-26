@@ -3,11 +3,10 @@ use super::*;
 /// What callers may ask about a loaded model without waiting for its engine.
 ///
 /// The engine's mutex is held for the whole of a request, which can take
-/// minutes, so everything here is either fixed at load time or the last value
-/// that could be read.
+/// minutes, so everything here is fixed at load time or has a lock of its own.
 pub(crate) struct EngineView {
     info: ExecutionModelInfo,
-    quarantined: AtomicBool,
+    worker_crashes: worker_host::LaneCrashes,
 }
 
 impl EngineView {
@@ -44,21 +43,18 @@ impl EngineView {
                 ..Default::default()
             }),
         };
+        let worker_crashes = match backend {
+            EmbedBackend::Worker(engine) => engine
+                .lock()
+                .ok()
+                .and_then(|engine| engine.lane_crashes().ok()),
+            _ => None,
+        };
         Self {
             info: info.unwrap_or_default(),
-            quarantined: AtomicBool::new(false),
+            worker_crashes: worker_crashes.unwrap_or_default(),
         }
     }
-}
-
-/// How to read a value that lives behind an engine's mutex.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EngineRead {
-    /// Answer at once, with the last known value if the engine is busy.
-    Now,
-    /// Wait for the running request. Only for background threads that must
-    /// not miss a change made during that request.
-    AfterRequest,
 }
 
 impl EmbeddingModel {
@@ -67,24 +63,12 @@ impl EmbeddingModel {
     }
 
     /// Whether the model's worker rests after repeated crashes.
-    pub(crate) fn worker_quarantined(&self, read: EngineRead) -> bool {
-        let EmbedBackend::Worker(engine) = &self.backend else {
-            return false;
-        };
-        let fresh = match read {
-            EngineRead::Now => engine
-                .try_lock()
-                .ok()
-                .and_then(|engine| engine.try_model_quarantined(&self.loaded_model)),
-            EngineRead::AfterRequest => engine
-                .lock()
-                .ok()
-                .and_then(|engine| engine.model_quarantined(&self.loaded_model).ok()),
-        };
-        if let Some(fresh) = fresh {
-            self.view.quarantined.store(fresh, Ordering::Relaxed);
+    pub(crate) fn worker_quarantined(&self) -> bool {
+        #[cfg(unix)]
+        if let EmbedBackend::DirectAne(engine) = &self.backend {
+            return engine.serving.channel.cooldown_remaining().is_some();
         }
-        self.view.quarantined.load(Ordering::Relaxed)
+        self.view.worker_crashes.resting()
     }
 }
 
@@ -124,6 +108,15 @@ impl RuntimeState {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default()
+    }
+
+    pub(crate) fn lane_crashes(&self, model_id: &str) -> worker_host::LaneCrashes {
+        self.lane_crashes
+            .lock()
+            .expect("lane crashes")
+            .entry(model_id.into())
+            .or_default()
+            .clone()
     }
 
     pub(crate) fn loaded_model_count(&self) -> usize {
@@ -461,6 +454,7 @@ pub(crate) async fn model_unload(state: Arc<ModuleState>, params: Value) -> Hand
             ModelRuntimeState::Unloaded,
         );
     }
+    state.runtime.lane_crashes(&params.model_id).clear();
     let slot = model_slot_snapshot(&state.runtime, &params.model_id)
         .expect("unloaded model remains registered");
     let model = InventoryModel::Text(Box::new(slot));
@@ -674,6 +668,7 @@ pub(crate) async fn load_catalog_model_task(
     let worker_forward_lines_per_sec = state.runtime.log.worker_forward_lines_per_sec;
     let worker_load_context = WorkerLoadContext {
         findings_changed: Some(state.runtime.findings_changed.clone()),
+        lane_crashes: state.runtime.lane_crashes(&model_id),
         ..WorkerLoadContext::new(worker_forward_lines_per_sec)
     };
     let ane_supervisor = direct_ane_supervisor(&state.runtime, &spec.engine);

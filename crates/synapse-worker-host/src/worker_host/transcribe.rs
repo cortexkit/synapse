@@ -150,7 +150,7 @@ impl WorkerHost {
             });
         match result {
             Ok(output) => {
-                self.crashes.remove(&crash_key);
+                self.crashes().strikes.remove(&crash_key);
                 Ok(output)
             }
             Err(error @ WorkerHostError::Protocol(_)) => {
@@ -174,7 +174,7 @@ impl WorkerHost {
 impl WorkerEngine {
     #[cfg(all(unix, any(test, feature = "test-support")))]
     pub fn quarantine_transcribe_for_test(&self, model: &LoadedModel) {
-        let mut host = self.lock_host().unwrap();
+        let host = self.lock_host().unwrap();
         let key = host
             .loaded_models
             .get(&model.model_id)
@@ -187,7 +187,7 @@ impl WorkerEngine {
     }
 
     pub fn transcribe_quarantine_retry_after_ms(&self, model: &LoadedModel) -> Option<u64> {
-        let mut host = self.lock_host().ok()?;
+        let host = self.lock_host().ok()?;
         let key = host.loaded_models.get(&model.model_id)?.crash_key.clone();
         match host.quarantine_error(&key) {
             Some(WorkerHostError::Quarantined { retry_after_ms, .. }) => retry_after_ms,

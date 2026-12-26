@@ -196,8 +196,11 @@ message. A failed download carries `error` beside `state` in its flat status.
   expiry starts a fresh worker with zero strikes. Unload/reload or a module
   restart clears quarantine immediately.
   Worker crash, protocol fault and no-progress hang each add one consecutive
-  strike; two strikes quarantine. A CUDA or Vulkan worker that can't use the GPU
-  any more, for example after a driver reset, ends itself and counts as a crash. Only fully drained successful serving work
+  strike, in a load as well as in work; two strikes quarantine. A reply of
+  another width than the model's, or with a value that isn't finite, is a
+  protocol fault. A CUDA or Vulkan worker that can't use the GPU any more, for
+  example after a driver reset, ends itself and counts as a crash. Only fully
+  drained successful serving work
   (embed, rerank/score or generation) clears strikes. LOAD/reload, PING,
   admission/eviction and setup never clear them. Caller-deadline expiry on live
   work neither strikes nor clears; its eventual detached serving success does.
@@ -648,8 +651,7 @@ deleted with the job and remain private to its route principal.
     unknown). Raw failure reasons are not returned.
   - `worker_quarantined` (`warn`): runtime lanes, speech lanes included, with a
     current in-memory worker crash fence or a cached quarantine load refusal. The
-    answer never waits for a running request: a busy lane reports its last known
-    state. Samples contain `lane_id`
+    answer never waits for a running request. Samples contain `lane_id`
     and `cached`: true means the refusal has no recorded expiry and may outlive
     the fence. No quarantine start time is held, so both evidence timestamps use
     report time. Host-wide quarantine counts are not attributed to unrelated lanes.

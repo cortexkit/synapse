@@ -52,6 +52,15 @@ impl WorkerHost {
                 None
             }
         };
+        let expected_dims = match &request {
+            WorkerRequest::EmbedBatch { model_ref, .. }
+            | WorkerRequest::EmbedPacked { model_ref, .. } => self
+                .loaded_models
+                .values()
+                .find(|model| model.worker_model_ref.as_ref() == Some(model_ref))
+                .map(|model| model.dims),
+            _ => None,
+        };
         let connection = self.connection.as_mut().expect("connected worker");
         let generation = connection.worker_generation;
         let max_frame = connection.max_frame;
@@ -69,7 +78,12 @@ impl WorkerHost {
             idle_override,
             collection,
         )
-        .await;
+        .await
+        .and_then(|(response, raw)| {
+            liveness::served_values(&response, raw.as_deref(), expected_dims)
+                .map_err(WorkerHostError::Protocol)?;
+            Ok((response, raw))
+        });
         exchange_guard.completed = result.is_ok();
         drop(exchange_guard);
         match result {
@@ -102,7 +116,7 @@ impl WorkerHost {
                     if let Some(model_ref) = model_ref {
                         for model in self.loaded_models.values() {
                             if model.worker_model_ref.as_ref() == Some(model_ref) {
-                                self.crashes.remove(&model.crash_key);
+                                self.crashes().strikes.remove(&model.crash_key);
                             }
                         }
                     }

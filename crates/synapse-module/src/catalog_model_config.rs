@@ -863,7 +863,12 @@ impl CatalogProfile {
         numeric.manifest_profile_digest = Some(sha256_hex(
             &synapse_parity::canonical::canonical_bytes(&entry),
         ));
-        numeric.kernel_revision = Some(match self.typed.profiles[&self.id].lane.engine() {
+        numeric.kernel_revision = Some(self.kernel_revision());
+    }
+
+    /// The revision of the kernels that an embedding or reranking lane runs on.
+    fn kernel_revision(&self) -> String {
+        match self.typed.profiles[&self.id].lane.engine() {
             // Catalog profile lanes record the graph revision of the projection
             // precision they run, so only lanes that opt in to f16 projections
             // get a new kernel revision (and with it a new fingerprint).
@@ -884,7 +889,17 @@ impl CatalogProfile {
             "owned-vulkan" => synapse_core::VULKAN_KERNEL_REVISION.into(),
             "ane-direct-worker" => synapse_core::ANE_DIRECT_KERNEL_REVISION.into(),
             _ => unreachable!("manifest lane"),
-        });
+        }
+    }
+
+    /// What the worker of an embedding or reranking lane has to announce. The
+    /// lane's fingerprint promises these kernels, so a worker built with others
+    /// must not give results under it.
+    pub(crate) fn expected_hello(&self) -> synapse_core::ExpectedHelloBinding {
+        synapse_core::ExpectedHelloBinding {
+            manifest_digest: self.typed.manifest_digest(),
+            kernel_revision: self.kernel_revision(),
+        }
     }
 }
 

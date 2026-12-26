@@ -225,10 +225,9 @@ pub(crate) fn look_again_at(state: &Arc<ModuleState>, now: Instant) {
                 backend,
                 look: None,
             };
-            if !state.runtime.backends.is_runnable(backend)
-                || has_failed_check(&state, backend).unwrap_or(false)
-            {
-                end.look = Some(backend_check::look(backend, engine_of(backend)));
+            let usable = state.runtime.backends.is_runnable(backend);
+            if !usable || has_failed_check(&state, backend).unwrap_or(false) {
+                end.look = Some(backend_check::look(backend, engine_of(backend), usable));
             }
             if !end.finish() {
                 return;
