@@ -21,8 +21,10 @@ use super::{
     LoadMemory, MetalDecoder,
 };
 
-// Device measurements from the 600-second Metal lane in catalog/models.json.
-const MEASURED_PEAK_DEVICE_BYTES: u64 = 7_110_623_232;
+// Device memory on an M5 Max: the loaded model, and its peak with a recording
+// of 60 seconds, which fills one encoder segment. Longer recordings only add
+// decoder memory, which is counted exactly.
+const MEASURED_PEAK_DEVICE_BYTES: u64 = 3_960_000_000;
 const MEASURED_RESIDENT_DEVICE_BYTES: u64 = 3_086_303_232;
 
 /// A loaded in-process Qwen3-ASR model: f16 encoder weights with f32

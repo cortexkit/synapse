@@ -33,7 +33,7 @@ device value to its stated bound. Sampling is not an allocation high-water mark;
 retain the sample count and allow headroom in the declared peak.
 
 The CUDA worker's Qwen3-ASR LOAD uses format `qwen3-asr`, profile
-`qwen3-asr-1.7b.owned-cuda`, operation `transcribe`, revision `qwen3-asr-cuda-v1`,
+`qwen3-asr-1.7b.owned-cuda`, operation `transcribe`, revision `qwen3-asr-cuda-v2`,
 and `max_duration_ms` no greater than `600000`. Write the manifest beside the
 three artifacts using compact `serde_json::to_vec(&AsrLoadManifest)` with the
 relative filenames above, `sha256:`-prefixed digests, and no trailing newline.

@@ -2775,17 +2775,17 @@ mod tests {
             (
                 "qwen3-asr-1.7b",
                 "metal",
-                "07ab7eb59d97e2fdccb5dd54d37741bc94c5c6d30a29025af96612556b007c3d",
+                "411ce5158d375128851517fe0460e6e4dab7a8ac8343341acf69c80356b0dfa5",
             ),
             (
                 "qwen3-asr-1.7b",
                 "cuda",
-                "b79b9b809b3650744d6fbc7a31117a3c42dbdc20fbdd36b8cb3b5bd05f4fdda8",
+                "c5feb9f968f73192b14184b63962b671d1b71223a9c6ec5079433e00a372b6c5",
             ),
             (
                 "qwen3-asr-1.7b",
                 "vulkan",
-                "43af972ce71ea5c5719ce869b3f812c247104e55b24fe21bec494218761699e5",
+                "a5ff92fcdf7a5726c63c390995440f3caec528ef6b7029fcd653ada574b58f00",
             ),
         ];
         assert_eq!(
