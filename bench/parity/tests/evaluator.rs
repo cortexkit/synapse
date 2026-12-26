@@ -109,7 +109,7 @@ fn partial_output_fails_every_gate_and_reports_incomplete_output() {
         let fixtures = FixtureSet::load(&parity_dir(), &manifest, model).unwrap();
         let mut outputs = reference_outputs(&manifest, model, &fixtures);
         let complete = evaluate(&manifest, profile_id, "fp", &fixtures, &outputs).unwrap();
-        let gates = serde_json::to_value(&complete.gates).unwrap();
+        let gates = serde_json::to_value(complete.gates).unwrap();
         assert!(
             gates.as_object().unwrap().values().all(|v| v == true),
             "{profile_id}: {complete:?}"
@@ -124,7 +124,7 @@ fn partial_output_fails_every_gate_and_reports_incomplete_output() {
         let partial = evaluate(&manifest, profile_id, "fp", &fixtures, &outputs).unwrap();
         assert_eq!(partial.expected_fixtures, expected);
         assert_eq!(partial.completed_fixtures, expected - 1);
-        let gates = serde_json::to_value(&partial.gates).unwrap();
+        let gates = serde_json::to_value(partial.gates).unwrap();
         assert!(
             gates.as_object().unwrap().values().all(|v| v == false),
             "{profile_id}: {partial:?}"

@@ -45,7 +45,11 @@ async fn a_new_key_gets_the_results_of_the_model_that_serves_now() {
     let submit = async |key: &str| {
         response_json(embed_batch(state.clone(), batch_params(&ITEMS, Some(key))).await)
     };
-    let old_job = job_id(&submit("old-key").await).to_owned();
+    let submit_job = async |key: &str| {
+        let reply = submit(key).await;
+        job_id(&reply).to_owned()
+    };
+    let old_job = submit_job("old-key").await;
     assert_eq!(finished(&state, &old_job).await["state"], JOB_STATE_DONE);
     let old = poll(&state, &old_job, 0).await["result"]["fingerprint"].clone();
 
@@ -53,7 +57,7 @@ async fn a_new_key_gets_the_results_of_the_model_that_serves_now() {
     assert_ne!(new, old);
     let refused = submit("old-key").await;
     assert_eq!(refused["result"]["error"]["code"], "idempotency_conflict");
-    let new_job = job_id(&submit("new-key").await).to_owned();
+    let new_job = submit_job("new-key").await;
     assert_eq!(finished(&state, &new_job).await["state"], JOB_STATE_DONE);
     for page in 0..3 {
         for (job, fingerprint) in [(&old_job, &old), (&new_job, &new)] {
@@ -74,7 +78,11 @@ async fn waiting_jobs_hold_a_bounded_amount_of_text() {
     let submit = async |key: &str| {
         response_json(embed_batch(state.clone(), batch_params(&ITEMS, Some(key))).await)
     };
-    let waiting = job_id(&submit("waiting").await).to_owned();
+    let submit_job = async |key: &str| {
+        let reply = submit(key).await;
+        job_id(&reply).to_owned()
+    };
+    let waiting = submit_job("waiting").await;
     let texts = &state.runtime.embed_job_texts;
     let items = ITEMS.map(|(id, text)| EmbedBatchItem {
         id: id.into(),
@@ -91,10 +99,10 @@ async fn waiting_jobs_hold_a_bounded_amount_of_text() {
     assert!(error["retry_after_ms"].as_u64().unwrap() >= 1_000);
     let minted = || state.runtime.admission_telemetry.snapshot().jobs_minted;
     assert_eq!(minted(), 1);
-    assert_eq!(job_id(&submit("waiting").await), waiting);
+    assert_eq!(submit_job("waiting").await, waiting);
 
     drop(rest);
-    let admitted = job_id(&submit("one-too-many").await).to_owned();
+    let admitted = submit_job("one-too-many").await;
     assert_eq!(minted(), 2);
     drop(writer);
     for id in [&waiting, &admitted] {
