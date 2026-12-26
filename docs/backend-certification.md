@@ -120,6 +120,12 @@ earlier engine code and of schema 2 stay as history and count for nothing. The
 runner has checked the digests of the executed programs before it wrote the
 record; validation doesn't repeat that, because a later package has other digests.
 
+For Qwen3-ASR, one hardware row per engine (Metal, CUDA and Vulkan) is enough.
+The previous Qwen3-ASR records tested encoder attention across the entire
+recording, not within the model's eight-second windows. They stay as history.
+Release validation asks for one result for each current Qwen3-ASR engine revision;
+existing evidence for other models is unchanged. See the [Qwen3-ASR runner](../bench/parity/certification/README.md).
+
 Use a same-filesystem development link to the candidate executable:
 
 ```sh

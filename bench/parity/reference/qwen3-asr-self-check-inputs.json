@@ -1,0 +1,136 @@
+{
+  "cases": [
+    {
+      "id": "librispeech-test-clean-1188-133604-0030",
+      "recording": "36f787224102e3d2f99eab91a9889114cb29da16d8ebe19d732b4110c9e6ba33",
+      "split": "librispeech-test-clean",
+      "term_lists": {
+        "terms": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    },
+    {
+      "id": "near-silence-00",
+      "recording": "83073a3628c3f1d3cfe9896dd27370a2ef465185ed5f979155aeff0668ccd1d3",
+      "split": "near-silence",
+      "term_lists": {
+        "terms": "addab70fcdc1d76add4156ecbe183ce92ca8002410da350304a455c1bcc8b0bf"
+      }
+    },
+    {
+      "id": "single-name-8555-292519-0002",
+      "noun": "VENICE",
+      "recording": "c30e19178882444449157076ea9a8f69e9613f23dba73bf482d1606a2cf2124c",
+      "split": "single-name",
+      "term_lists": {
+        "terms": "a3fd005196f05ed97bd58da612b0dd30b35bd10a9eec98fa2a63160180699ecb"
+      },
+      "word_span": [
+        0,
+        1
+      ]
+    }
+  ],
+  "recordings": {
+    "36f787224102e3d2f99eab91a9889114cb29da16d8ebe19d732b4110c9e6ba33": {
+      "audio_sha256": "6c568a355c878517157dac880701f60b1b85e5c6215aff31519408e24c1d7c5f",
+      "channels": 1,
+      "ground_truth": "HE KNOWS THEM BOTH",
+      "member": "1188-133604-0030.flac",
+      "sample_count": 30640,
+      "sample_rate": 16000,
+      "source": "librispeech-test-clean",
+      "utterance_id": "1188-133604-0030"
+    },
+    "83073a3628c3f1d3cfe9896dd27370a2ef465185ed5f979155aeff0668ccd1d3": {
+      "channels": 1,
+      "ground_truth": "",
+      "recipe": "near-silence",
+      "sample_count": 16000,
+      "sample_rate": 16000,
+      "seed": 20261119
+    },
+    "c30e19178882444449157076ea9a8f69e9613f23dba73bf482d1606a2cf2124c": {
+      "audio_sha256": "bba7ad2f1e026db874fca0d6b8b599d104ada897478992868d4596497f5f6b3a",
+      "channels": 1,
+      "ground_truth": "VENICE",
+      "sample_count": 28960,
+      "sample_rate": 16000,
+      "utterance_id": "8555-292519-0002"
+    }
+  },
+  "schema": "synapse-qwen3-asr-corpus-v1",
+  "sources": {
+    "librispeech-test-clean": {
+      "bytes": 350452636,
+      "sha256": "7113aa4c3cf963fb54697145719a7725f984c8836d1c494a554cbb9f1a017df0",
+      "url": "https://huggingface.co/datasets/openslr/librispeech_asr/resolve/71cacbfb7e2354c4226d01e70d77d5fca3d04ba1/clean/test/0000.parquet"
+    }
+  },
+  "term_lists": {
+    "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945": [],
+    "a3fd005196f05ed97bd58da612b0dd30b35bd10a9eec98fa2a63160180699ecb": [
+      "VENICE",
+      "Patrick",
+      "Steam",
+      "Silverstein",
+      "Goibibo",
+      "Maddie",
+      "Teradyne",
+      "Gruza",
+      "Baron",
+      "RLX Technology",
+      "Lorenzo",
+      "Chao",
+      "Molasses",
+      "MBS",
+      "Atellica CI 1900",
+      "Delta",
+      "Sony",
+      "Brian",
+      "Neill",
+      "Tsang",
+      "Goldman Sachs",
+      "Hanayo",
+      "Pineda",
+      "ir.relxtech.com",
+      "Chau",
+      "Pablo",
+      "Lars",
+      "Rosa",
+      "NASDAQ",
+      "Husqvarna"
+    ],
+    "addab70fcdc1d76add4156ecbe183ce92ca8002410da350304a455c1bcc8b0bf": [
+      "eVTOL",
+      "Jeffreys",
+      "Kate",
+      "Ninety One",
+      "Juliana",
+      "Andres",
+      "Ririek",
+      "Axenova",
+      "Garcia",
+      "Wijanarko",
+      "Goibibo",
+      "Mikhail",
+      "LMS",
+      "Otelo",
+      "Cooper",
+      "Ocwen",
+      "HPC",
+      "Jochen",
+      "ARIES",
+      "LFAB",
+      "Virgin 2",
+      "Harbaugh",
+      "Avior Capital Markets",
+      "Falko",
+      "Honda",
+      "Gruza",
+      "Simon",
+      "Samsung",
+      "Arco",
+      "Miriam"
+    ]
+  }
+}

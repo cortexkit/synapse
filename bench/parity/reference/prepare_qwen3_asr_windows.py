@@ -64,7 +64,8 @@ def fleurs_rows(code, config, pin, cache, choose):
     table = fetch(tsv["url"], tsv["sha256"], cache / "sources")
     # Use the original human transcript and the recording id, not the sentence id.
     with table.open() as stream:
-        rows = sorted(csv.reader(stream, delimiter="\t"), key=lambda row: row[1])
+        # The transcripts hold plain quotation marks, which don't enclose anything.
+        rows = sorted(csv.reader(stream, delimiter="\t", quoting=csv.QUOTE_NONE), key=lambda row: row[1])
     selected = choose(rows)
     wanted = {row[1] for row in selected}
     found = {}

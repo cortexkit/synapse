@@ -8,9 +8,9 @@ import qwen_asr_inputs as inputs
 
 
 class PublicScoring(unittest.TestCase):
-    def test_fp32_list_tier_counts_match_sealed_measurements(self):
+    def test_paired_earnings_name_counts_match_sealed_measurements(self):
         cases = [row for row in inputs.cases() if not row.get("refusal")]
-        texts = {row["id"]: {"served": inputs.baseline(row)["text"], "direct": "", "graded": inputs.baseline(row)["text"]} for row in cases}
+        texts = {row["id"]: {"served": inputs.baseline(row)["text"], "direct": ""} for row in cases}
         probe = next(row for row in cases if row["split"] == "near-silence")
         texts[probe["id"]]["direct"] = probe["terms"][0]
         with tempfile.TemporaryDirectory() as directory:
@@ -19,13 +19,12 @@ class PublicScoring(unittest.TestCase):
             inputs.score(path / "names.json", path / "texts.json")
             result = inputs.load(path / "names.json")
         profile = inputs.load(inputs.PARITY / "reference/qwen3-asr-quant-profile.json")
-        expected = {key: value["fp32"] for key, value in profile["quality"]["measurements"].items()
-                    if key.startswith("earnings/")}
+        expected = {key: value["fp32"] for key, value in profile["quality"]["names"].items()}
+        self.assertEqual(set(expected), {"earnings-listed", "earnings-unlisted"})
         self.assertEqual(set(result["names"]), set(expected))
         for key, sealed in expected.items():
             measured = result["names"][key]["engine"]
             self.assertEqual(measured, {k: sealed[k] for k in ("hits", "occurrences", "false")})
-        self.assertEqual(result["control_pairs"], 1200)
         self.assertEqual(result["forbidden_name_probes"], 1)
         # The FP32 reference says each single-name probe's own noun; that is
         # speech, not a listed name leaking into the transcript.

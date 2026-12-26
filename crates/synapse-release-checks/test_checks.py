@@ -80,6 +80,28 @@ class ReleaseChecks(unittest.TestCase):
         self.assertEqual(set(self.cells()) - set(check.benchmark_cells(self.root)), speech)
         self.assertTrue(speech <= set(self.cells()))
 
+    def test_only_qwen_asr_backends_with_outdated_pins_need_fresh_results(self):
+        rows = {'metal': 'metal-m5', 'cuda': 'cuda-linux-nvidia', 'vulkan': 'vulkan-linux-amd'}
+        self.catalog['models'].append({'id': check.QWEN_ASR, 'task': 'transcribe', 'backends': [
+            {'backend': backend, 'fingerprint': f'{backend}-current', 'asr': {'revision': f'{backend}-v2'}}
+            for backend in rows]})
+        self.write_catalog()
+        evidence = self.root / 'docs/evidence/certification'
+        for backend, row in rows.items():
+            path = evidence / RELEASE / row / f'{check.QWEN_ASR}.json'
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({'model': check.QWEN_ASR, 'row_id': row,
+                                        'fingerprint': f'{backend}-current',
+                                        'engine_revision': f'{backend}-v2' if backend == 'metal' else 'old'}))
+        with self.assertRaisesRegex(ValueError, r'current Qwen3-ASR certification: cuda \(cuda-v2\), vulkan \(vulkan-v2\)$'):
+            check.qwen_asr_boundaries(self.root, evidence)
+        for backend in ('cuda', 'vulkan'):
+            path = evidence / RELEASE / rows[backend] / f'{check.QWEN_ASR}.json'
+            record = check.load(path)
+            record['engine_revision'] = f'{backend}-v2'
+            path.write_text(json.dumps(record))
+        check.qwen_asr_boundaries(self.root, evidence)
+
     def test_variant_adds_a_certification_key_without_a_second_benchmark_model(self):
         legacy = self.cells()
         benchmark = check.benchmark_cells(self.root)

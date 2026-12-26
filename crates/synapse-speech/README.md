@@ -158,7 +158,7 @@ cover caller prompts, literal markers, Unicode, hints, trimming, and the
 case-sensitive split. The feature-off test inspects Cargo's
 normal dependency graph to keep the Parakeet-only dependency boundary explicit.
 
-For all 6,559 executable cases (1,556 distinct PCM tensors), reconstruct the
+For all 184 executable cases in the windowed public reference, reconstruct the
 public corpus recipes into a mirror containing `<recording-key>.pcm` and
 `<mel-sha256>.mel`, both row-major little-endian f32. The recording keys are from
 `bench/parity/reference/qwen3-asr-corpus.json`, and the mel seals and exact input

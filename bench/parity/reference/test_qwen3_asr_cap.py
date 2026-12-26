@@ -2,7 +2,6 @@
 
 from contextlib import nullcontext, redirect_stdout
 import io
-import json
 import math
 from pathlib import Path
 import sys
@@ -14,8 +13,7 @@ from unittest.mock import patch
 
 from qwen3_asr_corpus import PROVISIONAL_SLOPE, audio_tokens, calibration_trace, token_rate_report
 from qwen3_asr_reference import Reference
-from run_qwen3_asr_full import run_sequence
-from test_qwen3_asr_full import policy, row
+from run_qwen3_asr_windows import fp32_receipts
 
 HERE = Path(__file__).resolve().parent
 
@@ -138,9 +136,9 @@ class CappedModelReference(unittest.TestCase):
         reference.processor = Processor()
         reference.wrapper = SimpleNamespace(_build_text_prompt=lambda *_args: "template")
         reference.stop_ids = [151643, 151645]
-        reference.generation_policy = policy()
+        reference.generation_policy = {"do_sample": False}
         reference.model = FakeModel(reference)
-        case = {"id": "reciting-list", "split": "earnings22-test-200", "tier": 300,
+        case = {"id": "reciting-list", "split": "earnings22-test-200", "tier": 30,
                 "sample_count": 32000, "ground_truth": "public", "terms": ["public term"]}
         utils = ModuleType("qwen_asr.inference.utils")
         setattr(utils, "parse_asr_output", lambda raw, user_language=None: ("Greek", raw.split("<asr_text>", 1)[1]))
@@ -149,23 +147,24 @@ class CappedModelReference(unittest.TestCase):
                    "qwen_asr.inference.utils": utils}
         with tempfile.TemporaryDirectory(dir=HERE.parent) as directory, patch.dict(sys.modules, modules), redirect_stdout(io.StringIO()):
             output = Path(directory)
-            run_sequence(output, [case], "shard-0", {"corpus_sha256": "a" * 64,
-                         "reference_rules_sha256": "b" * 64}, lambda _directory: reference,
-                         lambda _case, _cache: FakeAudio())
-            trace = json.loads((output / "traces/reciting-list.json").read_text())
+            trace = reference.run(case, FakeAudio(), output, PROVISIONAL_SLOPE)
+            fp32_receipts(output, case, trace)
             self.assertEqual(trace["stop_reason"], "cap")
             self.assertEqual(trace["cap"], 114)
             self.assertEqual(trace["tokens_per_second"], PROVISIONAL_SLOPE)
             self.assertEqual(trace["generated_ids"], reference.model.unbounded_ids[:114])
             self.assertEqual(len(trace["top_two_margins"]), 114)
             self.assertGreater(len(reference.model.unbounded_ids), trace["cap"])
-            report = token_rate_report([row("stopped", samples=32000, speech_tokens=6), calibration_trace(trace, case)])
+            stopped = {**trace, "id": "stopped", "split": "librispeech-test-clean", "tier": None,
+                       "context_tokens": 0, "has_name_list": False, "stop_reason": "stop",
+                       "generated_ids": [11528, 17860, 151704] + [10] * 5 + [151645]}
+            report = token_rate_report([stopped, calibration_trace(trace, case)])
             self.assertEqual(report["measured_tokens_per_second"], 6)
             self.assertEqual(report["tokens_per_second"], 25)
             self.assertEqual(report["speech_fixtures"], 1)
             self.assertEqual(report["complete_cap_checked_fixtures"], 1)
             self.assertEqual(report["capped_fixtures"]["ids"], ["reciting-list"])
-            self.assertEqual(report["capped_fixtures"]["by_split"]["earnings22-test-200"]["by_tier"]["300"],
+            self.assertEqual(report["capped_fixtures"]["by_split"]["earnings22-test-200"]["by_tier"]["30"],
                              {"count": 1, "ids": ["reciting-list"]})
 
 

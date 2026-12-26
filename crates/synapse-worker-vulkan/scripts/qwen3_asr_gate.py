@@ -31,7 +31,7 @@ PREFILL_CHUNK = 256  # src/asr/request.rs PREFILL_CHUNK
 DECODE_PROGRESS = 16  # src/asr/request.rs DECODE_PROGRESS_INTERVAL
 SMOKE = (
     "frontend-short", "frontend-sub-100-remainder", "frontend-over-30s",
-    "librispeech-test-clean-1089-134686-0001", "single-name-8555-292519-0002",
+    "librispeech-test-clean-1089-134686-0001", "single-name-1188-133604-0038",
     "near-silence-00", "noise-00", "long-form-120-list", "long-form-570-list", "over-limit",
 )
 STOP = {151643, 151645}
@@ -452,7 +452,7 @@ def gate(args, case_ids, cases, teachers, profile, manifest, revision):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", required=True, type=Path)
-    parser.add_argument("--teacher", required=True, type=Path, help="generated/teacher from the sealed public bundle")
+    parser.add_argument("--teacher", required=True, type=Path, help="q8 directory from the sealed windowed reference run")
     parser.add_argument("--tensors", required=True, type=Path, help="FP32 external tensor cache root")
     parser.add_argument("--weights", required=True, type=Path, help="directory containing the three derived files")
     parser.add_argument("--output", required=True, type=Path, help="new evidence directory")

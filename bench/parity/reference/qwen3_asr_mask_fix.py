@@ -1,4 +1,8 @@
-"""Pass qwen-asr 0.0.6's ragged audio windows to eager attention."""
+"""Pass qwen-asr 0.0.6's ragged audio windows to attention on the CPU.
+
+The package asks for eager attention, but its audio tower ends up with sdpa.
+Neither gets a mask: only flash attention receives the windows.
+"""
 
 REVISION = "synapse-qwen3-asr-mask-fix-v1"
 
@@ -6,8 +10,8 @@ REVISION = "synapse-qwen3-asr-mask-fix-v1"
 def install(tower):
     import torch
 
-    if tower.config._attn_implementation != "eager":
-        raise ValueError("the CPU audio mask fix requires eager attention")
+    if tower.config._attn_implementation not in ("eager", "sdpa"):
+        raise ValueError("the CPU audio mask fix requires eager or sdpa attention")
     forward = tower.forward
     mask = None
 

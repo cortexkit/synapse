@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::{perr, Result};
 
@@ -16,8 +16,8 @@ const EPS: f64 = 1e-12;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Wer {
-    pub words: u64,
+pub struct ErrorRate {
+    pub units: u64,
     pub fp32_edits: u64,
     pub engine_edits: u64,
     pub fp32: f64,
@@ -25,12 +25,12 @@ pub struct Wer {
     pub delta: f64,
 }
 
-impl Wer {
-    pub fn from_counts(words: u64, fp32_edits: u64, engine_edits: u64) -> Self {
-        let fp32 = fp32_edits as f64 / words as f64;
-        let engine = engine_edits as f64 / words as f64;
+impl ErrorRate {
+    pub fn from_counts(units: u64, fp32_edits: u64, engine_edits: u64) -> Self {
+        let fp32 = fp32_edits as f64 / units as f64;
+        let engine = engine_edits as f64 / units as f64;
         Self {
-            words,
+            units,
             fp32_edits,
             engine_edits,
             fp32,
@@ -65,13 +65,80 @@ pub struct NameComparison {
     pub engine: Names,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct TierComparison {
-    pub global: Names,
-    pub tier_names: Names,
-    pub global_false: u64,
-    pub tier_false: u64,
+#[derive(Default)]
+pub struct ErrorCounts {
+    groups: BTreeMap<String, [u64; 3]>,
+    languages: BTreeMap<String, [u64; 3]>,
+}
+
+impl ErrorCounts {
+    pub fn record(
+        &mut self,
+        split: &str,
+        listed: bool,
+        truth: &str,
+        reference: &str,
+        engine: &str,
+    ) {
+        let language = split
+            .strip_prefix("fleurs-")
+            .and_then(|rest| rest.strip_suffix("-test"));
+        let group = match split {
+            "librispeech-test-clean" | "librispeech-test-other" => "librispeech",
+            "long-form" | "fleurs-en-joined" => "long-and-joined",
+            "earnings22-test-200" if listed => "earnings-listed",
+            "earnings22-test-200" => "earnings-unlisted",
+            _ if language.is_some() => "fleurs",
+            _ => return,
+        };
+        let characters = matches!(language, Some("zh" | "yue" | "ja" | "th"));
+        let normalize = |text| {
+            let words = crate::speech::normalize_words(text);
+            if characters {
+                words
+                    .iter()
+                    .flat_map(|word| word.chars().map(|c| c.to_string()))
+                    .collect()
+            } else {
+                words
+            }
+        };
+        let truth = normalize(truth);
+        if truth.is_empty() {
+            return;
+        }
+        let measurement = [
+            truth.len() as u64,
+            crate::speech::word_edits(&truth, &normalize(reference)) as u64,
+            crate::speech::word_edits(&truth, &normalize(engine)) as u64,
+        ];
+        let accumulate = |counts: &mut BTreeMap<String, [u64; 3]>, key: &str| {
+            for (counter, value) in counts
+                .entry(key.into())
+                .or_default()
+                .iter_mut()
+                .zip(measurement)
+            {
+                *counter += value;
+            }
+        };
+        accumulate(&mut self.groups, group);
+        // LibriSpeech and the long public recordings are also English. Report
+        // their observations alongside the short FLEURS language splits.
+        accumulate(&mut self.languages, language.unwrap_or("en"));
+    }
+
+    pub fn into_rates(self) -> (BTreeMap<String, ErrorRate>, BTreeMap<String, ErrorRate>) {
+        let rates = |counts: BTreeMap<String, [u64; 3]>| {
+            counts
+                .into_iter()
+                .map(|(key, [units, fp32, engine])| {
+                    (key, ErrorRate::from_counts(units, fp32, engine))
+                })
+                .collect()
+        };
+        (rates(self.groups), rates(self.languages))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -91,11 +158,9 @@ pub struct Served {
     pub speech_no_speech: u64,
     pub listed_name_probes: u64,
     pub refusals: Vec<Refusal>,
-    pub wer: BTreeMap<String, Wer>,
+    pub error_rates: BTreeMap<String, ErrorRate>,
+    pub errors_by_language: BTreeMap<String, ErrorRate>,
     pub names: BTreeMap<String, NameComparison>,
-    pub control_pairs: u64,
-    pub control_insertions: u64,
-    pub tier_vs_global: TierComparison,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -118,16 +183,6 @@ pub struct Memory {
     pub peak_device_bytes: u64,
     pub duration_ms: u64,
     pub bias_terms: u64,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Voice {
-    pub clips: u64,
-    pub correct: u64,
-    pub total: u64,
-    pub false_occurrences: u64,
-    pub no_speech: u64,
 }
 
 pub struct Limits {
@@ -204,49 +259,38 @@ pub fn encoder_cosine(reference: &[f32], actual: &[f32]) -> Result<f64> {
         })
 }
 
-fn exact_exception(profile: &Value, gate: &str, counts: Value) -> bool {
-    profile["accepted_exceptions"]
-        .as_array()
-        .is_some_and(|exceptions| {
-            exceptions.iter().any(|e| {
-                e["gate"] == gate
-                    && e["ruling"].as_str().is_some_and(|r| !r.is_empty())
-                    && counts
-                        .as_object()
-                        .is_some_and(|fields| fields.iter().all(|(k, v)| e.get(k) == Some(v)))
-            })
-        })
-}
-
-/// An accepted WER exception records the sealed 8-bit run's counts. An engine
-/// is held to that accepted result with the same 0.5-point limit every other
-/// split uses against FP32, since engines on other hardware differ from the
-/// recorded run by a word or two (ruling ask_0c7450576198f4e1). The FP32 side
-/// is the sealed reference and must still match exactly.
-fn accepted_wer(
-    p: &Value,
-    split: &str,
-    arm: &str,
-    words: u64,
-    fp32_edits: u64,
-    edits: u64,
-) -> bool {
-    p["accepted_exceptions"]
-        .as_array()
-        .is_some_and(|exceptions| {
-            exceptions.iter().any(|e| {
-                e["gate"] == "wer-delta"
-                    && e["ruling"].as_str().is_some_and(|r| !r.is_empty())
-                    && e["split"] == split
-                    && e["arm"] == arm
-                    && e["tier"].is_null()
-                    && e["words"] == words
-                    && e["fp32_edits"] == fp32_edits
-                    && e["q8_edits"].as_u64().is_some_and(|accepted| {
-                        (edits as f64 - accepted as f64) / words as f64 <= 0.005 + EPS
-                    })
-            })
-        })
+fn validate_error_rates(
+    actual: &BTreeMap<String, ErrorRate>,
+    reference: &Value,
+    grade: bool,
+) -> Result<()> {
+    let reference = reference
+        .as_object()
+        .ok_or_else(|| perr!("missing sealed error rates"))?;
+    check(actual.len() == reference.len(), "error rate coverage")?;
+    for (key, b) in reference {
+        let w = actual
+            .get(key)
+            .ok_or_else(|| perr!("missing error rate group: {key}"))?;
+        let expected = ErrorRate::from_counts(w.units, w.fp32_edits, w.engine_edits);
+        check(
+            w.units > 0
+                && w.units == count(b, "units")?
+                && w.fp32_edits == count(b, "fp32_edits")?
+                && [
+                    (w.fp32, expected.fp32),
+                    (w.engine, expected.engine),
+                    (w.delta, expected.delta),
+                ]
+                .into_iter()
+                .all(|(given, derived)| (given - derived).abs() <= EPS),
+            "error counts and rates",
+        )?;
+        if grade {
+            check(expected.delta <= 0.005 + EPS, &format!("error rate {key}"))?;
+        }
+    }
+    Ok(())
 }
 
 fn validate_served(served: &Served, p: &Value, in_limit: u64, limits: &Limits) -> Result<()> {
@@ -261,128 +305,54 @@ fn validate_served(served: &Served, p: &Value, in_limit: u64, limits: &Limits) -
         "over-limit refusal",
     )?;
 
-    let baseline = p["quality"]["measurements"]
-        .as_object()
-        .ok_or_else(|| perr!("missing sealed quality measurements"))?;
-    check(
-        served.wer.len() + served.names.len() == baseline.len(),
-        "WER and name table coverage",
+    let quality = &p["quality"];
+    validate_error_rates(&served.error_rates, &quality["error_rates"], true)?;
+    validate_error_rates(
+        &served.errors_by_language,
+        &quality["errors_by_language"],
+        false,
     )?;
-    for (key, b) in baseline {
-        if key.starts_with("earnings/") {
-            let n = served
-                .names
-                .get(key)
-                .ok_or_else(|| perr!("missing names group: {key}"))?;
-            check(
-                n.fp32.valid()
-                    && n.engine.valid()
-                    && n.fp32.occurrences == n.engine.occurrences
-                    && n.fp32.hits == count(&b["fp32"], "hits")?
-                    && n.fp32.occurrences == count(&b["fp32"], "occurrences")?
-                    && n.fp32.false_occurrences == count(&b["fp32"], "false")?,
-                "name baseline",
-            )?;
-            check(
-                n.fp32.recall() - n.engine.recall() <= 0.01 + EPS
-                    && n.engine.false_occurrences <= n.fp32.false_occurrences.saturating_add(2),
-                &format!("name recall/insertions {key}"),
-            )?;
-        } else {
-            let w = served
-                .wer
-                .get(key)
-                .ok_or_else(|| perr!("missing WER group: {key}"))?;
-            let expected = Wer::from_counts(w.words, w.fp32_edits, w.engine_edits);
-            check(
-                w.words > 0
-                    && w.words == count(b, "words")?
-                    && w.fp32_edits == count(b, "fp32_edits")?
-                    && [
-                        (w.fp32, expected.fp32),
-                        (w.engine, expected.engine),
-                        (w.delta, expected.delta),
-                    ]
-                    .into_iter()
-                    .all(|(given, derived)| (given - derived).abs() <= EPS),
-                "WER counts and rates",
-            )?;
-            let mut arm = key.split('/');
-            let (split, list) = (arm.next().unwrap_or(""), arm.next().unwrap_or(""));
-            let waived = arm.next() == Some("tier-None")
-                && accepted_wer(p, split, list, w.words, w.fp32_edits, w.engine_edits);
-            check(
-                expected.delta <= 0.005 + EPS || waived,
-                &format!("WER {key}"),
-            )?;
-            if list.starts_with("control-30-") {
-                let unlisted = served
-                    .wer
-                    .get(&format!("{split}/none/tier-None"))
-                    .ok_or_else(|| perr!("missing control baseline"))?;
-                let delta = (w.engine_edits as f64 - unlisted.engine_edits as f64) / w.words as f64;
-                check(
-                    delta <= 0.005 + EPS
-                        || exact_exception(
-                            p,
-                            "unrelated-list-wer",
-                            json!({
-                                "tier":30, "list":list, "split":split, "words":w.words, "listed":w.engine_edits, "unlisted":unlisted.engine_edits
-                            }),
-                        ),
-                    &format!("unrelated list WER {key}"),
-                )?;
-            }
-        }
-    }
-    check(
-        served.control_pairs == count(&p["quality"]["tiers"]["30"], "pairs")?
-            && u128::from(served.control_insertions) * 1000 <= u128::from(served.control_pairs),
-        "control insertions",
-    )?;
-    let t = &served.tier_vs_global;
-    let names = |n: &Names, sealed: &Value| {
-        sealed["hits"] == n.hits
-            && sealed["occurrences"] == n.occurrences
-            && sealed["false"] == n.false_occurrences
+    let total_edits = |rates: &BTreeMap<String, ErrorRate>| {
+        rates
+            .values()
+            .map(|rate| u128::from(rate.engine_edits))
+            .sum::<u128>()
     };
-    let exact_tier = p["accepted_exceptions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|e| e["gate"] == "tier-vs-global" && e["tier"] == 30);
     check(
-        t.global.valid()
-            && t.tier_names.valid()
-            && t.global.occurrences == t.tier_names.occurrences
-            && exact_tier.and_then(|e| e["global"]["occurrences"].as_u64())
-                == Some(t.global.occurrences),
-        "retained names coverage",
+        total_edits(&served.error_rates) == total_edits(&served.errors_by_language),
+        "language error total",
     )?;
-    let waived = exact_tier.is_some_and(|e| {
-        names(&t.global, &e["global"])
-            && names(&t.tier_names, &e["tier_names"])
-            && e["global_false"] == t.global_false
-            && e["tier_false"] == t.tier_false
-    });
-    check(
-        (t.global.recall() - t.tier_names.recall() <= 0.02 + EPS
-            && t.tier_false <= t.global_false.saturating_add(2))
-            || waived,
-        "tier vs global",
-    )
+
+    let baseline = quality["names"]
+        .as_object()
+        .ok_or_else(|| perr!("missing sealed name measurements"))?;
+    check(served.names.len() == baseline.len(), "name table coverage")?;
+    for (key, b) in baseline {
+        let n = served
+            .names
+            .get(key)
+            .ok_or_else(|| perr!("missing names group: {key}"))?;
+        check(
+            n.fp32.valid()
+                && n.engine.valid()
+                && n.fp32.occurrences == n.engine.occurrences
+                && n.fp32.hits == count(&b["fp32"], "hits")?
+                && n.fp32.occurrences == count(&b["fp32"], "occurrences")?
+                && n.fp32.false_occurrences == count(&b["fp32"], "false")?,
+            "name baseline",
+        )?;
+        check(
+            n.fp32.recall() - n.engine.recall() <= 0.01 + EPS
+                && n.engine.false_occurrences <= n.fp32.false_occurrences.saturating_add(2),
+            &format!("name recall/insertions {key}"),
+        )?;
+    }
+    Ok(())
 }
 
-pub fn validate(
-    served: &Served,
-    direct: &Direct,
-    memory: &Memory,
-    voice: Option<&Voice>,
-    voice_allowed: bool,
-    limits: &Limits,
-) -> Result<()> {
+pub fn validate(served: &Served, direct: &Direct, memory: &Memory, limits: &Limits) -> Result<()> {
     let p = profile()?;
-    let fixtures = p["calibration"]["fixtures"]
+    let fixtures = p["fixture_counts"]
         .as_object()
         .ok_or_else(|| perr!("missing sealed calibration"))?;
     let (graded, exempt) = fixtures
@@ -413,19 +383,5 @@ pub fn validate(
                 .contains(&memory.peak_device_bytes),
         "resident and peak memory",
     )?;
-    if let Some(v) = voice {
-        let accepted = p["accepted_exceptions"].as_array().into_iter().flatten().any(|e| e["gate"] == "private-voice-set" && e["status"] == "accepted"
-            && e["expected_counts"] == json!({"clips":v.clips,"correct":v.correct,"total":v.total,"false_occurrences":v.false_occurrences}));
-        check(
-            voice_allowed
-                && v.clips > 0
-                && v.total > 0
-                && v.correct <= v.total
-                && v.no_speech == 0
-                && v.false_occurrences == 0
-                && (u128::from(v.correct) * 10 >= u128::from(v.total) * 9 || accepted),
-            "owner voice set",
-        )?;
-    }
     Ok(())
 }

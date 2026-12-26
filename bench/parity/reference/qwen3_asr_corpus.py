@@ -5,20 +5,10 @@ from fractions import Fraction
 import json
 import math
 from pathlib import Path
-import random
 import re
 
 SLUG = "qwen3-asr-1.7b"
-SEED = 20261119
-TIERS = (30, 100, 300)
 PROVISIONAL_SLOPE = 25
-EARNINGS_REVISION = "59d7f94771cc197984d8038e494c83abeff87282"
-EARNINGS_SOURCE = {
-    "url": "https://huggingface.co/datasets/argmaxinc/contextual-earnings22/resolve/"
-    + EARNINGS_REVISION + "/data/test-00000-of-00001.parquet",
-    "sha256": "4d43471525d8df72930629da0b3dfe20d03b5442f04fd7abedf9df9d301661ec",
-    "bytes": 356824211,
-}
 
 
 def dump(path, value):
@@ -78,43 +68,6 @@ def occurs(term, reference):
                for normalized in map(score_normalize, term.split("|")))
 
 
-def stable_seed(label):
-    return int.from_bytes(hashlib.sha256(f"{SEED}:{label}".encode()).digest()[:8], "big")
-
-
-def distractors(pool, references, count, label, excluded=()):
-    if count == 0:
-        return []
-    excluded = {score_normalize(term) for term in excluded}
-    candidates = sorted(set(pool))
-    random.Random(stable_seed(label)).shuffle(candidates)
-    selected = []
-    for term in candidates:
-        normalized = score_normalize(term)
-        if not normalized or normalized in excluded or any(occurs(term, ref) for ref in references):
-            continue
-        selected.append(term)
-        excluded.add(normalized)
-        if len(selected) == count:
-            return selected
-    raise ValueError(f"insufficient public distractors for {label}: {len(selected)} < {count}")
-
-
-def tier_list(row, pool, tier):
-    retained = row["global_terms"][:tier]
-    padding = distractors(pool, [row["ground_truth"]], tier - len(retained),
-                          f"earnings:{row['id']}:{tier}", retained)
-    terms = retained + padding
-    vocabulary = list(dict.fromkeys(row["vocabulary"] + padding))
-    return {"terms": terms, "padding_terms": padding, "vocabulary": vocabulary,
-            "retained_terms": retained}
-
-
-def control_lists(controls, pool, tier):
-    references = [row["ground_truth"] for row in controls]
-    return [distractors(pool, references, tier, f"control:{tier}:{i}") for i in range(3)]
-
-
 def audio_tokens(valid_mel_frames):
     if valid_mel_frames < 0:
         raise ValueError("negative mel frame count")
@@ -132,9 +85,9 @@ def capped_fixture_report(traces):
         return {"count": len(ids), "ids": ids}
     def tiers(rows):
         return {label: summary([row for row in rows if row.get("tier") == tier])
-                for label, tier in (("none", None), ("30", 30), ("100", 100), ("300", 300))}
+                for label, tier in (("none", None), ("30", 30))}
     if len({row["id"] for row in traces}) != len(traces) or any(
-            row.get("tier") not in (None, 30, 100, 300) for row in traces):
+            row.get("tier") not in (None, 30) for row in traces):
         raise ValueError("duplicate capped-report fixture or unknown tier")
     splits = {}
     for split in sorted({row["split"] for row in traces}):
@@ -196,30 +149,3 @@ def token_rate_report(rows):
             "kv_positions_without_bias": ten_minute_audio + template + cap,
             "kv_positions_at_2048_bias_tokens": ten_minute_audio + template + 2048 + cap,
             "bias_budget_note": "2048 is an upper-bound sizing scenario, not a selected engine bias limit"}
-
-
-def validate_annotations(annotations, candidates):
-    """Require a contiguous, seeded review prefix ending at the 50th acceptance."""
-    by_id = {row["utterance_id"]: row for row in candidates}
-    order = sorted(by_id)
-    random.Random(SEED).shuffle(order)
-    reviews = annotations["reviews"]
-    if annotations["seed"] != SEED or [r["utterance_id"] for r in reviews] != order[:len(reviews)]:
-        raise ValueError("curation is not the seeded review prefix")
-    accepted = []
-    for review in reviews:
-        if "reason" in review:
-            if review["reason"] not in ("none", "multiple", "ambiguous"):
-                raise ValueError("unknown rejection reason")
-            continue
-        row = by_id[review["utterance_id"]]
-        start, end = review["word_span"]
-        words = row["ground_truth"].split()
-        if not (0 <= start < end <= len(words)) or " ".join(words[start:end]) != review["noun"]:
-            raise ValueError("curated name does not match its reference word span")
-        accepted.append((row, review))
-        if len(accepted) == 50 and review is not reviews[-1]:
-            raise ValueError("curation continued beyond its 50th acceptance")
-    if len(accepted) != 50:
-        raise ValueError("exactly 50 accepted single-name utterances are required")
-    return accepted

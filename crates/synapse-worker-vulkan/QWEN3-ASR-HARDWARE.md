@@ -6,8 +6,8 @@ run the Parakeet companion, or use private recordings. The runner needs Python
 
 Inputs, all outside git:
 
-- `TEACHER`: the `generated/teacher` directory produced by the public
-  [Q8_0 quantization gate](../../bench/parity/reference/QUANT-GATE.md). The runner
+- `TEACHER`: `q8/` from the sealed public
+  [windowed reference](../../bench/parity/reference/QWEN3-ASR.md). The runner
   verifies the aggregate teacher hash even for smoke runs.
 - `TENSORS`: the FP32 external tensor cache root (containing `qwen3-asr-1.7b/`).
   Mel and encoder bytes are checked against the pinned FP32 traces on each case.
@@ -31,7 +31,7 @@ python3 crates/synapse-worker-vulkan/scripts/qwen3_asr_gate.py \
 
 The named cases are `frontend-short`, `frontend-sub-100-remainder`,
 `frontend-over-30s`, `librispeech-test-clean-1089-134686-0001`,
-`single-name-8555-292519-0002`, `near-silence-00`, `noise-00`,
+`single-name-1188-133604-0038`, `near-silence-00`, `noise-00`,
 `long-form-120-list`, `long-form-570-list`, and `over-limit`. Use `--case ID` for
 a focused diagnosis; it is not acceptance coverage. MoltenVK is a smoke run,
 not a release-validation run. It reports RSS and Vulkan driver allocation requirements;

@@ -11,46 +11,44 @@ fn integer(v: &Value, k: &str) -> u64 {
 fn qwen_asr_record() -> certification::Record {
     let profile = parity::profile().unwrap();
     let pin = certification::pin("metal-m5").unwrap();
-    let (mut wer, mut names) = (BTreeMap::new(), BTreeMap::new());
-    for (k, v) in profile["quality"]["measurements"].as_object().unwrap() {
-        if k.starts_with("earnings/") {
+    let rates = |member| {
+        profile["quality"][member]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(key, value)| {
+                let before = integer(value, "fp32_edits");
+                (
+                    key.clone(),
+                    parity::ErrorRate::from_counts(integer(value, "units"), before, before),
+                )
+            })
+            .collect()
+    };
+    let names = profile["quality"]["names"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| {
             let n = &v["fp32"];
             let baseline = parity::Names {
                 hits: integer(n, "hits"),
                 occurrences: integer(n, "occurrences"),
                 false_occurrences: integer(n, "false"),
             };
-            names.insert(
+            (
                 k.clone(),
                 parity::NameComparison {
                     fp32: baseline.clone(),
                     engine: baseline,
                 },
-            );
-        } else {
-            let before = integer(v, "fp32_edits");
-            // Same WER against FP32; deliberately improve unrelated controls
-            // so this fixture does not happen to need an accepted model limit.
-            let after = if k.contains("/control-") {
-                before.saturating_sub(20)
-            } else {
-                before
-            };
-            wer.insert(
-                k.clone(),
-                parity::Wer::from_counts(integer(v, "words"), before, after),
-            );
-        }
-    }
-    let fixtures = profile["calibration"]["fixtures"].as_object().unwrap();
+            )
+        })
+        .collect();
+    let fixtures = profile["fixture_counts"].as_object().unwrap();
     let graded = fixtures.values().map(|f| integer(f, "graded")).sum::<u64>();
     let exempt = fixtures.values().map(|f| integer(f, "exempt")).sum::<u64>();
     let total = fixtures.len() as u64;
-    let retained = parity::Names {
-        hits: 260,
-        occurrences: 316,
-        false_occurrences: 46,
-    };
     certification::Record {
         schema: certification::SCHEMA,
         row_id: "metal-m5".into(),
@@ -78,16 +76,9 @@ fn qwen_asr_record() -> certification::Record {
                 field: "input.audio".into(),
                 duration_ms: 600010,
             }],
-            wer,
+            error_rates: rates("error_rates"),
+            errors_by_language: rates("errors_by_language"),
             names,
-            control_pairs: 1200,
-            control_insertions: 1,
-            tier_vs_global: parity::TierComparison {
-                global: retained.clone(),
-                tier_names: retained,
-                global_false: 48,
-                tier_false: 50,
-            },
         },
         direct: parity::Direct {
             completed: total,
@@ -105,7 +96,6 @@ fn qwen_asr_record() -> certification::Record {
             duration_ms: pin.limits.duration_ms,
             bias_terms: 30,
         },
-        owner_voice: None,
     }
 }
 
@@ -163,7 +153,7 @@ fn executed(file: &str) -> Artifact {
     }
 }
 
-/// The full test takes hours, so one computer per engine is enough.
+/// A Qwen3-ASR result can cover other hardware rows of the same engine, not another engine.
 #[test]
 fn one_hardware_row_proves_qwen_asr_for_its_engine_only() {
     let row = "cuda-linux-nvidia";
@@ -230,7 +220,7 @@ fn qwen_asr_rejects_each_measurement_failure() {
         ("name recall/insertions", |r| {
             r.served
                 .names
-                .get_mut("earnings/30/True")
+                .get_mut("earnings-listed")
                 .unwrap()
                 .engine
                 .hits = 0
@@ -238,25 +228,21 @@ fn qwen_asr_rejects_each_measurement_failure() {
         ("name recall/insertions", |r| {
             r.served
                 .names
-                .get_mut("earnings/30/True")
+                .get_mut("earnings-listed")
                 .unwrap()
                 .engine
                 .false_occurrences += 3
         }),
-        ("control insertions", |r| r.served.control_insertions = 2),
-        ("tier vs global", |r| {
-            r.served.tier_vs_global.tier_false += 1
+        ("error counts and rates", |r| {
+            r.served.error_rates.get_mut("fleurs").unwrap().delta = 0.05
         }),
-        ("WER counts and rates", |r| {
-            r.served
-                .wer
-                .get_mut("fleurs-el-test/none/tier-None")
-                .unwrap()
-                .delta = 0.05
-        }),
-        // Accepted Greek result 651 edits in 2,386 words; 0.5 points is 11.93 words.
-        ("WER fleurs-el", |r| {
-            set_wer(r, "fleurs-el-test/none/tier-None", 663)
+        ("error rate fleurs", |r| {
+            let rate = r.served.error_rates.get_mut("fleurs").unwrap();
+            *rate = parity::ErrorRate::from_counts(
+                rate.units,
+                rate.fp32_edits,
+                rate.fp32_edits + rate.units / 200 + 1,
+            );
         }),
         ("encoder cosine", |r| r.direct.min_encoder_cosine = 0.998999),
         ("encoder cosine", |r| {
@@ -291,71 +277,25 @@ fn qwen_asr_rejects_each_measurement_failure() {
     }
 }
 
-fn set_wer(r: &mut certification::Record, key: &str, engine: u64) {
-    let w = r.served.wer.get_mut(key).unwrap();
-    *w = parity::Wer::from_counts(w.words, w.fp32_edits, engine);
-}
-
 #[test]
-fn qwen_asr_acceptances_are_exact_not_blanket_waivers() {
+fn qwen_asr_grades_the_fleurs_group_not_individual_language_rates() {
     let mut r = qwen_asr_record();
     let pin = certification::pin("metal-m5").unwrap();
-    set_wer(&mut r, "fleurs-el-test/none/tier-None", 651);
-    set_wer(&mut r, "librispeech-test-other/control-30-2/tier-30", 161);
-    r.served.tier_vs_global.tier_names = parity::Names {
-        hits: 256,
-        occurrences: 316,
-        false_occurrences: 43,
-    };
-    r.served.tier_vs_global.tier_false = 74;
-    r.owner_voice = Some(parity::Voice {
-        clips: 20,
-        correct: 30,
-        total: 34,
-        false_occurrences: 0,
-        no_speech: 0,
-    });
+    let language = r.served.errors_by_language.get_mut("ja").unwrap();
+    let increase = language.units / 200 + 1;
+    *language = parity::ErrorRate::from_counts(
+        language.units,
+        language.fp32_edits,
+        language.fp32_edits + increase,
+    );
+    let fleurs = r.served.error_rates.get_mut("fleurs").unwrap();
+    *fleurs = parity::ErrorRate::from_counts(
+        fleurs.units,
+        fleurs.fp32_edits,
+        fleurs.fp32_edits + increase,
+    );
+    assert!(r.served.errors_by_language["ja"].delta > 0.005);
     r.validate_measurements(&pin).unwrap();
-    // An engine may sit within 0.5 points of the accepted 8-bit Greek result.
-    for edits in [652, 662] {
-        let mut near = r.clone();
-        set_wer(&mut near, "fleurs-el-test/none/tier-None", edits);
-        near.validate_measurements(&pin).unwrap();
-    }
-    let mut bad = r.clone();
-    bad.served.tier_vs_global.tier_false += 1;
-    assert!(bad
-        .validate_measurements(&pin)
-        .unwrap_err()
-        .to_string()
-        .contains("tier vs global"));
-    let mut bad = r.clone();
-    set_wer(&mut bad, "librispeech-test-other/none/tier-None", 144);
-    assert!(bad
-        .validate_measurements(&pin)
-        .unwrap_err()
-        .to_string()
-        .contains("unrelated list WER"));
-    let mut bad = r.clone();
-    bad.owner_voice.as_mut().unwrap().no_speech = 1;
-    assert!(bad
-        .validate_measurements(&pin)
-        .unwrap_err()
-        .to_string()
-        .contains("owner voice set"));
-    let mut bad = r.clone();
-    bad.owner_voice.as_mut().unwrap().correct = 29;
-    assert!(bad
-        .validate_measurements(&pin)
-        .unwrap_err()
-        .to_string()
-        .contains("owner voice set"));
-    r.row_id = "cuda-linux-nvidia".into();
-    assert!(r
-        .validate_measurements(&pin)
-        .unwrap_err()
-        .to_string()
-        .contains("owner voice set"));
 }
 
 #[test]

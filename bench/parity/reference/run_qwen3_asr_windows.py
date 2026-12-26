@@ -17,7 +17,7 @@ from qwen3_asr_quant import QuantReference, verified_artifacts
 from qwen3_asr_mask_fix import install
 from qwen3_asr_reference import (VERSIONS, Reference, artifact, canonical, generation_stop_reason,
                                  model_pin, pcm, sha256)
-from run_qwen3_asr_full import check_case, check_termination, cpu_facts
+from qwen3_asr_run_checks import check_case, check_termination, cpu_facts
 
 HERE = Path(__file__).resolve().parent
 OLD = HERE.parent / "fixtures" / SLUG
@@ -25,7 +25,7 @@ PROOF = "near-silence-00"
 SOURCE_FILES = (
     "qwen3-asr-reference.json", "requirements-qwen3-asr.txt", "prepare_qwen3_asr_windows.py",
     "qwen3_asr_corpus.py", "qwen3_asr_mask_fix.py", "qwen3_asr_quant.py", "qwen3_asr_reference.py",
-    "run_qwen3_asr_full.py", "run_qwen3_asr_windows.py",
+    "qwen3_asr_run_checks.py", "run_qwen3_asr_windows.py",
 )
 
 
@@ -61,16 +61,24 @@ def input_digest(audio):
     return hashlib.sha256(audio.astype("<f4", copy=False).tobytes()).hexdigest()
 
 
+def verify_tensor(result, tensor):
+    digest = tensor["sha256"]
+    if (len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)
+            or tensor["cache_path"] != f"{SLUG}/{digest}.f32le"):
+        raise ValueError("invalid content-addressed tensor path")
+    path = result / "external" / tensor["cache_path"]
+    if path.stat().st_size != tensor["bytes"] or sha256(path) != digest:
+        raise ValueError(f"tensor receipt differs: {path.name}")
+    return path
+
+
 def fp32_receipts(result, case, trace):
     check_case(trace, case)
     if case.get("refusal"):
         return
     check_termination(trace)
     for key in ("mel", "encoder"):
-        tensor = trace[key]
-        path = result / "external" / tensor["cache_path"]
-        if path.stat().st_size != tensor["bytes"] or sha256(path) != tensor["sha256"]:
-            raise ValueError(f"tensor receipt differs for {case['id']}: {key}")
+        verify_tensor(result, trace[key])
 
 
 def compare_short(row, legacy):

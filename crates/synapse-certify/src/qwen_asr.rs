@@ -4,13 +4,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use synapse_parity::qwen_asr_certification::{
-    self as parity, Direct, Limits, Memory, Served, Voice,
-};
+use synapse_parity::qwen_asr_certification::{self as parity, Direct, Limits, Memory, Served};
 
 use crate::{refuse, Artifact, Catalog, Result};
 
-pub const SCHEMA: u32 = 4;
+pub const SCHEMA: u32 = 5;
 pub const ROWS: [&str; 7] = [
     "metal-m5",
     "cuda-linux-nvidia",
@@ -42,7 +40,6 @@ pub struct Record {
     pub served: Served,
     pub direct: Direct,
     pub memory: Memory,
-    pub owner_voice: Option<Voice>,
 }
 
 pub struct Pin {
@@ -215,17 +212,7 @@ impl Record {
     }
 
     pub fn validate_measurements(&self, pin: &Pin) -> Result<()> {
-        parity::validate(
-            &self.served,
-            &self.direct,
-            &self.memory,
-            self.owner_voice.as_ref(),
-            matches!(
-                self.row_id.as_str(),
-                "metal-m5" | "cuda-windows-nvidia" | "vulkan-windows-nvidia"
-            ),
-            &pin.limits,
-        )
-        .map_err(|e| refuse(e.to_string()))
+        parity::validate(&self.served, &self.direct, &self.memory, &pin.limits)
+            .map_err(|e| refuse(e.to_string()))
     }
 }

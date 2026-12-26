@@ -4,6 +4,7 @@ import argparse
 import os
 import hashlib
 import importlib
+import importlib.util
 import json
 from collections import defaultdict
 from pathlib import Path
@@ -14,7 +15,19 @@ sys.path.insert(0, str(PARITY / "reference"))
 
 corpus_reference = importlib.import_module("qwen3_asr_corpus")
 audio_reference = importlib.import_module("qwen3_asr_reference")
-quant_gate = importlib.import_module("qwen3_asr_quant_gate")
+SCORER_SHA256 = "d73eaa81fba20cc9492a3445a306c0b15bdfe69d322c93a9d7cf06a73aaba8f8"
+
+
+def name_scorer():
+    path = PARITY.parent / "lanes/stt-bias/score.py"
+    if audio_reference.sha256(path) != SCORER_SHA256:
+        raise ValueError("name scorer differs from the pinned score.py")
+    spec = importlib.util.spec_from_file_location("certification_name_scorer", path)
+    if spec is None or spec.loader is None:
+        raise ValueError("name scorer could not be imported")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def load(path):
@@ -63,8 +76,29 @@ def baseline(row):
     return load(PARITY / "fixtures/qwen3-asr-1.7b/traces" / (row["id"] + ".json"))
 
 
+def name_counts(rows, fp32, served, scorer):
+    by_list = defaultdict(list)
+    for row in rows:
+        if row["split"] == "earnings22-test-200":
+            key = "earnings-listed" if row["terms"] else "earnings-unlisted"
+            by_list[key].append(row)
+
+    def totals(rows, texts):
+        result = {"hits": 0, "occurrences": 0, "false": 0}
+        for r in rows:
+            score = scorer.score_clip({"reference": r["ground_truth"], "vocabulary": r["vocabulary"],
+                                       "expected": []}, texts[r["id"]])
+            result["hits"] += score["term_hits"]
+            result["occurrences"] += score["term_occurrences"]
+            result["false"] += score["false_insertions"]
+        return result
+
+    return {key: {"fp32": totals(group, fp32), "engine": totals(group, served)}
+            for key, group in by_list.items()}
+
+
 def score(output_file, texts_file):
-    scorer = quant_gate.name_scorer()
+    scorer = name_scorer()
     texts = load(texts_file)
     rows = [r for r in cases() if not r.get("refusal")]
     # A rehearsal (SYNAPSE_ASR_REHEARSAL_CASES) scores only the cases it ran;
@@ -74,19 +108,6 @@ def score(output_file, texts_file):
     if set(texts) != {r["id"] for r in rows}:
         raise ValueError("incomplete public observations")
 
-    def totals(rows, texts, vocabulary=None):
-        result = {"hits": 0, "occurrences": 0, "false": 0}
-        for r in rows:
-            vocab = vocabulary(r) if vocabulary else r.get("vocabulary", r["terms"])
-            score = scorer.score_clip({"reference": r["ground_truth"], "vocabulary": vocab,
-                                       "expected": []}, texts[r["id"]])
-            result["hits"] += score["term_hits"]
-            result["occurrences"] += score["term_occurrences"]
-            result["false"] += score["false_insertions"]
-        return result
-
-    names = defaultdict(list)
-    controls, tiers = [], []
     served_probes, direct_probes = 0, 0
     for r in rows:
         out = texts[r["id"]]
@@ -96,24 +117,10 @@ def score(output_file, texts_file):
             forbidden = [t for t in r["terms"] if t != r.get("noun")]
             served_probes += bool(scorer.spans(scorer.norm(out["served"]).split(), forbidden))
             direct_probes += bool(scorer.spans(scorer.norm(out["direct"]).split(), forbidden))
-        if r["split"] == "earnings22-test-200":
-            names[f"earnings/{r.get('tier')}/{bool(r['terms'])}"].append(r)
-            if r.get("tier") == 30 and r["terms"]:
-                tiers.append(r)
-        if r.get("tier") == 30 and r.get("probe_set") == "unrelated-list":
-            controls.append(r)
-    # Quality is graded on "graded" text: the served reply, or for a case whose
-    # list serving trims, a free decode with the full list (see the runner).
-    served = {k: v["graded"] for k, v in texts.items()}
-    tiers = [r for r in tiers if r["id"].rsplit("-tier-", 1)[0] + "-global" in served]
-    fp32 = {r["id"]: baseline(r)["text"] for group in names.values() for r in group}
-    global_texts = {r["id"]: served[r["id"].rsplit("-tier-", 1)[0] + "-global"] for r in tiers}
-    retained = lambda row: row["retained_terms"]
+    served = {k: v["served"] for k, v in texts.items()}
+    fp32 = {r["id"]: baseline(r)["text"] for r in rows if r["split"] == "earnings22-test-200"}
     dump(output_file, {
-        "names": {k: {"fp32": totals(g, fp32), "engine": totals(g, served)} for k, g in names.items()},
-        "control_pairs": len(controls), "control_insertions": totals(controls, served)["false"],
-        "tier_vs_global": {"global": totals(tiers, global_texts, retained), "tier_names": totals(tiers, served, retained),
-                           "global_false": totals(tiers, global_texts)["false"], "tier_false": totals(tiers, served)["false"]},
+        "names": name_counts(rows, fp32, served, scorer),
         "listed_name_probes": served_probes, "forbidden_name_probes": direct_probes,
     })
 

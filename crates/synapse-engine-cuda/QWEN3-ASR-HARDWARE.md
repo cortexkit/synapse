@@ -12,10 +12,10 @@ From a clean checkout, stage these **public** inputs (they are not in Git):
 
 1. The three pinned model artifacts under one directory: `weights.q8_0`,
    `lineage.json` and `remaining.f16.safetensors`. Reuse the object from the public
-   Q8 run described in `bench/parity/reference/QUANT-GATE-RUN.md` if it matches
+   run described in `bench/parity/reference/RUN-WINDOWED.md` if it matches
    the derived digests in `bench/parity/models.json`, or download the pinned checkpoint
    using `bench/parity/reference/qwen3_asr_reference.py`'s `fetch_model` and
-   produce the object as in `bench/parity/reference/QUANT-GATE-RUN.md`:
+   derive the object:
 
    ```sh
    cargo run --locked --release --manifest-path bench/parity/Cargo.toml --no-default-features --features q8-derive --bin q8-derive -- qwen3-asr-1.7b <model-directory> <derived-cache>
@@ -23,9 +23,8 @@ From a clean checkout, stage these **public** inputs (they are not in Git):
 
    Use the generated `<derived-cache>/owned-decode-q8/<key>` directory. The
    engine verifies Q8/f16 hashes and the exact lineage inventory before upload.
-2. The public Q8 bundle's `generated/teacher` directory (6,559 JSON files).
-   Use the final accepted bundle identified by the checked-in quantization
-   profile, not a pilot run, an FP32 trace, or an earlier 30-name candidate.
+2. The windowed result's `q8/` directory (184 JSON files). Use the exact teacher
+   inventory identified by the checked-in quantization profile.
 3. The FP32 reference's external tensor mirror, whose child directory is
    `qwen3-asr-1.7b/`. Its `.f32le` files contain mel and post-projection encoder
    output, named by SHA-256. Stage the mirror described in
@@ -35,7 +34,7 @@ From a clean checkout, stage these **public** inputs (they are not in Git):
 One command runs the engine gate on Linux and Windows (replace the paths):
 
 ```sh
-python crates/synapse-engine-cuda/tests/qwen3_asr_hardware.py --teacher <generated/teacher> --tensors <tensor-mirror> --weights <derived-object-directory>
+python crates/synapse-engine-cuda/tests/qwen3_asr_hardware.py --teacher <result/q8> --tensors <tensor-mirror> --weights <derived-object-directory>
 ```
 
 The command binds the complete teacher inventory to `teacher_sha256` from the

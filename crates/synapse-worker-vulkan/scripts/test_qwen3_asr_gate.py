@@ -10,7 +10,7 @@ import qwen3_asr_gate as gate
 class AsrGateTests(unittest.TestCase):
     def test_named_smoke_subset_exists_in_public_corpus(self):
         cases = gate.expand(gate.read_json(gate.REFERENCE / "qwen3-asr-corpus.json"))["cases"]
-        self.assertEqual(len(cases), 6560)
+        self.assertEqual(len(cases), 185)
         self.assertEqual(len(set(gate.SMOKE)), 10)
         self.assertTrue(set(gate.SMOKE) <= {c["id"] for c in cases})
         self.assertTrue(all((gate.TRACES / (id + ".json")).is_file() for id in gate.SMOKE))

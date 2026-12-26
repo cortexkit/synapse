@@ -239,8 +239,8 @@ def stress_evidence(stress):
 def cuda_driver_boundary(root, records):
     """Each CUDA model must have passed on exactly the oldest driver it declares.
 
-    All but Qwen3-ASR, whose full run takes hours: a driver either loads the worker's
-    code or refuses it, and all models' code is built the same way.
+    Qwen3-ASR has a single hardware result per backend. A driver either loads
+    the worker's code or refuses it, and all models' code is built the same way.
     """
     lanes = catalog_lanes(root)
     floor = cuda_driver_floor(root, list(lanes))
@@ -252,11 +252,32 @@ def cuda_driver_boundary(root, records):
                 f'missing CUDA {floor} boundary: ' + model)
 
 
+def qwen_asr_boundaries(root, results):
+    """List Qwen3-ASR backends needing a fresh result after an engine revision."""
+    lanes = {row: lane for (row, model), (_, lane) in catalog_lanes(root).items()
+             if model == QWEN_ASR}
+    if not lanes:
+        return
+    pending = {lane['backend']: lane['asr']['revision'] for lane in lanes.values()}
+    for path in sorted(results.glob(f'*/*/{QWEN_ASR}.json')):
+        record = load(path)
+        lane = lanes.get(path.parent.name)
+        if (lane and record.get('model') == QWEN_ASR and record.get('row_id') == path.parent.name
+                and record.get('fingerprint') == lane['fingerprint']
+                and record.get('engine_revision') == lane['asr']['revision']):
+            pending.pop(lane['backend'], None)
+    require(not pending, 'missing current Qwen3-ASR certification: ' + ', '.join(
+        f'{backend} ({revision})' for backend, revision in sorted(pending.items())))
+
+
 def evidence(root, s):
-    """Check what `ck-synapse certify validate` doesn't: that one checks every
-    hardware result and that no catalog cell lacks one."""
+    """Check release-only evidence and name stale Qwen3-ASR lanes early.
+
+    The candidate's validator checks each hardware claim and the full catalog.
+    """
     results = root / 'docs/evidence/certification'
     cuda_driver_boundary(root, [load(path) for path in sorted(results.glob('*/cuda-*/*.json'))])
+    qwen_asr_boundaries(root, results)
     if any(row == 'ane-m5' for row, _ in catalog_cells(root)):
         stress = sorted(results.glob('*/ane-direct-stress.json'))
         require(stress, 'missing ANE stress evidence')

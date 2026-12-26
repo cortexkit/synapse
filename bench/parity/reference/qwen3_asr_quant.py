@@ -1,10 +1,8 @@
-"""CPU-only Q8 reference and explicit half-boundary calibration, not an engine."""
+"""CPU-only Q8 teacher using the pinned dequantized serving weights."""
 
-import contextlib
 import json
 import math
 from pathlib import Path
-import types
 
 from qwen3_asr_reference import Reference, model_pin, sha256
 
@@ -88,77 +86,6 @@ def install_weights(reference, directory, lineage):
             replace(record["name"], torch.from_numpy(dequantize(stream.read(record["byte_length"]), record["shape"])))
 
 
-def half(value):
-    import torch
-    return value.to(torch.float16).to(torch.float32)
-
-
-@contextlib.contextmanager
-def numerical_profile(model):
-    """Install only the boundaries enumerated in qwen3-asr-quant-profile.json."""
-    import torch
-    from qwen_asr.core.transformers_backend import modeling_qwen3_asr as upstream
-    originals, handles = [], []
-
-    def patch(obj, name, value):
-        originals.append((obj, name, getattr(obj, name)))
-        setattr(obj, name, value)
-
-    def rounded(_module, _args, output):
-        return half(output)
-
-    def decoder(layer, hidden_states, position_embeddings, attention_mask=None, **kwargs):
-        residual = hidden_states
-        hidden_states, _ = layer.self_attn(
-            hidden_states=layer.input_layernorm(hidden_states),
-            position_embeddings=position_embeddings, attention_mask=attention_mask, **kwargs)
-        hidden_states = half(residual + hidden_states)
-        return half(hidden_states + layer.mlp(layer.post_attention_layernorm(hidden_states)))
-
-    def encoder(layer, hidden_states, cu_seqlens, attention_mask=None, **kwargs):
-        residual = hidden_states
-        hidden_states = layer.self_attn(hidden_states=layer.self_attn_layer_norm(hidden_states),
-                                       cu_seqlens=cu_seqlens, attention_mask=attention_mask, **kwargs)
-        hidden_states = half(residual + hidden_states)
-        residual = hidden_states
-        hidden_states = layer.fc2(layer.activation_fn(layer.fc1(layer.final_layer_norm(hidden_states))))
-        return (half(residual + hidden_states),)
-
-    def attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **_kwargs):
-        if dropout or module.training:
-            raise ValueError("calibration requires eval mode without dropout")
-        key = upstream.repeat_kv(key, module.num_key_value_groups)
-        value = upstream.repeat_kv(value, module.num_key_value_groups)
-        scores = torch.matmul(query.float(), key.float().transpose(2, 3)) * scaling
-        if attention_mask is not None:
-            scores = scores + attention_mask[:, :, :, :key.shape[-2]]
-        probabilities = half(torch.nn.functional.softmax(scores, dim=-1, dtype=torch.float32))
-        output = torch.matmul(probabilities, value.float()).transpose(1, 2).contiguous()
-        return output, probabilities
-
-    try:
-        for name, module in model.named_modules():
-            if ((isinstance(module, torch.nn.Linear) and name != "thinker.lm_head")
-                    or isinstance(module, (torch.nn.LayerNorm, upstream.Qwen3ASRThinkerTextRMSNorm,
-                                           upstream.Qwen3ASRTextRMSNorm))):
-                handles.append(module.register_forward_hook(rounded))
-        for layer in model.thinker.model.layers:
-            patch(layer, "forward", types.MethodType(decoder, layer))
-        for layer in model.thinker.audio_tower.layers:
-            patch(layer, "forward", types.MethodType(encoder, layer))
-        # Indexing the positional sum is exact; this pre-hook rounds that sum
-        # before the first encoder layer consumes it.
-        handles.append(model.thinker.audio_tower.layers[0].register_forward_pre_hook(
-            lambda _m, args: (half(args[0]), *args[1:])))
-        patch(upstream, "eager_attention_forward", attention)
-        yield
-    finally:
-        for handle in handles:
-            handle.remove()
-        for obj, name, value in reversed(originals):
-            setattr(obj, name, value)
-
-
 class QuantReference:
     def __init__(self, model_directory, artifacts):
         artifacts = Path(artifacts)
@@ -186,8 +113,8 @@ class QuantReference:
         inputs["attention_mask"] = torch.ones_like(inputs["input_ids"])
         return inputs, len(context_ids)
 
-    def run(self, case, audio, *, forced_ids=None, profile=False):
-        """One prefill position plus one per forced id; never force free-decode ids."""
+    def run(self, case, audio):
+        """Record the greedy continuation and the top-two margin at each step."""
         from transformers import DynamicCache
         from qwen_asr.inference.utils import parse_asr_output
         from qwen3_asr_corpus import audio_tokens, max_new_tokens
@@ -199,25 +126,14 @@ class QuantReference:
         if not positions or positions != list(range(positions[0], positions[0] + count)):
             raise ValueError("invalid audio span")
         cap = max_new_tokens(len(audio), 25)
-        limit = len(forced_ids) + 1 if forced_ids is not None else cap
-        if limit > cap:
-            raise ValueError("forced trace exceeds generation cap")
-
-        class ProfileCache(DynamicCache):
-            def update(self, key_states, value_states, layer_idx, cache_kwargs=None):
-                return super().update(half(key_states), half(value_states), layer_idx, cache_kwargs)
-
-        cache = (ProfileCache if profile else DynamicCache)(config=self.model.thinker.model.config)
+        cache = DynamicCache(config=self.model.thinker.model.config)
         top, margins = [], []
-        context = numerical_profile(self.model) if profile else contextlib.nullcontext()
-        with context, torch.inference_mode():
+        with torch.inference_mode():
             encoder = self.model.thinker.get_audio_features(
                 inputs["input_features"], feature_attention_mask=inputs["feature_attention_mask"])
-            if profile:
-                encoder = half(encoder)
             embeddings = self.model.thinker.get_input_embeddings()(inputs["input_ids"])
             embeddings[:, positions[0]:positions[0] + count] = encoder
-            for step in range(limit):
+            for step in range(cap):
                 output = self.model.thinker.model(inputs_embeds=embeddings, past_key_values=cache, use_cache=True)
                 logits = self.model.thinker.lm_head(output.last_hidden_state[:, -1]).float()[0]
                 values, _indices = torch.topk(logits, 2)
@@ -227,17 +143,15 @@ class QuantReference:
                     raise ValueError("invalid top-two margin")
                 top.append(token)
                 margins.append(margin)
-                if forced_ids is None and token in self.stop_ids:
+                if token in self.stop_ids:
                     break
-                if step + 1 < limit:
-                    next_id = forced_ids[step] if forced_ids is not None else token
-                    embeddings = self.model.thinker.get_input_embeddings()(torch.tensor([[next_id]]))
+                if step + 1 < cap:
+                    embeddings = self.model.thinker.get_input_embeddings()(torch.tensor([[token]]))
         raw = self.processor.tokenizer.decode(top, skip_special_tokens=True, clean_up_tokenization_spaces=False)
-        language, text = (None, None) if forced_ids is not None else parse_asr_output(raw, user_language=case.get("language_hint"))
+        language, text = parse_asr_output(raw, user_language=case.get("language_hint"))
         return {"id": case["id"], "split": case["split"], "generated_ids": top,
                 "top_two_margins": margins, "text": text, "language": language or None,
                 "prompt_ids": ids, "span": {"start": positions[0], "len": count},
                 "context_tokens": context_tokens, "cap": cap,
-                "stop_reason": "forced" if forced_ids is not None else ("stop" if top[-1] in self.stop_ids else "cap"),
-                "mode": "f16-boundaries" if profile else "q8-cpu-teacher",
-                "forced_ids": forced_ids}
+                "stop_reason": "stop" if top[-1] in self.stop_ids else "cap",
+                "mode": "q8-cpu-teacher", "forced_ids": None}

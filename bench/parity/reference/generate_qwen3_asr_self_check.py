@@ -2,24 +2,22 @@
 """Rebuild the public WAVs and generate all built-in FP32 and Q8 receipts."""
 
 import argparse
-import gc
 import hashlib
 from importlib.metadata import version
 import io
 import json
 from pathlib import Path
 import platform
-from types import SimpleNamespace
 
 from generate_parakeet import wav_bytes
-from generate_qwen3_asr import one
+from prepare_qwen3_asr_windows import stage_audio
 from qwen3_asr_corpus import dump, expand
 from qwen3_asr_quant import QuantReference
-from qwen3_asr_reference import fetch_model, pcm, sha256
-from run_qwen3_asr_quant import prepare_audio
+from qwen3_asr_reference import Reference, artifact, canonical, fetch_model, pcm, sha256
 
 HERE = Path(__file__).resolve().parent
 SUBSET = HERE.parent / "fixtures" / "qwen3-asr-1.7b" / "self-check.json"
+HISTORICAL = SUBSET.with_suffix("")
 CASES = {
     "hinted": "librispeech-test-clean-1188-133604-0030",
     "biased": "single-name-8555-292519-0002",
@@ -31,6 +29,7 @@ def rebuild_audio(document, cache, output):
     import soundfile as sf
 
     expanded = expand(document)
+    stage_audio(document, cache)
     available = {case["id"]: case for case in expanded["cases"]}
     rows = {case["id"]: case for case in document["cases"]}
     receipt = {}
@@ -42,7 +41,6 @@ def rebuild_audio(document, cache, output):
                                separators=(",", ":")).encode()
         if hashlib.sha256(canonical).hexdigest() != recording_id:
             raise ValueError(f"{case_id}: recording recipe changed")
-        prepare_audio(case, expanded["sources"], cache)
         audio = pcm(case, cache)
         # PCM16 would turn the nonzero near-silence sample into digital silence.
         subtype = "FLOAT" if role == "near-silence" else "PCM_16"
@@ -97,6 +95,22 @@ def replay(teacher_model, cases, audio, cache, raw, output):
     return receipts
 
 
+def regenerate_fp32(model, cases, audio, cache, output):
+    reference = Reference(model)
+    for role, case in cases.items():
+        historic = (HISTORICAL / f"{role}.fp32.json").read_bytes()
+        original = json.loads(historic)
+        row = reference.run(case, pcm(case, cache), output, 25)
+        # The original corpus and rules identify the built-in seal. Compare
+        # numerical fields using that metadata, not the current release corpus.
+        row.update(corpus_sha256=original["corpus_sha256"],
+                   reference_rules_sha256=original["reference_rules_sha256"],
+                   model_input_audio_sha256=audio[role]["audio_sha256"])
+        if canonical(row) != historic:
+            raise ValueError(f"{role} regenerated FP32 trace differs from its built-in seal")
+        artifact(output, historic, f"traces/{case['id']}.json")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, required=True)
@@ -107,17 +121,15 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     args.work.mkdir(parents=True, exist_ok=True)
-    corpus = HERE / "qwen3-asr-corpus.json"
+    corpus = HERE / "qwen3-asr-self-check-inputs.json"
     corpus_cases, audio = rebuild_audio(json.loads(corpus.read_bytes()), args.cache, args.output)
     cases = self_check_cases(corpus_cases, audio)
     model = fetch_model(args.cache)
     raw = args.work / "fp32"
-    fp32_args = SimpleNamespace(cache=args.cache, corpus=corpus, output=raw,
-                               tokens_per_second=25, weight_facts=False)
-    for case in cases.values():
-        one(fp32_args, case)
-        # The logits hook holds a reference cycle; free each FP32 model before loading the next.
-        gc.collect()
+    regenerate_fp32(model, cases, audio, args.cache, raw)
+    # Release the FP32 model and its hooks before loading the Q8 model.
+    import gc
+    gc.collect()
 
     import subprocess
 
@@ -129,12 +141,12 @@ def main():
         "revision": args.revision,
         "python": platform.python_version(),
         "platform": platform.machine(),
-        "attention": "eager",
+        "attention": "sdpa",
         "packages": {name: version(name) for name in (
             "torch", "qwen-asr", "transformers", "accelerate", "numpy", "soundfile", "librosa", "pyarrow")},
         "audio": audio,
         "corpus_sha256": sha256(corpus),
-        "fp32_generator_sha256": sha256(HERE / "generate_qwen3_asr.py"),
+        "fp32_generator_sha256": sha256(Path(__file__)),
         "q8_generator_sha256": sha256(HERE / "qwen3_asr_quant.py"),
         "self_check_generator_sha256": sha256(Path(__file__)),
         "receipts": receipts,

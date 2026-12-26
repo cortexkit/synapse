@@ -11,7 +11,7 @@ use synapse_certify::{
     qwen_asr::{self, Pin, Record},
     Artifact, Catalog, Result,
 };
-use synapse_parity::{canonical::sha256_hex, qwen_asr_certification as parity, speech};
+use synapse_parity::{canonical::sha256_hex, qwen_asr_certification as parity};
 use tokio::time::Instant;
 
 use crate::{
@@ -210,14 +210,6 @@ impl References {
             string(case, "split")?,
             "near-silence" | "noise" | "single-name"
         );
-        // Serving trims a name list to its first 30 names, but the seal
-        // measured quality with each case's full list. Such cases are graded
-        // on a free decode of the teacher's own prompt, so the comparison
-        // with the seal stays like for like; the served reply still proves
-        // the trimming.
-        let trimmed = case["terms"]
-            .as_array()
-            .is_some_and(|t| t.len() > MAX_SERVED_TERMS);
         let teacher = load(&self.teacher.join(format!("{id}.json")))?;
         let ids: Vec<u32> =
             serde_json::from_value(teacher["generated_ids"].clone()).map_err(err)?;
@@ -237,9 +229,8 @@ impl References {
             .ok_or_else(|| refuse("sealed tau missing"))?;
         let (graded, disagreements) =
             parity::forced_counts(&ids, &margins, &actual, tau).map_err(err)?;
-        if graded != number(&self.profile["calibration"]["fixtures"][id], "graded")?
-            || ids.len() as u64 - graded
-                != number(&self.profile["calibration"]["fixtures"][id], "exempt")?
+        if graded != number(&self.profile["fixture_counts"][id], "graded")?
+            || ids.len() as u64 - graded != number(&self.profile["fixture_counts"][id], "exempt")?
         {
             return Err(refuse(format!("teacher-forced calibration mismatch: {id}")));
         }
@@ -253,21 +244,18 @@ impl References {
         totals.forced_positions += ids.len() as u64;
         totals.graded_positions += graded;
         totals.graded_disagreements += disagreements;
-        if (probe || trimmed) && trace["stop_reason"] == "cap" {
-            // The sealed FP32 decode ran into its cap, which the seal accepts
-            // for Q8 only on such cases. A free decode here refuses at the cap
-            // and returns no text, but when every forced prediction equals the
-            // teacher token, a free decode would follow the teacher exactly, so
-            // its text is the teacher's.
+        if probe && teacher["stop_reason"] == "cap" {
+            // Free decode refuses at the cap. A full forced match proves its
+            // bounded prefix is exactly the teacher's.
             return if actual == ids {
-                Ok(json!(string(trace, "text")?))
+                Ok(json!(string(&teacher, "text")?))
             } else {
                 Err(refuse(format!(
                     "capped ASR teacher diverged under forcing; free decode is not reproducible: {id}"
                 )))
             };
         }
-        if probe || trimmed {
+        if probe {
             command["forced_ids"] = Value::Null;
             command["capture_encoder"] = json!(false);
             let free = infer(client, pin, &mel, command, deadline).await?;
@@ -317,43 +305,8 @@ impl References {
     }
 }
 
-/// Serving keeps a request's first 30 names and reports the rest as dropped.
+/// The public fixtures exercise no more than the supported 30 names.
 const MAX_SERVED_TERMS: usize = 30;
-
-fn wer_group(case: &Value) -> Result<String> {
-    let split = string(case, "split")?;
-    let tier = case["tier"]
-        .as_u64()
-        .map_or_else(|| "None".to_owned(), |t| t.to_string());
-    let arm = if let Some(list) = case["list_id"].as_str() {
-        list.to_owned()
-    } else if case["terms"].as_array().is_some_and(Vec::is_empty) {
-        "none".into()
-    } else if tier == "None" {
-        "global".into()
-    } else {
-        format!("tier-{tier}")
-    };
-    Ok(format!("{split}/{arm}/tier-{tier}"))
-}
-
-fn add_wer(
-    counts: &mut BTreeMap<String, [u64; 3]>,
-    case: &Value,
-    trace: &Value,
-    served: &str,
-) -> Result<()> {
-    let truth = string(case, "ground_truth")?;
-    if !truth.is_empty() {
-        let truth = speech::normalize_words(truth);
-        let [words, before, after] = counts.entry(wer_group(case)?).or_default();
-        *words += truth.len() as u64;
-        *before +=
-            speech::word_edits(&truth, &speech::normalize_words(string(trace, "text")?)) as u64;
-        *after += speech::word_edits(&truth, &speech::normalize_words(served)) as u64;
-    }
-    Ok(())
-}
 
 /// True only for a reference trace whose text is present and empty (the noise
 /// and near-silence probes). Over-limit refusal fixtures have no text at all.
@@ -375,6 +328,11 @@ async fn served(
     let terms = case["terms"]
         .as_array()
         .ok_or_else(|| refuse("missing case terms"))?;
+    if terms.len() > MAX_SERVED_TERMS {
+        return Err(refuse(format!("invalid reference name list: {id}")));
+    }
+    // Grade Qwen3-ASR's own transcription. Word timings are optional and
+    // aren't part of the text or no-speech comparison.
     let mut input = json!({"audio": audio});
     if !terms.is_empty() {
         input["bias"] =
@@ -415,9 +373,8 @@ async fn served(
         )));
     }
     let job = string(&reply, "job_id")?;
-    // media-provider/v1 fails a job whose engine returns no text over audio the
-    // companion heard as speech. Where the sealed reference is also empty (the
-    // noise and near-silence probes), that is the correct served answer.
+    // An identified language with no text is a failed job. Where the sealed
+    // reference is also empty, accept this as the same transcription result.
     let status = transcribe::terminal_status(client, job, deadline).await?;
     if reference_empty
         && status["status"] == "failed"
@@ -426,15 +383,11 @@ async fn served(
         return Ok(json!({"text":"","words":[],"no_speech":false}));
     }
     let output = transcribe::result(client, job, 8 * 1024 * 1024, deadline).await?;
-    if !terms.is_empty() {
-        let used = terms.len().min(MAX_SERVED_TERMS);
-        if output["bias_applied"]["terms_used"] != used
-            || output["bias_applied"]["terms_dropped"] != terms.len() - used
-        {
-            return Err(refuse(format!(
-                "served ASR list trim receipt mismatch: {id}"
-            )));
-        }
+    if !terms.is_empty()
+        && (output["bias_applied"]["terms_used"] != terms.len()
+            || output["bias_applied"]["terms_dropped"] != 0)
+    {
+        return Err(refuse(format!("served ASR list receipt mismatch: {id}")));
     }
     Ok(output)
 }
@@ -449,19 +402,6 @@ pub(crate) async fn run(
     let pin = qwen_asr::pin(row)?;
     let machine = crate::live::machine(row, floor)?;
     qwen_asr::validate_machine(row, &machine)?;
-    let owner_voice = std::env::var_os("SYNAPSE_ASR_OWNER_VOICE_AGGREGATE")
-        .filter(|s| !s.is_empty())
-        .map(|path| -> Result<_> {
-            if !matches!(
-                row,
-                "metal-m5" | "cuda-windows-nvidia" | "vulkan-windows-nvidia"
-            ) {
-                return Err(refuse("private aggregate not allowed on this row"));
-            }
-            serde_json::from_slice(&read(Path::new(&path))?)
-                .map_err(|_| refuse("invalid owner voice aggregate"))
-        })
-        .transpose()?;
     let executed_artifacts = layout
         .artifacts
         .iter()
@@ -507,12 +447,15 @@ pub(crate) async fn run(
     }
     let mut cases: Vec<Value> =
         serde_json::from_value(load(&evidence.join("cases.json"))?).map_err(err)?;
+    let inventory = references.index["cases"]
+        .as_object()
+        .ok_or_else(|| refuse("missing ASR reference inventory"))?;
     let mut seen = BTreeSet::new();
     if cases.iter().any(|c| {
         !c["id"]
             .as_str()
-            .is_some_and(|id| seen.insert(id.to_owned()))
-    }) || seen.len() != references.index["cases"].as_object().map_or(0, |v| v.len())
+            .is_some_and(|id| inventory.contains_key(id) && seen.insert(id.to_owned()))
+    }) || seen.len() != inventory.len()
     {
         return Err(refuse("ASR case inventory mismatch"));
     }
@@ -520,7 +463,7 @@ pub(crate) async fn run(
         .iter()
         .find(|c| c["id"] == "long-form-570-list")
         .and_then(|c| c["terms"].as_array())
-        .and_then(|t| t.get(..30))
+        .filter(|terms| terms.len() == MAX_SERVED_TERMS)
         .ok_or_else(|| refuse("missing maximum-duration bias terms"))?
         .to_vec();
 
@@ -561,7 +504,7 @@ pub(crate) async fn run(
         graded_disagreements: 0,
         forbidden_name_probes: 0,
     };
-    let (mut text, mut wer) = (BTreeMap::new(), BTreeMap::new());
+    let (mut text, mut errors) = (BTreeMap::new(), parity::ErrorCounts::default());
     let (mut speech_no_speech, mut refusals, mut last_audio) = (0, Vec::new(), None);
     cases.sort_by(|a, b| a["wav"].as_str().cmp(&b["wav"].as_str()));
     for (i, case) in cases.iter().enumerate() {
@@ -602,20 +545,18 @@ pub(crate) async fn run(
             let direct_text = references
                 .direct(&mut client, &pin, case, &trace, &mut direct, deadline)
                 .await?;
-            let graded = if case["terms"]
-                .as_array()
-                .is_some_and(|t| t.len() > MAX_SERVED_TERMS)
-            {
-                direct_text
-                    .as_str()
-                    .ok_or_else(|| refuse("missing full-list ASR text"))?
-            } else {
-                served_text
-            };
-            add_wer(&mut wer, case, &trace, graded)?;
+            errors.record(
+                string(case, "split")?,
+                case["terms"]
+                    .as_array()
+                    .is_some_and(|terms| !terms.is_empty()),
+                string(case, "ground_truth")?,
+                string(&trace, "text")?,
+                served_text,
+            );
             text.insert(
                 id.to_owned(),
-                json!({"served":served_text,"direct":direct_text,"graded":graded}),
+                json!({"served":served_text,"direct":direct_text}),
             );
         }
         if (i + 1) % 50 == 0 {
@@ -633,22 +574,16 @@ pub(crate) async fn run(
     python(&options.checkout, "score", &[&name_path, &text_path]).await?;
     let names = load(&name_path)?;
     direct.forbidden_name_probes = number(&names, "forbidden_name_probes")?;
+    let (error_rates, errors_by_language) = errors.into_rates();
     let served = parity::Served {
         completed: text.len() as u64,
         total: (cases.len() - refusals.len()) as u64,
         speech_no_speech,
         listed_name_probes: number(&names, "listed_name_probes")?,
         refusals,
-        wer: wer
-            .into_iter()
-            .map(|(key, [words, before, after])| {
-                (key, parity::Wer::from_counts(words, before, after))
-            })
-            .collect(),
+        error_rates,
+        errors_by_language,
         names: serde_json::from_value(names["names"].clone()).map_err(err)?,
-        control_pairs: number(&names, "control_pairs")?,
-        control_insertions: number(&names, "control_insertions")?,
-        tier_vs_global: serde_json::from_value(names["tier_vs_global"].clone()).map_err(err)?,
     };
     transcribe::verify_shard_binaries(layout, &executed_artifacts)?;
     let record = Record {
@@ -670,7 +605,6 @@ pub(crate) async fn run(
         served,
         direct,
         memory,
-        owner_voice,
     };
     let catalog = Catalog {
         lanes: vec![(

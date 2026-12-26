@@ -57,6 +57,8 @@ async fn served_submission_waits_out_a_cold_lane() {
     .await
     .unwrap();
     assert_eq!(output["text"], "Venice.");
+    assert_eq!(output["words"], json!([]));
+    assert!(client.params[0]["input"].get("words").is_none());
     assert_eq!(
         client.calls,
         [

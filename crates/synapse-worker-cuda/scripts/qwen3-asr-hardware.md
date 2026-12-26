@@ -2,7 +2,7 @@
 
 Run this gate on Linux with an otherwise idle NVIDIA GPU, CUDA 13.2, and the
 pinned **public** artifacts from the [CUDA engine hardware gate](../../synapse-engine-cuda/QWEN3-ASR-HARDWARE.md).
-`TEACHER` is the accepted bundle's `generated/teacher` directory; `TENSORS` is
+`TEACHER` is `q8/` from the sealed windowed reference; `TENSORS` is
 the external mirror containing `qwen3-asr-1.7b/`; `WEIGHTS` contains
 `weights.q8_0`, `lineage.json`, and `remaining.f16.safetensors`.
 
