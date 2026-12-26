@@ -268,6 +268,6 @@ fn asr_transcribe_ends_the_session_when_cuda_is_lost_but_not_when_memory_is_full
     assert!(
         matches!(read_json_frame(&mut Cursor::new(&bytes), LIMIT).unwrap(),
         WorkerResponse::Err { req_id: Some(req_id), code, .. }
-        if req_id == "full" && code == "engine_crashed")
+        if req_id == "full" && code == synapse_core::VULKAN_LOAD_DEVICE_MEMORY_EXHAUSTED)
     );
 }

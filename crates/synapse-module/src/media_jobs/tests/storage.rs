@@ -492,6 +492,29 @@ async fn media_recording_that_cannot_be_read_is_unknown_only_if_its_file_is_miss
     cleanup(root, state).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn media_job_tries_again_to_read_a_recording_that_is_held_for_a_moment() {
+    let (root, state) = fixture("media-job-unreadable", true);
+    let mut submit = duration_request(&state, "held", 1_000).await;
+    submit["model"] = json!(MODEL);
+    let object = submit["input"]["audio"]["object_id"].as_str().unwrap();
+    let file = persistence::directory(&state).unwrap().join(object);
+    let lane = catalog::lane_id(MODEL, &first(&state));
+    let busy = lane_cache(&state.runtime, &lane).lock_owned().await;
+    let job = call(&state, "alice", "media.submit", submit).await.unwrap();
+    // A folder in its place can't be read on any system, but is there.
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    let released = tokio::time::Instant::now();
+    drop(busy);
+    let status = done(&state, job["job_id"].as_str().unwrap()).await;
+    assert_eq!(status["failure"]["code"], "store_failure", "{status}");
+    assert_eq!(status["failure"]["class"], "transient");
+    assert_eq!(status["failure"]["retry_after_ms"], 1000);
+    assert!(released.elapsed() >= Duration::from_secs(3), "{released:?}");
+    cleanup(root, state).await;
+}
+
 #[tokio::test]
 async fn media_upload_of_an_abandoned_rerun_is_deleted_by_the_sweep() {
     let (root, state) = fixture("media-rerun-abandoned", true);

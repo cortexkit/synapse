@@ -190,8 +190,9 @@ message. A failed download carries `error` beside `state` in its flat status.
   never `artifact_invalid`, because it says nothing about the model's files.
   So does a converted package that has gone bad on the disk; the next load
   converts it again from the download.
-  A CUDA or Vulkan device-memory allocation refusal during load uses the same retry
-  delay with `details.reason: "device_memory_exhausted"`; it does not add a crash strike.
+  A CUDA or Vulkan device-memory allocation refusal during load, and on CUDA also
+  during a transcription, uses the same retry delay with
+  `details.reason: "device_memory_exhausted"`; it does not add a crash strike.
   A quarantined worker also uses this code, never `probe_required`:
   `retry_after_ms` is the remaining time in its fixed ten-minute cool-down and
   `details` is `{lane_id, quarantined: true}` (`{quarantined: true}` for a
@@ -199,14 +200,16 @@ message. A failed download carries `error` beside `state` in its flat status.
   expiry starts a fresh worker with zero strikes. Unload/reload, removal of the
   model or a module restart clears quarantine immediately.
   Worker crash, protocol fault and no-progress hang each add one consecutive
-  strike, in a load as well as in work; two strikes quarantine. A reply of
-  another width than the model's, or with a value that isn't finite, is a
+  strike, in a load or self-check as well as in work; two strikes quarantine. A
+  reply of another width than the model's, or with a value that isn't finite, is a
   protocol fault. A CUDA or Vulkan worker that can't use the GPU any more, for
   example after a driver reset, ends itself and counts as a crash. Only fully
   drained successful serving work
-  (embed, rerank/score or generation) clears strikes. LOAD/reload, PING,
-  admission/eviction and setup never clear them. Caller-deadline expiry on live
-  work neither strikes nor clears; its eventual detached serving success does.
+  (embed, rerank/score, generation or transcription) clears strikes. LOAD/reload,
+  PING, admission/eviction and setup never clear them, and neither does the module
+  when it unloads a speech model that is idle or whose memory is needed.
+  Caller-deadline expiry on live work neither strikes nor clears; its eventual
+  detached serving success does.
 - `model_loading` — transient, `retry_after_ms: 250`, safe to retry. Inline
   serving waits up to `min(remaining deadline, 5000 ms)` for load/self-check;
   this code is used only when that cap expires with deadline remaining. A
@@ -519,9 +522,12 @@ These execution failures are reported in `media.status`:
 | `model_not_installed` | `permanent` | The required Parakeet install is missing. |
 | `self_check_failed` | `permanent` | The selected lane or its companion failed its self-check. |
 | `engine_crashed` | `transient` | The companion could not load or run, or an engine failed during execution. |
+| `model_loading` | `transient` | The model's files could not be read or written at the moment. A worker or engine that fails is `engine_crashed` instead. |
+| `download_failed` | `transient` | `failure.detail.reason` is `storage_full`: the disk is full, so the model could not be prepared at its first use. A person has to free disk space. |
 | `engine_empty_result` | `transient` | The companion heard speech but the job could not produce text with timed words. |
 | `decode_limit_reached` | `permanent` | Qwen3-ASR did not stop within its generation cap; no truncated result is returned. |
-| `store_failure` | `transient` | The outcome could not be written, for example because the disk is full. Submit the recording again as a new job. |
+| `store_failure` | `transient` | The outcome could not be written, for example because the disk is full, or the recording's file could not be read for several seconds. Submit the recording again as a new job. |
+| `store_failure`, `unknown_object` | `permanent` | The stored recording is damaged or missing. Upload it again. |
 | `artifact_invalid` | `permanent` | `failure.detail.reason` is `artifact_poisoned` if derived Qwen3-ASR artifacts did not match their pinned digests. |
 
 Companion failures include `failure.detail.companion_lane_id` and fail the

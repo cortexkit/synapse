@@ -15,11 +15,9 @@ use synapse_core::{
     AsrAudioSpan, AsrTranscribeRequest, LoadedModel, RuntimeConfig, ValidatedArtifact,
     QWEN3_ASR_FORMAT,
 };
-use synapse_quant::{q8asr::load_verified_asr_artifacts, ArtifactError};
+use synapse_quant::{io_cause, q8asr::load_verified_asr_artifacts, ArtifactError};
 use synapse_speech::qwen::{self, Frontend, PromptRequest, Tokenizer};
-use synapse_worker_host::worker_host::{
-    AsrTranscribeInput, WorkerEngine, WorkerHostConfig, WorkerHostError,
-};
+use synapse_worker_host::worker_host::{AsrTranscribeInput, WorkerEngine, WorkerHostError};
 
 use super::{
     super::{
@@ -35,10 +33,11 @@ use crate::{
     catalog_runtime::{
         catalog_transcribe_lane, catalog_wire_error, validate_catalog_lane_fingerprint,
     },
-    hash_model_file, media_jobs, resolve_worker_binary_sibling, sha256_file, sha256_hex, store,
-    transcribe_self_check, transient_model_load_error, verified_catalog_file_digest,
-    verified_derived_file_digest, worker_binary_env_var, worker_runtime_dir_env_var, ModuleState,
-    WireOperationError, QWEN_ASR_DERIVED,
+    conversion_write_error, hash_model_file, io_to_load_error, media_jobs,
+    resolve_worker_binary_sibling, sha256_hex, store, transcribe_self_check,
+    transient_model_load_error, verified_catalog_file_digest, verified_derived_file_digest,
+    worker_binary_env_var, worker_runtime_dir_env_var, ModuleState, WireOperationError,
+    QWEN_ASR_DERIVED,
 };
 pub(crate) use observation::Command as ObservationCommand;
 
@@ -119,7 +118,8 @@ impl InstallDigests<'_> {
         // A missing file has no digest, which matches no pin.
         self.built(&format!("converted/{name}"), expected, path)
             .map(Option::unwrap_or_default)
-            .map_err(|error| anyhow::anyhow!(error.message))
+            // Typed as a file's error: it says nothing about the model.
+            .map_err(|error| std::io::Error::other(error.message).into())
     }
 }
 
@@ -166,7 +166,8 @@ impl Host {
         let preparing = catalog_disk::hold_preparation(&preparation);
         let source = &assemble_source_package(entry, backend, &state.model_cache, digests)?;
         let read = |name| {
-            fs::read(source.join(name)).map_err(|error| artifact_invalid_error(error.to_string()))
+            let path = source.join(name);
+            fs::read(&path).map_err(|error| io_to_load_error("read", &path, &error))
         };
         let tokenizer = Tokenizer::from_pinned_bytes(&read("vocab.json")?, &read("merges.txt")?)
             .map_err(|error| artifact_invalid_error(error.to_string()))?;
@@ -192,23 +193,17 @@ impl Host {
             let verified = load_verified_asr_artifacts(source, &cache, &|path, expected| {
                 digests.converted(path, expected)
             })
-            .map_err(|error| {
-                if matches!(
-                    error.downcast_ref::<ArtifactError>(),
-                    Some(ArtifactError::ArtifactPoisoned)
-                ) {
-                    poisoned("derived weights differ from their pins")
-                } else {
-                    artifact_invalid_error(error.to_string())
-                }
-            })?;
+            .map_err(derivation_error)?;
             let directory =
                 verified.q8.object_path.parent().ok_or_else(|| {
                     artifact_invalid_error("Qwen3-ASR artifact directory missing")
                 })?;
-            if sha256_file(&verified.q8.metadata_path).ok().as_deref()
-                != declaration.lineage_digest.strip_prefix("sha256:")
-            {
+            let lineage = &verified.q8.metadata_path;
+            let digest = hash_model_file(lineage)
+                .map_err(|error| io_to_load_error("read", lineage, &error))?;
+            if Some(digest.as_str()) != declaration.lineage_digest.strip_prefix("sha256:") {
+                // The next load makes a missing one again, together with the weights.
+                let _ = fs::remove_file(lineage);
                 return Err(poisoned("Qwen3-ASR tensor lineage differs from its pin"));
             }
             let bytes =
@@ -223,7 +218,7 @@ impl Host {
                     fs::write(&staging, &bytes).and_then(|_| fs::rename(&staging, &manifest));
                 if let Err(error) = published {
                     let _ = fs::remove_file(staging);
-                    return Err(artifact_invalid_error(error.to_string()));
+                    return Err(conversion_write_error(&error));
                 }
             }
             drop(preparing);
@@ -231,17 +226,13 @@ impl Host {
             let binary = std::env::var_os(worker_binary_env_var(&backend.engine))
                 .map(Into::into)
                 .or_else(|| resolve_worker_binary_sibling(&backend.engine))
-                .ok_or_else(|| transient_model_load_error("Qwen3-ASR worker binary unavailable"))?;
+                .ok_or_else(|| crashed("Qwen3-ASR worker binary unavailable"))?;
             let runtime_dir = std::env::var_os(worker_runtime_dir_env_var(&backend.engine))
                 .map(Into::into)
                 .unwrap_or_else(synapse_core::default_worker_runtime_dir);
             static NEXT: AtomicU64 = AtomicU64::new(0);
-            let mut config = WorkerHostConfig::new(binary, runtime_dir);
+            let mut config = media_jobs::worker_config(&state.runtime, &lane, binary, runtime_dir);
             config.worker_id = format!("synapse-{lane}-{}", NEXT.fetch_add(1, Ordering::Relaxed));
-            config.model_id = Some(lane.clone());
-            config.catalog_lane = Some(lane);
-            config.worker_forward_lines_per_sec = state.runtime.log.worker_forward_lines_per_sec;
-            config.isolate_crash_key_by_worker_id = true;
             let worker = WorkerEngine::new(config).map_err(worker_error)?;
             let spec = RuntimeConfig {
                 values: BTreeMap::from([
@@ -309,18 +300,11 @@ impl Host {
         })
     }
 
-    /// Time left of the worker's rest after repeated crashes, if it rests.
-    pub(crate) fn quarantine_retry_after_ms(&self) -> Option<u64> {
-        match &self.backend {
-            Backend::Worker(worker, loaded) => worker.transcribe_quarantine_retry_after_ms(loaded),
-            #[cfg(target_os = "macos")]
-            Backend::Metal(_) => None,
-        }
-    }
-
     pub(crate) fn unload(&mut self) -> Result<(), WireOperationError> {
         match &mut self.backend {
-            Backend::Worker(worker, _) => worker.shutdown_for_pause().map_err(worker_error),
+            Backend::Worker(worker, _) => worker
+                .shutdown_for_pause()
+                .map_err(|error| transient_model_load_error(error.to_string())),
             #[cfg(target_os = "macos")]
             Backend::Metal(_) => Ok(()), // The in-process engine retires on drop.
         }
@@ -365,12 +349,9 @@ pub(crate) fn transcribe_samples(
     if !reference::stopped(&ids, cap) {
         return Err(decode_limit());
     }
-    tokenizer.parse(&ids, language).map_err(|error| {
-        WireOperationError::from_stable(
-            synapse_core::StableError::engine_crashed(Some(1000)),
-            error.to_string(),
-        )
-    })
+    tokenizer
+        .parse(&ids, language)
+        .map_err(|error| crashed(error.to_string()))
 }
 
 fn generation_cap(samples_16khz: usize) -> usize {
@@ -427,6 +408,15 @@ fn poisoned(message: &str) -> WireOperationError {
     )
 }
 
+/// The engine died, failed in its work or answered nonsense. `model_loading`
+/// would tell the caller to wait for something that isn't on its way.
+fn crashed(message: impl Into<String>) -> WireOperationError {
+    WireOperationError::from_stable(
+        synapse_core::StableError::engine_crashed(Some(1000)),
+        message,
+    )
+}
+
 fn decode_limit() -> WireOperationError {
     catalog_wire_error(
         "artifact_invalid",
@@ -435,9 +425,21 @@ fn decode_limit() -> WireOperationError {
     )
 }
 
+/// Why the weights for a worker could not be prepared.
+pub(crate) fn derivation_error(error: anyhow::Error) -> WireOperationError {
+    if let Some(cause) = io_cause(&error) {
+        return conversion_write_error(cause);
+    }
+    match error.downcast_ref::<ArtifactError>() {
+        Some(ArtifactError::ArtifactPoisoned) => poisoned("derived weights differ from their pins"),
+        None => artifact_invalid_error(error.to_string()),
+    }
+}
+
 #[cfg(any(target_os = "macos", test))]
-fn metal_error(error: synapse_core::AsrEngineError) -> WireOperationError {
+pub(crate) fn metal_error(error: synapse_core::AsrEngineError) -> WireOperationError {
     match error {
+        synapse_core::AsrEngineError::Files(cause) => conversion_write_error(&cause),
         synapse_core::AsrEngineError::ArtifactPoisoned => {
             poisoned("derived weights differ from their pins")
         }
@@ -457,7 +459,7 @@ fn metal_error(error: synapse_core::AsrEngineError) -> WireOperationError {
             );
             wire
         }
-        _ => transient_model_load_error(error.to_string()),
+        _ => crashed(error.to_string()),
     }
 }
 
@@ -466,11 +468,8 @@ fn worker_error(error: WorkerHostError) -> WireOperationError {
         WorkerHostError::DeviceMemoryExhausted { .. } => crate::worker_error::engine_error_to_wire(
             error.to_engine_error(synapse_core::EngineErrorStage::Inference),
         ),
-        WorkerHostError::WorkerErr { code, .. } if code == "package_digest_mismatch" => {
-            poisoned("worker refused Qwen3-ASR weight or manifest hash")
-        }
         WorkerHostError::WorkerErr { code, .. } if code == "decode_limit_reached" => decode_limit(),
-        _ => transient_model_load_error(error.to_string()),
+        _ => crashed(error.to_string()),
     }
 }
 

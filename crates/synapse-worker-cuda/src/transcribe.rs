@@ -168,7 +168,7 @@ pub(super) fn serve_transcribe(
             }
             #[cfg(feature = "cuda")]
             if let Some(failure) = error.downcast_ref::<synapse_engine_cuda::CudaFailure>() {
-                let reply = crate::failure::inference_reply(req_id, failure)?;
+                let reply = crate::failure::speech_reply(req_id, failure)?;
                 return Ok(write_json_frame(stream, &reply, max_frame)?);
             }
             let message = error.to_string();

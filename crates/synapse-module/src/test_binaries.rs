@@ -50,6 +50,47 @@ fn profile_dir(exe: &Path) -> PathBuf {
         .to_path_buf()
 }
 
+/// A worker program that dies in every load, and the folder for its socket. It
+/// writes one line per start into the file `starts` there.
+#[cfg(unix)]
+pub(crate) struct DyingWorker {
+    pub(crate) program: PathBuf,
+    pub(crate) folder: PathBuf,
+}
+
+#[cfg(unix)]
+impl DyingWorker {
+    pub(crate) fn new(name: &str) -> Self {
+        let mock = built_binary("synapse-worker-timeout-mock");
+        // The host names the socket first, so the log lies beside it.
+        let script = format!(
+            "#!/bin/sh\nexec '{}' --abort-on-load 1 --pid-log \"${{2%/*}}/starts\" \"$@\"\n",
+            mock.display()
+        );
+        let script = synapse_core::dev_binary::ckdev_script(
+            format!("ck-dying-{name}.sh"),
+            script.as_bytes(),
+        );
+        Self {
+            program: script.unwrap(),
+            // The path of a socket has to be short.
+            folder: PathBuf::from("/tmp").join(format!("{name}-{}", std::process::id())),
+        }
+    }
+
+    pub(crate) fn starts(&self) -> usize {
+        let log = std::fs::read_to_string(self.folder.join("starts")).unwrap_or_default();
+        log.lines().count()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for DyingWorker {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::profile_dir;

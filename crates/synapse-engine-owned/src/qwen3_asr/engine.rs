@@ -109,6 +109,8 @@ fn admit_load<T>(
             Some(ArtifactError::ArtifactPoisoned)
         ) {
             AsrEngineError::ArtifactPoisoned
+        } else if let Some(cause) = synapse_quant::io_cause(&error) {
+            AsrEngineError::Files(std::io::Error::new(cause.kind(), format!("{error:#}")))
         } else {
             AsrEngineError::Load(format!("{error:#}"))
         }
@@ -314,5 +316,20 @@ mod tests {
             "transcribed"
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_full_disk_during_the_conversion_keeps_its_kind() {
+        let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        let error = admit_load(
+            "qwen3-asr-1.7b-metal",
+            1,
+            || Ok(1_000_000_000_000),
+            || Err::<(), _>(anyhow::Error::new(full).context("flush private Q8 object")),
+        );
+        assert!(
+            matches!(&error, Err(AsrEngineError::Files(cause)) if synapse_core::is_storage_full(cause)),
+            "{error:?}"
+        );
     }
 }

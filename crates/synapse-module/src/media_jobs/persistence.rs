@@ -862,12 +862,14 @@ pub(super) fn recover(state: &ModuleState) -> Answer<()> {
 }
 
 pub(super) fn job_audio(state: &ModuleState, id: &str) -> Answer<Vec<u8>> {
-    let object: String = db(state, |c| {
-        c.query_row("SELECT object_id FROM media_jobs WHERE id=?1", [id], |r| {
-            r.get(0)
-        })
+    let (object, bytes): (String, u64) = db(state, |c| {
+        c.query_row(
+            "SELECT o.id,o.bytes FROM media_jobs j JOIN media_objects o ON o.id=j.object_id WHERE j.id=?1",
+            [id],
+            |r| Ok((r.get(0)?, row_u64(r, 1)?)),
+        )
     })?;
-    fs::read(path(state, &object)?).map_err(internal)
+    read_recording(state, &object, 0, bytes)
 }
 
 struct CompletedCertification {

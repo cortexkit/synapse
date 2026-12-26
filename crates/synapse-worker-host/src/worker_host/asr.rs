@@ -116,51 +116,42 @@ impl WorkerHost {
             forced_ids: input.forced_ids,
         };
         let mut frames = TranscribeFrames::default();
-        let response = self
+        let result = self
             .send_request_collect(
                 request,
                 Some(encode_f32_frame(input.mel)),
                 Some(&mut frames),
             )
-            .await;
-        match response {
-            Ok((
-                WorkerResponse::AsrTokens {
-                    count,
-                    observe,
-                    peak_device_memory_bytes,
-                    ..
-                },
-                Some(raw),
-            )) => {
-                let tokens = decode_asr_tokens_frame(&raw, count, observe)
-                    .map_err(|error| WorkerHostError::Protocol(error.to_string()))?;
-                self.crashes().strikes.remove(&crash_key);
-                Ok(AsrTranscription {
-                    tokens,
-                    encoder_output: frames.parts.pop().map(|(_, raw)| raw),
-                    progress_timing: frames.timing,
-                    peak_device_memory_bytes,
-                })
-            }
-            Ok((response @ WorkerResponse::Err { .. }, _)) => {
-                if let Some(refusal) = self.speech_memory_refusal(&response) {
+            .await
+            .and_then(|(response, raw)| {
+                if let Some(refusal) = self.memory_refusal(&response) {
                     return Err(refusal);
                 }
-                let WorkerResponse::Err { code, msg, .. } = response else {
-                    unreachable!()
-                };
-                Err(WorkerHostError::WorkerErr { code, msg })
-            }
-            Ok(_) => Err(WorkerHostError::Protocol(
-                "missing terminal ASR_TOKENS".into(),
-            )),
-            Err(error @ WorkerHostError::EngineCrashed { .. }) => {
-                self.record_crash_and_maybe_restart(crash_key).await;
-                Err(error)
-            }
-            Err(error) => Err(error),
-        }
+                match (response, raw) {
+                    (
+                        WorkerResponse::AsrTokens {
+                            count,
+                            observe,
+                            peak_device_memory_bytes,
+                            ..
+                        },
+                        Some(raw),
+                    ) => Ok(AsrTranscription {
+                        tokens: decode_asr_tokens_frame(&raw, count, observe)
+                            .map_err(|error| WorkerHostError::Protocol(error.to_string()))?,
+                        encoder_output: frames.parts.pop().map(|(_, raw)| raw),
+                        progress_timing: frames.timing,
+                        peak_device_memory_bytes,
+                    }),
+                    (WorkerResponse::Err { code, msg, .. }, _) => {
+                        Err(WorkerHostError::WorkerErr { code, msg })
+                    }
+                    _ => Err(WorkerHostError::Protocol(
+                        "missing terminal ASR_TOKENS".into(),
+                    )),
+                }
+            });
+        self.settle_speech(crash_key, result).await
     }
 }
 

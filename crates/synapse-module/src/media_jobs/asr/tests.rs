@@ -368,6 +368,50 @@ fn metal_memory_refusal() -> EngineError {
 }
 
 #[tokio::test]
+async fn media_asr_full_disk_at_first_use_is_named_and_remembered() {
+    let full = || std::io::Error::from(std::io::ErrorKind::StorageFull);
+    let refusals = [
+        // For the workers, and for the Mac's engine.
+        host::derivation_error(anyhow::Error::new(full()).context("flush private Q8 object")),
+        host::metal_error(synapse_core::AsrEngineError::Files(full())),
+    ];
+    for mut refusal in refusals {
+        // Longer than this test takes.
+        refusal.retry_after_ms = Some(60_000);
+        let (root, state) = asr_fixture("media-asr-full-disk", true);
+        let (entry, backend) = select(&state, ASR).unwrap();
+        let passes = Arc::new(AtomicUsize::new(0));
+        let loads = Arc::new(AtomicUsize::new(0));
+        let count = passes.clone();
+        preload_companion(&state, move |request| {
+            count.fetch_add(1, Ordering::SeqCst);
+            heard_speech(request)
+        })
+        .await;
+        let count = loads.clone();
+        *state.runtime.media.asr_loader.lock().unwrap() = Some(Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            Err(refusal.clone())
+        }));
+        let (_, status) = submit_and_wait(&state, asr_request("first")).await;
+        assert_eq!(status["failure"]["code"], "download_failed", "{status}");
+        assert_eq!(status["failure"]["class"], "transient");
+        assert_eq!(status["failure"]["detail"]["reason"], "storage_full");
+
+        // Submits look at the lane only while no job holds it.
+        let lane = lane_cache(&state.runtime, &backend.lane_id(&entry.id));
+        drop(lane.lock().await);
+        let refused = call(&state, "alice", "media.submit", asr_request("second")).await;
+        let refused = refused.unwrap_err().0;
+        assert_eq!(refused["code"], "download_failed", "{refused}");
+        assert_eq!(refused["detail"]["reason"], "storage_full");
+        assert_eq!(passes.load(Ordering::SeqCst), 1);
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        cleanup(root, state).await;
+    }
+}
+
+#[tokio::test]
 async fn media_asr_empty_text_over_companion_speech_fails_without_fallback() {
     let (root, state) = asr_fixture("media-asr-empty", true);
     preload_companion(&state, heard_speech).await;
@@ -448,15 +492,79 @@ async fn media_asr_duration_refusal_precedes_both_engines() {
 
 /// An engine whose worker process never starts.
 #[cfg(unix)]
-fn stand_in(rests: bool) -> host::Host {
-    let worker =
-        worker_host::WorkerEngine::new(worker_host::WorkerHostConfig::new("unused", "unused"))
-            .unwrap();
+fn stand_in(state: &ModuleState, lane: &str, rests: bool) -> host::Host {
+    let config = worker_config(&state.runtime, lane, "unused".into(), "unused".into());
+    let worker = worker_host::WorkerEngine::new(config).unwrap();
     let model = worker.insert_loaded_model_for_test("asr".into(), 0, 0, None);
     if rests {
         worker.quarantine_transcribe_for_test(&model);
     }
     host::Host::worker_for_test(worker, model)
+}
+
+/// An engine whose worker is a mock that answers each recording with `answer`.
+#[cfg(unix)]
+async fn mock_engine(
+    config: worker_host::WorkerHostConfig,
+    answer: impl Fn(String) -> (synapse_core::WorkerResponse, Option<Vec<u8>>) + Send + 'static,
+) -> host::Host {
+    use synapse_core::{WorkerRequest, WorkerResponse};
+    tokio::task::spawn_blocking(move || {
+        let worker = worker_host::WorkerEngine::new(config).unwrap();
+        worker.attach_mock_worker_for_test(move |request, _| {
+            let req_id = request.req_id().unwrap().to_owned();
+            if !matches!(request, WorkerRequest::Load { .. }) {
+                return answer(req_id);
+            }
+            let mut loaded = WorkerResponse::loaded(req_id, "mock".into(), 2048, 0, None, None);
+            if let WorkerResponse::Loaded { asr_revision, .. } = &mut loaded {
+                *asr_revision = Some("mock".into());
+            }
+            (loaded, None)
+        });
+        let mut spec = RuntimeConfig::default();
+        spec.values.extend([
+            ("artifact_path".into(), "unused".into()),
+            ("max_duration_ms".into(), "600000".into()),
+            ("asr_revision".into(), "mock".into()),
+        ]);
+        let artifact = ValidatedArtifact {
+            format: synapse_core::QWEN3_ASR_FORMAT.into(),
+            digest: "sha256:unused".into(),
+        };
+        let model = worker.load_transcribe(&artifact, &spec).unwrap();
+        host::Host::worker_for_test(worker, model)
+    })
+    .await
+    .unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn media_asr_worker_that_fails_is_reported_as_crashed_and_not_as_loading() {
+    let (root, state) = asr_fixture("media-asr-crash", true);
+    preload_companion(&state, heard_speech).await;
+    let (entry, backend) = select(&state, ASR).unwrap();
+    let lane = backend.lane_id(&entry.id);
+    let dying = crate::test_binaries::DyingWorker::new("sac");
+    let (program, folder) = (dying.program.clone(), dying.folder.clone());
+    // The mock answers nonsense, and the worker that replaces it dies in its load.
+    let config = worker_config(&state.runtime, &lane, program, folder);
+    let engine = mock_engine(config, |req_id| {
+        (synapse_core::WorkerResponse::Unloaded { req_id }, None)
+    });
+    lane_cache(&state.runtime, &lane).lock().await.asr = Some(engine.await);
+    for (id, quarantined) in [("nonsense", Value::Null), ("death", json!(true))] {
+        let (_, status) = submit_and_wait(&state, asr_request(id)).await;
+        assert_eq!(
+            status["failure"]["code"], "engine_crashed",
+            "{id}: {status}"
+        );
+        assert_eq!(status["failure"]["class"], "transient", "{id}");
+        assert_eq!(status["failure"]["detail"]["quarantined"], quarantined);
+    }
+    unload(&state.runtime, None, false, ()).await.unwrap();
+    cleanup(root, state).await;
 }
 
 #[cfg(unix)]
@@ -470,7 +578,7 @@ async fn media_asr_startup_check_leaves_a_model_alone_that_a_recording_loaded_me
     let recheck = revalidate_catalog_lane(state.clone(), entry, backend);
     let (checked, ()) = tokio::join!(recheck, async {
         // The first poll of the check left it waiting for the lane.
-        recording.asr = Some(stand_in(false));
+        recording.asr = Some(stand_in(&state, &lane, false));
         recording.passed = Some(check);
         set_lane_state(&state.runtime, &lane, ModelRuntimeState::Ready);
         drop(recording);
@@ -495,7 +603,7 @@ async fn media_asr_worker_that_rests_refuses_new_and_waiting_recordings() {
     let waiting = call(&state, "alice", "media.submit", asr_request("waiting"))
         .await
         .unwrap();
-    busy.asr = Some(stand_in(true));
+    busy.asr = Some(stand_in(&state, &lane, true));
     drop(busy);
     let status = done(&state, waiting["job_id"].as_str().unwrap()).await;
     assert_eq!(status["failure"]["code"], "engine_crashed", "{status}");
@@ -510,6 +618,10 @@ async fn media_asr_worker_that_rests_refuses_new_and_waiting_recordings() {
     assert_eq!(refusal.0["code"], "engine_crashed");
     assert_eq!(refusal.0["detail"]["quarantined"], true);
     assert!(refusal.0["detail"]["retry_after_ms"].as_u64().unwrap() > 60_000);
+
+    // Its process is gone, so unloading it makes no room for another model.
+    assert!(!pair::unload_resting(&state, &lane));
+    assert!(lane_cache(&state.runtime, &lane).lock().await.asr.is_some());
     unload(&state.runtime, None, false, ()).await.unwrap();
     cleanup(root, state).await;
 }
@@ -563,6 +675,49 @@ async fn media_asr_without_gpu_memory_for_both_models_unloads_a_resting_companio
 
 #[cfg(unix)]
 #[tokio::test]
+async fn media_asr_worker_whose_gpu_fills_up_during_the_work_gets_the_companions_memory() {
+    use synapse_core::WorkerResponse;
+    let (root, state) = asr_fixture("media-asr-full-gpu", true);
+    preload_companion(&state, heard_speech).await;
+    let (entry, backend) = select(&state, ASR).unwrap();
+    let lane = backend.lane_id(&entry.id);
+    let config = worker_config(&state.runtime, &lane, "unused".into(), "unused".into());
+    let attempts = AtomicUsize::new(0);
+    let engine = mock_engine(config, move |req_id| {
+        if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+            // A failed allocation, so there are no numbers of a check in advance.
+            let full = WorkerResponse::Err {
+                req_id: Some(req_id),
+                code: synapse_core::VULKAN_LOAD_DEVICE_MEMORY_EXHAUSTED.into(),
+                msg: "the GPU is full".into(),
+                memory_admission: None,
+            };
+            return (full, None);
+        }
+        let ids = generated("the and", false);
+        let tokens = WorkerResponse::AsrTokens {
+            req_id,
+            count: ids.len(),
+            observe: false,
+            peak_device_memory_bytes: None,
+        };
+        let raw = synapse_core::encode_asr_tokens_frame(&ids, None).unwrap();
+        (tokens, Some(raw))
+    });
+    lane_cache(&state.runtime, &lane).lock().await.asr = Some(engine.await);
+    let companion = {
+        let (entry, backend) = companion_backend(&state);
+        lane_cache(&state.runtime, &backend.lane_id(&entry.id))
+    };
+    let (_, status) = submit_and_wait(&state, asr_request("full")).await;
+    assert_eq!(status["status"], "done", "{status}");
+    assert!(companion.lock().await.host.is_none());
+    unload(&state.runtime, None, false, ()).await.unwrap();
+    cleanup(root, state).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn media_parakeet_without_gpu_memory_unloads_a_resting_qwen_model() {
     for model in [ASR, MODEL] {
         let (root, state) = asr_fixture("media-parakeet-takes-turns", true);
@@ -578,8 +733,9 @@ async fn media_parakeet_without_gpu_memory_unloads_a_resting_qwen_model() {
         })
         .await;
         let (entry, backend) = select(&state, ASR).unwrap();
-        let qwen = lane_cache(&state.runtime, &backend.lane_id(&entry.id));
-        qwen.lock().await.asr = Some(stand_in(false));
+        let lane = backend.lane_id(&entry.id);
+        let qwen = lane_cache(&state.runtime, &lane);
+        qwen.lock().await.asr = Some(stand_in(&state, &lane, false));
         let mut params = request(model);
         params["model"] = json!(model);
         let (_, status) = submit_and_wait(&state, params).await;

@@ -1107,13 +1107,69 @@ async fn media_large_result_is_a_retained_checksummed_object() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_speech_worker_that_dies_in_two_loads_in_a_row_gets_a_rest() {
+    use synapse_core::{worker_engine_names::CUDA_WORKER_ENGINE, EngineIdentity};
+    use transcribe_host::{ObservationMode, TranscribeHost, TranscribeProfile};
+
+    let (root, state) = fixture("media-cold-crashes", true);
+    let dying = crate::test_binaries::DyingWorker::new("ssc");
+    *state.runtime.media.runner.lock().unwrap() = None;
+    *state.runtime.media.loader.lock().unwrap() = Some(Arc::new({
+        let runtime = Arc::downgrade(&state.runtime);
+        let (program, folder) = (dying.program.clone(), dying.folder.clone());
+        move |lane: &str| {
+            let runtime = runtime.upgrade().unwrap();
+            let mut config = worker_config(&runtime, lane, program.clone(), folder.clone());
+            config.engine_identity = Some(EngineIdentity {
+                engine: CUDA_WORKER_ENGINE.into(),
+                version: "test".into(),
+                build_flags: Default::default(),
+            });
+            let artifact = ValidatedArtifact {
+                digest: "sha256:unused".into(),
+                format: "safetensors-package".into(),
+            };
+            let mut spec = RuntimeConfig::default();
+            spec.values.insert("artifact_path".into(), "unused".into());
+            let profile = TranscribeProfile::pinned("parakeet-tdt-0.6b-v3.owned-cuda").unwrap();
+            TranscribeHost::load_worker(profile, config, &artifact, &spec, ObservationMode::Serving)
+        }
+    }));
+    let lane = catalog::lane_id(MODEL, &first(&state));
+    let cache = lane_cache(&state.runtime, &lane);
+    for (name, quarantined) in [("first", Value::Null), ("second", json!(true))] {
+        let job = call(&state, "alice", "media.submit", request(name)).await;
+        let status = done(&state, job.unwrap()["job_id"].as_str().unwrap()).await;
+        assert_eq!(status["failure"]["code"], "engine_crashed", "{status}");
+        assert_eq!(status["failure"]["detail"]["quarantined"], quarantined);
+        // Ends the wait after a failed load, but not the count: the engine also
+        // retires in this way to make room for another model.
+        cache.lock().await.release(&state.runtime, &lane);
+    }
+    let refusal = call(&state, "alice", "media.submit", request("third")).await;
+    let refusal = refusal.unwrap_err().0;
+    assert_eq!(refusal["detail"]["quarantined"], true, "{refusal}");
+    assert!(refusal["detail"]["retry_after_ms"].as_u64().unwrap() > 500_000);
+    assert_eq!(dying.starts(), 2, "a resting lane starts no worker");
+
+    unload(&state.runtime, Some(&lane), false, ())
+        .await
+        .unwrap();
+    let job = call(&state, "alice", "media.submit", request("fourth")).await;
+    let status = done(&state, job.unwrap()["job_id"].as_str().unwrap()).await;
+    assert_eq!(status["failure"]["detail"]["quarantined"], Value::Null);
+    assert_eq!(dying.starts(), 3, "an unload ends the rest");
+    cleanup(root, state).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_resting_speech_worker_is_a_finding_until_its_lane_retires() {
     let (root, state) = fixture("media-rest-finding", true);
     let (entry, backend) = select(&state, MODEL).unwrap();
     let lane = backend.lane_id(&entry.id);
-    let engine =
-        worker_host::WorkerEngine::new(worker_host::WorkerHostConfig::new("unused", "unused"))
-            .unwrap();
+    let config = worker_config(&state.runtime, &lane, "unused".into(), "unused".into());
+    let engine = worker_host::WorkerEngine::new(config).unwrap();
     let model = engine.insert_loaded_model_for_test("speech".into(), 0, 0, None);
     engine.quarantine_transcribe_for_test(&model);
     let profile =
@@ -1161,8 +1217,7 @@ async fn media_quarantine_never_falls_back_and_submit_does_not_store() {
     let (root, state) = fixture("media-quarantine", true);
     let backend = first(&state);
     let lane = catalog::lane_id(MODEL, &backend);
-    let mut cfg = worker_host::WorkerHostConfig::new("unused", root.join("worker"));
-    cfg.catalog_lane = Some(lane.clone());
+    let cfg = worker_config(&state.runtime, &lane, "unused".into(), root.join("worker"));
     let engine = worker_host::WorkerEngine::new(cfg).unwrap();
     let model = engine.insert_loaded_model_for_test("speech".into(), 0, 0, None);
     engine.quarantine_transcribe_for_test(&model);

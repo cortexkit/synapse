@@ -30,11 +30,22 @@ impl LaneCrashes {
         self.ane.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether the lane's worker rests now. Never waits for a running request.
-    pub fn resting(&self) -> bool {
+    /// How many milliseconds the lane's worker still rests, if it rests now.
+    /// Never waits for a running request.
+    pub fn rest_ms(&self) -> Option<u64> {
         let now = Instant::now();
-        let worker = self.workers().resting_until.values().any(|end| now < *end);
-        worker || self.ane().remaining().is_some()
+        let until = self.workers().resting_until.values().copied().max();
+        let worker = until.filter(|end| now < *end).map(|end| {
+            u64::try_from(end.duration_since(now).as_millis())
+                .unwrap_or(u64::MAX)
+                .max(1)
+        });
+        worker.max(self.ane().remaining())
+    }
+
+    /// Whether the lane's worker rests now.
+    pub fn resting(&self) -> bool {
+        self.rest_ms().is_some()
     }
 
     /// Forgets the crashes, so that the lane's next load is tried at once.

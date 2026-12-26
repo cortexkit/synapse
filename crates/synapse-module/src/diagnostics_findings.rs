@@ -99,18 +99,21 @@ fn inputs(state: &ModuleState, generated_at_ms: u64) -> Result<Inputs, ()> {
                 ));
             }
         }
-        // Speech workers have no model slot; their rests are added below.
-        let InventoryModel::Text(slot) = model else {
-            continue;
-        };
         // A lane whose worker died in two loads in a row rests without a model.
-        let active = match &slot.loaded {
-            Some(model) => model.worker_quarantined(),
-            None => state.runtime.lane_crashes(&lane_id).resting(),
+        let lane_rests = || state.runtime.lane_crashes(&lane_id).resting();
+        let (active, cached) = match &model {
+            InventoryModel::Speech(_) => (lane_rests(), false),
+            InventoryModel::Text(slot) => (
+                match &slot.loaded {
+                    Some(model) => model.worker_quarantined(),
+                    None => lane_rests(),
+                },
+                // A load refused during a quarantine leaves the refusal in the
+                // slot, and it can stay there longer. Then it's labelled as
+                // cached evidence.
+                cached_quarantine(&slot.state),
+            ),
         };
-        // A load refused during a quarantine leaves the refusal in the slot, and
-        // it can stay there longer. Then it's labelled as cached evidence.
-        let cached = cached_quarantine(&slot.state);
         if active || cached {
             quarantined.push((
                 generated_at_ms,
@@ -118,13 +121,6 @@ fn inputs(state: &ModuleState, generated_at_ms: u64) -> Result<Inputs, ()> {
             ));
         }
     }
-    for lane_id in media_jobs::resting_lanes(&state.runtime) {
-        quarantined.push((
-            generated_at_ms,
-            json!({"lane_id": lane_id, "cached": false}),
-        ));
-    }
-    quarantined.sort_by(|(_, a), (_, b)| a["lane_id"].as_str().cmp(&b["lane_id"].as_str()));
     Ok(Inputs {
         failed_checks,
         quarantined,

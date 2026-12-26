@@ -170,6 +170,9 @@ pub enum AsrEngineError {
     DecodeLimitReached,
     #[error("artifact_poisoned")]
     ArtifactPoisoned,
+    /// Typed, so that a full disk stays recognisable. It isn't the model's fault.
+    #[error("ASR model files could not be read or written: {0}")]
+    Files(std::io::Error),
     #[error("device memory exhausted: {needed_bytes} bytes needed, {free_bytes} bytes free")]
     DeviceMemoryExhausted { needed_bytes: u64, free_bytes: u64 },
     #[error("ASR engine load failed: {0}")]

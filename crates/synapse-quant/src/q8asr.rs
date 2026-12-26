@@ -120,12 +120,13 @@ fn load_with_pins(
             return Ok(VerifiedAsrArtifacts { q8, f16_path });
         }
         // Both files are made from the download, so a wrong one from an earlier
-        // load is made again: nothing else would ever repair it. If a new one is
-        // wrong, or an engine still has the old one open, only a refusal is left.
+        // load is made again: nothing else would ever repair it. The deletion can
+        // fail while an engine or another program has the file open.
         for (path, _, cached) in files.iter().filter(|(_, right, _)| !right) {
-            if !cached || fs::remove_file(path).is_err() {
+            if !cached {
                 return Err(ArtifactError::ArtifactPoisoned.into());
             }
+            fs::remove_file(path).with_context(|| format!("replace damaged {}", path.display()))?;
         }
     }
 }

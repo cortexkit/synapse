@@ -132,7 +132,7 @@ pub(crate) fn publish_converted_package(
     published
 }
 
-/// The refusal for a converted package that could not be written.
+/// The refusal for a converted package whose files could not be written or read.
 pub(crate) fn conversion_write_error(error: &std::io::Error) -> WireOperationError {
     if is_storage_full(error) {
         return storage_full_error(
@@ -142,8 +142,8 @@ pub(crate) fn conversion_write_error(error: &std::io::Error) -> WireOperationErr
         );
     }
     transient_model_load_error(format!(
-        "the model could not be prepared for this computer because writing it failed ({error}); \
-         try again"
+        "the model could not be prepared for this computer because writing or reading its files \
+         failed ({error}); try again"
     ))
 }
 

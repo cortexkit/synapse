@@ -35,9 +35,11 @@ pub(super) fn unload_resting(state: &ModuleState, id: &str) -> bool {
 
 impl Lane {
     /// Unloads the lane's model for the other one of the pair. The caller knows
-    /// that nobody uses it. Returns whether one was loaded.
+    /// that nobody uses it. Returns whether that gave memory back; a worker that
+    /// rests after its crashes has none.
     pub(super) fn make_room(&mut self, runtime: &RuntimeState, id: &str) -> bool {
-        if self.host.is_none() && self.asr.is_none() {
+        let loaded = self.host.is_some() || self.asr.is_some();
+        if !loaded || runtime.lane_crashes(id).resting() {
             return false;
         }
         tracing::info!(target: "lifecycle", lane_id = %id,

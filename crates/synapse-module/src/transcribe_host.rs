@@ -449,15 +449,6 @@ impl TranscribeHost {
         }
     }
 
-    pub(crate) fn quarantine_retry_after_ms(&self) -> Option<u64> {
-        match &self.backend {
-            Backend::Worker(engine, model) => engine.transcribe_quarantine_retry_after_ms(model),
-            #[cfg(unix)]
-            Backend::Ane(engine) => engine.serving.channel.cooldown_remaining(),
-            _ => None,
-        }
-    }
-
     pub(crate) fn unload(&mut self) -> Result<(), TranscribeHostError> {
         match &mut self.backend {
             Backend::Metal(engine, model) => TranscribeEngine::unload(engine, model),
@@ -616,7 +607,6 @@ fn isolate_worker(config: &mut WorkerHostConfig) {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     config.worker_id = format!("{}-transcribe-{next}", config.worker_id);
-    config.isolate_crash_key_by_worker_id = true;
     // Check the task-specific revision in the load reply (LOADED), rather than
     // the connection handshake (HELLO), whose identity covers existing tasks.
     config.expected_hello_binding = None;

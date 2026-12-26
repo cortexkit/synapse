@@ -5,6 +5,7 @@ use super::catalog_request_tests::installed_catalog_boundary_state;
 use super::*;
 use crate::catalog_lane_tests::install_record;
 use crate::catalog_runtime_tests::isolated_catalog_state;
+use crate::test_binaries::DyingWorker;
 
 const GTE: &str = "gte-modernbert-base";
 const QWEN: &str = "qwen3-embedding-0.6b";
@@ -181,28 +182,15 @@ async fn a_transient_load_failure_is_tried_again_after_its_wait() {
     let _ = fs::remove_dir_all(root);
 }
 
-/// Gives the model a worker that dies in each load and writes one line per start
-/// into the file `starts` in `runtime_dir`.
-fn give_dying_worker(root: &Path, runtime_dir: &Path, spec: &mut StoredModelConfig) {
-    let mock = crate::test_binaries::built_binary("synapse-worker-timeout-mock");
-    // The host names the socket first, so the log lies beside it.
-    let script = format!(
-        "#!/bin/sh\nexec '{}' --abort-on-load 1 --pid-log \"${{2%/*}}/starts\" \"$@\"\n",
-        mock.display()
-    );
-    let worker = synapse_core::dev_binary::ckdev_script("ck-dying-worker.sh", script.as_bytes());
+/// Gives the model a worker that dies in each load.
+fn give_dying_worker(root: &Path, worker: &DyingWorker, spec: &mut StoredModelConfig) {
     let tokenizer = make_test_tokenizer(root, spec.max_tokens);
     spec.tokenizer_sanitized_digest = format!("sha256:{}", tokenizer.sanitized_sha256());
     spec.tokenizer_locator = ModelAssetLocator::LocalPath {
         path: root.join("tokenizer.json"),
     };
-    spec.worker_bin = Some(worker.unwrap());
-    spec.worker_runtime_dir = Some(runtime_dir.to_path_buf());
-}
-
-fn worker_starts(runtime_dir: &Path) -> usize {
-    let log = fs::read_to_string(runtime_dir.join("starts")).unwrap();
-    log.lines().count()
+    spec.worker_bin = Some(worker.program.clone());
+    spec.worker_runtime_dir = Some(worker.folder.clone());
 }
 
 /// The engine ends with each failed load, but the lane must still know that its
@@ -210,11 +198,11 @@ fn worker_starts(runtime_dir: &Path) -> usize {
 #[tokio::test]
 async fn a_worker_that_dies_in_two_loads_in_a_row_gets_a_rest() {
     let (root, state) = preload_state("cold-crashes", "embed", false);
-    let runtime_dir = PathBuf::from("/tmp").join(format!("scc-{}", std::process::id()));
+    let worker = DyingWorker::new("scc");
     {
         let mut slots = state.runtime.catalog.lock().unwrap();
         let spec = &mut slots.get_mut(PRELOAD).unwrap().spec;
-        give_dying_worker(&root, &runtime_dir, spec);
+        give_dying_worker(&root, &worker, spec);
     }
     let load = || async {
         state.runtime.failed_load_waits.lock().unwrap().clear();
@@ -224,7 +212,6 @@ async fn a_worker_that_dies_in_two_loads_in_a_row_gets_a_rest() {
             .err()
             .expect("every load of this test fails")
     };
-    let starts = || worker_starts(&runtime_dir);
     for _ in 0..2 {
         let crashed = load().await;
         assert_eq!(crashed.code, "engine_crashed", "{crashed:?}");
@@ -234,14 +221,13 @@ async fn a_worker_that_dies_in_two_loads_in_a_row_gets_a_rest() {
     assert_eq!(resting.code, "engine_crashed");
     assert_eq!(resting.details, Some(json!({"quarantined": true})));
     assert!(resting.retry_after_ms.unwrap() > 500_000, "{resting:?}");
-    assert_eq!(starts(), 2, "a resting lane starts no worker");
+    assert_eq!(worker.starts(), 2, "a resting lane starts no worker");
 
     let reply = model_unload(state.clone(), json!({"model_id": PRELOAD})).await;
     assert_eq!(response_result(reply, "model.unload")["state"], "unloaded");
     assert_eq!(load().await.details, None, "an unload ends the rest");
-    assert_eq!(starts(), 3);
+    assert_eq!(worker.starts(), 3);
     drop(state);
-    let _ = fs::remove_dir_all(runtime_dir);
     let _ = fs::remove_dir_all(root);
 }
 
@@ -250,10 +236,10 @@ async fn a_worker_that_dies_in_two_loads_in_a_row_gets_a_rest() {
 async fn removing_a_model_ends_the_rest_of_its_worker() {
     let (root, state) = isolated_catalog_state("remove-resting", true);
     let lane = "gte-modernbert-base-metal";
-    let runtime_dir = PathBuf::from("/tmp").join(format!("scr-{}", std::process::id()));
+    let worker = DyingWorker::new("scr");
     let mut spec = stuck_model_spec();
     spec.model_id = lane.into();
-    give_dying_worker(&root, &runtime_dir, &mut spec);
+    give_dying_worker(&root, &worker, &mut spec);
     let install = || {
         install_record(
             &state,
@@ -274,16 +260,15 @@ async fn removing_a_model_ends_the_rest_of_its_worker() {
     }
     let resting = load().await.details.expect("the third load is refused");
     assert_eq!(resting["quarantined"], true);
-    assert_eq!(worker_starts(&runtime_dir), 2);
+    assert_eq!(worker.starts(), 2);
 
     let reply = models_remove(state.clone(), json!({"catalog_id": GTE})).await;
     let removed = response_result(reply, "models.remove");
     assert!(removed.get("error").is_none(), "{removed}");
     install();
     assert_eq!(load().await.details, None);
-    assert_eq!(worker_starts(&runtime_dir), 3);
+    assert_eq!(worker.starts(), 3);
     drop(state);
-    let _ = fs::remove_dir_all(runtime_dir);
     let _ = fs::remove_dir_all(root);
 }
 

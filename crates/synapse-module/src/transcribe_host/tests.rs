@@ -148,10 +148,10 @@ fn transcribe_workers_never_reuse_other_lane_ids_or_hello_bindings() {
     isolate_worker(&mut b);
     assert_ne!(a.worker_id, existing.worker_id);
     assert_ne!(a.worker_id, b.worker_id);
-    assert!(a.isolate_crash_key_by_worker_id);
+    // Crashes count for the lane, so the count can't hang on the id of one host.
+    assert!(!a.isolate_crash_key_by_worker_id);
     assert!(a.expected_hello_binding.is_none());
     assert_eq!(existing.worker_id, "default");
-    assert!(!existing.isolate_crash_key_by_worker_id);
 }
 
 #[cfg(unix)]

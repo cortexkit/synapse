@@ -18,6 +18,10 @@ pub(super) type TestEngine = dyn Fn(&str, synapse_core::AsrTranscribeRequest<'_>
     + Send
     + Sync;
 
+/// Stands in for the load of a Qwen3-ASR engine.
+#[cfg(test)]
+pub(super) type TestHostLoader = dyn Fn() -> Result<host::Host, WireOperationError> + Send + Sync;
+
 pub(super) fn bias_limit() -> BiasLimit {
     BiasLimit::new(BiasUnit::Phrase, qwen::NAME_LIST_LIMIT as u64)
 }
@@ -174,11 +178,11 @@ impl Companion {
         let lane = &self.id;
         let result = (|| {
             check_self_check(state, &self.entry, &self.backend)?;
-            self.cached.check_available(lane)?;
+            self.cached.check_available(&state.runtime, lane)?;
             let check = catalog_transcribe_lane(&self.entry, &self.backend).map_err(wire)?;
             let step = || {
                 ensure_host(state, &self.entry, &self.backend, &check, &mut self.cached)
-                    .map_err(wire)?;
+                    .map_err(|error| engine_fault(&state.runtime, lane, error))?;
                 let host = self.cached.host.as_ref().expect("loaded companion");
                 // Timing comes from Parakeet's decoded words. The intermediate
                 // encoder and decoder outputs used for certification aren't needed.
@@ -188,7 +192,7 @@ impl Companion {
                     if let Some(refusal) = worker_error::transcribe_worker_memory_error(&error) {
                         return wire(refusal);
                     }
-                    if let Some(retry) = host.quarantine_retry_after_ms() {
+                    if let Some(retry) = state.runtime.lane_crashes(lane).rest_ms() {
                         return quarantined(lane, retry);
                     }
                     if let Some(refusal) = transcribe_host::in_process_memory_refusal(&error) {
@@ -208,7 +212,6 @@ impl Companion {
             }
             Ok(result.transcript)
         })();
-        note_rest(&state.runtime, lane, &self.cached);
         result.map_err(|error| companion_failure(error, lane))
     }
 }
@@ -229,7 +232,7 @@ pub(super) fn run(
     } = pass;
     // The worker may have begun its rest after repeated crashes while this job
     // waited. Then the companion's pass would be for nothing.
-    cached.check_available(&backend.lane_id(&entry.id))?;
+    cached.check_available(&state.runtime, &backend.lane_id(&entry.id))?;
     let companion_id = companion.id.clone();
     let timing = companion.transcribe(state, audio, cached, &backend.lane_id(&entry.id))?;
     #[cfg(test)]
@@ -281,8 +284,10 @@ pub(super) fn observe(
     command: catalog::qwen_asr::host::ObservationCommand,
     duration: u64,
 ) -> Answer<Value> {
+    let lane = backend.lane_id(&entry.id);
+    let failed = |error| engine_fault(&state.runtime, &lane, error);
     if matches!(command, catalog::qwen_asr::host::ObservationCommand::Load) {
-        ensure_asr(state, entry, backend, &mut cached).map_err(wire)?;
+        ensure_asr(state, entry, backend, &mut cached).map_err(failed)?;
     } else if cached.asr.is_none() {
         return Err(fault("model_not_loaded", None));
     }
@@ -291,7 +296,7 @@ pub(super) fn observe(
         .as_mut()
         .expect("loaded ASR host")
         .observe(command, duration)
-        .map_err(wire)
+        .map_err(failed)
 }
 
 /// Loads the lane's engine through its self-check unless one is cached that
@@ -305,10 +310,20 @@ fn ensure_asr(
     let lane = catalog_transcribe_lane(entry, backend)?;
     let (check, _) = transcribe_self_check::key(state, &lane)?;
     cached.retire_outdated(&state.runtime, &backend.lane_id(&entry.id), &check);
-    if cached.asr.is_none() {
-        cached.asr = Some(catalog::qwen_asr::ensure_host(state, entry, backend)?);
-        cached.passed = Some(check);
+    if cached.asr.is_some() {
+        return Ok(());
     }
+    let load = || {
+        #[cfg(test)]
+        {
+            let loader = state.runtime.media.asr_loader.lock().unwrap().clone();
+            if let Some(loader) = loader {
+                return loader();
+            }
+        }
+        catalog::qwen_asr::ensure_host(state, entry, backend)
+    };
+    cached.asr = Some(cached.finish_load(state, entry, backend, check, load())?);
     Ok(())
 }
 
@@ -366,7 +381,7 @@ fn transcribe_once(
         {
             fault("decode_limit_reached", None)
         } else {
-            wire(e)
+            engine_fault(&state.runtime, lane, e)
         }
     };
     #[cfg(test)]
@@ -383,16 +398,13 @@ fn transcribe_once(
             .map_err(error);
         }
     }
-    ensure_asr(state, entry, backend, cached).map_err(wire)?;
+    ensure_asr(state, entry, backend, cached).map_err(error)?;
     let host = cached.asr.as_mut().expect("loaded Qwen3-ASR host");
-    let result = host.transcribe_samples(
+    host.transcribe_samples(
         audio.samples_16khz(),
         &options.terms,
         options.language.as_deref(),
         lane,
-    );
-    result.map_err(|e| match host.quarantine_retry_after_ms() {
-        Some(retry) => quarantined(lane, retry),
-        None => error(e),
-    })
+    )
+    .map_err(error)
 }

@@ -143,11 +143,21 @@ impl WorkerHost {
             )
             .await
             .and_then(|(response, raw)| {
-                if let Some(refusal) = self.speech_memory_refusal(&response) {
+                if let Some(refusal) = self.memory_refusal(&response) {
                     return Err(refusal);
                 }
                 decode_transcription(response, raw, frames, expected_frames, request.observe)
             });
+        self.settle_speech(crash_key, result).await
+    }
+
+    /// Ends an exchange with a speech model: an answer clears the worker's
+    /// strikes, and a crash or a useless answer adds one.
+    pub(super) async fn settle_speech<T>(
+        &mut self,
+        crash_key: String,
+        result: Result<T, WorkerHostError>,
+    ) -> Result<T, WorkerHostError> {
         match result {
             Ok(output) => {
                 self.crashes().strikes.remove(&crash_key);
@@ -183,15 +193,6 @@ impl WorkerEngine {
             .clone();
         for _ in 0..host.config.crash_budget.max_crashes {
             host.record_crash(key.clone());
-        }
-    }
-
-    pub fn transcribe_quarantine_retry_after_ms(&self, model: &LoadedModel) -> Option<u64> {
-        let host = self.lock_host().ok()?;
-        let key = host.loaded_models.get(&model.model_id)?.crash_key.clone();
-        match host.quarantine_error(&key) {
-            Some(WorkerHostError::Quarantined { retry_after_ms, .. }) => retry_after_ms,
-            _ => None,
         }
     }
 

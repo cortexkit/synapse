@@ -55,7 +55,7 @@ fn run(
                 )?);
             }
             if let Some(failure) = error.downcast_ref::<CudaFailure>() {
-                let reply = crate::failure::inference_reply(req_id.into(), failure)?;
+                let reply = crate::failure::speech_reply(req_id.into(), failure)?;
                 return Ok(write_json_frame(stream, &reply, max_frame)?);
             }
             let message = error.to_string();

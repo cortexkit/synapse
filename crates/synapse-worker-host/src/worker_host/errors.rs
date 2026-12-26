@@ -5,14 +5,13 @@ use synapse_core::{
 };
 
 impl WorkerHost {
-    pub(super) fn speech_memory_refusal(
-        &self,
-        response: &WorkerResponse,
-    ) -> Option<WorkerHostError> {
+    /// Reads a worker's refusal for lack of GPU memory. One that a check gave in
+    /// advance carries its numbers; a failed allocation has none.
+    pub(super) fn memory_refusal(&self, response: &WorkerResponse) -> Option<WorkerHostError> {
         let WorkerResponse::Err {
             code,
             msg,
-            memory_admission: Some(refusal),
+            memory_admission,
             ..
         } = response
         else {
@@ -21,34 +20,29 @@ impl WorkerHost {
         if code != VULKAN_LOAD_DEVICE_MEMORY_EXHAUSTED {
             return None;
         }
-        let lane = self
-            .config
-            .catalog_lane
-            .as_deref()
-            .unwrap_or(&self.config.worker_id);
-        tracing::warn!(target: "media", lane_id = lane, needed_bytes = refusal.needed_bytes,
-            free_bytes = refusal.free_bytes, "speech device memory admission refused");
+        if let Some(refusal) = memory_admission {
+            let lane = self
+                .config
+                .catalog_lane
+                .as_deref()
+                .unwrap_or(&self.config.worker_id);
+            tracing::warn!(target: "media", lane_id = lane, needed_bytes = refusal.needed_bytes,
+                free_bytes = refusal.free_bytes, "speech device memory admission refused");
+        }
         Some(WorkerHostError::DeviceMemoryExhausted {
             msg: msg.clone(),
-            admission: true,
+            admission: memory_admission.is_some(),
         })
     }
 
     pub(super) fn load_refusal(&self, response: WorkerResponse) -> WorkerHostError {
-        if let Some(refusal) = self.speech_memory_refusal(&response) {
+        if let Some(refusal) = self.memory_refusal(&response) {
             return refusal;
         }
         let WorkerResponse::Err { code, msg, .. } = response else {
             unreachable!("load refusal requires a worker error");
         };
-        if code == VULKAN_LOAD_DEVICE_MEMORY_EXHAUSTED {
-            WorkerHostError::DeviceMemoryExhausted {
-                msg,
-                admission: false,
-            }
-        } else {
-            WorkerHostError::WorkerErr { code, msg }
-        }
+        WorkerHostError::WorkerErr { code, msg }
     }
 }
 
