@@ -157,8 +157,10 @@ python3 -m unittest discover -s bench/harness -p test_release_matrix.py -v
 ```
 
 The tag gate also checks stress evidence, a benchmark report if there is one, the
-artifact inventory, and that the tagged commit is the one the candidate packages were built from.
-`test_source_is_the_tagged_commit_or_the_parent_it_benchmarks`,
+artifact inventory, and which packages the tag publishes: those of the last commit that
+changed anything but `docs/evidence/`. So commit the results on top of the commit whose
+packages you tested, and tag that.
+`test_source_is_the_last_commit_that_changes_more_than_evidence`,
 `test_raw_hardware_uuid_refused` and
 `test_every_stress_report_must_pass_and_one_is_required` prove these refusals.
 Synthetic fixtures prove validator decisions, not a real device's parity.

@@ -67,18 +67,21 @@ def release_version(root):
 
 
 def source(root):
-    """The commit whose packages a tag publishes: the tagged one, or its parent
-    if the tagged commit adds only the benchmark report of that parent."""
+    """The commit whose packages a tag publishes: the last one, seen from the tag,
+    that changes anything but evidence. Hardware results are measured with those
+    packages and committed on top of them, so what goes public is what was tested."""
     require(Path(git(root, 'rev-parse', '--show-toplevel')).resolve() == root.resolve(),
             'checkout must be the repository root')
     require(not git(root, 'status', '--porcelain'), 'dirty checkout')
-    head, *parents = git(root, 'rev-list', '--parents', '-n', '1', 'HEAD').split()
-    if len(parents) == 1:
-        [parent] = parents
-        changed = git(root, 'diff', '--name-only', '--no-renames', parent, head).splitlines()
-        if changed and all(path.startswith(f'docs/evidence/benchmark/{parent}/') for path in changed):
-            return parent
-    return head
+    commit = git(root, 'rev-parse', 'HEAD')
+    while True:
+        commit, *parents = git(root, 'rev-list', '--parents', '-n', '1', commit).split()
+        if len(parents) != 1:
+            return commit
+        changed = git(root, 'diff', '--name-only', '--no-renames', parents[0], commit).splitlines()
+        if not changed or not all(path.startswith('docs/evidence/') for path in changed):
+            return commit
+        commit = parents[0]
 
 
 def candidate_source(root, tag):

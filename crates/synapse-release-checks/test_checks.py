@@ -232,21 +232,21 @@ class ReleaseChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'checkout must be the repository root'):
             check.source(checkout)
 
-    def test_source_is_the_tagged_commit_or_the_parent_it_benchmarks(self):
+    def test_source_is_the_last_commit_that_changes_more_than_evidence(self):
         s = self.source_fixture()
-        report = self.root / 'docs/evidence/benchmark' / s / 'report.json'
-        report.parent.mkdir(parents=True)
-        report.write_text('{}')
-        self.commit('benchmark')
         self.assertEqual(check.source(self.root), s)
+        for name in ('docs/evidence/certification/record.json', f'docs/evidence/benchmark/{s}/report.json'):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text('{}')
+            self.commit(name)
+            self.assertEqual(check.source(self.root), s)
         # With any other change, the tagged commit needs packages of its own.
-        for path in ('docs/evidence/benchmark/other.json', 'code.rs'):
-            (self.root / path).write_text('{}')
-            self.git('add', '.')
-            self.git('commit', '--amend', '--no-edit', '-q')
-            with self.subTest(path=path):
+        for name in ('docs/evidence.md', 'code.rs'):
+            (self.root / name).write_text('{}')
+            (self.root / 'docs/evidence/more.json').write_text(name)
+            self.commit(name)
+            with self.subTest(name=name):
                 self.assertEqual(check.source(self.root), self.git('rev-parse', 'HEAD'))
-            (self.root / path).unlink()
 
     def fixture_inventory(self):
         entries = check.load(REPO / 'bench/parity/release-assets.json')['assets']
