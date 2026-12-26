@@ -832,31 +832,65 @@ pub(crate) fn catalog_lanes_needing_revalidation(
     Ok(lanes)
 }
 
-/// Loads and self-checks, one at a time, every lane
-/// `catalog_lanes_needing_revalidation` names. It goes through the same
-/// single-flight path a request takes, so a request arriving meanwhile joins
-/// the check instead of starting a second one, and lanes on Apple's Neural
-/// Engine still go through the supervisor that caps how many compiled programs
-/// the chip holds and runs one compile at a time.
+const FIRST_REPEAT: Duration = Duration::from_secs(10 * 60);
+const LONGEST_REPEAT: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// Checks at the start, and later again, every lane that
+/// `catalog_lanes_needing_revalidation` names.
 pub(crate) fn start_catalog_revalidation(state: Arc<ModuleState>) {
-    // Detached: it ends once each named lane is checked, and a module stop
-    // drops it with the runtime.
+    let later = Arc::downgrade(&state);
+    // Detached: a module stop drops it with the runtime.
     tokio::spawn(async move {
-        let lanes = match catalog_lanes_needing_revalidation(&state) {
-            Ok(lanes) => lanes,
-            Err(error) => {
-                tracing::warn!(target: "catalog", error = %error.message,
-                    "catalog revalidation skipped: could not list lanes");
-                let _ = tokio::task::spawn_blocking(move || diagnostics_findings::refresh(&state))
-                    .await;
-                return;
-            }
-        };
-        for (entry, backend) in lanes {
-            check_installed_lane(state.clone(), entry, backend).await;
-        }
-        let _ = tokio::task::spawn_blocking(move || diagnostics_findings::refresh(&state)).await;
+        check_open_lanes(state).await;
+        repeat_while_open(|| {
+            let state = later.upgrade();
+            async move { Some(check_open_lanes(state?).await) }
+        })
+        .await;
     });
+}
+
+/// Repeats a check until `check` answers `None`. It can fail for a reason that
+/// passes, such as a game that holds the GPU's memory, and some callers don't use
+/// a lane before its check. The pauses grow while lanes stay open, because each
+/// attempt may load a model of several gigabytes. `Some(false)` means that no
+/// lane was open.
+async fn repeat_while_open<F>(mut check: impl FnMut() -> F)
+where
+    F: std::future::Future<Output = Option<bool>>,
+{
+    let mut pause = FIRST_REPEAT;
+    loop {
+        tokio::time::sleep(pause).await;
+        let Some(open) = check().await else { return };
+        pause = if open {
+            (pause * 2).min(LONGEST_REPEAT)
+        } else {
+            FIRST_REPEAT
+        };
+    }
+}
+
+/// Loads and self-checks the open lanes one at a time, and tells whether there
+/// were any. It goes through the same single-flight path a request takes, so a
+/// request arriving meanwhile joins the check instead of starting a second one,
+/// and lanes on Apple's Neural Engine still go through the supervisor that caps
+/// how many compiled programs the chip holds and runs one compile at a time.
+pub(crate) async fn check_open_lanes(state: Arc<ModuleState>) -> bool {
+    let lanes = match catalog_lanes_needing_revalidation(&state) {
+        Ok(lanes) => lanes,
+        Err(error) => {
+            tracing::warn!(target: "catalog", error = %error.message,
+                "catalog revalidation skipped: could not list lanes");
+            Vec::new()
+        }
+    };
+    let open = !lanes.is_empty();
+    for (entry, backend) in lanes {
+        check_installed_lane(state.clone(), entry, backend).await;
+    }
+    let _ = tokio::task::spawn_blocking(move || diagnostics_findings::refresh(&state)).await;
+    open
 }
 
 pub(crate) async fn check_installed_lane(

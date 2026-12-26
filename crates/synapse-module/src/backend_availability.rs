@@ -274,7 +274,7 @@ pub(crate) fn look_again_at(state: &Arc<ModuleState>, now: Instant) {
                 tracing::warn!(target: "catalog", backend, error = %error.message,
                     "could not list this backend's installed models");
             }
-            start_catalog_revalidation(state);
+            tokio::spawn(check_open_lanes(state));
         });
     }
 }

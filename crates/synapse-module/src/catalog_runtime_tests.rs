@@ -1248,6 +1248,31 @@ fn catalog_startup_revalidates_earlier_passes_and_measures_unmeasured_speech() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn open_checks_are_repeated_with_growing_pauses() {
+    let start = tokio::time::Instant::now();
+    let mut answers = [
+        Some(true),
+        Some(true),
+        Some(true),
+        Some(true),
+        Some(true),
+        Some(false),
+        Some(true),
+        None,
+    ]
+    .into_iter();
+    let mut minutes = Vec::new();
+    repeat_while_open(|| {
+        minutes.push(start.elapsed().as_secs() / 60);
+        std::future::ready(answers.next().unwrap())
+    })
+    .await;
+    // Pauses: 10, 20, 40, 80, then never more than 120; 10 again after a round
+    // without an open lane.
+    assert_eq!(minutes, [10, 30, 70, 150, 270, 390, 400, 420]);
+}
+
 /// Two Metal lanes of the reranker share one install, but each has a check of
 /// its own: one that passed says nothing about the other.
 #[test]
