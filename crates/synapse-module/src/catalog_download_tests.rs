@@ -370,6 +370,42 @@ async fn asking_again_for_an_installed_model_repairs_a_damaged_file() {
     fixture.close().await;
 }
 
+/// A loaded lane still has its model, but once a repair has deleted the damaged
+/// file and failed, the model is no longer installed.
+#[tokio::test]
+async fn a_warm_lane_refuses_after_a_failed_repair_took_its_install() {
+    let fixture = Fixture::start("download-warm-lane", |path, _, earlier| {
+        match (path, earlier) {
+            (LAST, 1) => Serve::Refuse(403),
+            _ => Serve::All,
+        }
+    })
+    .await;
+    let state = &fixture.state;
+    let first = fixture.download(GTE, "one").await;
+    assert_eq!(fixture.end(&first).await.state, "committed");
+
+    let lane = "gte-modernbert-base-metal";
+    let seed = crate::tests::catalog_fixture_config("gte-modernbert-base.owned-metal");
+    let mut model = crate::tests::catalog_test_model(&fixture.root, &seed);
+    Arc::get_mut(&mut model).unwrap().model_id = lane.into();
+    // The job is committed a moment before its task registers the lane.
+    sync_installed_catalog_slots(state).unwrap();
+    set_model_slot_ready(&state.runtime, lane, model, 0.0);
+    let (entry, backend) = resolved_catalog_lane(&state.runtime, lane).unwrap();
+    let (check, key) = catalog_self_check_key(state, entry, backend).unwrap();
+    let generation = catalog_check_generation(state, &check, &key).unwrap();
+    assert!(catalog_complete_check(state, &check, generation, "passed", None).unwrap());
+    let select = || select_catalog_lane(state, Some(lane), ModelTask::Embed, None, None);
+    select().unwrap();
+
+    fs::write(fixture.blob(LAST), b"damaged").unwrap();
+    let repair = fixture.download(GTE, "two").await;
+    assert_eq!(fixture.end(&repair).await.state, "failed");
+    assert_eq!(select().unwrap_err().code, "model_not_installed");
+    fixture.close().await;
+}
+
 #[tokio::test]
 async fn a_model_larger_than_the_free_space_is_refused_before_anything_is_fetched() {
     let mut fixture = Fixture::start("download-no-space", |_, _, _| Serve::All).await;

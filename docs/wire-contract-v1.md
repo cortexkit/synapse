@@ -129,7 +129,8 @@ result envelope below. In particular, undeclared engines use `unsupported`
   driver install: `models.list` and `models.catalog` then show it.
 - `model_in_use` — class `permanent`, no `retry_after_ms`, not safe to retry
   the same request. Emitted when a removal or unload would disturb a model that
-  is still held. `details`: `{catalog_id, holders[]}`, each holder
+  is still held. `details`: `{catalog_id, holders[]}` (`catalog_id` is null for a
+  model from the settings), each holder
   `{kind: "job", job_id}` | `{kind: "media_job", job_id}` |
   `{kind: "self_check", check_id}` | `{kind: "request", lease_id}` |
   `{kind: "installed_model", model_id}`. An `installed_model` can't work without
@@ -1153,7 +1154,10 @@ binary deletes their recordings and transcripts, so collect open results first.
   and `engine_crashed`. A catalog id carries `{catalog_id, lane_ids[]}`; use a
   declared lane id. An undeclared derived lane is `unknown_model`.
 - Semantics: unloading a ready model releases its loaded engine, but keeps the
-  catalog model registered and its cached artifact available for lazy reload.
+  model registered and its cached artifact available for lazy reload. While a
+  request has the model, from its choice to the end of its work, the unload is
+  refused with `model_in_use`. An unload that has begun also finishes without its
+  caller. It clears a failed load too, so the next request tries again.
 
 ## 6. Divergence detector (content_sha256 and submitted_sha256)
 

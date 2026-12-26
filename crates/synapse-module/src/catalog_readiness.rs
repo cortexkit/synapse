@@ -89,7 +89,8 @@ pub(crate) fn catalog_lane_lock(runtime: &RuntimeState, id: &str) -> Arc<tokio::
         .clone()
 }
 
-// A catalog lane uses three locks, always taken in this order:
+// A model for text, from the catalog or the settings, uses three locks, always
+// taken in this order:
 // 1. `catalog_lane_lock`: lane lifecycle (verify and load, numerical self-check,
 //    unload, failed-load acknowledgement). Serving inference never takes it, so
 //    request resolution waits on it only for real lifecycle work.
@@ -100,8 +101,8 @@ pub(crate) fn catalog_lane_lock(runtime: &RuntimeState, id: &str) -> Arc<tokio::
 // 3. `lane_execution_lock`: same-lane serialisation for engines that run one
 //    call at a time, taken before the execution permit so a queued request
 //    does not hold a permit. Direct-ANE lanes skip it: their worker stream
-//    serialises calls, and they take the permit after that stream. Text
-//    generation on a startup model takes this lock too, without the other two.
+//    serialises calls, and they take the permit after that stream. Of the
+//    startup models only one that generates text takes this lock.
 //
 // The execution lock (or worker stream) and then the execution permit are the
 // last locks an embedding or reranking call takes. Each has a turnstile in
@@ -145,7 +146,7 @@ fn lane_execution_lock(runtime: &RuntimeState, id: &str) -> Arc<LaneExecutionLoc
 /// instead of waiting for a shared one that the check itself blocks.
 pub(crate) type HeldLaneGate = Arc<tokio::sync::OwnedRwLockWriteGuard<()>>;
 
-/// What one catalog-lane execution holds on its lane's serving gate.
+/// What one execution holds on its model's serving gate.
 #[allow(dead_code)] // Held only for its drop; never read.
 pub(crate) enum LaneServingGuard {
     Shared(tokio::sync::OwnedRwLockReadGuard<()>),
@@ -501,8 +502,43 @@ pub(crate) fn select_catalog_lane(
 ) -> Result<(catalog::CatalogEntry, catalog::CatalogBackend), WireOperationError> {
     let (entry, backend) =
         catalog_default::select_requested(state, requested, task, required, target)?;
-    // A loaded lane asks, too: a file of it can be found damaged while it serves,
-    // and then the installation is gone until the next download.
+    let lane = backend.lane_id(&entry.id);
+    let ready_model = model_slot_snapshot(&state.runtime, &lane)
+        .filter(|slot| matches!(slot.state, ModelRuntimeState::Ready))
+        .and_then(|slot| slot.loaded);
+    let ready_passed = ready_model
+        .as_ref()
+        .map(|model| validated_model_readiness(state, model))
+        .transpose()?
+        .unwrap_or(false);
+    if ready_passed {
+        // A numerical check can pass for a config preload even when the catalog's
+        // pinned files were never installed. Skip the install-row lookup only after
+        // this selector has found that row once for this model instance. Removal
+        // takes the model out of its Ready slot before it deletes the installation.
+        if state
+            .runtime
+            .validated_readiness
+            .lock()
+            .expect("validated readiness")
+            .models
+            .get(&lane)
+            .is_some_and(|passed| {
+                passed.install_validated
+                    && passed.model.upgrade().is_some_and(|current| {
+                        Arc::ptr_eq(&current, ready_model.as_ref().expect("passed Ready model"))
+                    })
+            })
+        {
+            return Ok((entry.clone(), backend.clone()));
+        }
+    }
+    let revision = state
+        .runtime
+        .validated_readiness
+        .lock()
+        .expect("validated readiness")
+        .revision;
     if !catalog_installed(state, entry, &backend.backend)? {
         return Err(catalog_default::missing_install(
             state,
@@ -510,8 +546,21 @@ pub(crate) fn select_catalog_lane(
             Some(backend),
         ));
     }
-    if profile_check_passed(state, &backend.lane_id(&entry.id))?.is_some() {
-        return Ok((entry.clone(), backend.clone()));
+    if ready_passed {
+        let mut cache = state
+            .runtime
+            .validated_readiness
+            .lock()
+            .expect("validated readiness");
+        // An installation that ended since it was found must not be remembered.
+        let unchanged = cache.revision == revision;
+        if let Some(passed) = cache.models.get_mut(&lane).filter(|_| unchanged) {
+            if passed.model.upgrade().is_some_and(|current| {
+                Arc::ptr_eq(&current, ready_model.as_ref().expect("passed Ready model"))
+            }) {
+                passed.install_validated = true;
+            }
+        }
     }
     let check = catalog_self_check_projection(state, entry, backend)?;
     if check["state"] == "failed" {
@@ -807,6 +856,29 @@ pub(crate) fn invalidate_validated_readiness(runtime: &RuntimeState) {
     cache.models.clear();
 }
 
+/// Delete a damaged file, and with it the installations that need it. A lane
+/// chosen while it was loaded doesn't ask the store for its installation again,
+/// so that choice has to end here.
+pub(crate) fn quarantine_catalog_file(
+    state: &ModuleState,
+    digest: &str,
+    error: &WireOperationError,
+) -> Result<(), WireOperationError> {
+    invalidate_validated_readiness(&state.runtime);
+    let result = state
+        .store
+        .quarantine_catalog_blob(
+            digest,
+            &serde_json::to_value(error).expect("wire error"),
+            &CatalogCache(&state.model_cache),
+            now_ms(),
+        )
+        .map(drop)
+        .map_err(catalog_store_error);
+    invalidate_validated_readiness(&state.runtime);
+    result
+}
+
 /// Reuse a passed check only for its current key and the same Ready model instance.
 /// Check-generation writes invalidate the cache before and after their transaction,
 /// so a store read racing a new check cannot publish an obsolete passed generation.
@@ -889,6 +961,7 @@ pub(crate) fn validated_model_readiness(
             model: Arc::downgrade(model),
             check_id: id,
             generation,
+            install_validated: false,
         },
     );
     Ok(true)
@@ -1759,15 +1832,7 @@ async fn ensure_catalog_lane_ready_owned(
                     // The file was read without the lock. Delete only the file
                     // that was found bad, not one published in its place since.
                     if catalog_file_stamp(&path) == checked {
-                        state
-                            .store
-                            .quarantine_catalog_blob(
-                                &member.digest,
-                                &serde_json::to_value(&error).expect("wire error"),
-                                &CatalogCache(&state.model_cache),
-                                now_ms(),
-                            )
-                            .map_err(catalog_store_error)?;
+                        quarantine_catalog_file(&state, &member.digest, &error)?;
                     }
                     return Err(error);
                 }

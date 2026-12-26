@@ -766,11 +766,8 @@ async fn validated_catalog_readiness_is_fenced_by_model_key_and_generation() {
 
 #[tokio::test]
 #[cfg(unix)]
-async fn a_warm_catalog_lane_refuses_once_its_install_is_gone() {
+async fn ready_passed_catalog_lane_still_requires_its_initial_install_validation() {
     let fixture = installed_ready_ane_fixture().await;
-    resolve_ready_ane_request(fixture.state.clone(), 30_000)
-        .await
-        .unwrap();
     fixture
         .state
         .store
@@ -792,7 +789,7 @@ async fn a_warm_catalog_lane_refuses_once_its_install_is_gone() {
     assert_eq!(
         result.unwrap_err().code,
         "model_not_installed",
-        "a loaded model does not stand for an installation"
+        "a preloaded Ready model must not bypass initial catalog installation validation"
     );
 }
 
@@ -815,6 +812,50 @@ async fn catalog_resolver_expiry_does_not_describe_a_failed_lane_as_loading() {
     assert_eq!(
         expired, failure,
         "a settled load failure must not become model_loading"
+    );
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn validated_ready_catalog_selection_reuses_readiness_without_the_store_lock() {
+    let fixture = installed_ready_ane_fixture().await;
+    resolve_ready_ane_request(fixture.state.clone(), 30000)
+        .await
+        .unwrap();
+    let held = Arc::new(Notify::new());
+    let (release, wait) = std::sync::mpsc::channel();
+    let blocker = tokio::task::spawn_blocking({
+        let state = fixture.state.clone();
+        let held = held.clone();
+        move || {
+            state
+                .store
+                .sqlite()
+                .with_conn(|_| {
+                    held.notify_one();
+                    wait.recv_timeout(Duration::from_secs(10)).unwrap();
+                    Ok(())
+                })
+                .unwrap()
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(2), held.notified())
+        .await
+        .unwrap();
+    let mut selected = tokio::task::spawn_blocking({
+        let state = fixture.state.clone();
+        move || select_catalog_lane(&state, Some(ANE_TEST_LANE), ModelTask::Embed, None, None)
+    });
+    let result = tokio::time::timeout(Duration::from_secs(1), &mut selected).await;
+    release.send(()).unwrap();
+    blocker.await.unwrap();
+    if result.is_err() {
+        let _ = selected.await;
+    }
+    finish_ane_lane_fixture(fixture).await;
+    assert!(
+        matches!(result, Ok(Ok(Ok(_)))),
+        "validated Ready selection must not wait on store work: {result:?}"
     );
 }
 

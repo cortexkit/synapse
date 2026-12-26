@@ -108,8 +108,8 @@ fn inputs(state: &ModuleState, generated_at_ms: u64) -> Result<Inputs, ()> {
             Some(model) => model.worker_quarantined(),
             None => state.runtime.lane_crashes(&lane_id).resting(),
         };
-        // A load that a rest refused leaves that refusal in the slot, and it can
-        // stay there after the rest. Then it's labelled as cached evidence.
+        // A load refused during a quarantine leaves the refusal in the slot, and
+        // it can stay there longer. Then it's labelled as cached evidence.
         let cached = cached_quarantine(&slot.state);
         if active || cached {
             quarantined.push((

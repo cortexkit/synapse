@@ -408,15 +408,7 @@ fn look_for_file(
             } else {
                 let size = fs::metadata(&path).ok().map(|metadata| metadata.len());
                 let error = catalog_artifact_error(file, Some(actual), size);
-                state
-                    .store
-                    .quarantine_catalog_blob(
-                        &file.sha256,
-                        &serde_json::to_value(error).expect("wire error"),
-                        &CatalogCache(&state.model_cache),
-                        now_ms(),
-                    )
-                    .map_err(catalog_store_error)?;
+                quarantine_catalog_file(state, &file.sha256, &error)?;
                 store::DownloadReuse::Absent
             }
         };

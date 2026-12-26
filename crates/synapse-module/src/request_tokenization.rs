@@ -140,15 +140,7 @@ pub(super) fn preflight_catalog_sequences(
         )?;
         if size != Some(file.size_bytes) || digest.as_deref() != Some(file.sha256.as_str()) {
             let error = catalog_artifact_error(file, digest, size);
-            state
-                .store
-                .quarantine_catalog_blob(
-                    &file.sha256,
-                    &serde_json::to_value(&error).expect("wire error"),
-                    &CatalogCache(&state.model_cache),
-                    now_ms(),
-                )
-                .map_err(catalog_store_error)?;
+            quarantine_catalog_file(state, &file.sha256, &error)?;
             return Err(error);
         }
         shared_tokenizer(&path, catalog_tokenizer_config(&backend)?)

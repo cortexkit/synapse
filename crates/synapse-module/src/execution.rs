@@ -220,8 +220,8 @@ pub(crate) fn is_direct_ane(model: &EmbeddingModel) -> bool {
     }
 }
 
-/// Takes a catalog lane's serving-gate guard (or reuses a self-check's held
-/// one) and, for engines that serve one call at a time, the lane execution
+/// Takes a model's serving-gate guard (or reuses a self-check's held one) and,
+/// for a catalog lane's engine that serves one call at a time, the lane execution
 /// lock. A text generation takes that lock on a startup model too: it is the
 /// longest call there is, and a second one waiting for the same worker must not
 /// hold a permit that another model could use. Both come before the execution
@@ -233,19 +233,10 @@ pub(crate) async fn lane_execution_guards(
     held_guard: Option<HeldLaneGate>,
     class: QueueClass,
     deadline: Option<tokio::time::Instant>,
-) -> Result<
-    (
-        Option<LaneServingGuard>,
-        Option<tokio::sync::OwnedMutexGuard<()>>,
-    ),
-    WireOperationError,
-> {
+) -> Result<(LaneServingGuard, Option<tokio::sync::OwnedMutexGuard<()>>), WireOperationError> {
     let serving = match held_guard {
-        Some(held) => Some(LaneServingGuard::Exclusive(held)),
-        None if catalog_lane || lane_pause::uses_ane_model(model) => {
-            Some(acquire_lane_serving(runtime, &model.model_id, deadline).await?)
-        }
-        None => None,
+        Some(held) => LaneServingGuard::Exclusive(held),
+        None => acquire_lane_serving(runtime, &model.model_id, deadline).await?,
     };
     let one_at_a_time = catalog_lane || model.task == ModelTask::Generate;
     let execution = if one_at_a_time && !is_direct_ane(model) {

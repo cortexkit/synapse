@@ -133,8 +133,9 @@ async fn a_preload_refuses_two_different_fingerprints() {
 }
 
 /// A load that failed with an error that may be retried is tried again by the
-/// next request after the failure's wait. A permanent failure stays.
-#[tokio::test]
+/// next request after the failure's wait. Until then a request learns how much of
+/// the wait is left. A permanent failure stays.
+#[tokio::test(start_paused = true)]
 async fn a_transient_load_failure_is_tried_again_after_its_wait() {
     let (root, state) = preload_state("transient-load", "embed", true);
     let runtime = &state.runtime;
@@ -154,7 +155,12 @@ async fn a_transient_load_failure_is_tried_again_after_its_wait() {
     let busy = WireOperationError::from_stable(StableError::engine_crashed(Some(60_000)), "busy");
     *runtime.injected_load_failure.lock().unwrap() = Some(busy.clone());
     assert_eq!(load().await, busy);
-    assert_eq!(load().await, busy);
+    tokio::time::advance(Duration::from_micros(20_000_500)).await;
+    let rest = WireOperationError {
+        retry_after_ms: Some(40_000),
+        ..busy.clone()
+    };
+    assert_eq!(load().await, rest);
     assert_eq!(load_tasks(&state), 1, "its wait is not over");
 
     let now = tokio::time::Instant::now();
@@ -252,6 +258,112 @@ fn a_catalog_load_keeps_the_reason_of_a_full_gpu() {
     let slot = model_slot_snapshot(&state.runtime, lane).unwrap();
     assert!(matches!(slot.state, ModelRuntimeState::Failed(kept) if kept == error));
     drop(state);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_catalog_load_says_that_the_disk_is_full() {
+    let (root, state) = installed_catalog_boundary_state(GTE, "metal");
+    let full = storage_full_error(None, "free some space");
+    *state.runtime.injected_load_failure.lock().unwrap() = Some(full.clone());
+    let lane = "gte-modernbert-base-metal";
+    let error = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(load_catalog_model_task(state.clone(), lane.into()))
+        .err();
+    assert_eq!(error, Some(full));
+    drop(state);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn an_unload_clears_the_failed_load_of_a_lane() {
+    let (root, state) = installed_catalog_boundary_state(GTE, "metal");
+    let lane = "gte-modernbert-base-metal";
+    let busy = WireOperationError::from_stable(StableError::engine_crashed(Some(250)), "busy");
+    *state.runtime.injected_load_failure.lock().unwrap() = Some(busy);
+    let reply = tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let failed = load_catalog_model_task(state.clone(), lane.into()).await;
+        assert!(failed.is_err());
+        model_unload(state.clone(), json!({"model_id": lane})).await
+    });
+    let reply = response_result(reply, "model.unload");
+    assert_eq!(reply["state"], "unloaded", "{reply}");
+    let old = catalog_failed_load(&state.runtime, lane, false);
+    assert_eq!(old, None, "the next request loads the model");
+    drop(state);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// A request that has its model keeps it, however long it waits for its turn.
+#[tokio::test]
+async fn a_preload_that_a_request_has_is_not_unloaded() {
+    use synapse_core::{WorkerRequest, WorkerResponse};
+    let (root, state) = preload_state("preload-unload", "embed", false);
+    let seed = catalog_fixture_config("gte-modernbert-base.owned-vulkan");
+    let mut model = catalog_test_model(&root, &seed);
+    Arc::get_mut(&mut model).unwrap().model_id = PRELOAD.into();
+    let EmbedBackend::Worker(engine) = &model.backend else {
+        panic!("the fixture serves from a worker")
+    };
+    let engine = Arc::clone(engine);
+    engine
+        .lock()
+        .unwrap()
+        .attach_mock_worker_for_test(|request, _| match request {
+            WorkerRequest::Unload { req_id, .. } => {
+                let req_id = req_id.clone();
+                (WorkerResponse::Unloaded { req_id }, None)
+            }
+            other => panic!("unexpected request {other:?}"),
+        });
+    set_model_slot_ready(&state.runtime, PRELOAD, model, 0.0);
+    let unload = || model_unload(state.clone(), json!({"model_id": PRELOAD}));
+    let is_ready = || {
+        let slot = model_slot_snapshot(&state.runtime, PRELOAD).unwrap();
+        matches!(slot.state, ModelRuntimeState::Ready) && slot.loaded.is_some()
+    };
+
+    let request = resolve_serving_model(
+        state.clone(),
+        Some(PRELOAD),
+        ModelTask::Embed,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let refused = response_result(unload().await, "model.unload");
+    assert_eq!(refused["error"]["code"], "model_in_use", "{refused}");
+    assert!(is_ready());
+    drop(request);
+
+    // This caller leaves while the engine is busy unloading. The model must be
+    // out of reach by then, and the unload must still come to its end.
+    let (finish, finished) = std::sync::mpsc::channel::<()>();
+    let (busy, is_busy) = tokio::sync::oneshot::channel();
+    let holder = std::thread::spawn({
+        let engine = Arc::clone(&engine);
+        move || {
+            let _engine = engine.lock().unwrap();
+            busy.send(()).unwrap();
+            let _ = finished.recv();
+        }
+    });
+    is_busy.await.unwrap();
+    let caller = tokio::spawn(unload());
+    while is_ready() {
+        tokio::task::yield_now().await;
+    }
+    caller.abort();
+    drop(finish);
+    holder.join().unwrap();
+    let gate = lane_serving_gate(&state.runtime, PRELOAD);
+    drop(gate.write_owned().await);
+    let health = engine.lock().unwrap().health_snapshot().unwrap();
+    assert_eq!(health.tracked_models, 0);
+    drop((engine, state));
     let _ = fs::remove_dir_all(root);
 }
 

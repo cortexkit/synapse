@@ -63,10 +63,6 @@ fn uses_ane(engine: &str) -> bool {
     engine == "ane-direct-worker"
 }
 
-pub(super) fn uses_ane_model(model: &EmbeddingModel) -> bool {
-    uses_ane(&model.engine_identity.engine)
-}
-
 fn affected(runtime: &RuntimeState, lane: &str) -> bool {
     resolved_catalog_lane(runtime, lane).is_some_and(|(_, b)| uses_ane(&b.engine))
         || model_slot_snapshot(runtime, lane)

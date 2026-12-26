@@ -95,6 +95,20 @@ impl ModelSlot {
             last_cold_load_ms: self.last_cold_load_ms,
         }
     }
+
+    /// Only a ready slot keeps its model.
+    fn enter(&mut self, state: ModelRuntimeState, findings_changed: &Notify) {
+        if diagnostics_findings::cached_quarantine(&self.state)
+            != diagnostics_findings::cached_quarantine(&state)
+        {
+            findings_changed.notify_one();
+        }
+        if !matches!(state, ModelRuntimeState::Ready) {
+            self.loaded = None;
+        }
+        self.state = state;
+        self.notify.notify_waiters();
+    }
 }
 
 impl RuntimeState {
@@ -161,17 +175,7 @@ pub(crate) fn set_model_slot_state(
 ) {
     if let Ok(mut catalog) = runtime.catalog.lock() {
         if let Some(slot) = catalog.get_mut(model_id) {
-            let clear_loaded = !matches!(state, ModelRuntimeState::Ready);
-            if diagnostics_findings::cached_quarantine(&slot.state)
-                != diagnostics_findings::cached_quarantine(&state)
-            {
-                runtime.findings_changed.notify_one();
-            }
-            slot.state = state;
-            if clear_loaded {
-                slot.loaded = None;
-            }
-            slot.notify.notify_waiters();
+            slot.enter(state, &runtime.findings_changed);
         }
     }
 }
@@ -307,6 +311,55 @@ pub(crate) async fn model_status(state: Arc<ModuleState>, params: Value) -> Hand
     }
 }
 
+fn model_in_use(runtime: &RuntimeState, model_id: &str) -> WireOperationError {
+    let holder = match runtime
+        .self_check_holders
+        .lock()
+        .expect("self-check holders")
+        .get(model_id)
+    {
+        Some(check_id) => json!({"kind": "self_check", "check_id": check_id}),
+        None => json!({"kind": "request", "lease_id": model_id}),
+    };
+    let entry = runtime.release_catalog.resolve_reserved(model_id);
+    catalog_wire_error(
+        "model_in_use",
+        json!({"catalog_id": entry.map(|(entry, _)| &entry.id), "holders": [holder]}),
+        "a request or a self-check still uses the model",
+    )
+}
+
+/// Empties a model's slot for an unload and hands out its engine, if it has one.
+/// From then on no request gets the model, and none that got it still has it.
+fn begin_unload(
+    runtime: &RuntimeState,
+    model_id: &str,
+) -> Result<Option<Arc<EmbeddingModel>>, WireOperationError> {
+    let mut catalog = runtime.catalog.lock().expect("runtime catalog");
+    let slot = catalog
+        .get_mut(model_id)
+        .ok_or_else(|| catalog_unknown(model_id))?;
+    if matches!(
+        slot.state,
+        ModelRuntimeState::Loading | ModelRuntimeState::Validating
+    ) {
+        return Err(WireOperationError::from_stable(
+            StableError::model_loading(Some(250)),
+            format!("model '{model_id}' is still loading"),
+        ));
+    }
+    if slot
+        .loaded
+        .as_ref()
+        .is_some_and(|model| Arc::strong_count(model) > 1)
+    {
+        return Err(model_in_use(runtime, model_id));
+    }
+    let loaded = slot.loaded.take();
+    slot.enter(ModelRuntimeState::Unloaded, &runtime.findings_changed);
+    Ok(loaded)
+}
+
 pub(crate) async fn model_unload(state: Arc<ModuleState>, params: Value) -> HandlerOutcome {
     let params: ModelUnloadParams = match serde_json::from_value(params) {
         Ok(params) => params,
@@ -342,10 +395,12 @@ pub(crate) async fn model_unload(state: Arc<ModuleState>, params: Value) -> Hand
         ));
     }
     let declared = resolved_catalog_lane(&state.runtime, &params.model_id);
-    let catalog_lane = declared.is_some();
     // Unload never waits: an in-flight inference (including one whose caller
-    // has gone but whose reply is still draining) holds the serving gate.
-    let catalog_guards = if catalog_lane {
+    // has gone but whose reply is still draining) holds the serving gate. An
+    // unknown name gets no locks, because they are kept for ever.
+    let known =
+        declared.is_some() || model_slot_snapshot(&state.runtime, &params.model_id).is_some();
+    let guards = if known {
         let lane_lock = catalog_lane_lock(&state.runtime, &params.model_id);
         match lane_lock.try_lock_owned().ok().and_then(|guard| {
             lane_serving_gate(&state.runtime, &params.model_id)
@@ -355,14 +410,8 @@ pub(crate) async fn model_unload(state: Arc<ModuleState>, params: Value) -> Hand
         }) {
             Some(guards) => Some(guards),
             None => {
-                return result_outcome(error_payload(
-                    &state,
-                    catalog_wire_error(
-                        "model_in_use",
-                        json!({"catalog_id":state.runtime.release_catalog.resolve_reserved(&params.model_id).map(|(e,_)| &e.id),"holders":state.runtime.self_check_holders.lock().expect("self-check holders").get(&params.model_id).map(|id| vec![json!({"kind":"self_check","check_id":id})]).unwrap_or_else(|| vec![json!({"kind":"request","lease_id":params.model_id})])}),
-                        "catalog engine invocation is still in flight",
-                    ),
-                ))
+                let error = model_in_use(&state.runtime, &params.model_id);
+                return result_outcome(error_payload(&state, error));
             }
         }
     } else {
@@ -371,13 +420,7 @@ pub(crate) async fn model_unload(state: Arc<ModuleState>, params: Value) -> Hand
     if let Some((entry, backend)) = declared.filter(|(entry, _)| entry.task == "transcribe") {
         // The unload keeps this call's lane guards until the host has retired,
         // even if the caller stops waiting.
-        return match media_jobs::unload(
-            &state.runtime,
-            Some(&params.model_id),
-            false,
-            catalog_guards,
-        )
-        .await
+        return match media_jobs::unload(&state.runtime, Some(&params.model_id), false, guards).await
         {
             Ok(()) => {
                 let lane = InventoryModel::Speech(SpeechLane {
@@ -390,73 +433,39 @@ pub(crate) async fn model_unload(state: Arc<ModuleState>, params: Value) -> Hand
             Err(error) => result_outcome(error_payload(&state, error)),
         };
     }
-    let Some(snapshot) = model_slot_snapshot(&state.runtime, &params.model_id) else {
-        return result_outcome(error_payload(&state, catalog_unknown(&params.model_id)));
+    let loaded = match begin_unload(&state.runtime, &params.model_id) {
+        Ok(loaded) => loaded,
+        Err(error) => return result_outcome(error_payload(&state, error)),
     };
-    if matches!(
-        snapshot.state,
-        ModelRuntimeState::Validating | ModelRuntimeState::Loading
-    ) {
-        return result_outcome(error_payload(
-            &state,
-            WireOperationError::from_stable(
-                StableError::model_loading(Some(250)),
-                format!("model '{}' is still loading", params.model_id),
-            ),
-        ));
-    }
+    let crashes = state.runtime.lane_crashes(&params.model_id);
+    let findings_changed = Arc::clone(&state.runtime.findings_changed);
+    // The task owns the guards while it unloads, even if the caller has gone.
+    let unload = tokio::task::spawn_blocking(move || {
+        let unloaded = loaded.map_or(Ok(()), unload_embedding_model_blocking);
+        let rested = crashes.resting();
+        crashes.clear();
+        if rested {
+            findings_changed.notify_one();
+        }
+        unloaded.map(|()| guards)
+    })
+    .await
+    .unwrap_or_else(|error| {
+        Err(WireOperationError::from_stable(
+            StableError::engine_crashed(Some(100)),
+            format!("model unload join failed: {error}"),
+        ))
+    });
     // Held until the reply is built: a removal that waits for the lane deletes
     // its slot, which the reply still reads.
-    let _catalog_guards = if let Some(loaded) = snapshot.loaded {
-        if resolved_catalog_lane(&state.runtime, &params.model_id).is_some()
-            && Arc::strong_count(&loaded) > 2
-        {
-            return result_outcome(error_payload(
-                &state,
-                catalog_wire_error(
-                    "model_in_use",
-                    json!({"catalog_id":state.runtime.release_catalog.resolve_reserved(&params.model_id).map(|(e,_)| &e.id),"holders":[{"kind":"request","lease_id":params.model_id}]}),
-                    "catalog lane holds a live request",
-                ),
-            ));
-        }
-        if catalog_lane {
-            set_model_slot_state(
-                &state.runtime,
-                &params.model_id,
-                ModelRuntimeState::Unloaded,
-            );
-        }
-        // The task owns the guards while it unloads, even if the caller has gone.
-        let unload = tokio::task::spawn_blocking(move || {
-            unload_embedding_model_blocking(loaded).map(|()| catalog_guards)
-        })
-        .await
-        .map_err(|error| {
-            WireOperationError::from_stable(
-                StableError::engine_crashed(Some(100)),
-                format!("model unload join failed: {error}"),
-            )
-        });
-        match unload {
-            Ok(Ok(guards)) => guards,
-            Ok(Err(error)) | Err(error) => {
-                return result_outcome(error_payload(&state, error));
-            }
-        }
-    } else {
-        catalog_guards
+    let _guards = match unload {
+        Ok(guards) => guards,
+        Err(error) => return result_outcome(error_payload(&state, error)),
     };
-    if !catalog_lane {
-        set_model_slot_state(
-            &state.runtime,
-            &params.model_id,
-            ModelRuntimeState::Unloaded,
-        );
-    }
-    state.runtime.lane_crashes(&params.model_id).clear();
-    let slot = model_slot_snapshot(&state.runtime, &params.model_id)
+    let mut slot = model_slot_snapshot(&state.runtime, &params.model_id)
         .expect("unloaded model remains registered");
+    // A new request can already be loading it again.
+    slot.state = ModelRuntimeState::Unloaded;
     let model = InventoryModel::Text(Box::new(slot));
     result_outcome(model_status_payload(state.module_generation, &model))
 }
@@ -520,7 +529,7 @@ async fn resolve_model_for_request_inner(
 
 /// Starts to load a model from the settings, unless it is loaded or loading. A
 /// failed load is answered with its error instead: for good if it was permanent,
-/// and otherwise until its own wait is over.
+/// and otherwise, with the time that is left, until its own wait is over.
 fn begin_background_catalog_load(
     state: &Arc<ModuleState>,
     model_id: &str,
@@ -531,15 +540,21 @@ fn begin_background_catalog_load(
             return Ok(());
         };
         if let ModelRuntimeState::Failed(error) = &slot.state {
-            let waiting = state
+            if error.class == ErrorClass::Permanent {
+                return Err(error.clone());
+            }
+            let left = state
                 .runtime
                 .failed_load_waits
                 .lock()
                 .expect("failed load waits")
                 .get(model_id)
-                .is_some_and(|until| tokio::time::Instant::now() < *until);
-            if waiting || error.class == ErrorClass::Permanent {
-                return Err(error.clone());
+                .map_or(0, |until| remaining_request_ms(*until));
+            if left > 0 {
+                return Err(WireOperationError {
+                    retry_after_ms: Some(left),
+                    ..error.clone()
+                });
             }
             if diagnostics_findings::cached_quarantine(&slot.state) {
                 state.runtime.findings_changed.notify_one();
@@ -552,6 +567,10 @@ fn begin_background_catalog_load(
     }
     let (state, model_id) = (Arc::clone(state), model_id.to_string());
     tokio::spawn(async move {
+        // An unload keeps this lock until the old engine is gone.
+        let _lifecycle = catalog_lane_lock(&state.runtime, &model_id)
+            .lock_owned()
+            .await;
         let _ = load_catalog_model_task(state, model_id).await;
     });
     Ok(())
@@ -711,7 +730,11 @@ pub(crate) async fn load_catalog_model_task(
             Ok(model)
         }
         Err(error) => {
-            let error = if is_catalog {
+            let error = if is_catalog && error.code == "download_failed" {
+                // In a load only a full disk has this code. Its caller has to
+                // know that somebody must free space.
+                error
+            } else if is_catalog {
                 // A worker that is given a rest after repeated crashes can only
                 // be asked again when the rest is over; its error says when.
                 let wait = error.retry_after_ms.unwrap_or(250);

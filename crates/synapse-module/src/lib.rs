@@ -378,6 +378,7 @@ struct ValidatedReadiness {
     model: std::sync::Weak<EmbeddingModel>,
     check_id: String,
     generation: u64,
+    install_validated: bool,
 }
 
 #[derive(Clone, Debug)]
