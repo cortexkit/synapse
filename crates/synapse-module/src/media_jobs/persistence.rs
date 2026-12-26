@@ -47,7 +47,12 @@ fn path(state: &ModuleState, id: &str) -> Answer<PathBuf> {
     Ok(directory(state)?.join(id))
 }
 fn create(state: &ModuleState, id: &str, bytes: &[u8]) -> Answer<()> {
-    results::create_file(&path(state, id)?, bytes).map_err(internal)
+    results::create_file(&path(state, id)?, bytes).map_err(|error| {
+        // A full disk can cut the file off. No row names it, so nobody else
+        // would delete it before the next start.
+        remove_file(state, id);
+        internal(error)
+    })
 }
 /// The name of an object's file in the media-audio folder.
 fn file_name(kind: &str, id: &str) -> String {
