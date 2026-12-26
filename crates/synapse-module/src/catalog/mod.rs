@@ -82,6 +82,26 @@ pub(crate) struct CatalogEntry {
     pub backends: Vec<CatalogBackend>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub self_check: Option<SelfCheck>,
+    #[serde(skip)]
+    manifest_digest: ManifestDigest,
+}
+
+/// An entry's manifest digest, computed at its first use: installs and
+/// self-checks are looked up by it several times in a request. A loaded entry
+/// never changes. A copy of it might, so a copy computes its own.
+#[derive(Debug, Default)]
+struct ManifestDigest(OnceLock<String>);
+
+impl Clone for ManifestDigest {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for ManifestDigest {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -433,6 +453,13 @@ impl CatalogEntry {
     /// `{files: [{path, sha256, size_bytes}], upstream}` in manifest file order.
     /// Roles and backend membership describe usage, not the installed bytes.
     pub(crate) fn manifest_digest(&self) -> String {
+        self.manifest_digest
+            .0
+            .get_or_init(|| self.compute_manifest_digest())
+            .clone()
+    }
+
+    fn compute_manifest_digest(&self) -> String {
         let manifest = serde_json::json!({
             "upstream": &self.upstream,
             "files": self.files.iter().map(|file| serde_json::json!({
@@ -2976,13 +3003,16 @@ mod tests {
         let catalog = compiled_catalog().unwrap();
         let entry = &catalog.models[0];
         let digest = entry.manifest_digest();
-        let mut usage = entry.clone();
-        usage.files[0].backends.push("vulkan".into());
-        assert_eq!(usage.manifest_digest(), digest);
-        usage.files[0].backends.clear();
-        assert_eq!(usage.manifest_digest(), digest);
-        usage.files[0].role = "different-role".into();
-        assert_eq!(usage.manifest_digest(), digest);
+        for change in 0..3 {
+            let mut usage = entry.clone();
+            match change {
+                0 => usage.files[0].backends.push("vulkan".into()),
+                1 => usage.files[0].backends.clear(),
+                2 => usage.files[0].role = "different-role".into(),
+                _ => unreachable!(),
+            }
+            assert_eq!(usage.manifest_digest(), digest, "change {change}");
+        }
 
         for change in 0..6 {
             let mut changed = entry.clone();

@@ -1103,6 +1103,26 @@ fn commit_writes_installs_drops_acquisitions_and_wins_exactly_once() {
     );
     assert!(cache.has_blob(&blob('a')) && cache.has_blob(&blob('b')));
     assert_eq!(store.catalog_installs("gte").unwrap(), expected);
+    assert_eq!(
+        store.catalog_install_keys().unwrap(),
+        expected
+            .iter()
+            .map(|install| CatalogInstallKey {
+                catalog_id: install.catalog_id.clone(),
+                manifest_digest: install.manifest_digest.clone(),
+                backend: install.backend.clone(),
+            })
+            .collect::<BTreeSet<_>>()
+    );
+    let digest = &expected[0].manifest_digest;
+    assert!(store.catalog_installed("gte", digest, "metal").unwrap());
+    for (id, digest, backend) in [
+        ("gte", digest.as_str(), "cuda"),
+        ("gte", "another-manifest", "metal"),
+        ("qwen", digest.as_str(), "metal"),
+    ] {
+        assert!(!store.catalog_installed(id, digest, backend).unwrap());
+    }
 
     // A later repair commit replaces the member set of the same record.
     let repair = admit_download(&store, "key-a", "digest-1", 30);

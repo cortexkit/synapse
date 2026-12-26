@@ -824,6 +824,38 @@ impl SynapseStore {
         Ok(())
     }
 
+    /// Whether this backend of a catalog entry is installed from this manifest.
+    pub fn catalog_installed(
+        &self,
+        catalog_id: &str,
+        manifest_digest: &str,
+        backend: &str,
+    ) -> Result<bool, SynapseStoreError> {
+        Ok(self.store.with_conn(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM catalog_installs
+                 WHERE catalog_id = ?1 AND manifest_digest = ?2 AND backend = ?3)",
+                params![catalog_id, manifest_digest, backend],
+                |row| row.get(0),
+            )
+        })?)
+    }
+
+    /// The keys of all installs, current and stale manifests alike.
+    pub fn catalog_install_keys(&self) -> Result<BTreeSet<CatalogInstallKey>, SynapseStoreError> {
+        Ok(self.store.with_conn(|conn| {
+            conn.prepare("SELECT catalog_id, manifest_digest, backend FROM catalog_installs")?
+                .query_map([], |row| {
+                    Ok(CatalogInstallKey {
+                        catalog_id: row.get(0)?,
+                        manifest_digest: row.get(1)?,
+                        backend: row.get(2)?,
+                    })
+                })?
+                .collect()
+        })?)
+    }
+
     /// Every install record of a catalog entry, current and stale manifests
     /// alike, with its member rows.
     pub fn catalog_installs(
