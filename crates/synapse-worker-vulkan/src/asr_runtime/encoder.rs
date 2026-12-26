@@ -18,7 +18,7 @@ const CNN_FRAMES: u32 = 100;
 const CNN_TOKENS: u32 = 13;
 const CHUNKS_PER_WINDOW: usize = 8;
 /// The model was trained with attention inside windows of eight seconds. The
-/// official package passes them only to flash attention; its other paths drop
+/// `qwen-asr` package passes them only to flash attention; its other paths drop
 /// them, and then long recordings lose text or repeat themselves.
 const ATTENTION_WINDOW: u32 = CNN_TOKENS * CHUNKS_PER_WINDOW as u32;
 const NORM_EPS: f32 = 1e-5;

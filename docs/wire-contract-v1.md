@@ -200,8 +200,8 @@ message. A failed download carries `error` beside `state` in its flat status.
   model or a module restart clears quarantine immediately.
   Worker crash, protocol fault and no-progress hang each add one consecutive
   strike, in a load or self-check as well as in work; two strikes quarantine. A
-  reply of another width than the model's, or with a value that isn't finite, is a
-  protocol fault. A CUDA or Vulkan worker that can't use the GPU any more, for
+  reply whose vectors have another length than the model's, or a value that isn't
+  finite, is a protocol fault. A CUDA or Vulkan worker that can't use the GPU any more, for
   example after a driver reset, ends itself and counts as a crash. Only fully
   drained successful serving work
   (embed, rerank/score, generation or transcription) clears strikes. LOAD/reload,
@@ -589,7 +589,7 @@ data folder (0700 directory and 0600 files on Unix; the user data ACL on
 Windows), explicitly excluded from Engram backups. A result is a file named
 `result-<id>.json`. The SQLite store holds states, times, sizes, hashes and
 replay bindings, never recordings or transcripts; only certification observation
-mode also stores its observation pages there. Backups leave out both. Open uploads expire
+mode also stores its observation pages there. Backups leave out the folder and the store. Open uploads expire
 after one hour without append, or from 10 minutes on if new audio needs the
 space, and become gone on restart. Committed uploads
 survive restart and remain at least one hour after commit, or the later of job

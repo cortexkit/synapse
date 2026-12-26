@@ -211,7 +211,7 @@ struct Encoder {
             linear(g, w.q, norm.pointer, projection.pointer, n, audio_width, audio_width);
             head_layout<float, false><<<grid(count), threads, 0, g.stream>>>(projection.pointer, qh.pointer, n, n, heads, audio_dim, 1);
             // The model was trained with attention inside windows of eight
-            // seconds, and a tile is one window. The official package passes them
+            // seconds, and a tile is one window. The `qwen-asr` package passes them
             // only to flash attention; its other paths drop them, and then long
             // recordings lose text or repeat themselves.
             attention.run(g, qh.pointer, kh.pointer + start * audio_dim, vh.pointer + start * audio_dim,

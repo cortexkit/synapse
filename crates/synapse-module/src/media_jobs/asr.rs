@@ -66,7 +66,8 @@ impl Options {
             terms,
             bias_applied,
             language,
-            // Enable the wire member when the shared media role supports it.
+            // `cortexkit-role-media` 0.3.4 brings `input.words`; until then only
+            // tests ask for word times.
             #[cfg(not(test))]
             words: false,
             #[cfg(test)]
