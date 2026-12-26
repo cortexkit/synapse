@@ -31,7 +31,6 @@ enum Behavior {
     Pass,
     Mismatch,
     Runtime,
-    Slow,
 }
 
 fn output(
@@ -53,9 +52,6 @@ fn output(
             retry_after_ms: None,
             safe_to_retry_same_request: false,
         });
-    }
-    if matches!(behavior, Behavior::Slow) {
-        std::thread::sleep(Duration::from_millis(2001));
     }
     let cases =
         synapse_certify::self_check::speech::load("parakeet-tdt-0.6b-v3.owned-metal").unwrap();
@@ -149,7 +145,6 @@ fn outcomes(backend: &str) {
         ("pass", Behavior::Pass, None),
         ("mismatch", Behavior::Mismatch, Some("self_check_failed")),
         ("runtime", Behavior::Runtime, Some("engine_crashed")),
-        ("slow", Behavior::Slow, Some("engine_crashed")),
     ] {
         let (root, state, lane) = fixture(&format!("speech-{backend}-{name}"), backend);
         let calls = Arc::new(AtomicUsize::new(0));
@@ -217,7 +212,6 @@ fn outcomes(backend: &str) {
             let checked_generation = generation();
             let checked_at = projection(&state, &lane).unwrap()["checked_at_ms"].clone();
             let checked_wall = wall_ms(&state, &lane).unwrap().unwrap();
-            assert!(checked_wall < 2000);
             assert_ne!(json!(checked_wall), checked_at);
             drop(
                 ensure(
@@ -367,12 +361,7 @@ fn load_failure(backend: &str) {
         ensure(
             &state,
             &lane,
-            || {
-                if backend == "metal" {
-                    std::thread::sleep(Duration::from_millis(2001));
-                }
-                Ok(host(&lane, Behavior::Pass, Arc::new(AtomicUsize::new(0))))
-            },
+            || Ok(host(&lane, Behavior::Pass, Arc::new(AtomicUsize::new(0)))),
             |_| {},
         )
         .unwrap(),

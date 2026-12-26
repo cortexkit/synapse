@@ -70,7 +70,7 @@ pub(crate) fn projection(state: &ModuleState, lane: &Lane) -> Result<Value, Wire
 }
 
 /// Run in a blocking task that owns the engine, not in the request future.
-/// The lane lock, host and shape lease live until inference drains, even past the ceiling.
+/// The lane lock, host and shape lease live until inference drains.
 /// Catalog removal/download clears the existing persisted rows; key rotation
 /// naturally makes a previous decision inapplicable.
 pub(crate) fn ensure(

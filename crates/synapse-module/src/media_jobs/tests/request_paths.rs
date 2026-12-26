@@ -544,7 +544,8 @@ fn a_remembered_speech_refusal_tells_the_time_that_is_left() {
         retry: Some((Instant::now() + Duration::from_secs(10), refusal)),
         ..Lane::default()
     };
-    let error = lane.check_available("lane").unwrap_err();
+    let runtime = RuntimeState::from_catalog(ModuleConfig::default(), vec![]).unwrap();
+    let error = lane.check_available(&runtime, "lane").unwrap_err();
     let left = error.0["detail"]["retry_after_ms"].as_u64().unwrap();
     assert!((1..=10_000).contains(&left), "{left}");
 }
