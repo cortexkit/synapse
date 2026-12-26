@@ -133,7 +133,10 @@ pub(crate) fn installed_catalog_boundary_state(
     }
     let entry = state.runtime.release_catalog.entry(id).unwrap();
     let backend = entry.backend(name).unwrap();
-    let spec = catalog_lane_spec(&state, entry, backend, false).unwrap();
+    let mut spec = catalog_lane_spec(&state, entry, backend, false).unwrap();
+    // A verified lane has the fingerprint that the catalog declares. This one
+    // can't be verified, because its tokenizer is a small stand-in.
+    spec.fingerprint = Fingerprint(backend.fingerprint.clone());
     let inner = Arc::get_mut(&mut model).unwrap();
     inner.model_id = spec.model_id.clone();
     inner.engine_identity = spec.engine_identity.clone();

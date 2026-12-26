@@ -226,7 +226,7 @@ impl ProjectionDtype {
 }
 
 /// Graph revision for the given projection precision. It goes into the engine
-/// identity's `graph_revision` build flag and into the package cache key.
+/// identity's `graph_revision` build flag.
 #[must_use]
 pub const fn graph_revision(projections: ProjectionDtype) -> u32 {
     match projections {
@@ -1053,27 +1053,19 @@ fn package_root(
     resolve_package_root(
         cache_root,
         &package_family(family, projections),
-        package_revision(family, projections),
+        PACKAGE_REVISION,
         &model_hash,
         dtype.as_str(),
         &os_build,
     )
 }
 
-/// Revision of the compiled graphs in the package cache. It is the graph revision
-/// of the engine identity, unless a family's graph was rebuilt since then with the
-/// same results. Such a change must not touch the identity, which is part of every
-/// stored vector's fingerprint, but the graphs compiled before it have to go.
+/// Revision of the compiled graphs in the package cache. Raise it when a graph
+/// changes but its results don't: the graph revision in the engine identity is
+/// part of every stored vector's fingerprint and must then stay as it is, while
+/// the graphs compiled before the change have to go.
 #[cfg(target_os = "macos")]
-const fn package_revision(family: ModelFamily, projections: ProjectionDtype) -> u32 {
-    match family {
-        // Long sequences: attention in parts, and one sequence to a graph.
-        ModelFamily::Qwen3 => 6,
-        // The full attention mask has one row for all queries.
-        ModelFamily::GteModernBert => 6,
-        _ => graph_revision(projections),
-    }
-}
+const PACKAGE_REVISION: u32 = 6;
 
 /// Family component of a package directory name. The f16-projection graph gets a
 /// family name of its own, so its executables can never load for a lane on the

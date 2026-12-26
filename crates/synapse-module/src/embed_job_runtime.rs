@@ -709,7 +709,8 @@ pub(crate) async fn embed_result(state: Arc<ModuleState>, params: Value) -> Hand
     };
 
     let requested_page = params.page.unwrap_or(0);
-    if record.state == JOB_STATE_DONE && requested_page.saturating_add(1) >= record.page_count {
+    let last_page = record.page_count.saturating_sub(1);
+    if record.state == JOB_STATE_DONE && (last_page..=record.page_count).contains(&requested_page) {
         let until = now_ms().saturating_add(READ_RESULT_KEPT_MS);
         if let Err(error) = state.store.keep_job_until(&record.job_id, until) {
             // The results then stay as long as unread ones.
