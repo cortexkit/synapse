@@ -901,6 +901,14 @@ const MIGRATIONS: &[Migration] = &[
         version: 21,
         statements: include_str!("store/remove_private_payloads.sql"),
     },
+    // The digest of an embedding job's content is computed in another way since
+    // this version, so a key kept from before would refuse its own request. The
+    // old jobs stay readable by id; their keys are free for new ones.
+    Migration {
+        version: 22,
+        statements: "UPDATE jobs SET request_key = 'before-22:' || job_id
+            WHERE kind = 'embed.batch';",
+    },
     Migration {
         version: 23,
         statements: r#"

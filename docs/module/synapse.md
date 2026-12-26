@@ -316,6 +316,10 @@ Lower it to `1` to reduce GPU memory use.
 
 Background jobs. Limits and retention for work that runs as a background job, such as large embedding batches. The fields are below.
 
+A large embedding batch stores its results page by page while it runs. If it fails or the engine restarts, the finished pages stay. Sending the same batch again continues after them.
+
+The texts of all waiting and running embedding jobs together may take 256 MiB of memory. Until there is room again, a new job is refused with `queue_full`. `ck synapse embed batch` tries again by itself for up to ten minutes. This limit has no setting.
+
 ### `/jobs/execution_ttl_ms`
 
 Run time limit (ms). How long a background job may run.
@@ -332,7 +336,7 @@ Result retention (ms). How long the results of a finished job are kept for the c
 
 ### `/jobs/result_page_bytes`
 
-Result page size. The target size, in bytes, of one page of job results.
+Result page size. The most bytes of results that one page of a job holds. A single result that is larger gets a page of its own.
 
 - Type: whole number (bytes), 0 or more
 - Default: `524288` (512 KiB)

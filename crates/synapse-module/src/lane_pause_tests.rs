@@ -675,7 +675,14 @@ async fn queued_catalog_batch_gets_retryable_pause_without_loading() {
         record.clone(),
         entry,
         backend,
-        params,
+        CatalogEmbedBatch {
+            items: Arc::new(vec![EmbedBatchItem {
+                id: "0".into(),
+                text: "a".into(),
+            }]),
+            sequences: None,
+            constraints: EmbedConstraints::default(),
+        },
         digest.into(),
     )
     .await;

@@ -1,6 +1,6 @@
 //! Durable job admission, page commit and terminal-state tests.
 
-use super::tests::{admit, temp_descriptor};
+use super::tests::{admit, table_count, temp_descriptor};
 use super::*;
 
 #[test]
@@ -220,6 +220,57 @@ fn a_claim_counts_pages_another_key_committed_after_admission() {
         _ => panic!("the second key's job was not claimable"),
     };
     assert_eq!(claimed.page_count, 1);
+    drop(store);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A reader who gets the last page must see that the job is done. So a failure to
+/// mark it done also takes back the page.
+#[test]
+fn the_last_page_and_the_end_of_a_job_are_stored_together() {
+    let (root, descriptor) = temp_descriptor("last-page");
+    let store = SynapseStore::open(&descriptor).unwrap();
+    let generation = store.next_module_generation().unwrap();
+    let job = admit(&store, "key", "digest", generation, 1_000, 10_000, 10_000);
+    let job_id = job.record().job_id.clone();
+    assert!(store.mark_job_running(&job_id, generation, 1_001).unwrap());
+    let item = ["item-1".to_string()];
+    let done = serde_json::json!({"state": "done"});
+    let commit = || store.commit_last_job_page(&job_id, 0, b"{}", &item, &done, 1_002);
+    let record = || store.get_job_at(&job_id, 1_003).unwrap().unwrap();
+    let sql = |sql: &str| store.sqlite().with_conn(|c| c.execute_batch(sql)).unwrap();
+
+    sql(
+        "CREATE TRIGGER no_end BEFORE UPDATE OF state ON jobs WHEN NEW.state = 'done' \
+         BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;",
+    );
+    assert!(commit().is_err());
+    assert_eq!(record().state, JOB_STATE_RUNNING);
+    assert_eq!(record().page_count, 0);
+    assert!(store.get_job_page(&job_id, 0).unwrap().is_none());
+
+    sql("DROP TRIGGER no_end;");
+    commit().unwrap();
+    assert_eq!(record().state, JOB_STATE_DONE);
+    assert_eq!(record().page_count, 1);
+    drop(store);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Reading a job doesn't delete old ones, so a job whose retention is over can
+/// still have its row. Nobody may see it any more.
+#[test]
+fn a_job_is_unknown_once_its_retention_is_over_even_before_a_purge() {
+    let (root, descriptor) = temp_descriptor("retention-over");
+    let store = SynapseStore::open(&descriptor).unwrap();
+    let generation = store.next_module_generation().unwrap();
+    let job = admit(&store, "key", "digest", generation, 1_000, 10_000, 500);
+    let job_id = job.record().job_id.clone();
+    let done = serde_json::json!({"state": "done"});
+    assert!(store.finish_job(&job_id, &done, 2_000).unwrap());
+    assert!(store.get_job_at(&job_id, 2_499).unwrap().is_some());
+    assert!(store.get_job_at(&job_id, 2_500).unwrap().is_none());
+    assert_eq!(table_count(&store, "jobs"), 1);
     drop(store);
     let _ = std::fs::remove_dir_all(root);
 }

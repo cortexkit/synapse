@@ -1031,3 +1031,118 @@ fn catalog_batch_job_stores_counts_and_sizes_but_no_texts() {
     drop(state);
     let _ = fs::remove_dir_all(root);
 }
+
+/// Runs an `embed.batch` whose reply names a job to that job's end and returns
+/// its record.
+#[cfg(unix)]
+async fn finished_job(state: &Arc<ModuleState>, reply: HandlerOutcome) -> JobRecord {
+    let reply = response_result(reply, "embed.batch");
+    let id = reply["job_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reply}"));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let record = state.store.get_job(id).unwrap().unwrap();
+            if record.terminal_at_ms.is_some() {
+                break record;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the job must end")
+}
+
+/// Changes the limits for direct requests once no job uses the state any more.
+#[cfg(unix)]
+async fn set_inline_limits(state: &mut Arc<ModuleState>, max_items: usize, max_tokens: u64) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let runtime = Arc::get_mut(state).and_then(|state| Arc::get_mut(&mut state.runtime));
+            if let Some(runtime) = runtime {
+                runtime.inline.max_items = max_items;
+                runtime.inline.max_tokens = max_tokens;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the job's task must end");
+}
+
+/// A batch can become a job for its number of rows, before its model is loaded,
+/// or for its number of tokens. Both are the same job, so a caller's key finds
+/// it and another key's job takes over its pages.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_batch_is_the_same_job_whichever_limit_it_exceeds() {
+    let (root, mut state) = installed_catalog_boundary_state("gte-modernbert-base", "metal");
+    let lane = catalog::lane_id("gte-modernbert-base", "metal");
+    let batch = |key: &str| {
+        json!({"model":lane,"request_key":key,
+            "items":[{"id":"x","text":"a"},{"id":"y","text":"a a"}]})
+    };
+    set_inline_limits(&mut state, 1, 8192).await;
+    let reply = embed_batch(state.clone(), batch("first")).await;
+    let by_rows = finished_job(&state, reply).await;
+    assert_eq!(by_rows.state, JOB_STATE_DONE, "{by_rows:?}");
+    let reply = embed_batch(state.clone(), batch("second")).await;
+    let other_key = finished_job(&state, reply).await;
+
+    set_inline_limits(&mut state, 64, 1).await;
+    let reply = embed_batch(state.clone(), batch("first")).await;
+    let same_key = finished_job(&state, reply).await;
+    let reply = embed_batch(state.clone(), batch("third")).await;
+    let by_tokens = finished_job(&state, reply).await;
+
+    assert_eq!(same_key.job_id, by_rows.job_id);
+    for job in [&other_key, &by_tokens] {
+        assert_ne!(job.job_id, by_rows.job_id);
+        assert_eq!(job.state, JOB_STATE_DONE, "{job:?}");
+        assert_eq!(job.request_digest, by_rows.request_digest);
+    }
+    let embedded = state
+        .runtime
+        .activity_telemetry
+        .completed_tokens
+        .load(Ordering::Relaxed);
+    assert_eq!(embedded, 3 + 4, "the first job's work was done again");
+    drop(state);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// The request has already tokenized its texts to check their length. The job
+/// embeds those tokens instead of making them a second time.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_catalog_job_embeds_the_tokens_its_request_was_checked_with() {
+    let (root, state) = installed_catalog_boundary_state("gte-modernbert-base", "metal");
+    let entry = state
+        .runtime
+        .release_catalog
+        .entry("gte-modernbert-base")
+        .unwrap()
+        .clone();
+    let backend = entry.backend("metal").unwrap().clone();
+    // The text itself has three tokens.
+    let batch = CatalogEmbedBatch {
+        items: Arc::new(vec![EmbedBatchItem {
+            id: "x".into(),
+            text: "a".into(),
+        }]),
+        sequences: Some(crate::request_tokenization::CatalogSequences {
+            ids: vec![vec![3, 1, 1, 1, 2]],
+            rerank_request: None,
+        }),
+        constraints: EmbedConstraints::default(),
+    };
+    let key = Some("tokens".to_owned());
+    let reply = submit_catalog_embed_job(state.clone(), entry, backend, key, batch).await;
+    let job = finished_job(&state, reply).await;
+    let page = embed_result(state.clone(), json!({"job_id":job.job_id})).await;
+    let page = response_result(page, "embed.result");
+    assert_eq!(page["real_token_counts"], json!([5]), "{page}");
+    drop(state);
+    let _ = fs::remove_dir_all(root);
+}

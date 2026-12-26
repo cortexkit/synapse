@@ -73,7 +73,7 @@ fn assert_owner_and_legacy_ledger(store: &SynapseStore) {
             assert_eq!(legacy, expected);
             assert!(upgraded.iter().all(|(namespace, _, _)| namespace == NAMESPACE));
             let versions = upgraded.iter().map(|(_, version, _)| *version);
-            assert_eq!(versions.collect::<Vec<_>>(), [20, 21, 23]);
+            assert_eq!(versions.collect::<Vec<_>>(), [20, 21, 22, 23]);
             Ok(())
         })
         .unwrap();
@@ -127,7 +127,7 @@ fn ownerless_v19_store_keeps_migrations_and_jobs_across_upgrade_and_reopen() {
 
     let store = SynapseStore::open(&descriptor).unwrap();
     assert_owner_and_legacy_ledger(&store);
-    let old = store.get_job("old-job").unwrap().unwrap();
+    let old = store.get_job_at("old-job", 30).unwrap().unwrap();
     assert_eq!(old.state, "done");
     assert_eq!(old.module_generation, 4);
     assert_eq!(old.terminal_at_ms, Some(20));
@@ -137,9 +137,11 @@ fn ownerless_v19_store_keeps_migrations_and_jobs_across_upgrade_and_reopen() {
         store.get_job_page("old-job", 0).unwrap().as_deref(),
         Some(br#"{"page":0}"#.as_slice())
     );
+    // The key of the old job is free: its digest was made in another way, so
+    // the same request would otherwise meet a conflict.
     let JobAdmission::Admitted(new) = store
         .admit_job(
-            "new-key",
+            "old-key",
             "new-digest",
             "embed.batch",
             5,
@@ -159,8 +161,9 @@ fn ownerless_v19_store_keeps_migrations_and_jobs_across_upgrade_and_reopen() {
 
     let reopened = SynapseStore::open(&descriptor).unwrap();
     assert_owner_and_legacy_ledger(&reopened);
-    assert_eq!(reopened.get_job("old-job").unwrap().unwrap().page_count, 1);
-    let new = reopened.get_job(&new.job_id).unwrap().unwrap();
+    let old = reopened.get_job_at("old-job", 41).unwrap().unwrap();
+    assert_eq!(old.page_count, 1);
+    let new = reopened.get_job_at(&new.job_id, 41).unwrap().unwrap();
     assert_eq!(new.terminal_at_ms, Some(40));
     assert_eq!(new.result_json, Some(json!({"items":0})));
     drop(reopened);
@@ -233,7 +236,10 @@ fn upgrade_erases_stored_texts_transcripts_and_vector_copies_from_the_file() {
     }
 
     let store = SynapseStore::open(&descriptor).unwrap();
-    let params = |id: &str| store.get_job(id).unwrap().unwrap().params_json.unwrap();
+    let params = |id: &str| {
+        let job = store.get_job_at(id, 3).unwrap().unwrap();
+        job.params_json.unwrap()
+    };
     assert_eq!(params("texts"), json!({"model":"m"}));
     assert_eq!(params("counts"), json!({"model":"m","items":70}));
     assert!(store.committed_item_ids("texts").unwrap().contains("a"));

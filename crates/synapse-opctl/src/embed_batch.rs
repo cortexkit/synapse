@@ -9,7 +9,8 @@ use crate::{print_note, response_error, CommandOutput, SubmittedItem};
 /// Keys tried before a conflict is reported.
 const KEYS: usize = 4;
 
-/// How long the command waits for a model that is still loading.
+/// How long the command waits for a model that is still loading, or for room for
+/// another job.
 const LOAD_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// The engine asks for a longer wait only when waiting at the terminal is no use,
 /// such as for a lane that rests after a crash.
@@ -36,7 +37,13 @@ pub(super) async fn submit(
         let output = request(params.clone()).await?;
         if let Some(wait) = short_wait(&output).filter(|_| since.elapsed() < LOAD_LIMIT) {
             if !told {
-                print_note(format_args!("{model} isn't ready yet; waiting for it"));
+                if response_error(output.primary()).is_some_and(|e| e["code"] == "queue_full") {
+                    print_note(format_args!(
+                        "the engine has too much text waiting; trying again until there is room"
+                    ));
+                } else {
+                    print_note(format_args!("{model} isn't ready yet; waiting for it"));
+                }
                 told = true;
             }
             tokio::time::sleep(wait).await;

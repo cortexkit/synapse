@@ -232,10 +232,15 @@ message. A failed download carries `error` beside `state` in its flat status.
   promised delay. A deadline that covers a first-time compile (about 30 s for
   short inputs, minutes for 4096 tokens and more) avoids this code.
 - `idempotency_conflict` — permanent, not safe to retry unchanged; replace a
-  download key bound to a different digest. An `embed.batch` job whose retained
-  pages were computed under a fingerprint other than the one the model now
-  resolves to is refused the same way, at submit or when its attempt starts;
-  resubmit with a new `request_key`.
+  download key bound to a different digest. The `request_key` of an `embed.batch`
+  job is refused the same way when the texts, the constraints or the fingerprint
+  that the model now resolves to differ from those of the kept job. A new
+  `request_key` starts a job with its own pages.
+- `queue_full` for `embed.batch` — transient, `retry_after_ms: 5000`, safe to
+  retry the same request. The texts of all queued and running embedding jobs
+  together may take 256 MiB, and the new job doesn't fit yet. No job was stored.
+  A request whose `request_key` already names a job with the same digest gets
+  that job and is never refused for this reason.
 
 ## 3. Common request fields (acceptance constraints)
 
@@ -762,12 +767,18 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
     error if the job failed, otherwise wait and ask again with the same index;
     stop when `state` is `done` and the next index equals `page_count`.
     Re-reading an index returns the same rows, and each row appears on exactly
-    one page. An index at or past `page_count` on a done job is channel-level
-    `invalid_request`. Committed pages are readable while the job is still
-    running. The default page is 512 KiB; page order is job-internal
-    (length-sorted execution) — items carry ids, KEY WRITES BY ID, never by
-    position. A job that has not finished within `jobs.execution_ttl_ms`
-    (default 24 h) ends `failed_transient` with `deadline_exceeded`. Pages
+    one page. The last page is committed together with the end of the job, so a
+    reply with that page says `done`. Only a job that took over all pages of an
+    earlier job can show them while it is still queued or running. A reader then
+    asks for the next index: on a done job, the index that equals `page_count`
+    answers the job status without rows. A higher index is
+    channel-level `invalid_request`. A page is committed as soon as it is full,
+    while the job goes on with the other items, and stays readable if the job
+    fails later. A page takes rows until their JSON reaches
+    `jobs.result_page_bytes` (default 512 KiB), and always at least one row. Page
+    order is job-internal (length-sorted execution) — items carry ids, KEY WRITES
+    BY ID, never by position. A job that has not finished within
+    `jobs.execution_ttl_ms` (default 24 h) ends `failed_transient` with `deadline_exceeded`. Pages
     survive restart until `jobs.result_retention_ttl_ms` (default 24 h) after
     the job ends; then `embed.result` is channel-level `invalid_request`
     (unknown or expired job_id). `request_key` makes resubmission idempotent: the
@@ -1066,7 +1077,10 @@ direct-ANE compile-blocked deadline waits retain `shape_compiling`.
 Schema 19 deletes retired Core ML, free-form embed/rerank, and owned-decode
 registrations, and drops the tables that held their aliases, manual probe
 certifications, generation approvals and serving sessions. Schema 20 drops the
-obsolete `knob_assignments` table. Back up the SQLite store before upgrading.
+obsolete `knob_assignments` table. Schema 22 releases the `request_key` of every
+embedding job that an earlier version has kept, and gives the job the key
+`before-22:<job_id>`: its results stay readable by `job_id`, and a request that
+repeats the old key starts a new job. Back up the SQLite store before upgrading.
 Older binaries refuse newer schemas; to roll back, stop Synapse and
 restore the pre-upgrade store backup before restarting the older binary.
 
@@ -1163,13 +1177,15 @@ failed. A page commit atomically publishes item results, page metadata and the
 incremented visible count. Previously committed pages remain readable after a
 later failure.
 
-The request digest binds the operation, model, constraints, ordered item IDs and
-per-item content hashes. Reusing a request key with different content returns
-permanent `idempotency_conflict`. Same-key/same-digest resubmission resumes from
-committed item IDs. Pages belong to the digest: jobs for the same content under
+The request digest binds the operation, the model's lane id and resolved
+fingerprint, the constraints, ordered item IDs and per-item content hashes, but
+not the request key. It is the same whether a batch became a job for its number
+of items or for its number of tokens. Reusing a request key with a different
+digest returns permanent `idempotency_conflict`. Same-key/same-digest
+resubmission resumes from committed item IDs. Pages belong to the digest: jobs for the same content under
 different request keys run one at a time, and a later one starts from every
-page an earlier one committed. Pages are never attached to or resumed under a
-different resolved fingerprint (`idempotency_conflict`).
+page an earlier one committed. Another resolved fingerprint is another digest, so
+its jobs have pages of their own.
 
 A job's execution TTL bounds its whole attempt, including lane waits and every
 engine call. Once it passes, the job fails with `deadline_exceeded`, no further

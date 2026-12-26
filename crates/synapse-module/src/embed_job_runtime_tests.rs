@@ -3,30 +3,42 @@
 use super::*;
 
 #[test]
-fn request_digest_is_canonical_and_binds_order_and_content() {
-    let items = vec![
-        ("a".to_string(), sha256_hex(b"first")),
-        ("b".to_string(), sha256_hex(b"second")),
-    ];
-    let constraints_a: Value = serde_json::from_str(r#"{"z":1,"a":true}"#).unwrap();
-    let constraints_b: Value = serde_json::from_str(r#"{"a":true,"z":1}"#).unwrap();
-    let local = compute_request_digest("embed.batch", "model", &constraints_a, &items);
-    assert_eq!(
-        local,
-        compute_request_digest("embed.batch", "model", &constraints_b, &items)
-    );
-    let mut reordered = items.clone();
-    reordered.reverse();
-    assert_ne!(
-        local,
-        compute_request_digest("embed.batch", "model", &constraints_a, &reordered)
-    );
-    let mut changed = items;
-    changed[0].1 = sha256_hex(b"changed");
-    assert_ne!(
-        local,
-        compute_request_digest("embed.batch", "model", &constraints_a, &changed)
-    );
+fn request_digest_names_the_lane_the_constraints_and_the_ordered_content() {
+    let item = |id: &str, text: &str| EmbedBatchItem {
+        id: id.into(),
+        text: text.into(),
+    };
+    let digest =
+        |lane: &str, fingerprint: &str, required: Option<&str>, items: &[EmbedBatchItem]| {
+            let constraints = EmbedConstraints {
+                required_fingerprint: required.map(str::to_owned),
+                ..EmbedConstraints::default()
+            };
+            compute_request_digest("embed.batch", lane, fingerprint, &constraints, items)
+        };
+    let items = [item("a", "first"), item("b", "second")];
+    let same = digest("lane", "fp", None, &items);
+    assert_eq!(same, digest("lane", "fp", None, &items));
+    for other in [
+        digest("other-lane", "fp", None, &items),
+        digest("lane", "other-fp", None, &items),
+        digest("lane", "fp", Some("fp"), &items),
+        digest("lane", "fp", Some(""), &items),
+        digest(
+            "lane",
+            "fp",
+            None,
+            &[item("b", "second"), item("a", "first")],
+        ),
+        digest(
+            "lane",
+            "fp",
+            None,
+            &[item("a", "changed"), item("b", "second")],
+        ),
+    ] {
+        assert_ne!(same, other);
+    }
 }
 
 #[test]

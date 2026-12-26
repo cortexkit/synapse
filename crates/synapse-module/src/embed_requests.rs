@@ -222,7 +222,6 @@ pub(crate) async fn embed_batch(state: Arc<ModuleState>, params: Value) -> Handl
             )
         }
     };
-    let mut job_params = json!({"model":params.model,"required_fingerprint":params.required_fingerprint,"target_fingerprint":params.target_fingerprint,"allow_equivalent":false,"required_epoch":params.required_epoch,"request_key":params.request_key});
     let items = match batch_items(params.items, params.texts) {
         Ok(items) => items,
         Err(message) => return channel_error("invalid_request", message),
@@ -272,11 +271,17 @@ pub(crate) async fn embed_batch(state: Arc<ModuleState>, params: Value) -> Handl
             Err(e) => return result_outcome(error_payload(&state, e)),
         };
         if items.len() > state.runtime.inline.max_items {
-            job_params["items"] = json!(items
-                .iter()
-                .map(|i| json!({"id":i.id,"text":i.text}))
-                .collect::<Vec<_>>());
-            return submit_catalog_embed_job(state, entry, backend, job_params).await;
+            let batch = CatalogEmbedBatch {
+                items,
+                sequences: catalog_sequences,
+                constraints: EmbedConstraints {
+                    target_fingerprint: params.target_fingerprint,
+                    required_fingerprint: params.required_fingerprint,
+                    required_epoch: params.required_epoch,
+                },
+            };
+            return submit_catalog_embed_job(state, entry, backend, params.request_key, batch)
+                .await;
         }
     }
 
@@ -342,46 +347,27 @@ pub(crate) async fn embed_batch(state: Arc<ModuleState>, params: Value) -> Handl
         .iter()
         .map(|tokens| u64::from(*tokens))
         .sum::<u64>();
-    let digest_items = items
-        .iter()
-        .map(|item| (item.id.clone(), sha256_hex(item.text.as_bytes())))
-        .collect::<Vec<_>>();
-    let request_digest = compute_request_digest(
-        "embed.batch",
-        &model.model_id,
-        &json!({
-            "target_fingerprint": params.target_fingerprint,
-            "required_fingerprint": params.required_fingerprint,
-            "allow_equivalent": false,
-            "required_epoch": params.required_epoch,
-            // Preserve the historical local digest so retained request keys still replay.
-            "accept_declared": false,
-        }),
-        &digest_items,
-    );
-    let ids = Arc::unwrap_or_clone(items)
-        .into_iter()
-        .map(|item| item.id)
-        .collect::<Vec<_>>();
-    // Composition, tokenizer policy and the request digest, after tokenization.
+    // Composition and tokenizer policy, after tokenization.
     ane_lane_timing("batch_prepare", &model.model_id, None, prepare_started);
 
-    if ids.len() > state.runtime.inline.max_items || total_tokens > state.runtime.inline.max_tokens
+    if items.len() > state.runtime.inline.max_items
+        || total_tokens > state.runtime.inline.max_tokens
     {
+        let constraints = EmbedConstraints {
+            target_fingerprint: params.target_fingerprint,
+            required_fingerprint: params.required_fingerprint,
+            required_epoch: params.required_epoch,
+        };
         return submit_embed_batch_job(
             state,
             params.request_key,
-            EmbedBatchJobWork {
-                model,
-                request_digest,
-                ids,
-                tokenized,
-                request_bytes,
-                total_tokens,
-            },
-        )
-        .await;
+            model,
+            items,
+            tokenized,
+            &constraints,
+        );
     }
+    let ids = item_ids(items);
 
     let job_id = state
         .runtime
@@ -781,6 +767,13 @@ pub(crate) async fn execute_embedding_with_catalog_guard(
     require_numbers(&model.model_id, vectors.iter().flatten())?;
     runtime.activity_telemetry.record_completed_tokens(tokens);
     Ok(vectors)
+}
+
+pub(crate) fn item_ids(items: Arc<Vec<EmbedBatchItem>>) -> Vec<String> {
+    Arc::unwrap_or_clone(items)
+        .into_iter()
+        .map(|item| item.id)
+        .collect()
 }
 
 pub(crate) fn batch_items(

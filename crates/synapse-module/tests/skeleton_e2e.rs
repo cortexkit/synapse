@@ -1019,6 +1019,10 @@ async fn job_tier_paged_results_replays_truncated_row_from_storage() {
         );
     }
     assert_eq!(vectors.len(), 2);
+    // Pages hold the shortest texts first; the rows go by their ids.
+    assert_eq!(vectors[0]["id"], "job-item-1");
+    vectors.reverse();
+    disclosures.reverse();
 
     let v0 = &vectors[0];
     assert_eq!(v0["id"], "job-item-0");

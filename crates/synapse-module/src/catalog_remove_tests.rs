@@ -363,8 +363,13 @@ fn handlers_wait_for_the_folder_lock_off_the_runtime_threads() {
                                 let entry =
                                     state.runtime.release_catalog.entry(GTE).unwrap().clone();
                                 let backend = entry.backend("cuda").unwrap().clone();
-                                let params = json!({"request_key":"waits"});
-                                submit_catalog_embed_job(state, entry, backend, params).await
+                                let batch = CatalogEmbedBatch {
+                                    items: Arc::new(Vec::new()),
+                                    sequences: None,
+                                    constraints: EmbedConstraints::default(),
+                                };
+                                let key = Some("waits".to_owned());
+                                submit_catalog_embed_job(state, entry, backend, key, batch).await
                             }
                         }
                     };

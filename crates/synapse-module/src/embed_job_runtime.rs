@@ -3,20 +3,31 @@ use super::*;
 pub(crate) const DEFAULT_ENGINE_BATCH_TOKEN_BUDGET: u64 = 3_072;
 pub(crate) const MAX_ENGINE_BATCH_ITEMS: usize = 8;
 
-pub(crate) struct EmbedBatchJobWork {
-    pub(crate) model: Arc<EmbeddingModel>,
-    pub(crate) request_digest: String,
-    pub(crate) ids: Vec<String>,
-    pub(crate) tokenized: TokenizedBatch,
-    pub(crate) request_bytes: u64,
-    pub(crate) total_tokens: u64,
+/// Wait advised when the queued jobs hold as much as they may.
+const JOB_ROOM_RETRY_MS: u64 = 5_000;
+
+/// A job's batch on its loaded model. All lists are in the order of the request.
+struct EmbedBatchJobWork {
+    model: Arc<EmbeddingModel>,
+    request_digest: String,
+    ids: Vec<String>,
+    tokenized: TokenizedBatch,
 }
 
-pub(crate) struct PreparedJobPage {
-    pub(crate) page_no: u32,
-    pub(crate) bytes: Vec<u8>,
-    /// The items this page holds; a retry skips them.
-    pub(crate) item_ids: Vec<String>,
+/// A batch for a catalog lane that its job still has to get ready.
+pub(crate) struct CatalogEmbedBatch {
+    pub(crate) items: Arc<Vec<EmbedBatchItem>>,
+    /// The tokens from the check of the request, which are the ones to embed.
+    pub(crate) sequences: Option<request_tokenization::CatalogSequences>,
+    pub(crate) constraints: EmbedConstraints,
+}
+
+/// What a caller demands of the model besides its name.
+#[derive(Default)]
+pub(crate) struct EmbedConstraints {
+    pub(crate) target_fingerprint: Option<String>,
+    pub(crate) required_fingerprint: Option<String>,
+    pub(crate) required_epoch: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -31,114 +42,185 @@ fn update_digest_bytes(hasher: &mut Sha256, bytes: &[u8]) {
     hasher.update(bytes);
 }
 
-fn update_digest_json(hasher: &mut Sha256, value: &Value) {
-    match value {
-        Value::Null => hasher.update([0]),
-        Value::Bool(value) => hasher.update([1, u8::from(*value)]),
-        Value::Number(value) => {
-            hasher.update([2]);
-            update_digest_bytes(hasher, value.to_string().as_bytes());
-        }
-        Value::String(value) => {
-            hasher.update([3]);
-            update_digest_bytes(hasher, value.as_bytes());
-        }
-        Value::Array(values) => {
-            hasher.update([4]);
-            hasher.update((values.len() as u64).to_be_bytes());
-            for value in values {
-                update_digest_json(hasher, value);
-            }
-        }
-        Value::Object(values) => {
-            hasher.update([5]);
-            hasher.update((values.len() as u64).to_be_bytes());
-            let mut keys = values.keys().collect::<Vec<_>>();
-            keys.sort_unstable();
-            for key in keys {
-                update_digest_bytes(hasher, key.as_bytes());
-                update_digest_json(hasher, &values[key]);
-            }
-        }
-    }
-}
-
+/// Names the content of an embedding job, whichever way the job is admitted.
+/// Jobs with the same digest share their result pages, so everything that can
+/// change a vector or its row belongs in here, and the request key doesn't.
 pub(crate) fn compute_request_digest(
     op: &str,
-    synapse_model_id: &str,
-    constraints: &Value,
-    items: &[(String, String)],
+    lane: &str,
+    fingerprint: &str,
+    constraints: &EmbedConstraints,
+    items: &[EmbedBatchItem],
 ) -> String {
     let mut hasher = Sha256::new();
-    update_digest_bytes(&mut hasher, b"synapse-request-digest-v1");
+    update_digest_bytes(&mut hasher, b"synapse-request-digest-v2");
     update_digest_bytes(&mut hasher, op.as_bytes());
-    update_digest_bytes(&mut hasher, synapse_model_id.as_bytes());
-    // Keep these two bytes zero so existing durable request digests remain stable.
-    hasher.update([0, 0]);
-    update_digest_json(&mut hasher, constraints);
+    update_digest_bytes(&mut hasher, lane.as_bytes());
+    update_digest_bytes(&mut hasher, fingerprint.as_bytes());
+    let epoch = constraints.required_epoch.map(|epoch| epoch.to_string());
+    for constraint in [
+        &constraints.target_fingerprint,
+        &constraints.required_fingerprint,
+        &epoch,
+    ] {
+        // Tells a constraint that wasn't given from an empty one.
+        hasher.update([u8::from(constraint.is_some())]);
+        update_digest_bytes(
+            &mut hasher,
+            constraint.as_deref().unwrap_or_default().as_bytes(),
+        );
+    }
     hasher.update((items.len() as u64).to_be_bytes());
-    for (item_id, content_hash) in items {
-        update_digest_bytes(&mut hasher, item_id.as_bytes());
-        update_digest_bytes(&mut hasher, content_hash.as_bytes());
+    for item in items {
+        update_digest_bytes(&mut hasher, item.id.as_bytes());
+        hasher.update(Sha256::digest(item.text.as_bytes()));
     }
     hex::encode(hasher.finalize())
 }
 
-pub(crate) async fn submit_embed_batch_job(
+fn job_request_key(request_key: Option<String>) -> Result<String, HandlerOutcome> {
+    request_key
+        .filter(|key| !key.trim().is_empty())
+        .ok_or_else(|| {
+            channel_error(
+                "invalid_request",
+                "job-shaped embed.batch requires a non-empty request_key",
+            )
+        })
+}
+
+/// Records a job for this key and content, or finds the one that the key
+/// already has. Only a new job comes with a reservation; the caller has to
+/// start it and to keep the reservation until the job's task ends.
+fn admit_embed_job(
+    state: &ModuleState,
+    model_id: &str,
+    request_key: &str,
+    digest: &str,
+    items: &[EmbedBatchItem],
+) -> Result<(JobRecord, Option<embed_job::JobTextReservation>), HandlerOutcome> {
+    let now = now_ms();
+    let text_bytes = items.iter().map(|item| item.text.len() as u64).sum::<u64>();
+    let reservation = state.runtime.embed_job_texts.reserve(text_bytes);
+    let admission = if reservation.is_some() {
+        // The store is part of every backup, so it gets counts and sizes only.
+        // The job reads its texts from memory; a restart fails it, so nothing
+        // needs them later.
+        let params = json!({
+            "model": model_id,
+            "items": items.len(),
+            "request_bytes": request_bytes_for_texts(items.iter().map(|item| item.text.as_str())),
+        });
+        state
+            .store
+            .admit_job(
+                request_key,
+                digest,
+                "embed.batch",
+                state.module_generation,
+                &params,
+                now,
+                state.runtime.jobs.execution_ttl_ms,
+                state.runtime.jobs.result_retention_ttl_ms,
+            )
+            .map(Some)
+    } else {
+        // There is no room for a new job, but a caller that asks again for one
+        // that exists needs none.
+        state
+            .store
+            .attached_job(request_key, digest, now)
+            .map(|job| job.map(JobAdmission::Existing))
+    };
+    match admission {
+        Ok(Some(JobAdmission::Admitted(record))) => {
+            state.runtime.admission_telemetry.record_job_minted();
+            log_job_admitted(model_id, &record.job_id);
+            Ok((record, reservation))
+        }
+        Ok(Some(JobAdmission::Existing(record))) => Ok((record, None)),
+        Ok(None) => {
+            let error = WireOperationError::from_stable(
+                StableError::queue_full(Some(JOB_ROOM_RETRY_MS)),
+                "the embedding jobs that are queued or running hold as much text as they may",
+            );
+            record_admission_refusal(&state.runtime, model_id, None, &error.code);
+            Err(result_outcome(error_payload(state, error)))
+        }
+        Err(SynapseStoreError::IdempotencyConflict { .. }) => Err(result_outcome(error_payload(
+            state,
+            WireOperationError::from_stable(
+                StableError::idempotency_conflict(),
+                format!(
+                    "request_key '{request_key}' was already used for other content, other \
+                     constraints or another fingerprint of the model; use a new request_key"
+                ),
+            ),
+        ))),
+        Err(error) => Err(channel_error("store_failure", error.to_string())),
+    }
+}
+
+/// Admits a job for a batch whose model is loaded and whose texts are tokenized.
+pub(crate) fn submit_embed_batch_job(
     state: Arc<ModuleState>,
     request_key: Option<String>,
-    work: EmbedBatchJobWork,
+    model: Arc<EmbeddingModel>,
+    items: Arc<Vec<EmbedBatchItem>>,
+    tokenized: TokenizedBatch,
+    constraints: &EmbedConstraints,
 ) -> HandlerOutcome {
-    let Some(request_key) = request_key.filter(|key| !key.trim().is_empty()) else {
-        return channel_error(
-            "invalid_request",
-            "job-shaped embed.batch requires a non-empty request_key",
-        );
+    let request_key = match job_request_key(request_key) {
+        Ok(key) => key,
+        Err(refusal) => return refusal,
     };
-    let now = now_ms();
-    let admission = match state.store.admit_job(&request_key, &work.request_digest, "embed.batch", state.module_generation, &json!({
-        "model": work.model.model_id.clone(),
-        "items": work.ids.len(),
-        "request_bytes": work.request_bytes,
-        "total_tokens": work.total_tokens,
-    }), now, state.runtime.jobs.execution_ttl_ms, state.runtime.jobs.result_retention_ttl_ms) {
-        Ok(admission) => admission,
-        Err(SynapseStoreError::IdempotencyConflict { .. }) => {
-            return result_outcome(error_payload(
-                &state,
-                WireOperationError::from_stable(
-                    StableError::idempotency_conflict(),
-                    format!("request_key '{request_key}' was already used for different request content"),
-                ),
-            ))
-        }
-        Err(error) => return channel_error("store_failure", error.to_string()),
+    let request_digest = compute_request_digest(
+        "embed.batch",
+        &model.model_id,
+        &model.fingerprint.0,
+        constraints,
+        &items,
+    );
+    let admitted = admit_embed_job(
+        &state,
+        &model.model_id,
+        &request_key,
+        &request_digest,
+        &items,
+    );
+    let (record, reservation) = match admitted {
+        Ok(admitted) => admitted,
+        Err(refusal) => return refusal,
     };
-
-    let record = admission.record().clone();
-    let job_minted = matches!(admission, JobAdmission::Admitted(_));
-    if let Err(error) =
-        embed_job::refuse_foreign_retained_pages(&state, &admission, &work.model.fingerprint.0)
-    {
-        return result_outcome(error_payload(&state, error));
-    }
-    if job_minted {
-        state.runtime.admission_telemetry.record_job_minted();
-        log_job_admitted(&work.model.model_id, &record.job_id);
-        let task_state = Arc::clone(&state);
-        let task_job_id = record.job_id.clone();
+    let response = job_status_payload(&state, &record);
+    if let Some(reservation) = reservation {
+        let deadline = embed_job::execution_deadline(&record);
+        let work = EmbedBatchJobWork {
+            model,
+            request_digest,
+            ids: item_ids(items),
+            tokenized,
+        };
         tokio::spawn(async move {
-            execute_embed_batch_job(task_state, task_job_id, work).await;
+            let _reservation = reservation;
+            execute_embed_batch_job(state, record.job_id, deadline, work).await;
         });
     }
+    result_outcome(response)
+}
 
-    result_outcome(job_status_payload(&state, &record))
+fn job_store_error(step: &str, error: SynapseStoreError) -> WireOperationError {
+    WireOperationError::from_stable(
+        StableError::engine_crashed(Some(100)),
+        format!("{step}: {error}"),
+    )
 }
 
 async fn execute_embed_batch_job(
     state: Arc<ModuleState>,
     job_id: String,
-    mut work: EmbedBatchJobWork,
+    deadline: tokio::time::Instant,
+    work: EmbedBatchJobWork,
 ) {
     // Jobs sharing a digest share its pages; the claim below then counts the
     // pages an earlier writer committed.
@@ -147,294 +229,191 @@ async fn execute_embed_batch_job(
         .embed_digest_writers
         .acquire(&work.request_digest)
         .await;
-    let record = match state
+    let claim = state
         .store
-        .claim_job_attempt(&job_id, state.module_generation, now_ms())
-    {
-        Ok(JobAttemptClaim::Claimed(record)) => record,
-        Ok(JobAttemptClaim::Attached { .. } | JobAttemptClaim::NotClaimable(_)) => return,
-        Err(error) => {
-            fail_job_with_wire_error(
-                &state,
-                &job_id,
-                true,
-                WireOperationError::from_stable(
-                    StableError::engine_crashed(Some(100)),
-                    format!("start the stored job: {error}"),
-                ),
-            );
-            return;
+        .claim_job_attempt(&job_id, state.module_generation, now_ms());
+    let ended = match claim {
+        Ok(JobAttemptClaim::Claimed(record)) => {
+            run_claimed_job(&state, &record, deadline, work).await
         }
+        // The attempt that holds the job accounts for its end.
+        Ok(JobAttemptClaim::Attached { .. }) => return,
+        // The job ended while it waited for its turn, normally at its execution
+        // TTL. Nothing else has counted that end.
+        Ok(JobAttemptClaim::NotClaimable(_)) => Err(embed_job::ended_error()),
+        Err(error) => Err(job_store_error("start the stored job", error)),
     };
-    if let Err(error) =
-        embed_job::check_retained_fingerprint(&state.store, &record, &work.model.fingerprint.0)
-    {
-        let transient = error.class == ErrorClass::Transient;
-        fail_job_with_wire_error(&state, &job_id, transient, error);
-        return;
-    }
-
-    let _pause_guard = match lane_pause::admit(&state.runtime, &work.model.model_id) {
-        Ok(guard) => guard,
-        Err(error) => {
-            fail_job_with_wire_error(&state, &job_id, true, error);
-            return;
-        }
-    };
-
-    let started = Instant::now();
-    let requested_tokens = work.total_tokens;
-    let deadline = embed_job::execution_deadline(&record);
-    let committed_ids = match state.store.committed_item_ids(&record.request_digest) {
-        Ok(ids) => ids,
-        Err(error) => {
-            fail_job_with_wire_error(
-                &state,
-                &job_id,
-                true,
-                WireOperationError::from_stable(
-                    StableError::engine_crashed(Some(100)),
-                    format!("read committed checkpoint ids: {error}"),
-                ),
-            );
-            return;
-        }
-    };
-    let pending_indices = work
-        .ids
-        .iter()
-        .enumerate()
-        .filter_map(|(index, id)| (!committed_ids.contains(id)).then_some(index))
-        .collect::<Vec<_>>();
-    work.ids = pending_indices
-        .iter()
-        .map(|index| work.ids[*index].clone())
-        .collect();
-    work.tokenized.batch.items = pending_indices
-        .iter()
-        .map(|index| work.tokenized.batch.items[*index].clone())
-        .collect();
-    work.tokenized.disclosures = pending_indices
-        .iter()
-        .map(|index| work.tokenized.disclosures[*index].clone())
-        .collect();
-    work.tokenized.real_token_counts = pending_indices
-        .iter()
-        .map(|index| work.tokenized.real_token_counts[*index])
-        .collect();
-    work.tokenized.embedded_texts = pending_indices
-        .iter()
-        .map(|index| work.tokenized.embedded_texts[*index].clone())
-        .collect();
-    work.tokenized.submitted_sha256s = pending_indices
-        .iter()
-        .map(|index| work.tokenized.submitted_sha256s[*index].clone())
-        .collect();
-    work.total_tokens = work
-        .tokenized
-        .real_token_counts
-        .iter()
-        .map(|tokens| u64::from(*tokens))
-        .sum();
-
-    if work.ids.is_empty() {
-        let summary = json!({
-            "job_id": job_id,
-            "state": JOB_STATE_DONE,
-            "page_count": record.page_count,
-            "module_generation": state.module_generation,
-        });
-        match state.store.finish_job(&job_id, &summary, now_ms()) {
-            Ok(true) => {
-                state.runtime.admission_telemetry.record_job_completed();
-                log_job_done(
-                    &work.model.model_id,
-                    &job_id,
-                    execution_lane(&work.model),
-                    requested_tokens,
-                    started,
-                );
-            }
-            Ok(false) => fail_job_with_wire_error(&state, &job_id, true, embed_job::ended_error()),
-            Err(error) => fail_job_with_wire_error(
-                &state,
-                &job_id,
-                true,
-                WireOperationError::from_stable(
-                    StableError::engine_crashed(Some(100)),
-                    format!("finish resumed checkpoint-only job: {error}"),
-                ),
-            ),
-        }
-        return;
-    }
-
-    let vectors = match execute_embedding_quanta(
-        &state.runtime,
-        &work.model,
-        work.tokenized.batch.clone(),
-        deadline,
-        Some(&job_id),
-    )
-    .await
-    {
-        Ok(vectors) => vectors,
-        Err(error) => {
-            fail_job_with_wire_error(&state, &job_id, true, error);
-            return;
-        }
-    };
-    if vectors.len() != work.ids.len() {
-        fail_job_with_wire_error(
-            &state,
-            &job_id,
-            true,
-            WireOperationError::from_stable(
-                StableError::engine_crashed(None),
-                format!(
-                    "engine returned {} vectors for {} requested job items",
-                    vectors.len(),
-                    work.ids.len()
-                ),
-            ),
-        );
-        return;
-    }
-
-    let (summary, pages) = match embed_result_pages(
-        &state,
-        &work.model,
-        work.ids,
-        vectors,
-        work.tokenized,
-        &job_id,
-        record.page_count,
-    ) {
-        Ok(pages) => pages,
-        Err(error) => {
-            fail_job_with_wire_error(&state, &job_id, false, error);
-            return;
-        }
-    };
-    for page in pages {
-        if let Err(error) = state.store.commit_job_page(
-            &job_id,
-            page.page_no,
-            &page.bytes,
-            &page.item_ids,
-            now_ms(),
-        ) {
-            fail_job_with_wire_error(
-                &state,
-                &job_id,
-                true,
-                WireOperationError::from_stable(
-                    StableError::engine_crashed(Some(100)),
-                    format!("atomically commit job page: {error}"),
-                ),
-            );
-            return;
-        }
-    }
-    match state.store.finish_job(&job_id, &summary, now_ms()) {
-        Ok(true) => {
-            state.runtime.admission_telemetry.record_job_completed();
-            log_job_done(
-                &work.model.model_id,
-                &job_id,
-                execution_lane(&work.model),
-                requested_tokens,
-                started,
-            );
-        }
-        // The job ended first, normally at its execution TTL; that outcome stands.
-        Ok(false) => fail_job_with_wire_error(&state, &job_id, true, embed_job::ended_error()),
-        Err(error) => fail_job_with_wire_error(
-            &state,
-            &job_id,
-            true,
-            WireOperationError::from_stable(
-                StableError::engine_crashed(Some(100)),
-                format!("finish completed job pages: {error}"),
-            ),
-        ),
+    if let Err(error) = ended {
+        fail_job_with_wire_error(&state, &job_id, true, error);
     }
 }
 
+async fn run_claimed_job(
+    state: &ModuleState,
+    record: &JobRecord,
+    deadline: tokio::time::Instant,
+    work: EmbedBatchJobWork,
+) -> Result<(), WireOperationError> {
+    let EmbedBatchJobWork {
+        model,
+        request_digest,
+        ids,
+        tokenized,
+    } = work;
+    let _pause_guard = lane_pause::admit(&state.runtime, &model.model_id)?;
+    let started = Instant::now();
+    let requested_tokens = tokenized
+        .real_token_counts
+        .iter()
+        .map(|tokens| u64::from(*tokens))
+        .sum::<u64>();
+    let committed = state
+        .store
+        .committed_item_ids(&request_digest)
+        .map_err(|error| job_store_error("read the items that are done", error))?;
+    let (rows, items) = ids
+        .into_iter()
+        .zip(tokenized.batch.items)
+        .zip(tokenized.embedded_texts)
+        .zip(tokenized.submitted_sha256s)
+        .zip(tokenized.real_token_counts)
+        .zip(tokenized.disclosures)
+        .filter(|(((((id, _), _), _), _), _)| !committed.contains(id))
+        .map(
+            |(((((id, tokens), text), submitted_sha256), real_tokens), disclosure)| {
+                let row = JobRow {
+                    id,
+                    text,
+                    submitted_sha256,
+                    real_tokens,
+                    disclosure,
+                };
+                (row, tokens)
+            },
+        )
+        .unzip::<_, _, Vec<_>, Vec<_>>();
+
+    let mut batch = TokenBatch { items };
+    let mut pages = JobPages::new(state, &model, record, rows.len());
+    for indices in plan_bulk_calls(&state.runtime, &batch) {
+        let vectors = execute_bulk_call(
+            &state.runtime,
+            &model,
+            &mut batch,
+            &indices,
+            Some(deadline),
+            Some(&record.job_id),
+        )
+        .await?;
+        for (&index, vector) in indices.iter().zip(vectors) {
+            pages.push(&rows[index], vector)?;
+        }
+    }
+    ane_lane_timing(
+        "bulk_execution_total",
+        &model.model_id,
+        Some(&record.job_id),
+        started,
+    );
+    pages.finish()?;
+    state.runtime.admission_telemetry.record_job_completed();
+    log_job_done(
+        &model.model_id,
+        &record.job_id,
+        execution_lane(&model),
+        requested_tokens,
+        started,
+    );
+    Ok(())
+}
+
+/// Runs a whole batch in bounded engine calls and returns the vectors in the
+/// order of the batch.
 pub(crate) async fn execute_embedding_quanta(
     runtime: &RuntimeState,
     model: &EmbeddingModel,
-    batch: TokenBatch,
+    mut batch: TokenBatch,
     deadline: Option<tokio::time::Instant>,
     job_id: Option<&str>,
 ) -> Result<Vectors, WireOperationError> {
-    let profile = embedding_profile_enabled();
     let started = Instant::now();
-    let engine_batch_tokens = runtime
+    let mut all_vectors = vec![Vec::new(); batch.items.len()];
+    for indices in plan_bulk_calls(runtime, &batch) {
+        let vectors =
+            execute_bulk_call(runtime, model, &mut batch, &indices, deadline, job_id).await?;
+        for (&index, vector) in indices.iter().zip(vectors) {
+            all_vectors[index] = vector;
+        }
+    }
+    ane_lane_timing("bulk_execution_total", &model.model_id, job_id, started);
+    Ok(all_vectors)
+}
+
+fn plan_bulk_calls(runtime: &RuntimeState, batch: &TokenBatch) -> Vec<Vec<usize>> {
+    let token_budget = runtime
         .jobs
         .bulk_quantum_tokens
         .clamp(1, DEFAULT_ENGINE_BATCH_TOKEN_BUDGET);
-    let engine_batches = plan_embedding_engine_batches(&batch, engine_batch_tokens);
-    let mut all_vectors = vec![Vec::new(); batch.items.len()];
-    for (dispatch, indices) in engine_batches.iter().enumerate() {
-        // Expired work starts no further quanta; an engine call already
-        // dispatched drains under its own guards.
-        if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
-            return Err(WireOperationError::from_stable(
-                StableError::deadline_exceeded(),
-                "execution deadline passed between embedding quanta",
-            ));
-        }
-        let quantum_tokens = indices
-            .iter()
-            .map(|&index| batch.items[index].len().max(1) as u64)
-            .sum::<u64>();
-        let quantum_items = indices
-            .iter()
-            .map(|&index| batch.items[index].clone())
-            .collect::<Vec<_>>();
-        let call_started = Instant::now();
-        // Each engine call takes and releases the lane and the permit by
-        // itself, so searches get their turn between two calls of a batch.
-        let mut vectors = execute_embedding(
-            runtime,
-            model,
-            TokenBatch {
-                items: quantum_items,
-            },
-            QueueClass::Bulk,
-            deadline,
-            job_id,
-        )
-        .await?;
-        ane_lane_timing("bulk_engine_call", &model.model_id, job_id, call_started);
-        if profile {
-            tracing::debug!(
-                target: "perf",
-                dispatch = dispatch + 1,
-                items = indices.len(),
-                tokens = quantum_tokens,
-                engine_ms = format_args!("{:.3}", call_started.elapsed().as_secs_f64() * 1_000.0),
-                "quanta"
-            );
-        }
-        for (&index, vector) in indices.iter().zip(vectors.drain(..)) {
-            all_vectors[index] = vector;
-        }
-        // Give the async runtime a boundary between bounded engine calls.
-        tokio::task::yield_now().await;
+    plan_embedding_engine_batches(batch, token_budget)
+}
+
+/// One engine call of a batch. It takes and releases the lane and the permit by
+/// itself, so searches get their turn between two calls. The tokens move out of
+/// `batch`, so that a large batch is never in memory twice.
+async fn execute_bulk_call(
+    runtime: &RuntimeState,
+    model: &EmbeddingModel,
+    batch: &mut TokenBatch,
+    indices: &[usize],
+    deadline: Option<tokio::time::Instant>,
+    job_id: Option<&str>,
+) -> Result<Vectors, WireOperationError> {
+    // Expired work starts no further engine call; one already dispatched drains
+    // under its own guards.
+    if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+        return Err(WireOperationError::from_stable(
+            StableError::deadline_exceeded(),
+            "execution deadline passed between embedding quanta",
+        ));
     }
-    ane_lane_timing("bulk_execution_total", &model.model_id, job_id, started);
-    if profile {
+    let items = indices
+        .iter()
+        .map(|&index| std::mem::take(&mut batch.items[index]))
+        .collect::<Vec<_>>();
+    let tokens = items.iter().map(Vec::len).sum::<usize>();
+    let started = Instant::now();
+    let vectors = execute_embedding(
+        runtime,
+        model,
+        TokenBatch { items },
+        QueueClass::Bulk,
+        deadline,
+        job_id,
+    )
+    .await?;
+    ane_lane_timing("bulk_engine_call", &model.model_id, job_id, started);
+    if embedding_profile_enabled() {
         tracing::debug!(
             target: "perf",
-            total_items = batch.items.len(),
-            dispatches = engine_batches.len(),
-            total_ms = format_args!("{:.3}", started.elapsed().as_secs_f64() * 1_000.0),
+            items = indices.len(),
+            tokens,
+            engine_ms = format_args!("{:.3}", started.elapsed().as_secs_f64() * 1_000.0),
             "quanta"
         );
     }
-    Ok(all_vectors)
+    if vectors.len() != indices.len() {
+        return Err(WireOperationError::from_stable(
+            StableError::engine_crashed(None),
+            format!(
+                "engine returned {} vectors for {} items",
+                vectors.len(),
+                indices.len()
+            ),
+        ));
+    }
+    // Give the async runtime a boundary between bounded engine calls.
+    tokio::task::yield_now().await;
+    Ok(vectors)
 }
 
 pub(crate) fn plan_embedding_engine_batches(
@@ -476,128 +455,164 @@ pub(crate) fn batch_token_cost(batch: &TokenBatch) -> u64 {
         .max(1)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn embed_result_pages(
-    state: &ModuleState,
-    model: &EmbeddingModel,
-    ids: Vec<String>,
-    vectors: Vectors,
-    tokenized: TokenizedBatch,
-    job_id: &str,
-    first_page_no: u32,
-) -> Result<(Value, Vec<PreparedJobPage>), WireOperationError> {
-    let dims = vectors.first().map(Vec::len).unwrap_or(0) as u32;
-    let equivalent_to = Vec::new();
-    let response_vectors = ids
-        .into_iter()
-        .zip(vectors)
-        .zip(&tokenized.embedded_texts)
-        .zip(&tokenized.submitted_sha256s)
-        .map(|(((id, vector), text), submitted_sha256)| EmbedVector {
-            id,
-            vector,
-            content_sha256: sha256_text(text),
-            submitted_sha256: submitted_sha256.clone(),
-        })
-        .collect::<Vec<_>>();
-    let page_ranges = page_ranges(
-        &response_vectors,
-        &tokenized.real_token_counts,
-        state.runtime.jobs.result_page_bytes.max(1),
-    );
-    let page_count = first_page_no.saturating_add(page_ranges.len() as u32);
-    let mut pages = Vec::with_capacity(page_ranges.len());
-    for (page_offset, (start, end)) in page_ranges.iter().copied().enumerate() {
-        let page_no = first_page_no.saturating_add(page_offset as u32);
-        let payload = EmbedResponsePayload {
-            vectors: response_vectors[start..end].to_vec(),
-            real_token_counts: tokenized.real_token_counts[start..end].to_vec(),
-            truncation_disclosures: tokenized.disclosures[start..end].to_vec(),
-        };
-        let item_ids = payload.vectors.iter().map(|v| v.id.clone()).collect();
-        let envelope = ResponseEnvelope {
-            fingerprint: model.fingerprint.clone(),
-            table_epoch: FROZEN_TABLE_EPOCH,
-            dims,
-            provenance: ResponseProvenance {
-                engine: model.engine_identity.clone(),
-                owned_decode: Default::default(),
-            },
-            module_generation: state.module_generation,
-            equivalent_to: equivalent_to.clone(),
-            payload,
-        };
-        let mut value = serde_json::to_value(envelope).expect("embed job page serializes");
-        if let Value::Object(map) = &mut value {
-            map.insert("job_id".to_string(), Value::String(job_id.to_string()));
-            map.insert(
-                "state".to_string(),
-                Value::String(JOB_STATE_RUNNING.to_string()),
-            );
-            map.insert("page".to_string(), Value::from(page_no));
-            map.insert("page_count".to_string(), Value::from(page_count));
-            map.insert(
-                "pages_available".to_string(),
-                Value::from(page_no.saturating_add(1)),
-            );
-            map.insert(
-                "job_module_generation".to_string(),
-                Value::from(state.module_generation),
-            );
-        }
-        pages.push(PreparedJobPage {
-            page_no,
-            bytes: serde_json::to_vec(&value).map_err(|error| {
-                WireOperationError::from_stable(
-                    StableError::artifact_invalid(),
-                    format!("serialize embed job page: {error}"),
-                )
-            })?,
-            item_ids,
-        });
-    }
-    Ok((
-        json!({
-            "job_id": job_id,
-            "state": JOB_STATE_DONE,
-            "page_count": page_count,
-            "dims": dims,
-            "module_generation": state.module_generation,
-        }),
-        pages,
-    ))
+/// What a text's result row says besides the vector.
+struct JobRow {
+    id: String,
+    text: String,
+    submitted_sha256: String,
+    real_tokens: u32,
+    disclosure: TruncationDisclosure,
 }
 
-fn page_ranges(
-    vectors: &[EmbedVector],
-    token_counts: &[u32],
-    max_bytes: usize,
-) -> Vec<(usize, usize)> {
-    let mut ranges = Vec::new();
-    let mut start = 0_usize;
-    while start < vectors.len() {
-        let mut end = start;
-        let mut bytes = 0_usize;
-        while end < vectors.len() {
-            let item_bytes = vectors[end]
-                .vector
-                .len()
-                .saturating_mul(std::mem::size_of::<f32>())
-                .saturating_add(vectors[end].id.len())
-                .saturating_add(
-                    usize::try_from(token_counts.get(end).copied().unwrap_or(0)).unwrap_or(0),
-                )
-                .saturating_add(256);
-            if end > start && bytes.saturating_add(item_bytes) > max_bytes {
-                break;
-            }
-            bytes = bytes.saturating_add(item_bytes);
-            end += 1;
+/// Turns finished vectors into result pages and stores each page once it is
+/// full. A retry of the job starts after the stored pages, and only the rows of
+/// the open page are in memory.
+struct JobPages<'a> {
+    state: &'a ModuleState,
+    model: &'a EmbeddingModel,
+    job_id: &'a str,
+    page_no: u32,
+    /// Rows still to come, including those of later engine calls.
+    expected: usize,
+    dims: u32,
+    item_ids: Vec<String>,
+    // The members of the open page, as JSON list elements separated by commas.
+    vectors: String,
+    token_counts: String,
+    disclosures: String,
+}
+
+impl<'a> JobPages<'a> {
+    fn new(
+        state: &'a ModuleState,
+        model: &'a EmbeddingModel,
+        record: &'a JobRecord,
+        expected: usize,
+    ) -> Self {
+        Self {
+            state,
+            model,
+            job_id: &record.job_id,
+            page_no: record.page_count,
+            expected,
+            dims: 0,
+            item_ids: Vec::new(),
+            vectors: String::new(),
+            token_counts: String::new(),
+            disclosures: String::new(),
         }
-        ranges.push((start, end.max(start + 1).min(vectors.len())));
-        start = ranges.last().map(|(_, end)| *end).unwrap_or(vectors.len());
     }
-    ranges
+
+    fn push(&mut self, row: &JobRow, vector: Vec<f32>) -> Result<(), WireOperationError> {
+        let limit = self.state.runtime.jobs.result_page_bytes;
+        self.dims = vector.len() as u32;
+        // Through a JSON value, because that spells the numbers as inline
+        // replies do; writing an f32 directly gives other digits.
+        let vector = json!(EmbedVector {
+            id: row.id.clone(),
+            vector,
+            content_sha256: sha256_text(&row.text),
+            submitted_sha256: row.submitted_sha256.clone(),
+        })
+        .to_string();
+        let tokens = row.real_tokens.to_string();
+        let disclosure = json!(row.disclosure).to_string();
+        let row_bytes = vector.len() + tokens.len() + disclosure.len();
+        if !self.item_ids.is_empty() && self.open_bytes() + row_bytes > limit {
+            self.commit()?;
+        }
+        for (members, member) in [
+            (&mut self.vectors, vector),
+            (&mut self.token_counts, tokens),
+            (&mut self.disclosures, disclosure),
+        ] {
+            if !members.is_empty() {
+                members.push(',');
+            }
+            members.push_str(&member);
+        }
+        self.item_ids.push(row.id.clone());
+        self.expected -= 1;
+        // The last page stays open for `finish`.
+        if self.open_bytes() >= limit && self.expected > 0 {
+            self.commit()?;
+        }
+        Ok(())
+    }
+
+    fn open_bytes(&self) -> usize {
+        self.vectors.len() + self.token_counts.len() + self.disclosures.len()
+    }
+
+    /// Closes the open page: its JSON and the ids of its items. The members that
+    /// depend on when a page is read are added by `embed.result`.
+    fn take_page(&mut self) -> (Vec<u8>, Vec<String>) {
+        let envelope = ResponseEnvelope {
+            fingerprint: self.model.fingerprint.clone(),
+            table_epoch: FROZEN_TABLE_EPOCH,
+            dims: self.dims,
+            provenance: ResponseProvenance {
+                engine: self.model.engine_identity.clone(),
+                owned_decode: Default::default(),
+            },
+            module_generation: self.state.module_generation,
+            equivalent_to: Vec::new(),
+            payload: json!({}),
+        };
+        let mut page = serde_json::to_string(&envelope).expect("embed job page serializes");
+        // The rows go into the same object, before its closing brace.
+        page.pop();
+        page.push_str(&format!(
+            ",\"vectors\":[{}],\"real_token_counts\":[{}],\"truncation_disclosures\":[{}]}}",
+            std::mem::take(&mut self.vectors),
+            std::mem::take(&mut self.token_counts),
+            std::mem::take(&mut self.disclosures),
+        ));
+        (page.into_bytes(), std::mem::take(&mut self.item_ids))
+    }
+
+    fn commit(&mut self) -> Result<(), WireOperationError> {
+        let (page, item_ids) = self.take_page();
+        self.state
+            .store
+            .commit_job_page(self.job_id, self.page_no, &page, &item_ids, now_ms())
+            .map_err(|error| job_store_error("store a result page", error))?;
+        self.page_no += 1;
+        Ok(())
+    }
+
+    /// Stores what is left and marks the job done.
+    fn finish(mut self) -> Result<(), WireOperationError> {
+        let store = &self.state.store;
+        let summary = |page_count: u32| {
+            json!({
+                "job_id": self.job_id,
+                "state": JOB_STATE_DONE,
+                "page_count": page_count,
+                "module_generation": self.state.module_generation,
+            })
+        };
+        // An earlier job for the same content can have done every item.
+        if self.item_ids.is_empty() {
+            return match store.finish_job(self.job_id, &summary(self.page_no), now_ms()) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(embed_job::ended_error()),
+                Err(error) => Err(job_store_error("finish the job", error)),
+            };
+        }
+        let summary = summary(self.page_no + 1);
+        let (page, item_ids) = self.take_page();
+        store
+            .commit_last_job_page(
+                self.job_id,
+                self.page_no,
+                &page,
+                &item_ids,
+                &summary,
+                now_ms(),
+            )
+            .map_err(|error| job_store_error("store the last result page", error))
+    }
 }
 
 pub(crate) fn fail_job_with_wire_error(
@@ -677,9 +692,6 @@ pub(crate) async fn embed_result(state: Arc<ModuleState>, params: Value) -> Hand
             )
         }
     };
-    if let Err(error) = state.store.purge_expired_jobs(now_ms()) {
-        return channel_error("store_failure", error.to_string());
-    }
     let record = match state.store.get_job(&params.job_id) {
         Ok(Some(record)) => record,
         Ok(None) => return channel_error("invalid_request", "unknown or expired job_id"),
@@ -708,6 +720,7 @@ pub(crate) async fn embed_result(state: Arc<ModuleState>, params: Value) -> Hand
                 Value::from(record.module_generation),
             );
             map.insert("state".to_string(), Value::String(record.state.clone()));
+            map.insert("page".to_string(), Value::from(requested_page));
             map.insert("page_count".to_string(), Value::from(record.page_count));
             map.insert(
                 "pages_available".to_string(),
@@ -718,8 +731,13 @@ pub(crate) async fn embed_result(state: Arc<ModuleState>, params: Value) -> Hand
     }
 
     match record.state.as_str() {
-        JOB_STATE_QUEUED | JOB_STATE_RUNNING => result_outcome(job_status_payload(&state, &record)),
-        JOB_STATE_FAILED_TRANSIENT | JOB_STATE_FAILED_PERMANENT => {
+        JOB_STATE_QUEUED
+        | JOB_STATE_RUNNING
+        | JOB_STATE_FAILED_TRANSIENT
+        | JOB_STATE_FAILED_PERMANENT => result_outcome(job_status_payload(&state, &record)),
+        // A reader that took the last page while the job was still running asks
+        // for this one next, and has to learn that there is nothing more.
+        JOB_STATE_DONE if requested_page == record.page_count => {
             result_outcome(job_status_payload(&state, &record))
         }
         JOB_STATE_DONE => channel_error(
@@ -741,46 +759,26 @@ pub(crate) async fn embed_result(state: Arc<ModuleState>, params: Value) -> Hand
 /// `catalog_jobs` registration, whatever the outcome.
 pub(crate) async fn run_catalog_embed_job(
     state: Arc<ModuleState>,
-    record: store::JobRecord,
+    record: JobRecord,
     entry: catalog::CatalogEntry,
     backend: catalog::CatalogBackend,
-    params: Value,
+    batch: CatalogEmbedBatch,
     digest: String,
 ) {
-    let job = record.job_id.clone();
+    // Before anything that can take time, so that no step gets time that an
+    // earlier one has used up.
+    let deadline = embed_job::execution_deadline(&record);
+    let job = record.job_id;
     let prepared = async {
         let _pause_guard = lane_pause::admit(&state.runtime, &backend.lane_id(&entry.id))?;
-        let budget = record
-            .execution_expires_ms
-            .unwrap_or(now_ms())
-            .saturating_sub(now_ms());
-        if budget == 0 {
-            return Err(WireOperationError::from_stable(
-                StableError::deadline_exceeded(),
-                "catalog batch execution deadline expired",
-            ));
-        }
-        let parsed: EmbedBatchParams =
-            serde_json::from_value(params).map_err(|e| artifact_invalid_error(e.to_string()))?;
-        let items =
-            Arc::new(batch_items(parsed.items, parsed.texts).map_err(artifact_invalid_error)?);
-        let lane = backend.lane_id(&entry.id);
-        let sequences = preflight_catalog(
-            &state,
-            Some(&lane),
-            parsed.required_fingerprint.as_deref(),
-            parsed.target_fingerprint.as_deref(),
-            items.clone(),
-            |items| (None, items.iter().map(|item| item.text.as_str()).collect()),
-        )
-        .await?;
-        debug_assert!(sequences.is_some(), "catalog job lane");
-        let task_state = state.clone();
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(budget);
-        let loading = tokio::spawn(async move {
-            ensure_catalog_lane_ready(task_state, entry, backend, Some(deadline)).await
-        });
-        let model = tokio::time::timeout(Duration::from_millis(budget), loading)
+        let fingerprint = backend.fingerprint.clone();
+        let loading = tokio::spawn(ensure_catalog_lane_ready(
+            state.clone(),
+            entry,
+            backend,
+            Some(deadline),
+        ));
+        let model = tokio::time::timeout_at(deadline, loading)
             .await
             .map_err(|_| {
                 WireOperationError::from_stable(
@@ -794,36 +792,28 @@ pub(crate) async fn run_catalog_embed_job(
                     e.to_string(),
                 )
             })??;
-        let request_bytes = request_bytes_for_texts(items.iter().map(|item| item.text.as_str()));
-        let mut tokenized = prepare_embed_batch(model.clone(), items.clone(), sequences).await?;
-        compose_catalog_embed(&model, &mut tokenized)?;
-        apply_owned_tokenizer_policy(&model, &mut tokenized);
-        let total_tokens = tokenized
-            .real_token_counts
-            .iter()
-            .map(|n| u64::from(*n))
-            .sum();
+        // The lane was chosen to satisfy the caller's fingerprint constraints,
+        // and the digest names the lane's own.
         check_fingerprint_constraints(
             &model,
-            parsed.target_fingerprint.as_deref(),
-            parsed.required_fingerprint.as_deref(),
-            parsed.required_epoch,
+            None,
+            Some(&fingerprint),
+            batch.constraints.required_epoch,
         )?;
+        let mut tokenized =
+            prepare_embed_batch(model.clone(), batch.items.clone(), batch.sequences).await?;
+        compose_catalog_embed(&model, &mut tokenized)?;
+        apply_owned_tokenizer_policy(&model, &mut tokenized);
         Ok::<_, WireOperationError>(EmbedBatchJobWork {
             model,
             request_digest: digest,
-            ids: Arc::unwrap_or_clone(items)
-                .into_iter()
-                .map(|i| i.id)
-                .collect(),
+            ids: item_ids(batch.items),
             tokenized,
-            request_bytes,
-            total_tokens,
         })
     }
     .await;
     match prepared {
-        Ok(work) => execute_embed_batch_job(state.clone(), job.clone(), work).await,
+        Ok(work) => execute_embed_batch_job(state.clone(), job.clone(), deadline, work).await,
         Err(e) => fail_job_with_wire_error(&state, &job, e.class == ErrorClass::Transient, e),
     }
     state
@@ -838,23 +828,18 @@ pub(crate) async fn submit_catalog_embed_job(
     state: Arc<ModuleState>,
     entry: catalog::CatalogEntry,
     backend: catalog::CatalogBackend,
-    params: Value,
+    request_key: Option<String>,
+    batch: CatalogEmbedBatch,
 ) -> HandlerOutcome {
-    let Some(key) = params["request_key"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-    else {
-        return channel_error(
-            "invalid_request",
-            "job-shaped embed.batch requires a non-empty request_key",
-        );
+    let key = match job_request_key(request_key) {
+        Ok(key) => key,
+        Err(refusal) => return refusal,
     };
-    let key = key.to_owned();
     // Admission waits for a lock and writes the store. The job is started in the
     // same task: a caller that goes away in between must not leave a recorded
     // job that never runs.
     tokio::task::spawn_blocking(move || {
-        start_catalog_embed_job(state, entry, backend, params, &key)
+        start_catalog_embed_job(state, entry, backend, &key, batch)
             .unwrap_or_else(|refusal| refusal)
     })
     .await
@@ -865,41 +850,24 @@ fn start_catalog_embed_job(
     state: Arc<ModuleState>,
     entry: catalog::CatalogEntry,
     backend: catalog::CatalogBackend,
-    params: Value,
     key: &str,
+    batch: CatalogEmbedBatch,
 ) -> Result<HandlerOutcome, HandlerOutcome> {
-    let digest = compute_request_digest("embed.batch", &backend.lane_id(&entry.id), &params, &[]);
-    let texts = params["items"].as_array().map_or(&[][..], Vec::as_slice);
-    // The store is part of every backup, so it gets counts and sizes only. The
-    // job reads its texts from memory; a restart fails it, so nothing needs
-    // them later.
-    let stored_params = json!({
-        "model": backend.lane_id(&entry.id),
-        "items": texts.len(),
-        "request_bytes": request_bytes_for_texts(
-            texts.iter().filter_map(|item| item["text"].as_str()),
-        ),
-    });
-    let admission =
-        admit_catalog_embed_job(&state, &entry, &backend, key, &digest, &stored_params)?;
-    let record = admission.record().clone();
-    if let Err(error) =
-        embed_job::refuse_foreign_retained_pages(&state, &admission, &backend.fingerprint)
-    {
-        state
-            .runtime
-            .catalog_jobs
-            .lock()
-            .expect("catalog jobs")
-            .remove(&record.job_id);
-        return Err(result_outcome(error_payload(&state, error)));
-    }
+    let digest = compute_request_digest(
+        "embed.batch",
+        &backend.lane_id(&entry.id),
+        &backend.fingerprint,
+        &batch.constraints,
+        &batch.items,
+    );
+    let (record, reservation) =
+        admit_catalog_embed_job(&state, &entry, &backend, key, &digest, &batch.items)?;
     let response = job_status_payload(&state, &record);
-    if matches!(admission, JobAdmission::Admitted(_)) {
-        state.runtime.admission_telemetry.record_job_minted();
-        tokio::spawn(run_catalog_embed_job(
-            state, record, entry, backend, params, digest,
-        ));
+    if let Some(reservation) = reservation {
+        tokio::spawn(async move {
+            let _reservation = reservation;
+            run_catalog_embed_job(state, record, entry, backend, batch, digest).await;
+        });
     }
     Ok(result_outcome(response))
 }
@@ -913,8 +881,9 @@ fn admit_catalog_embed_job(
     backend: &catalog::CatalogBackend,
     key: &str,
     digest: &str,
-    stored_params: &Value,
-) -> Result<JobAdmission, HandlerOutcome> {
+    items: &[EmbedBatchItem],
+) -> Result<(JobRecord, Option<embed_job::JobTextReservation>), HandlerOutcome> {
+    let lane = backend.lane_id(&entry.id);
     let _disk = state
         .runtime
         .catalog_disk
@@ -922,39 +891,21 @@ fn admit_catalog_embed_job(
         .expect("catalog disk lock");
     if let Err(e) = select_catalog_lane(
         state,
-        Some(&backend.lane_id(&entry.id)),
+        Some(&lane),
         ModelTask::Embed,
         Some(&backend.fingerprint),
         None,
     ) {
         return Err(result_outcome(error_payload(state, e)));
     }
-    let admission = state
-        .store
-        .admit_job(
-            key,
-            digest,
-            "embed.batch",
-            state.module_generation,
-            stored_params,
-            now_ms(),
-            state.runtime.jobs.execution_ttl_ms,
-            state.runtime.jobs.result_retention_ttl_ms,
-        )
-        .map_err(|e| match e {
-            SynapseStoreError::IdempotencyConflict { .. } => result_outcome(error_payload(
-                state,
-                WireOperationError::from_stable(StableError::idempotency_conflict(), e.to_string()),
-            )),
-            _ => channel_error("store_failure", e.to_string()),
-        })?;
-    if matches!(admission, JobAdmission::Admitted(_)) {
+    let (record, reservation) = admit_embed_job(state, &lane, key, digest, items)?;
+    if reservation.is_some() {
         state
             .runtime
             .catalog_jobs
             .lock()
             .expect("catalog jobs")
-            .insert(admission.record().job_id.clone(), entry.id.clone());
+            .insert(record.job_id.clone(), entry.id.clone());
     }
-    Ok(admission)
+    Ok((record, reservation))
 }

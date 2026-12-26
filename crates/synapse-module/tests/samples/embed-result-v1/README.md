@@ -12,28 +12,30 @@ included. `SHA256SUMS` hashes the JSON files, including their trailing newlines.
 | File | What it shows |
 | --- | --- |
 | `batch-job.json` | An over-budget `embed.batch` request returns a durable job ID. |
+| `batch-key-conflict.json` | The `request_key` of the paged job, sent again after the model behind the name got another fingerprint. |
 | `batch-inline.json` | An under-budget `embed.batch` request returns vectors inline. |
 | `queued.json` | Page 0 is not committed yet; the job is queued. |
 | `running.json` | Page 0 is not committed yet; the job is running. |
 | `running-page-0.json` | Page 0 is readable while the job is running, with one page available. |
-| `done-page-0.json` | Page 0 of the finished three-page job. |
+| `done-page-0.json` | Page 0 of the finished three-page job. The shortest text comes first. |
 | `done-page-1.json` | Page 1 of the same job. |
 | `done-page-2.json` | Page 2 of the same job. |
-| `page-out-of-range.json` | Page 3 is out of range for this finished job. |
+| `page-after-last.json` | Page 3, right after the last page of the finished job: the job's status, no rows. |
+| `page-out-of-range.json` | Page 4 is out of range for this finished job. |
 | `unknown-job.json` | A job ID that was never issued. |
 | `expired-job.json` | The deadline job after its result retention expired. |
 | `failed-transient-deadline.json` | Execution TTL expiry: `failed_transient` with `deadline_exceeded`. |
-| `failed-permanent.json` | An `idempotency_conflict` when a second job finds retained pages made under a different fingerprint. Polling an unavailable page returns the failed status instead of a retained page. |
+| `failed-permanent.json` | A job that failed for good before its first page, here because a model file is damaged. |
 | `ignored-params.json` | An omitted `page` defaults to 0 even when the client sends `cursor` and other extra members. |
 
-The page cases share one job. The test holds the job's background executor at
-its per-request-digest lock. It claims the job through the store, runs the
-deterministic model, and uses the production page builder and the store's
-commit and finish methods. This lets `embed.result` read page 0 after its real
-commit but before pages 1 and 2 are committed. The second job runs through the
-normal background executor. For the expiry cases, the test advances the time
-passed to the real purge operation to the execution deadline and then to the
-end of the job's 1 ms retention window.
+The page cases share one job, which the module's normal background executor
+runs. The test holds the job at its per-request-digest lock for `queued.json`
+and then lets it make one engine call at a time by holding the only execution
+permit, so page 0 can be read while pages 1 and 2 don't exist yet. For the
+expiry cases, the test advances the time passed to the real purge operation to
+the execution deadline and then to the end of the job's 1 ms retention window.
+No request makes the test engine fail for good, so for `failed-permanent.json`
+the test ends a queued job itself, through the function that records failures.
 
 The only normalization is of generated `job_id` values: request
 `params.job_id` and response `result.job_id` become `job-paged-sample`,

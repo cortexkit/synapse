@@ -311,6 +311,7 @@ struct RuntimeState {
     self_check_holders: Mutex<BTreeMap<String, String>>,
     catalog_jobs: Mutex<BTreeMap<String, String>>,
     embed_digest_writers: embed_job::DigestWriters,
+    embed_job_texts: embed_job::JobTexts,
     inline: InlineConfig,
     jobs: JobConfig,
     log: LogConfig,

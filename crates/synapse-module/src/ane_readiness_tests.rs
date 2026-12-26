@@ -2535,7 +2535,14 @@ async fn an_expired_catalog_job_is_failed_and_unregistered() {
         record.clone(),
         entry,
         backend,
-        params,
+        CatalogEmbedBatch {
+            items: Arc::new(vec![EmbedBatchItem {
+                id: "0".into(),
+                text: "a".into(),
+            }]),
+            sequences: None,
+            constraints: EmbedConstraints::default(),
+        },
         "sha256:expired-catalog-job".into(),
     )
     .await;

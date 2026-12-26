@@ -77,30 +77,15 @@ impl SynapseStore {
         execution_ttl_ms: u64,
         result_retention_ttl_ms: u64,
     ) -> Result<JobAdmission, SynapseStoreError> {
-        enum TxAdmission {
-            Ready(Box<JobAdmission>),
-            Conflict(String),
-        }
-
         let params_bytes = serde_json::to_vec(params_json)?;
-        let request_key = request_key.to_string();
-        let request_digest = request_digest.to_string();
-        let kind = kind.to_string();
         let admission = self.store.with_conn_fenced(|tx| {
-            expire_jobs_tx(tx, sql_i64(now_ms)?)?;
-            purge_retained_jobs_tx(tx, sql_i64(now_ms)?)?;
-            if let Some(existing) = job_by_request_key_tx(tx, &request_key)? {
-                if existing.request_digest != request_digest {
-                    return Ok(TxAdmission::Conflict(existing.request_digest));
-                }
-                if !existing.is_terminal_failed() {
-                    return Ok(TxAdmission::Ready(Box::new(JobAdmission::Existing(
-                        existing,
-                    ))));
-                }
+            match attached_job_tx(tx, request_key, request_digest, sql_i64(now_ms)?)? {
+                Err(existing_digest) => return Ok(Err(existing_digest)),
+                Ok(Some(existing)) => return Ok(Ok(JobAdmission::Existing(existing))),
+                Ok(None) => {}
             }
 
-            let job_id = new_job_id(&request_key, module_generation, now_ms);
+            let job_id = new_job_id(request_key, module_generation, now_ms);
             let page_count = tx.query_row(
                 "SELECT COUNT(1) FROM result_pages WHERE request_digest = ?1",
                 params![request_digest],
@@ -131,18 +116,26 @@ impl SynapseStore {
                     page_count,
                 ],
             )?;
-            Ok(TxAdmission::Ready(Box::new(JobAdmission::Admitted(
+            Ok(Ok(JobAdmission::Admitted(
                 job_by_id_tx(tx, &job_id)?.expect("inserted job is readable"),
-            ))))
+            )))
         })?;
-        match admission {
-            TxAdmission::Ready(admission) => Ok(*admission),
-            TxAdmission::Conflict(existing_digest) => Err(SynapseStoreError::IdempotencyConflict {
-                request_key,
-                existing_digest,
-                requested_digest: request_digest,
-            }),
-        }
+        admission.map_err(|existing| key_conflict(request_key, existing, request_digest))
+    }
+
+    /// The job that `admit_job` would return for this key instead of starting
+    /// a new one.
+    pub fn attached_job(
+        &self,
+        request_key: &str,
+        request_digest: &str,
+        now_ms: u64,
+    ) -> Result<Option<JobRecord>, SynapseStoreError> {
+        self.store
+            .with_conn_fenced(|tx| {
+                attached_job_tx(tx, request_key, request_digest, sql_i64(now_ms)?)
+            })?
+            .map_err(|existing| key_conflict(request_key, existing, request_digest))
     }
 
     pub fn mark_job_running(
@@ -198,29 +191,6 @@ impl SynapseStore {
         Ok(claim)
     }
 
-    pub fn complete_job(
-        &self,
-        job_id: &str,
-        result_json: &Value,
-        pages: &[Vec<u8>],
-        now_ms: u64,
-    ) -> Result<(), SynapseStoreError> {
-        let initial_page = self
-            .get_job(job_id)?
-            .ok_or_else(|| SynapseStoreError::Decode(format!("unknown job '{job_id}'")))?
-            .page_count;
-        for (offset, page) in pages.iter().enumerate() {
-            self.commit_job_page(
-                job_id,
-                initial_page.saturating_add(offset as u32),
-                page,
-                &[],
-                now_ms,
-            )?;
-        }
-        self.finish_job(job_id, result_json, now_ms).map(drop)
-    }
-
     /// Publishes one result page and names the items it holds, so that a later
     /// attempt for the same content can skip them.
     pub fn commit_job_page(
@@ -231,59 +201,30 @@ impl SynapseStore {
         item_ids: &[String],
         now_ms: u64,
     ) -> Result<(), SynapseStoreError> {
-        if item_ids.is_empty() {
-            return Err(SynapseStoreError::Decode(
-                "page commit must contain at least one checkpoint item".to_string(),
-            ));
-        }
         self.store.with_conn_fenced(|tx| {
-            // A job past its execution TTL fails here even if no poll or sweep
-            // has expired it yet, so a late attempt cannot publish pages.
+            commit_page_tx(tx, job_id, page_no, page_json, item_ids, sql_i64(now_ms)?)
+        })?;
+        Ok(())
+    }
+
+    /// Publishes a job's last page and marks the job done in one transaction,
+    /// so that whoever reads this page also learns that no other follows.
+    pub fn commit_last_job_page(
+        &self,
+        job_id: &str,
+        page_no: u32,
+        page_json: &[u8],
+        item_ids: &[String],
+        result_json: &Value,
+        now_ms: u64,
+    ) -> Result<(), SynapseStoreError> {
+        let result_bytes = serde_json::to_vec(result_json)?;
+        self.store.with_conn_fenced(|tx| {
             let now_ms = sql_i64(now_ms)?;
-            expire_job_tx(tx, job_id, now_ms)?;
-            let (request_digest, visible_page_count, state, kind): (String, i64, String, String) =
-                tx.query_row(
-                    "SELECT request_digest, page_count, state, kind FROM jobs WHERE job_id = ?1",
-                    params![job_id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-                )?;
-            if visible_page_count != i64::from(page_no) {
-                return Err(rusqlite::Error::InvalidParameterName(format!(
-                    "page {page_no} cannot follow visible page count {visible_page_count}"
-                )));
-            }
-            if state != JOB_STATE_RUNNING && state != JOB_STATE_QUEUED {
-                return Err(rusqlite::Error::InvalidParameterName(format!(
-                    "cannot append a page while job state is {state}"
-                )));
-            }
-            tx.execute(
-                "INSERT INTO result_pages (
-                     request_digest, page_no, page_json, committed_at
-                 ) VALUES (?1, ?2, ?3, ?4)",
-                params![request_digest, i64::from(page_no), page_json, now_ms,],
-            )?;
-            if kind == "embed.batch" {
-                // Page rows carry no unique job id, so enqueue here rather than in a page trigger.
-                crate::event_outbox::enqueue_job_page(tx, job_id, page_no, &state, now_ms)?;
-            }
-            for item_id in item_ids {
-                tx.execute(
-                    "INSERT INTO checkpoints (
-                         request_digest, item_id, page_no, committed_at
-                     ) VALUES (?1, ?2, ?3, ?4)",
-                    params![request_digest, item_id, i64::from(page_no), now_ms],
-                )?;
-            }
-            let changed = tx.execute(
-                "UPDATE jobs SET page_count = page_count + 1, updated_ms = ?1
-                 WHERE job_id = ?2 AND page_count = ?3",
-                params![now_ms, job_id, i64::from(page_no)],
-            )?;
-            if changed != 1 {
-                return Err(rusqlite::Error::ExecuteReturnedResults);
-            }
-            Ok(())
+            // This refuses the page of a job that has ended, so the job is
+            // still active when it is marked done.
+            commit_page_tx(tx, job_id, page_no, page_json, item_ids, now_ms)?;
+            finish_job_tx(tx, job_id, &result_bytes, now_ms).map(drop)
         })?;
         Ok(())
     }
@@ -298,25 +239,9 @@ impl SynapseStore {
         now_ms: u64,
     ) -> Result<bool, SynapseStoreError> {
         let result_bytes = serde_json::to_vec(result_json)?;
-        let finished = self.store.with_conn_fenced(|tx| {
-            expire_job_tx(tx, job_id, sql_i64(now_ms)?)?;
-            let changed = tx.execute(
-                "UPDATE jobs SET state = ?1, updated_ms = ?2, terminal_at_ms = ?2,
-                     execution_expires_ms = NULL, active_attempt_id = NULL,
-                     result_json = ?3, error_json = NULL
-                 WHERE job_id = ?4 AND state IN (?5, ?6)",
-                params![
-                    JOB_STATE_DONE,
-                    sql_i64(now_ms)?,
-                    result_bytes,
-                    job_id,
-                    JOB_STATE_QUEUED,
-                    JOB_STATE_RUNNING,
-                ],
-            )?;
-            Ok(changed > 0)
-        })?;
-        Ok(finished)
+        Ok(self
+            .store
+            .with_conn_fenced(|tx| finish_job_tx(tx, job_id, &result_bytes, sql_i64(now_ms)?))?)
     }
 
     /// Records the failure of an active job. A job that already ended,
@@ -392,11 +317,24 @@ impl SynapseStore {
         })?)
     }
 
+    /// The job as a caller may see it now. A job whose retention is over is
+    /// unknown from that moment, whether or not a purge has deleted it yet, so
+    /// reading one job needs no sweep over all of them.
     pub fn get_job(&self, job_id: &str) -> Result<Option<JobRecord>, SynapseStoreError> {
+        self.get_job_at(job_id, unix_now_ms())
+    }
+
+    pub(super) fn get_job_at(
+        &self,
+        job_id: &str,
+        now_ms: u64,
+    ) -> Result<Option<JobRecord>, SynapseStoreError> {
         let record = self.store.with_conn_fenced(|tx| {
-            let now = sql_i64(unix_now_ms())?;
-            expire_job_tx(tx, job_id, now)?;
-            job_by_id_tx(tx, job_id)
+            let now_ms = sql_i64(now_ms)?;
+            expire_job_tx(tx, job_id, now_ms)?;
+            let sql = format!("{JOB_SELECT_SQL} WHERE job_id = ?2 AND NOT ({RETENTION_OVER_SQL})");
+            tx.query_row(&sql, params![now_ms, job_id], row_to_job)
+                .optional()
         })?;
         Ok(record)
     }
@@ -446,19 +384,119 @@ impl SynapseStore {
         })?;
         Ok(ids)
     }
+}
 
-    #[cfg(test)]
-    pub(super) fn get_job_at(
-        &self,
-        job_id: &str,
-        now_ms: u64,
-    ) -> Result<Option<JobRecord>, SynapseStoreError> {
-        let record = self.store.with_conn_fenced(|tx| {
-            expire_job_tx(tx, job_id, sql_i64(now_ms)?)?;
-            job_by_id_tx(tx, job_id)
-        })?;
-        Ok(record)
+fn key_conflict(
+    request_key: &str,
+    existing_digest: String,
+    requested_digest: &str,
+) -> SynapseStoreError {
+    SynapseStoreError::IdempotencyConflict {
+        request_key: request_key.to_owned(),
+        existing_digest,
+        requested_digest: requested_digest.to_owned(),
     }
+}
+
+/// The job that this key is bound to, unless it has failed and a new attempt is
+/// due. The inner error is the digest of the other content that the key names.
+fn attached_job_tx(
+    tx: &rusqlite::Transaction<'_>,
+    request_key: &str,
+    request_digest: &str,
+    now_ms: i64,
+) -> rusqlite::Result<Result<Option<JobRecord>, String>> {
+    expire_jobs_tx(tx, now_ms)?;
+    purge_retained_jobs_tx(tx, now_ms)?;
+    Ok(match job_by_request_key_tx(tx, request_key)? {
+        Some(job) if job.request_digest != request_digest => Err(job.request_digest),
+        job => Ok(job.filter(|job| !job.is_terminal_failed())),
+    })
+}
+
+fn commit_page_tx(
+    tx: &rusqlite::Transaction<'_>,
+    job_id: &str,
+    page_no: u32,
+    page_json: &[u8],
+    item_ids: &[String],
+    now_ms: i64,
+) -> rusqlite::Result<()> {
+    if item_ids.is_empty() {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "page commit must contain at least one checkpoint item".to_string(),
+        ));
+    }
+    // A job past its execution TTL fails here even if no poll or sweep
+    // has expired it yet, so a late attempt cannot publish pages.
+    expire_job_tx(tx, job_id, now_ms)?;
+    let (request_digest, visible_page_count, state, kind): (String, i64, String, String) = tx
+        .query_row(
+            "SELECT request_digest, page_count, state, kind FROM jobs WHERE job_id = ?1",
+            params![job_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+    if visible_page_count != i64::from(page_no) {
+        return Err(rusqlite::Error::InvalidParameterName(format!(
+            "page {page_no} cannot follow visible page count {visible_page_count}"
+        )));
+    }
+    if state != JOB_STATE_RUNNING && state != JOB_STATE_QUEUED {
+        return Err(rusqlite::Error::InvalidParameterName(format!(
+            "cannot append a page while job state is {state}"
+        )));
+    }
+    tx.execute(
+        "INSERT INTO result_pages (
+             request_digest, page_no, page_json, committed_at
+         ) VALUES (?1, ?2, ?3, ?4)",
+        params![request_digest, i64::from(page_no), page_json, now_ms],
+    )?;
+    if kind == "embed.batch" {
+        // Page rows carry no unique job id, so enqueue here rather than in a page trigger.
+        crate::event_outbox::enqueue_job_page(tx, job_id, page_no, &state, now_ms)?;
+    }
+    let mut checkpoint = tx.prepare(
+        "INSERT INTO checkpoints (
+             request_digest, item_id, page_no, committed_at
+         ) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for item_id in item_ids {
+        checkpoint.execute(params![request_digest, item_id, i64::from(page_no), now_ms])?;
+    }
+    let changed = tx.execute(
+        "UPDATE jobs SET page_count = page_count + 1, updated_ms = ?1
+         WHERE job_id = ?2 AND page_count = ?3",
+        params![now_ms, job_id, i64::from(page_no)],
+    )?;
+    if changed != 1 {
+        return Err(rusqlite::Error::ExecuteReturnedResults);
+    }
+    Ok(())
+}
+
+fn finish_job_tx(
+    tx: &rusqlite::Transaction<'_>,
+    job_id: &str,
+    result_bytes: &[u8],
+    now_ms: i64,
+) -> rusqlite::Result<bool> {
+    expire_job_tx(tx, job_id, now_ms)?;
+    let changed = tx.execute(
+        "UPDATE jobs SET state = ?1, updated_ms = ?2, terminal_at_ms = ?2,
+             execution_expires_ms = NULL, active_attempt_id = NULL,
+             result_json = ?3, error_json = NULL
+         WHERE job_id = ?4 AND state IN (?5, ?6)",
+        params![
+            JOB_STATE_DONE,
+            now_ms,
+            result_bytes,
+            job_id,
+            JOB_STATE_QUEUED,
+            JOB_STATE_RUNNING,
+        ],
+    )?;
+    Ok(changed > 0)
 }
 
 pub(super) fn expire_jobs_tx(
@@ -518,20 +556,22 @@ fn expire_jobs_where_tx(
     )
 }
 
+/// Holds for a job that is no longer kept, with the current time as `?1`.
+/// A failed download with files left for the next request stays until those
+/// files are taken over or deleted: its end time says when that is due.
+const RETENTION_OVER_SQL: &str = "terminal_at_ms IS NOT NULL
+           AND terminal_at_ms + result_retention_ttl_ms <= ?1
+           AND NOT EXISTS (
+               SELECT 1 FROM download_acquisitions a WHERE a.job_id = jobs.job_id
+           )";
+
 pub(super) fn purge_retained_jobs_tx(
     tx: &rusqlite::Transaction<'_>,
     now_ms: i64,
 ) -> rusqlite::Result<usize> {
-    // A failed download with files left for the next request stays until those
-    // files are taken over or deleted: its end time says when that is due.
-    let mut stmt = tx.prepare(
-        "SELECT job_id, request_digest FROM jobs
-         WHERE terminal_at_ms IS NOT NULL
-           AND terminal_at_ms + result_retention_ttl_ms <= ?1
-           AND NOT EXISTS (
-               SELECT 1 FROM download_acquisitions a WHERE a.job_id = jobs.job_id
-           )",
-    )?;
+    let mut stmt = tx.prepare(&format!(
+        "SELECT job_id, request_digest FROM jobs WHERE {RETENTION_OVER_SQL}"
+    ))?;
     let expired = stmt
         .query_map(params![now_ms], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))

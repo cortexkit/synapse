@@ -3,25 +3,68 @@
 //! Result pages and item checkpoints belong to a request digest, not to one
 //! job, so every job admitted for the same digest (for example under two
 //! request keys) reads and appends one shared page sequence. These helpers
-//! keep that sequence single-writer and single-fingerprint, and give the job
-//! one execution deadline taken from its admitted record.
+//! keep that sequence single-writer, give the job one execution deadline taken
+//! from its admitted record, and bound the memory that waiting jobs take. The
+//! digest contains the model's fingerprint, so a sequence never mixes models.
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
 use synapse_core::StableError;
-use synapse_store::{JobAdmission, JobRecord, SynapseStore, SynapseStoreError};
+use synapse_store::JobRecord;
 
 use crate::WireOperationError;
 
-/// The tokio deadline matching the record's wall-clock execution TTL, if any.
-pub(crate) fn execution_deadline(record: &JobRecord) -> Option<tokio::time::Instant> {
-    let expires_ms = record.execution_expires_ms?;
+/// The tokio deadline matching the record's wall-clock execution TTL. A record
+/// without one has ended, so its time is over.
+pub(crate) fn execution_deadline(record: &JobRecord) -> tokio::time::Instant {
+    let expires_ms = record.execution_expires_ms.unwrap_or(0);
     let remaining = expires_ms.saturating_sub(crate::now_ms());
-    Some(tokio::time::Instant::now() + Duration::from_millis(remaining))
+    tokio::time::Instant::now() + Duration::from_millis(remaining)
+}
+
+/// The most text that all queued and running embedding jobs may hold together.
+/// A message carries at most a quarter of it, so there is room for any single
+/// job when nothing else waits.
+pub(crate) const JOB_TEXT_BYTES: u64 = 256 * 1024 * 1024;
+
+/// How many bytes of text the jobs hold that have not ended yet. A job keeps its
+/// texts or their tokens in memory from its admission to its end, while its
+/// caller has long had an answer, so callers don't slow down by themselves.
+#[derive(Default)]
+pub(crate) struct JobTexts(Arc<AtomicU64>);
+
+/// One job's share, given back when the job's task ends.
+pub(crate) struct JobTextReservation {
+    held: Arc<AtomicU64>,
+    bytes: u64,
+}
+
+impl JobTexts {
+    pub(crate) fn reserve(&self, bytes: u64) -> Option<JobTextReservation> {
+        self.0
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
+                held.checked_add(bytes)
+                    .filter(|total| *total <= JOB_TEXT_BYTES)
+            })
+            .ok()?;
+        Some(JobTextReservation {
+            held: Arc::clone(&self.0),
+            bytes,
+        })
+    }
+}
+
+impl Drop for JobTextReservation {
+    fn drop(&mut self) {
+        self.held.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
 }
 
 /// Reported when a job's attempt finishes after the job had already ended,
@@ -32,57 +75,6 @@ pub(crate) fn ended_error() -> WireOperationError {
         StableError::deadline_exceeded(),
         "durable job ended before its attempt finished",
     )
-}
-
-/// Refusal for retained pages computed under another fingerprint. The request
-/// key and content are unchanged, but the work they named can no longer be
-/// attached to or resumed by the model now serving that id.
-pub(crate) fn fingerprint_conflict(retained: &str, current: &str) -> WireOperationError {
-    WireOperationError::from_stable(
-        StableError::idempotency_conflict(),
-        format!(
-            "retained results for this request were computed under fingerprint '{retained}', \
-             but the model now resolves to '{current}'; resubmit with a new request_key"
-        ),
-    )
-}
-
-/// Checks the fingerprint recorded in the job's first retained page, if it has
-/// one. Pages without a fingerprint field give no evidence and pass.
-pub(crate) fn check_retained_fingerprint(
-    store: &SynapseStore,
-    record: &JobRecord,
-    current: &str,
-) -> Result<(), WireOperationError> {
-    if record.page_count == 0 {
-        return Ok(());
-    }
-    let page = store.get_job_page(&record.job_id, 0).map_err(store_error)?;
-    let retained = page
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .and_then(|page| page["fingerprint"].as_str().map(str::to_owned));
-    match retained {
-        Some(retained) if retained != current => Err(fingerprint_conflict(&retained, current)),
-        _ => Ok(()),
-    }
-}
-
-/// Refuses to attach to or resume pages retained under another fingerprint.
-/// A job minted for that refusal ends at once with the same error.
-pub(crate) fn refuse_foreign_retained_pages(
-    state: &crate::ModuleState,
-    admission: &JobAdmission,
-    fingerprint: &str,
-) -> Result<(), WireOperationError> {
-    let record = admission.record();
-    check_retained_fingerprint(&state.store, record, fingerprint).inspect_err(|error| {
-        if matches!(admission, JobAdmission::Admitted(_)) {
-            // Count the job as minted too, so the open-job count stays balanced.
-            state.runtime.admission_telemetry.record_job_minted();
-            let transient = error.class == synapse_core::ErrorClass::Transient;
-            crate::fail_job_with_wire_error(state, &record.job_id, transient, error.clone());
-        }
-    })
 }
 
 /// Failures of embedding jobs that the store refused, by job id, with whether
@@ -125,13 +117,6 @@ pub(crate) fn retry_unwritten_failures(state: &crate::ModuleState) {
     for (job_id, (transient, error)) in unwritten {
         record_failure(state, &job_id, transient, error);
     }
-}
-
-fn store_error(error: SynapseStoreError) -> WireOperationError {
-    WireOperationError::from_stable(
-        StableError::engine_crashed(Some(100)),
-        format!("read retained job page: {error}"),
-    )
 }
 
 /// One writer at a time per request digest. Entries exist only while a job
@@ -188,6 +173,10 @@ impl Drop for DigestWriter<'_> {
 #[path = "embed_result_samples_tests.rs"]
 mod embed_result_samples_tests;
 
+#[cfg(all(test, feature = "test-support"))]
+#[path = "embed_job_tests.rs"]
+mod embed_job_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,41 +196,6 @@ mod tests {
         assert_eq!(writers.len(), 1);
         drop(second);
         assert_eq!(writers.len(), 0);
-    }
-
-    /// Pages retained under one fingerprint must not be attached to or
-    /// resumed by a model that now resolves to another.
-    #[test]
-    fn retained_pages_from_another_fingerprint_are_refused() {
-        let (root, descriptor) = crate::tests::test_storage_descriptor("retained-fingerprint");
-        let store = SynapseStore::open(&descriptor).unwrap();
-        let generation = store.next_module_generation().unwrap();
-        let now = crate::now_ms();
-        let admission = store
-            .admit_job(
-                "key",
-                "digest",
-                "embed.batch",
-                generation,
-                &serde_json::json!({}),
-                now,
-                60_000,
-                60_000,
-            )
-            .unwrap();
-        let job_id = admission.record().job_id.clone();
-        assert!(store.mark_job_running(&job_id, generation, now).unwrap());
-        let item = String::from("a");
-        store
-            .commit_job_page(&job_id, 0, br#"{"fingerprint":"old"}"#, &[item], now)
-            .unwrap();
-        let record = store.get_job(&job_id).unwrap().unwrap();
-        let refused = check_retained_fingerprint(&store, &record, "new");
-        let same = check_retained_fingerprint(&store, &record, "old");
-        drop(store);
-        let _ = std::fs::remove_dir_all(root);
-        assert_eq!(refused.unwrap_err().code, "idempotency_conflict");
-        assert!(same.is_ok());
     }
 
     async fn poll_once<F: std::future::Future + Unpin>(future: F) -> Option<F::Output> {

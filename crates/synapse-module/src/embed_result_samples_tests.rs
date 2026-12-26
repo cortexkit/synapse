@@ -3,14 +3,17 @@ use std::collections::BTreeMap;
 use subc_protocol::ErrorBody;
 
 const REGENERATE: &str = "SYNAPSE_REGENERATE_EMBED_RESULT_SAMPLES";
-const MODEL: &str = "test-minilm";
-const ITEMS: [(&str, &str); 3] = [("a", "hello world"), ("b", "hello"), ("c", "world again")];
+pub(super) const MODEL: &str = "test-minilm";
+pub(super) const ITEMS: [(&str, &str); 3] =
+    [("a", "hello world"), ("b", "hello"), ("c", "world again")];
+/// The key of the job whose pages the samples show.
+const PAGED_KEY: &str = "paged-sample";
 const PAGED_JOB: &str = "job-paged-sample";
 const DEADLINE_JOB: &str = "job-deadline-sample";
 const PERMANENT_JOB: &str = "job-permanent-sample";
 const UNKNOWN_JOB: &str = "job-never-issued";
 
-struct Reply {
+pub(super) struct Reply {
     body: String,
     decoded: Value,
 }
@@ -50,7 +53,7 @@ impl Reply {
     }
 }
 
-fn response_json(outcome: HandlerOutcome) -> Reply {
+pub(super) fn response_json(outcome: HandlerOutcome) -> Reply {
     let body = match outcome {
         HandlerOutcome::Response(bytes) => String::from_utf8(bytes).unwrap(),
         HandlerOutcome::Error { code, message } => serde_json::to_string(&ErrorBody {
@@ -80,7 +83,16 @@ fn fixture_spec(dir: &Path, filename: &str, config: &ModuleConfig) -> StoredMode
     build_preload_catalog_model(0, preload, &config.inline, &config.jobs).unwrap()
 }
 
-fn fixture(retention_ms: u64) -> (PathBuf, Arc<ModuleState>, ModuleConfig) {
+pub(super) fn fixture(retention_ms: u64) -> (PathBuf, Arc<ModuleState>, ModuleConfig) {
+    fixture_with_vocabulary(retention_ms, "")
+}
+
+/// Every engine call takes one text, one call runs at a time, and every result
+/// fills a page. `more_words` are further `,"word":id` pairs of the tokenizer.
+pub(super) fn fixture_with_vocabulary(
+    retention_ms: u64,
+    more_words: &str,
+) -> (PathBuf, Arc<ModuleState>, ModuleConfig) {
     let (dir, descriptor) = tests::test_storage_descriptor("embed-result-samples");
     let store = Arc::new(SynapseStore::open(&descriptor).unwrap());
     let profile = tests::test_machine_profile("embed-result-samples");
@@ -90,21 +102,21 @@ fn fixture(retention_ms: u64) -> (PathBuf, Arc<ModuleState>, ModuleConfig) {
         inline: InlineConfig {
             max_items: 1,
             deadline_ms: 10_000,
+            max_concurrent_workers: 1,
             ..InlineConfig::default()
         },
         jobs: JobConfig {
             execution_ttl_ms: 60_000,
             result_retention_ttl_ms: retention_ms,
-            result_page_bytes: 2048,
+            result_page_bytes: 1024,
+            bulk_quantum_tokens: 1,
             ..JobConfig::default()
         },
         ..ModuleConfig::default()
     };
-    std::fs::write(
-        dir.join("tokenizer.json"),
-        br#"{"version":"1.0","truncation":null,"padding":null,"added_tokens":[],"normalizer":null,"pre_tokenizer":{"type":"WhitespaceSplit"},"post_processor":null,"decoder":null,"model":{"type":"WordLevel","vocab":{"[UNK]":0,"hello":1,"world":2,"again":3},"unk_token":"[UNK]"}}"#,
-    )
-    .unwrap();
+    let tokenizer = r#"{"version":"1.0","truncation":null,"padding":null,"added_tokens":[],"normalizer":null,"pre_tokenizer":{"type":"WhitespaceSplit"},"post_processor":null,"decoder":null,"model":{"type":"WordLevel","vocab":{"[UNK]":0,"hello":1,"world":2,"again":3},"unk_token":"[UNK]"}}"#;
+    let tokenizer = tokenizer.replace("\"again\":3", &format!("\"again\":3{more_words}"));
+    std::fs::write(dir.join("tokenizer.json"), tokenizer).unwrap();
     let spec = fixture_spec(&dir, "model.safetensors", &config);
     let inner = Arc::get_mut(&mut state).unwrap();
     inner.model_cache = Arc::new(ModelCache::new(dir.join("cache")));
@@ -112,7 +124,7 @@ fn fixture(retention_ms: u64) -> (PathBuf, Arc<ModuleState>, ModuleConfig) {
     (dir, state, config)
 }
 
-fn batch_params(items: &[(&str, &str)], request_key: Option<&str>) -> Value {
+pub(super) fn batch_params(items: &[(&str, &str)], request_key: Option<&str>) -> Value {
     let items: Vec<_> = items
         .iter()
         .map(|(id, text)| json!({ "id": id, "text": text }))
@@ -124,25 +136,49 @@ fn batch_params(items: &[(&str, &str)], request_key: Option<&str>) -> Value {
     params
 }
 
-fn batch_digest() -> String {
-    compute_request_digest(
-        "embed.batch",
-        MODEL,
-        &json!({
-            "target_fingerprint": null, "required_fingerprint": null,
-            "required_epoch": null, "allow_equivalent": false, "accept_declared": false,
-        }),
-        &ITEMS.map(|(id, text)| (id.into(), sha256_hex(text.as_bytes()))),
-    )
+pub(super) fn batch_digest(fingerprint: &str) -> String {
+    let items = ITEMS.map(|(id, text)| EmbedBatchItem {
+        id: id.into(),
+        text: text.into(),
+    });
+    let constraints = EmbedConstraints::default();
+    compute_request_digest("embed.batch", MODEL, fingerprint, &constraints, &items)
 }
 
-fn job_id(reply: &Value) -> &str {
+/// Loads the model with a direct request and returns its fingerprint.
+pub(super) async fn load_model(state: &Arc<ModuleState>) -> String {
+    let reply = response_json(embed_batch(state.clone(), batch_params(&ITEMS[..1], None)).await);
+    reply["result"]["fingerprint"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reply}"))
+        .to_owned()
+}
+
+/// Puts a model with another fingerprint behind the same name.
+pub(super) fn replace_model(dir: &Path, state: &Arc<ModuleState>, config: &ModuleConfig) -> String {
+    let replacement = load_catalog_model_blocking(
+        CatalogAwareModelSpec {
+            stored: fixture_spec(dir, "replacement.safetensors", config),
+            catalog_lane: None,
+            worker_load_context: WorkerLoadContext::new(0),
+        },
+        state.model_cache.clone(),
+        state.runtime.microllm_max_tokens,
+        None,
+    )
+    .unwrap();
+    let fingerprint = replacement.fingerprint.0.clone();
+    set_model_slot_ready(&state.runtime, MODEL, Arc::new(replacement), 0.0);
+    fingerprint
+}
+
+pub(super) fn job_id(reply: &Value) -> &str {
     reply["result"]["job_id"]
         .as_str()
         .unwrap_or_else(|| panic!("expected a durable job ID: {reply}"))
 }
 
-async fn poll(state: &Arc<ModuleState>, id: &str, page: u32) -> Reply {
+pub(super) async fn poll(state: &Arc<ModuleState>, id: &str, page: u32) -> Reply {
     response_json(embed_result(state.clone(), json!({ "job_id": id, "page": page })).await)
 }
 
@@ -162,22 +198,30 @@ fn record_poll(
     );
 }
 
+/// Waits until a job queues for the engine, so all it could do before is done.
+async fn wait_for_engine_queue(state: &Arc<ModuleState>) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while state.runtime.execution_stats.lock().unwrap().waiters != 1 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the job must queue for the engine");
+}
+
 async fn capture_paged_job(samples: &mut Samples) {
     let (dir, state, config) = fixture(60_000);
     let params = batch_params(&ITEMS[..1], None);
     let reply = response_json(embed_batch(state.clone(), params.clone()).await);
     assert_eq!(reply["result"]["vectors"][0]["id"], "a", "{reply}");
     assert!(reply["result"].get("job_id").is_none(), "{reply}");
+    let fingerprint = reply["result"]["fingerprint"].as_str().unwrap().to_owned();
     samples.record("batch-inline", "embed.batch", params, reply);
-    let model = model_slot_snapshot(&state.runtime, MODEL)
-        .and_then(|slot| slot.loaded)
-        .unwrap();
 
-    // Keep the detached task out of the claim transaction while the test
-    // controls when each genuine result page becomes visible to the reader.
-    let digest = batch_digest();
+    // The job's task needs this lock before it may start.
+    let digest = batch_digest(&fingerprint);
     let writer = state.runtime.embed_digest_writers.acquire(&digest).await;
-    let params = batch_params(&ITEMS, Some("paged-sample"));
+    let params = batch_params(&ITEMS, Some(PAGED_KEY));
     let reply = response_json(embed_batch(state.clone(), params.clone()).await);
     let id = job_id(&reply).to_owned();
     assert_eq!(reply["result"]["state"], JOB_STATE_QUEUED);
@@ -193,75 +237,32 @@ async fn capture_paged_job(samples: &mut Samples) {
     assert_eq!(reply["result"]["pages_available"], 0);
     record_poll(samples, "queued", &id, PAGED_JOB, 0, reply);
 
-    let JobAttemptClaim::Claimed(record) = state
-        .store
-        .claim_job_attempt(&id, state.module_generation, now_ms())
-        .unwrap()
-    else {
-        panic!("the page fixture's job must be claimable");
-    };
-    assert_eq!(record.request_digest, digest);
+    // With the only execution permit taken, the job stops before each engine call.
+    let engine = state.runtime.execution.clone();
+    let permit = engine.clone().acquire_owned().await.unwrap();
+    drop(writer);
+    wait_for_engine_queue(&state).await;
     let reply = poll(&state, &id, 0).await;
     assert_eq!(reply["result"]["state"], JOB_STATE_RUNNING);
     assert_eq!(reply["result"]["pages_available"], 0);
     record_poll(samples, "running", &id, PAGED_JOB, 0, reply);
 
-    // Admit a second writer before any checkpoint has been published. Its
-    // real execution attempt will see pages from a different model fingerprint.
-    let new_spec = fixture_spec(&dir, "replacement.safetensors", &config);
-    let replacement = load_catalog_model_blocking(
-        CatalogAwareModelSpec {
-            stored: new_spec,
-            catalog_lane: None,
-            worker_load_context: WorkerLoadContext::new(0),
-        },
-        state.model_cache.clone(),
-        state.runtime.microllm_max_tokens,
-        None,
-    )
-    .unwrap();
-    assert_ne!(replacement.fingerprint, model.fingerprint);
-    set_model_slot_ready(&state.runtime, MODEL, Arc::new(replacement), 0.0);
-    let reply = response_json(
-        embed_batch(
-            state.clone(),
-            batch_params(&ITEMS, Some("permanent-sample")),
-        )
-        .await,
-    );
-    let permanent_id = job_id(&reply).to_owned();
-    assert_eq!(reply["result"]["state"], JOB_STATE_QUEUED);
-
-    let texts = ITEMS.map(|(_, text)| text);
-    let tokenized = model.tokenizer.tokenize_batch(texts.to_vec()).unwrap();
-    let vectors = execute_embedding_quanta(
-        &state.runtime,
-        &model,
-        tokenized.batch.clone(),
-        embed_job::execution_deadline(&record),
-        Some(&id),
-    )
-    .await
-    .unwrap();
-    let ids = ITEMS.map(|(id, _)| id.to_string()).to_vec();
-    let (summary, pages) =
-        embed_result_pages(&state, &model, ids, vectors, tokenized, &id, 0).unwrap();
-    assert_eq!(pages.len(), 3);
-    for page in pages {
-        state
-            .store
-            .commit_job_page(&id, page.page_no, &page.bytes, &page.item_ids, now_ms())
-            .unwrap();
-        if page.page_no == 0 {
-            let reply = poll(&state, &id, 0).await;
-            assert_eq!(reply["result"]["state"], JOB_STATE_RUNNING);
-            assert_eq!(reply["result"]["pages_available"], 1);
-            assert_eq!(reply["result"]["page"], 0);
-            record_poll(samples, "running-page-0", &id, PAGED_JOB, 0, reply);
-        }
-    }
-    assert!(state.store.finish_job(&id, &summary, now_ms()).unwrap());
-    drop(writer);
+    // Queue behind the job, so that it gets the permit for one call only.
+    let next = engine.acquire_owned();
+    tokio::pin!(next);
+    assert!(tokio::time::timeout(Duration::ZERO, &mut next)
+        .await
+        .is_err());
+    drop(permit);
+    let permit = next.await.unwrap();
+    wait_for_engine_queue(&state).await;
+    let reply = poll(&state, &id, 0).await;
+    assert_eq!(reply["result"]["state"], JOB_STATE_RUNNING);
+    assert_eq!(reply["result"]["pages_available"], 1);
+    assert_eq!(reply["result"]["page"], 0);
+    record_poll(samples, "running-page-0", &id, PAGED_JOB, 0, reply);
+    drop(permit);
+    assert_eq!(finished(&state, &id).await["state"], JOB_STATE_DONE);
 
     for (page, name) in [(0, "done-page-0"), (1, "done-page-1"), (2, "done-page-2")] {
         let reply = poll(&state, &id, page).await;
@@ -271,9 +272,15 @@ async fn capture_paged_job(samples: &mut Samples) {
         record_poll(samples, name, &id, PAGED_JOB, page, reply);
     }
 
+    // What a reader asks for next that took the last page of a running job.
     let reply = poll(&state, &id, 3).await;
+    assert_eq!(reply["result"]["state"], JOB_STATE_DONE);
+    assert_eq!(reply["result"]["page_count"], 3);
+    assert!(reply["result"].get("vectors").is_none());
+    record_poll(samples, "page-after-last", &id, PAGED_JOB, 3, reply);
+    let reply = poll(&state, &id, 4).await;
     assert_eq!(reply["code"], "invalid_request");
-    record_poll(samples, "page-out-of-range", &id, PAGED_JOB, 3, reply);
+    record_poll(samples, "page-out-of-range", &id, PAGED_JOB, 4, reply);
 
     let mut params = json!({
         "job_id": id,
@@ -298,37 +305,34 @@ async fn capture_paged_job(samples: &mut Samples) {
     assert_eq!(reply["code"], "invalid_request");
     record_poll(samples, "unknown-job", UNKNOWN_JOB, UNKNOWN_JOB, 0, reply);
 
-    // Committed pages take precedence even on failed jobs. Ask for the first
-    // unavailable page to see the error on the second writer's job status.
-    let reply = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let reply = poll(&state, &permanent_id, 3).await;
-            match reply["result"]["state"].as_str() {
-                Some(JOB_STATE_QUEUED | JOB_STATE_RUNNING) => {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-                _ => break reply,
-            }
-        }
-    })
-    .await
-    .expect("retained-page conflict must finish the second job");
-    assert_eq!(reply["result"]["state"], JOB_STATE_FAILED_PERMANENT);
+    let fingerprint = replace_model(&dir, &state, &config);
+    let params = batch_params(&ITEMS, Some(PAGED_KEY));
+    let reply = response_json(embed_batch(state.clone(), params.clone()).await);
     assert_eq!(reply["result"]["error"]["code"], "idempotency_conflict");
-    record_poll(
-        samples,
-        "failed-permanent",
-        &permanent_id,
-        PERMANENT_JOB,
-        3,
-        reply,
+    samples.record("batch-key-conflict", "embed.batch", params, reply);
+
+    // No request makes this engine fail for good, so the test ends a waiting job
+    // the way the module does it.
+    let digest = batch_digest(&fingerprint);
+    let writer = state.runtime.embed_digest_writers.acquire(&digest).await;
+    let params = batch_params(&ITEMS, Some("permanent-sample"));
+    let reply = response_json(embed_batch(state.clone(), params).await);
+    let id = job_id(&reply).to_owned();
+    let error = WireOperationError::from_stable(
+        StableError::artifact_invalid(),
+        "a file of the model is damaged",
     );
+    fail_job_with_wire_error(&state, &id, false, error);
+    let reply = poll(&state, &id, 0).await;
+    assert_eq!(reply["result"]["state"], JOB_STATE_FAILED_PERMANENT);
+    record_poll(samples, "failed-permanent", &id, PERMANENT_JOB, 0, reply);
+    drop(writer);
     close_fixture(dir, state).await;
 }
 
 async fn capture_expiry(samples: &mut Samples) {
     let (dir, state, _) = fixture(1);
-    let digest = batch_digest();
+    let digest = batch_digest(&load_model(&state).await);
     let writer = state.runtime.embed_digest_writers.acquire(&digest).await;
     let reply = response_json(
         embed_batch(state.clone(), batch_params(&ITEMS, Some("deadline-sample"))).await,
@@ -363,7 +367,7 @@ async fn capture_expiry(samples: &mut Samples) {
     close_fixture(dir, state).await;
 }
 
-async fn wait_for_detached_jobs(state: &Arc<ModuleState>) {
+pub(super) async fn wait_for_detached_jobs(state: &Arc<ModuleState>) {
     tokio::time::timeout(Duration::from_secs(10), async {
         while Arc::strong_count(state) > 1 {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -373,7 +377,7 @@ async fn wait_for_detached_jobs(state: &Arc<ModuleState>) {
     .expect("detached embedding tasks must finish");
 }
 
-async fn close_fixture(dir: PathBuf, state: Arc<ModuleState>) {
+pub(super) async fn close_fixture(dir: PathBuf, state: Arc<ModuleState>) {
     wait_for_detached_jobs(&state).await;
     drop(state);
     std::fs::remove_dir_all(dir).unwrap();
@@ -387,7 +391,7 @@ async fn embed_result_samples_v1_are_current() {
     samples.verify();
 }
 
-async fn finished(state: &Arc<ModuleState>, id: &str) -> Value {
+pub(super) async fn finished(state: &Arc<ModuleState>, id: &str) -> Value {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let record = state.store.get_job(id).unwrap().unwrap();
@@ -422,7 +426,7 @@ async fn a_job_that_skips_finished_items_still_returns_their_vectors() {
     }
     assert_ne!(answers[0].0, answers[1].0);
     let ids = answers[1].1.iter().map(|v| v["id"].as_str().unwrap());
-    assert_eq!(ids.collect::<Vec<_>>(), ["a", "b", "c"]);
+    assert_eq!(ids.collect::<Vec<_>>(), ["b", "a", "c"]);
     assert_eq!(answers[0].1, answers[1].1);
     close_fixture(dir, state).await;
 }
