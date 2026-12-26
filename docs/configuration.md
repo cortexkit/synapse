@@ -62,6 +62,10 @@ generation preloads may omit it. Remove `owned-metal-decode` preloads before
 upgrading; owned decode serving was retired. `certify_observation` is reserved
 for the release certification runner.
 
+While a preload is loaded, don't write into its model file: the Neural Engine
+reads the file as it answers. To change the model, rename the new file into the
+old one's place and restart the engine.
+
 Remove the retired keys `alias_admin_enabled` (also `dev_alias_admin` and
 `enable_alias_admin`), `grammar_enabled`, `sidecar_spec`, `decode_chain_k`, and
 `remote_providers`. They are invalid even at their former default values.

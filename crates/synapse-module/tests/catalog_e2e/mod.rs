@@ -1477,7 +1477,7 @@ async fn catalog_cold_install_load_continues_after_five_seconds_and_checks_on_fi
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
-async fn catalog_real_metal_stalled_self_check_keeps_single_flight_holder() {
+async fn catalog_real_metal_slow_self_check_runs_once_and_counts() {
     let (catalog, files) = real_catalog_fixture("gte-modernbert-base");
     let mut h = CatalogHarness::start_catalog(
         "ok",
@@ -1496,64 +1496,36 @@ async fn catalog_real_metal_stalled_self_check_keeps_single_flight_holder() {
         )
         .await;
     assert_eq!(done["state"], "committed", "{done}");
-    let served = h
-        .serve_when_ready(
-            "embed.query",
-            serde_json::json!({"model":"gte-modernbert-base","text":"hello","deadline_ms":30000}),
-        )
-        .await;
-    assert_eq!(
-        served["error"]["code"], "engine_crashed",
-        "stall override must time out the numerical check: {served}"
-    );
-    assert_eq!(served["error"]["retry_after_ms"], 250);
-    assert_eq!(
-        served["error"]["message"],
-        "catalog self-check exceeded 2000 ms"
-    );
-    let listed = h.call("models.list", serde_json::json!({})).await;
-    assert_eq!(listed["models"][0]["self_check"]["state"], "pending");
-    let unload = h
-        .call(
-            "model.unload",
-            serde_json::json!({"model_id":"gte-modernbert-base-metal"}),
-        )
-        .await;
-    assert_eq!(unload["error"]["code"], "model_in_use");
-    assert!(unload["error"]["details"]["holders"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|holder| holder["kind"] == "self_check"));
-    let second = h
-        .call(
-            "embed.query",
-            serde_json::json!({"model":"gte-modernbert-base","text":"hello","deadline_ms":200}),
-        )
-        .await;
-    assert_eq!(second["error"]["code"], "deadline_exceeded");
-    let unload = h
-        .call(
-            "model.unload",
-            serde_json::json!({"model_id":"gte-modernbert-base-metal"}),
-        )
-        .await;
-    assert_eq!(
-        unload["error"]["details"]["holders"]
-            .as_array()
-            .unwrap()
-            .iter()
+    let request = |deadline_ms: u64| serde_json::json!({"model":"gte-modernbert-base","text":"hello","deadline_ms":deadline_ms});
+    let until = Instant::now() + Duration::from_secs(120);
+    let checks = loop {
+        // Requests that can't wait for the check must not start another one.
+        for _ in 0..2 {
+            let waiting = h.call("embed.query", request(200)).await;
+            assert!(waiting.get("error").is_some(), "{waiting}");
+        }
+        let unload = h
+            .call(
+                "model.unload",
+                serde_json::json!({"model_id":"gte-modernbert-base-metal"}),
+            )
+            .await;
+        let holders = unload["error"]["details"]["holders"].as_array();
+        let checks = holders
+            .into_iter()
+            .flatten()
             .filter(|holder| holder["kind"] == "self_check")
-            .count(),
-        1,
-        "a second numerical check must not start while one remains in flight: {unload}"
-    );
-    sleep(Duration::from_secs(11)).await;
-    let late = h.call("models.list", serde_json::json!({})).await;
-    assert_eq!(
-        late["models"][0]["self_check"]["state"], "pending",
-        "late check must not overwrite its invalidated generation"
-    );
+            .count();
+        if checks > 0 {
+            break checks;
+        }
+        assert!(Instant::now() < until, "no self-check started: {unload}");
+    };
+    assert_eq!(checks, 1);
+    let served = h.serve_when_ready("embed.query", request(30_000)).await;
+    assert!(served.get("error").is_none(), "{served}");
+    let after = h.call("models.list", serde_json::json!({})).await;
+    assert_eq!(after["models"][0]["self_check"]["state"], "passed");
 }
 
 #[tokio::test]

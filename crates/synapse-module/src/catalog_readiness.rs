@@ -1920,8 +1920,8 @@ async fn ensure_catalog_lane_ready_owned(
         let result = owned_numerical_catalog_check(&call_model, &call_entry, &call_backend);
         (result, _invocation)
     });
-    match tokio::time::timeout(Duration::from_millis(2000), handle).await {
-        Ok(Ok((Ok((passed, observed, threshold)), invocation))) => {
+    match handle.await {
+        Ok((Ok((passed, observed, threshold)), invocation)) => {
             let reason = if passed {
                 None
             } else {
@@ -1964,9 +1964,8 @@ async fn ensure_catalog_lane_ready_owned(
         other => {
             catalog_complete_check(&state, &check_id, generation, "pending", None)?;
             let message = match other {
-                Err(_) => "catalog self-check exceeded 2000 ms".to_string(),
-                Ok(Err(e)) => e.to_string(),
-                Ok(Ok((Err(e), _invocation))) => e.message,
+                Err(e) => e.to_string(),
+                Ok((Err(e), _invocation)) => e.message,
                 _ => unreachable!(),
             };
             Err(WireOperationError::from_stable(

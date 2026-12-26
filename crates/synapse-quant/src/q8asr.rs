@@ -63,7 +63,8 @@ pub fn hash_file(path: &Path, _expected: &str) -> Result<String> {
     q8artifact::sha256_file(path)
 }
 
-/// Derive missing files and check both files on *every* load, cold or cached.
+/// Derive missing and damaged files, and check both files on *every* load, cold
+/// or cached.
 ///
 /// ASR engine and catalog callers must use this boundary so both artifact files
 /// are verified before their paths are returned. `digest` reads each file's
@@ -88,28 +89,45 @@ fn load_with_pins(
 ) -> Result<VerifiedAsrArtifacts> {
     let q8_pin = bare(&pins.q8_0_digest);
     let f16_pin = bare(&pins.f16_digest);
-    let q8 = q8artifact::derive_q8_reading(
-        source,
-        cache,
-        QuantizerFamily::Qwen3Asr,
-        source_digest,
-        &pins.quantizer_revision,
-        &|path| digest(path, q8_pin),
-    )?;
-    let f16_path = derive_f16(source, &q8)?;
-    // The sidecar records the original digest; it cannot prove the object is unchanged.
-    // A reused object was just read for its digest; a new one is read back.
-    let q8_digest = if q8.reused {
-        q8.derived_digest.clone()
-    } else {
-        digest(&q8.object_path, q8_pin)?
-    };
-    let f16_digest = digest(&f16_path, f16_pin)?;
-    let valid = q8_digest == q8_pin && f16_digest == f16_pin;
-    if !valid {
-        return Err(ArtifactError::ArtifactPoisoned.into());
+    loop {
+        let q8 = q8artifact::derive_q8_reading(
+            source,
+            cache,
+            QuantizerFamily::Qwen3Asr,
+            source_digest,
+            &pins.quantizer_revision,
+            // A cached file that can't be read counts as a wrong one.
+            &|path| Ok(digest(path, q8_pin).unwrap_or_default()),
+        )?;
+        let f16_cached = f16_path(&q8).is_file();
+        let f16_path = derive_f16(source, &q8)?;
+        // The sidecar records the original digest; it cannot prove the object is unchanged.
+        // A reused object was just read for its digest; a new one is read back.
+        let q8_digest = if q8.reused {
+            q8.derived_digest.clone()
+        } else {
+            digest(&q8.object_path, q8_pin)?
+        };
+        let f16_digest = match digest(&f16_path, f16_pin) {
+            Err(_) if f16_cached => String::new(),
+            read => read?,
+        };
+        let files = [
+            (&q8.object_path, q8_digest == q8_pin, q8.reused),
+            (&f16_path, f16_digest == f16_pin, f16_cached),
+        ];
+        if files.iter().all(|(_, right, _)| *right) {
+            return Ok(VerifiedAsrArtifacts { q8, f16_path });
+        }
+        // Both files are made from the download, so a wrong one from an earlier
+        // load is made again: nothing else would ever repair it. If a new one is
+        // wrong, or an engine still has the old one open, only a refusal is left.
+        for (path, _, cached) in files.iter().filter(|(_, right, _)| !right) {
+            if !cached || fs::remove_file(path).is_err() {
+                return Err(ArtifactError::ArtifactPoisoned.into());
+            }
+        }
     }
-    Ok(VerifiedAsrArtifacts { q8, f16_path })
 }
 
 fn bare(digest: &str) -> &str {
@@ -120,9 +138,13 @@ fn bare(digest: &str) -> &str {
 #[path = "q8asr_tests.rs"]
 mod tests;
 
+fn f16_path(q8: &CachedQ8Artifact) -> PathBuf {
+    q8.object_path.with_file_name("remaining.f16.safetensors")
+}
+
 /// Write the canonical F16 package for tensors not stored in the Q8 object.
 pub fn derive_f16(source: &Path, q8: &CachedQ8Artifact) -> Result<PathBuf> {
-    let output = q8.object_path.with_file_name("remaining.f16.safetensors");
+    let output = f16_path(q8);
     if output.is_file() {
         return Ok(output);
     }

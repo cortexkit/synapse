@@ -185,7 +185,7 @@ message. A failed download carries `error` beside `state` in its flat status.
   Unknown fingerprints also refuse without load. Aliases and `allow_equivalent`
   never substitute catalog fingerprints.
 - `engine_crashed` — transient on catalog paths, `retry_after_ms: 250`, safe to
-  retry; includes load/runtime failure or the 2000 ms self-check ceiling.
+  retry; includes a failure in a load, at run time or in a self-check's run.
   A load whose worker crashes, stalls or can't use the GPU answers this code,
   never `artifact_invalid`, because it says nothing about the model's files.
   A CUDA or Vulkan device-memory allocation refusal during load uses the same retry
@@ -480,7 +480,7 @@ self-check failures rerun only after a change to the self-check key (catalog id,
 manifest digest, backend, fingerprint, engine identity, OS build, fixture
 revision or, on CUDA and Vulkan, GPU driver), or after the model is removed and
 downloaded again.
-A load/runtime failure or the 2000 ms self-check ceiling
+A failure in a load, at run time or in a self-check's run
 is transient instead. Neural Engine pause (`lanes.pause` scope `neural_engine`)
 keeps the engine declared but refuses `lane_paused`, without selecting another
 backend. Installs use `models.download`; no probe or approval is required.

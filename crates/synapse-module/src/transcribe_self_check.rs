@@ -156,10 +156,6 @@ fn ensure_using(
                         return Err(refusal);
                     }
                 }
-                // Count work after load and shape admission, including audio preparation.
-                if start.elapsed() > Duration::from_millis(2000) {
-                    return Err(crashed("speech self-check exceeded 2000 ms"));
-                }
                 let result = result.map_err(|e| crashed(e.to_string()))?;
                 let triples = result
                     .output

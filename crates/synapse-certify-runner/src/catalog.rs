@@ -381,7 +381,7 @@ mod tests {
             "unknown_future_code",
         ] {
             let mut client = stub(vec![
-                json!({"error":{"code":code,"message":"self-check exceeded 2000 ms","retry_after_ms":1}}),
+                json!({"error":{"code":code,"message":"self-check failed","retry_after_ms":1}}),
             ]);
             let mut session =
                 CertifiedSession::new(&mut client, pin(), Instant::now() + Duration::from_secs(1));

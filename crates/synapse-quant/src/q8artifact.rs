@@ -289,11 +289,13 @@ fn load_cached_artifact(
     if !object_path.is_file() || !metadata_path.is_file() {
         return Ok(None);
     }
-    let metadata: Q8ArtifactMetadata = serde_json::from_slice(
-        &fs::read(metadata_path)
-            .with_context(|| format!("read Q8 lineage {}", metadata_path.display()))?,
-    )
-    .with_context(|| format!("parse Q8 lineage {}", metadata_path.display()))?;
+    // A damaged sidecar is made again with its object, like a missing one.
+    let Some(metadata) = fs::read(metadata_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Q8ArtifactMetadata>(&bytes).ok())
+    else {
+        return Ok(None);
+    };
     if metadata.format != ARTIFACT_FORMAT
         || metadata.family != family.as_str()
         || metadata

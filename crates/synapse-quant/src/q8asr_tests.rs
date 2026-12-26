@@ -167,31 +167,34 @@ fn sharded_asr_has_seven_linears_and_head_and_canonical_f16_remainder() {
 }
 
 #[test]
-fn verified_cached_asr_tampering_fails_closed_for_each_derived_file() {
-    for tamper_q8 in [true, false] {
-        let root = checkpoint(true);
-        let (q8, f16, pins) = derive(&root);
-        load_with_pins(&root, &root.join("cache"), "source", &pins, &hash_file).unwrap();
-        let path = if tamper_q8 { q8.object_path } else { f16 };
-        let mut bytes = fs::read(&path).unwrap();
-        let last = bytes.len() - 1;
-        bytes[last] ^= 1;
-        fs::write(path, bytes).unwrap();
-        let error =
-            load_with_pins(&root, &root.join("cache"), "source", &pins, &hash_file).unwrap_err();
-        assert_eq!(
-            error.downcast_ref::<ArtifactError>(),
-            Some(&ArtifactError::ArtifactPoisoned)
-        );
-        fs::remove_dir_all(root).unwrap();
+fn a_damaged_derived_file_is_made_again() {
+    let root = checkpoint(true);
+    let cache = root.join("cache");
+    let (q8, f16, pins) = derive(&root);
+    for path in [&q8.object_path, &f16] {
+        let right = fs::read(path).unwrap();
+        let mut damaged = right.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        fs::write(path, damaged).unwrap();
+        load_with_pins(&root, &cache, "source", &pins, &hash_file).unwrap();
+        assert_eq!(fs::read(path).unwrap(), right);
+
+        // The disk can't read the old file; the new one is fine.
+        let unreadable = std::cell::Cell::new(true);
+        let digest = |asked: &Path, _: &str| {
+            anyhow::ensure!(asked != path || !unreadable.take(), "can't be read");
+            q8artifact::sha256_file(asked)
+        };
+        load_with_pins(&root, &cache, "source", &pins, &digest).unwrap();
+        assert!(!unreadable.get());
     }
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn cold_asr_load_rejects_wrong_pin_and_missing_or_corrupt_shard() {
     let root = checkpoint(true);
     let (_, _, mut pins) = derive(&root);
-    fs::remove_dir_all(root.join("cache")).unwrap();
     pins.f16_digest = "0".repeat(64);
     let error =
         load_with_pins(&root, &root.join("cache"), "source", &pins, &hash_file).unwrap_err();

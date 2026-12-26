@@ -24,7 +24,10 @@ tool=cortexkit-log-manifest
 if [ "$("$tool" --version 2>/dev/null)" != "$tool $VERSION" ]; then
   root="target/tools/$tool-$VERSION"
   if [ ! -x "$root/bin/$tool" ]; then
-    [ "$mode" != --if-installed ] || exit 0
+    if [ "$mode" = --if-installed ]; then
+      echo "log sentences not checked: $tool $VERSION isn't installed; CI checks them" >&2
+      exit 0
+    fi
     cargo install "$tool" --version "=$VERSION" --locked --quiet --root "$root"
   fi
   tool="$root/bin/$tool"
