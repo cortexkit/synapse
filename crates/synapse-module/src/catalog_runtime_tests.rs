@@ -113,24 +113,8 @@ fn every_release_catalog_lane_meets_its_engine_and_client_contract() {
                 "{lane}: engine {} receives the wrong artifact format",
                 spec.engine
             );
-            if entry.task == "transcribe" {
-                assert!(recommended_batch_for_model(&spec, None).is_none(), "{lane}");
-                let mut row = json!({"model_id": lane, "max_tokens": spec.max_tokens,
-                    "recommended_batch": {"rows":8,"token_budget":8192}});
-                catalog_list_row(&state, &mut row).unwrap();
-                assert_eq!(
-                    row["max_duration_ms"],
-                    if backend.backend == "ane" {
-                        81_850
-                    } else {
-                        600_000
-                    },
-                    "{lane}"
-                );
-                assert!(row.get("max_tokens").is_none(), "{lane}");
-                assert!(row.get("recommended_batch").is_none(), "{lane}");
-            } else {
-                let advice = recommended_batch_for_model(&spec, Some(spec.max_tokens))
+            if entry.task != "transcribe" {
+                let advice = recommended_batch_for_engine(&spec.engine, spec.max_tokens)
                     .unwrap_or_else(|| {
                         panic!("{lane}: engine {} has no batch advice", spec.engine)
                     });
@@ -1236,6 +1220,39 @@ fn catalog_startup_revalidates_only_lanes_that_passed_under_an_earlier_key() {
         assert!(catalog_complete_check(&state, &id, generation, "passed", None).unwrap());
         assert!(selected(&state).is_empty());
     }
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Two Metal lanes of the reranker share one install, but each has a check of
+/// its own: one that passed says nothing about the other.
+#[test]
+fn a_passed_lane_does_not_revalidate_the_lane_that_shares_its_install() {
+    let (root, state) = isolated_catalog_state("revalidate-shared-install", true);
+    let entry = state
+        .runtime
+        .release_catalog
+        .entry("gte-reranker-modernbert-base")
+        .unwrap();
+    crate::catalog_lane_tests::install_record(&state, entry, "metal");
+    let f16 = entry.backend("metal-f16").unwrap();
+    let selected = || {
+        catalog_lanes_needing_revalidation(&state)
+            .unwrap()
+            .into_iter()
+            .map(|(entry, backend)| backend.lane_id(&entry.id))
+            .collect::<Vec<_>>()
+    };
+    let (id, key) = catalog_self_check_key(&state, entry, f16).unwrap();
+    let mut old_key = key.clone();
+    old_key["os_build"] = json!("previous-os-build");
+    let old_id = format!("{id}-previous-os-build");
+    let generation = catalog_check_generation(&state, &old_id, &old_key).unwrap();
+    assert!(catalog_complete_check(&state, &old_id, generation, "passed", None).unwrap());
+    assert_eq!(selected(), [f16.lane_id(&entry.id)]);
+    let generation = catalog_check_generation(&state, &id, &key).unwrap();
+    assert!(catalog_complete_check(&state, &id, generation, "passed", None).unwrap());
+    assert!(selected().is_empty());
     drop(state);
     fs::remove_dir_all(root).unwrap();
 }

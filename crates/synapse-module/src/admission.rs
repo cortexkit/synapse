@@ -506,6 +506,11 @@ pub(crate) async fn admission_status(state: Arc<ModuleState>) -> HandlerOutcome 
             row["certification_status"] = json!("not_required");
         }
     }
+    let catalog_lanes =
+        match Installed::read(&state).and_then(|installed| inventory(&state, &installed)) {
+            Ok(models) => models.len(),
+            Err(error) => return result_outcome(error_payload(&state, error)),
+        };
     let telemetry = state.runtime.admission_telemetry.snapshot();
     result_outcome(json!({
         "module_generation": state.module_generation,
@@ -522,7 +527,7 @@ pub(crate) async fn admission_status(state: Arc<ModuleState>) -> HandlerOutcome 
         "jobs_inherited": telemetry.jobs_inherited,
         "jobs_open": telemetry.jobs_open,
         "lanes": lanes,
-        "catalog_lanes": registered_model_slots(&state).len(),
+        "catalog_lanes": catalog_lanes,
         "certified_lanes": 0,
     }))
 }

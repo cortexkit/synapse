@@ -79,13 +79,16 @@ pub(crate) fn ensure(
     load: impl FnOnce() -> Result<TranscribeHost, TranscribeHostError>,
     phase: impl FnMut(&'static str),
 ) -> Result<TranscribeHost, WireOperationError> {
-    ensure_using(
-        state,
-        lane,
-        load,
-        phase,
-        synapse_certify::self_check::speech::load,
-    )
+    let id = catalog::lane_id(&lane.catalog_id, &lane.backend);
+    media_jobs::track_load(&state.runtime, &id, || {
+        ensure_using(
+            state,
+            lane,
+            load,
+            phase,
+            synapse_certify::self_check::speech::load,
+        )
+    })
 }
 
 pub(crate) fn wall_ms(state: &ModuleState, lane: &Lane) -> Result<Option<u64>, WireOperationError> {

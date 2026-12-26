@@ -22,11 +22,13 @@ pub(super) async fn preflight_catalog<T: Send + 'static>(
     if model_id.is_some_and(|id| !state.runtime.release_catalog.is_reserved_id(id)) {
         return Ok(None);
     }
+    #[cfg(test)]
+    let gate = state.runtime.tokenized_gate.lock().unwrap().take();
     let state = Arc::clone(state);
     let model_id = model_id.map(str::to_owned);
     let required = required_fingerprint.map(str::to_owned);
     let target = target_fingerprint.map(str::to_owned);
-    tokenize_blocking(move || {
+    let sequences = tokenize_blocking(move || {
         let (query, texts) = inputs(&request);
         preflight_catalog_sequences(
             &state,
@@ -37,12 +39,19 @@ pub(super) async fn preflight_catalog<T: Send + 'static>(
             &texts,
         )
     })
-    .await
-    .map(Some)
+    .await;
+    #[cfg(test)]
+    if let Some((tokenized, resolve)) = gate {
+        tokenized.notify_one();
+        resolve.notified().await;
+    }
+    sequences.map(Some)
 }
 
-#[derive(Debug)]
 pub(super) struct CatalogSequences {
+    /// Kept until the lane is resolved: a lane that has to be loaded then takes
+    /// this tokenizer instead of parsing the file again.
+    pub tokenizer: Arc<SanitizedTokenizer>,
     pub ids: Vec<Vec<u32>>,
     pub rerank_request: Option<RerankRequest>,
 }
@@ -85,9 +94,8 @@ pub(super) fn preflight_catalog_sequences(
     )?;
     let lane = backend.lane_id(&entry.id);
     let loaded = model_slot_snapshot(&state.runtime, &lane).and_then(|slot| slot.loaded);
-    let cold_tokenizer;
-    let tokenizer = if let Some(model) = loaded.as_ref() {
-        &model.tokenizer
+    let tokenizer = if let Some(model) = loaded {
+        Arc::clone(&model.tokenizer)
     } else {
         let files = entry.backend_files(&backend.backend);
         let file = files["tokenizer"];
@@ -119,14 +127,8 @@ pub(super) fn preflight_catalog_sequences(
                 .map_err(catalog_store_error)?;
             return Err(error);
         }
-        cold_tokenizer = shared_tokenizer(
-            &path,
-            TokenizerConfig {
-                max_tokens: usize::MAX,
-            },
-        )
-        .map_err(|error| artifact_invalid_error(error.to_string()))?;
-        &cold_tokenizer
+        shared_tokenizer(&path, catalog_tokenizer_config(&backend)?)
+            .map_err(|error| artifact_invalid_error(error.to_string()))?
     };
     let profile = backend
         .profile
@@ -136,14 +138,14 @@ pub(super) fn preflight_catalog_sequences(
         .map_err(|error| artifact_invalid_error(error.to_string()))?;
     let prepared = if let Some(query) = query {
         tokenize_rerank_pairs(
-            tokenizer,
+            &tokenizer,
             profile,
             query,
             texts,
             entry.id == "gte-reranker-modernbert-base",
         )?
     } else {
-        let mut ids = encode_catalog_batch(tokenizer, texts, true)?;
+        let mut ids = encode_catalog_batch(&tokenizer, texts, true)?;
         if backend.family.as_deref() == Some("qwen3-0.6b") {
             let embed_profile = CatalogProfile::load("qwen3-embedding-0.6b.owned-metal")
                 .map_err(|error| artifact_invalid_error(error.to_string()))?;
@@ -157,6 +159,7 @@ pub(super) fn preflight_catalog_sequences(
             }
         }
         CatalogSequences {
+            tokenizer,
             ids,
             rerank_request: None,
         }
@@ -330,7 +333,7 @@ pub(super) fn tokenize_rerank_reply(
 }
 
 pub(super) fn tokenize_rerank_pairs(
-    tokenizer: &SanitizedTokenizer,
+    tokenizer: &Arc<SanitizedTokenizer>,
     catalog: Option<&CatalogProfile>,
     query: &str,
     candidates: &[&str],
@@ -373,6 +376,7 @@ pub(super) fn tokenize_rerank_pairs(
                 })
                 .collect();
             return Ok(CatalogSequences {
+                tokenizer: Arc::clone(tokenizer),
                 ids,
                 rerank_request: None,
             });
@@ -416,6 +420,7 @@ pub(super) fn tokenize_rerank_pairs(
         ));
     }
     Ok(CatalogSequences {
+        tokenizer: Arc::clone(tokenizer),
         ids,
         rerank_request,
     })

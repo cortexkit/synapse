@@ -67,23 +67,6 @@ pub(super) fn uses_ane_model(model: &EmbeddingModel) -> bool {
     uses_ane(&model.engine_identity.engine)
 }
 
-pub(super) fn admit_params(
-    state: &ModuleState,
-    params: &Value,
-    task: ModelTask,
-) -> Result<Option<OwnedRwLockReadGuard<()>>, WireOperationError> {
-    admit_request(
-        state,
-        params
-            .get("model")
-            .or_else(|| params.get("model_id"))
-            .and_then(Value::as_str),
-        task,
-        params.get("required_fingerprint").and_then(Value::as_str),
-        params.get("target_fingerprint").and_then(Value::as_str),
-    )
-}
-
 fn affected(runtime: &RuntimeState, lane: &str) -> bool {
     resolved_catalog_lane(runtime, lane).is_some_and(|(_, b)| uses_ane(&b.engine))
         || model_slot_snapshot(runtime, lane)
@@ -145,8 +128,10 @@ fn refusal(runtime: &RuntimeState, lane: &str, pause: &Pause) -> WireOperationEr
     )
 }
 
-/// The synchronous check and read acquisition share the pause-state mutex, so
-/// no request can slip between publishing a pause and starting its drain.
+/// Refuse work on a paused lane without loading a model, and without choosing
+/// another backend instead. The synchronous check and read acquisition share the
+/// pause-state mutex, so no request can slip between publishing a pause and
+/// starting its drain.
 pub(super) fn admit(
     runtime: &RuntimeState,
     lane: &str,
@@ -177,44 +162,6 @@ fn admit_ane(
             .try_read_owned()
             .expect("open pause gate"),
     ))
-}
-
-/// Resolve identity only: do not load a model, validate a self-check, or choose
-/// a different backend because the requested lane is paused.
-pub(super) fn admit_request(
-    state: &ModuleState,
-    requested: Option<&str>,
-    task: ModelTask,
-    required: Option<&str>,
-    target: Option<&str>,
-) -> Result<Option<OwnedRwLockReadGuard<()>>, WireOperationError> {
-    let runtime = &state.runtime;
-    let Some(id) = requested else {
-        if let Some((entry, backend)) = catalog_default::select(state, task, required, target)? {
-            return admit(runtime, &backend.lane_id(&entry.id));
-        }
-        return Ok(None);
-    };
-    if !runtime.release_catalog.is_reserved_id(id) {
-        return admit(runtime, id);
-    }
-    if let Some((entry, pinned)) = runtime.release_catalog.resolve_reserved(id) {
-        let backend = match pinned {
-            Some(selector) => entry.backend(selector),
-            None => required
-                .or(target)
-                .and_then(|f| entry.backends.iter().find(|b| b.fingerprint == f))
-                .or_else(|| {
-                    entry
-                        .backends_in_preference_order()
-                        .find(|b| runtime.backends.is_runnable(&b.backend))
-                }),
-        };
-        if let Some(backend) = backend {
-            return admit(runtime, &backend.lane_id(&entry.id));
-        }
-    }
-    Ok(None)
 }
 
 pub(super) fn status(runtime: &RuntimeState) -> Value {

@@ -4,7 +4,7 @@ use std::hint::black_box;
 const MODERNBERT_RERANK: &str = "gte-reranker-modernbert-base.owned-metal";
 const QWEN_RERANK: &str = "qwen3-reranker-0.6b.owned-metal";
 
-fn pinned_tokenizer(profile: &CatalogProfile, max_tokens: usize) -> SanitizedTokenizer {
+fn pinned_tokenizer(profile: &CatalogProfile, max_tokens: usize) -> Arc<SanitizedTokenizer> {
     let digest = profile.model()["files"]["tokenizer.json"].as_str().unwrap();
     let assets = PathBuf::from(
         env::var_os("SYNAPSE_TOKEN_IDENTITY_ASSETS")
@@ -12,7 +12,7 @@ fn pinned_tokenizer(profile: &CatalogProfile, max_tokens: usize) -> SanitizedTok
     );
     let path = assets.join(digest);
     assert_eq!(sha256_file(&path).unwrap(), digest);
-    SanitizedTokenizer::from_file(path, TokenizerConfig { max_tokens }).unwrap()
+    Arc::new(SanitizedTokenizer::from_file(path, TokenizerConfig { max_tokens }).unwrap())
 }
 
 fn mixed_texts() -> Vec<String> {

@@ -513,6 +513,10 @@ impl RuntimeState {
             model_load_tasks: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             fast_path_gate: Mutex::new(None),
+            #[cfg(test)]
+            injected_load_failure: Mutex::new(None),
+            #[cfg(test)]
+            tokenized_gate: Mutex::new(None),
             download_locks: Mutex::new(BTreeMap::new()),
             download_bytes: Mutex::new(BTreeMap::new()),
             download_timing: catalog_fetch::Timing::from_env(),
@@ -544,6 +548,7 @@ impl RuntimeState {
             lane_pause: lane_pause::LanePause::default(),
             control_loads: Arc::new(Semaphore::new(1)),
             catalog: Arc::new(Mutex::new(catalog)),
+            failed_load_waits: Mutex::new(BTreeMap::new()),
             admission_telemetry: Arc::new(AdmissionTelemetry::default()),
             activity_telemetry: Arc::new(ActivityTelemetry::default()),
         })

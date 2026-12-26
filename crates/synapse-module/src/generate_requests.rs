@@ -35,10 +35,6 @@ struct MicroLlmOneshotPayload {
 }
 
 pub(crate) async fn microllm_oneshot(state: Arc<ModuleState>, params: Value) -> HandlerOutcome {
-    let _pause_guard = match lane_pause::admit_params(&state, &params, ModelTask::Generate) {
-        Ok(guard) => guard,
-        Err(error) => return result_outcome(error_payload(&state, error)),
-    };
     let request_started = tokio::time::Instant::now();
     let params: MicroLlmOneshotParams = match serde_json::from_value(params) {
         Ok(params) => params,
@@ -89,18 +85,6 @@ pub(crate) async fn microllm_oneshot(state: Arc<ModuleState>, params: Value) -> 
         Ok(model) => model,
         Err(error) => return result_outcome(error_payload(&state, error)),
     };
-    if model.task != ModelTask::Generate {
-        return result_outcome(error_payload(
-            &state,
-            WireOperationError::from_stable(
-                StableError::artifact_invalid(),
-                format!(
-                    "model '{}' is not configured for microllm.oneshot",
-                    model.model_id
-                ),
-            ),
-        ));
-    }
     if let Err(error) = check_fingerprint_constraints(
         &model,
         params.target_fingerprint.as_deref(),

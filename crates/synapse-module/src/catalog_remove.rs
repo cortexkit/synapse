@@ -140,6 +140,9 @@ async fn attempt(
                 tracing::warn!(lane_id = %lane.id(), code = %error.code, error = %error.message,
                     "could not stop a removed model's engine");
             }
+            if matches!(lane, QuietLane::Speech(_)) {
+                media_jobs::forget_engine(&state.runtime, lane.id());
+            }
         }
         let freed = {
             let _disk = state
@@ -206,7 +209,7 @@ fn refuse_lasting_holders(
         }
         let mut installed = false;
         for backend in lanes {
-            installed |= current_catalog_install(state, dependent, &backend.backend)?.is_some();
+            installed |= catalog_installed(state, dependent, &backend.backend)?;
         }
         // An unfinished download may rely on the copy that is installed now.
         if installed || download(dependent)?.is_some() {

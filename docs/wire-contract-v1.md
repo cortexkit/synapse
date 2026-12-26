@@ -187,7 +187,7 @@ message. A failed download carries `error` beside `state` in its flat status.
   A load whose worker crashes, stalls or can't use the GPU answers this code,
   never `artifact_invalid`, because it says nothing about the model's files.
   A CUDA or Vulkan device-memory allocation refusal during load uses the same retry
-  delay with `detail.reason: "device_memory_exhausted"`; it does not add a crash strike.
+  delay with `details.reason: "device_memory_exhausted"`; it does not add a crash strike.
   A quarantined worker also uses this code, never `probe_required`:
   `retry_after_ms` is the remaining time in its fixed ten-minute cool-down and
   `details` is `{lane_id, quarantined: true}` (`{quarantined: true}` for a
@@ -255,7 +255,9 @@ prediction ignores the queue of the lane, and an accepted request can wait
 longer than `max_queue_ms`), required_fingerprint,
  allow_equivalent (accepted and ignored),
 required_epoch, target_fingerprint (route only to an exact fingerprint match,
-else `substitution_rejected`).
+else `substitution_rejected`). If both fingerprint fields are sent, they must be
+equal; two different ones are `substitution_rejected` for catalog lanes and
+preloads alike.
 
 ## 4. Flow-scoped routes
 
@@ -788,7 +790,8 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
 - **rerank.score** {model, query, candidates[], …} — RAW per-candidate
   scores (no server-side ordering opinions). Requests exceeding either
   `inline_budget` limit from `models.list`
-  (defaults: 64 candidates, 8192 total tokens) are refused with `request_too_large`.
+  (defaults: 64 candidates, 8192 total tokens) are refused with `request_too_large`,
+  for a catalog lane before its model is loaded.
   The total sums the token count of each composed (query, candidate) pair,
   including the template, on catalog lanes. On other lanes, the total sums
   query tokens + candidate tokens + 3 for each candidate.
@@ -979,13 +982,18 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   have one fingerprint and initial state `unloaded`. The token limit source is
   `manifest` for profile-backed rows and `catalog_unloaded` for legacy rows.
   Unload keeps the lane row; removing the catalog install deletes its lanes.
-  Transcribe rows instead carry `max_duration_ms` and omit `max_tokens`,
+  If the installs can't be read, the reply is `store_failure`; a row is never
+  left out for that.
+  Transcribe rows, for Parakeet and Qwen3-ASR alike, instead carry `max_duration_ms` and omit `max_tokens`,
   `max_tokens_source`, `recommended_batch`, `bucket_ladder`, `dims`, `pooling`,
   `normalize` and `attention_units`; their envelope counts audio duration and
   encoder frames, not text tokens.
 - **model.status** — query by exactly one of `job_id` (a `models.download` job)
-  or `model_id` (a registered lane). Job status reports download progress and
-  its terminal outcome; lane status reports its runtime load state.
+  or `model_id` (a preload or an installed lane that can run here, speech lanes
+  included). Job status reports download progress and its terminal outcome; lane
+  status reports its runtime load state, with the last `error` if it is `failed`.
+  A speech lane's state is that of its engine, and neither this nor
+  `models.list` waits for a recording.
 
 ### Catalog serving and migration
 
@@ -1052,7 +1060,9 @@ direct-ANE compile-blocked deadline waits retain `shape_compiling`.
 - An omitted embed or rerank model selects among the task's catalog entries
   with a current install on a runnable backend. It prefers the `default_for_task`
   entry if eligible, otherwise the first eligible entry in catalog order, and
-  uses that entry's preferred lane on its first runnable backend with a current install. With no
+  uses that entry's preferred lane on its first runnable backend with a current install.
+  The lane is chosen once per request: a download that finishes while the request
+  runs changes only later requests. With no
   eligible lane, `model_not_installed` names a model this machine can run (the
   task's catalog default if possible) and points to `models.download`; if the
   machine can run none of them, the answer is `backend_unavailable`. If the request supplies a fingerprint constraint
@@ -1201,6 +1211,15 @@ it accepts but ignores `allow_equivalent`, and does not accept `accept_declared`
 Checks: `tests::wire_contract_documents_every_management_operation` (module
 library), `all_sixteen_profiles_have_sealed_model_specific_subsets` and
 `tampered_subset_digest_refuses_and_names_profile` (certification self-checks).
+
+### Requests to a preload
+
+A preload answers only its configured `task`. A request of another task is refused
+as `artifact_invalid` before the model is loaded; so `embed.query`, `embed.batch`
+and `rerank.score` never reach a generation model. A preload whose load failed for a
+transient reason answers with that failure until its `retry_after_ms` is over; the
+next request after that starts one new load. A permanent failure stays until
+`model.unload` or a restart.
 
 ### Profile preload load-time checks
 

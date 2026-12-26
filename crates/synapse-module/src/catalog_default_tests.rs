@@ -1,3 +1,4 @@
+use super::chosen_lane;
 use crate::catalog_lane_tests::install_record;
 use crate::catalog_runtime_tests::isolated_catalog_state;
 use crate::*;
@@ -46,25 +47,20 @@ fn omitted_embed_model_uses_installed_runnable_lanes() {
     let (model, backend, gte_fingerprint) = resolve(None, None).unwrap();
     assert_eq!((model.as_str(), backend.as_str()), (GTE_EMBED, "metal"));
 
+    // Whether a Neural Engine pause would refuse the request for this fingerprint.
+    let waits_for_pause = |required| {
+        let lane = chosen_lane(&state, None, ModelTask::Embed, required, None)
+            .unwrap()
+            .unwrap();
+        lane_pause::admit(&state.runtime, &lane).unwrap().is_some()
+    };
     install(&state, QWEN_EMBED, "ane");
     let (model, backend, qwen_fingerprint) = resolve(None, None).unwrap();
     assert_eq!((model.as_str(), backend.as_str()), (QWEN_EMBED, "ane"));
-    assert!(
-        lane_pause::admit_request(&state, None, ModelTask::Embed, None, None)
-            .unwrap()
-            .is_some()
-    );
+    assert!(waits_for_pause(None));
     let (model, backend, _) = resolve(None, Some(&gte_fingerprint)).unwrap();
     assert_eq!((model.as_str(), backend.as_str()), (GTE_EMBED, "metal"));
-    assert!(lane_pause::admit_request(
-        &state,
-        None,
-        ModelTask::Embed,
-        Some(&gte_fingerprint),
-        None
-    )
-    .unwrap()
-    .is_none());
+    assert!(!waits_for_pause(Some(gte_fingerprint.as_str())));
     let not_installed = &state
         .runtime
         .release_catalog

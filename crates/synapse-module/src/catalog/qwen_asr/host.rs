@@ -37,7 +37,7 @@ use crate::{
     catalog_runtime::{
         catalog_transcribe_lane, catalog_wire_error, validate_catalog_lane_fingerprint,
     },
-    hash_model_file, resolve_worker_binary_sibling, sha256_file, sha256_hex, store,
+    hash_model_file, media_jobs, resolve_worker_binary_sibling, sha256_file, sha256_hex, store,
     transcribe_self_check, transient_model_load_error, verified_catalog_file_digest,
     verified_derived_file_digest, worker_binary_env_var, worker_runtime_dir_env_var, ModuleState,
     WireOperationError, QWEN_ASR_DERIVED,
@@ -62,28 +62,30 @@ pub(crate) fn ensure_host(
     backend: &CatalogBackend,
 ) -> Result<Host, WireOperationError> {
     let lane = catalog_transcribe_lane(entry, backend)?;
-    transcribe_self_check::ensure_direct(
-        state,
-        &lane,
-        reference::load,
-        || {
-            // Removal finds this load by its lease until the engine has read the
-            // files, so none of the slow work below needs the catalog_disk lock.
-            let (install, _lease) = catalog_disk::begin_catalog_load(state, entry, backend)?;
-            let digests = InstallDigests {
-                state,
-                install: &install,
-            };
-            Host::load(state, entry, backend, &digests)
-        },
-        |_| {},
-        |host, cases, phase| {
-            phase("self_check");
-            check_cases(&host.tokenizer, cases, |request| {
-                host.backend.transcribe(request, None)
-            })
-        },
-    )
+    media_jobs::track_load(&state.runtime, &backend.lane_id(&entry.id), || {
+        transcribe_self_check::ensure_direct(
+            state,
+            &lane,
+            reference::load,
+            || {
+                // Removal finds this load by its lease until the engine has read the
+                // files, so none of the slow work below needs the catalog_disk lock.
+                let (install, _lease) = catalog_disk::begin_catalog_load(state, entry, backend)?;
+                let digests = InstallDigests {
+                    state,
+                    install: &install,
+                };
+                Host::load(state, entry, backend, &digests)
+            },
+            |_| {},
+            |host, cases, phase| {
+                phase("self_check");
+                check_cases(&host.tokenizer, cases, |request| {
+                    host.backend.transcribe(request, None)
+                })
+            },
+        )
+    })
 }
 
 /// Digests of the files behind an install, taken from the store's record of

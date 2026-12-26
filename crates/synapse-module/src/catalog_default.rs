@@ -20,7 +20,7 @@ fn task_entries(
 
 /// Whether this computer can serve the lane. A usable backend isn't enough: a
 /// GPU can have room for one model and not for another.
-fn runnable(
+pub(super) fn runnable(
     state: &ModuleState,
     entry: &catalog::CatalogEntry,
     backend: &catalog::CatalogBackend,
@@ -34,12 +34,70 @@ fn runnable(
     .is_none()
 }
 
+/// Choose the catalog lane that serves a request. `None` means that the request
+/// names a model from the settings. A lane has one fingerprint, so its id is all
+/// that later steps need.
+///
+/// A request handler asks this once, before it does anything with a model, and
+/// every later step names the chosen lane. A download that finishes in between changes which
+/// lane is the default; a second choice could then answer the tokens of one
+/// model with another.
+pub(super) fn chosen_lane(
+    state: &ModuleState,
+    model: Option<&str>,
+    task: ModelTask,
+    required: Option<&str>,
+    target: Option<&str>,
+) -> Result<Option<String>, WireOperationError> {
+    if model.is_some_and(|id| !state.runtime.release_catalog.is_reserved_id(id)) {
+        return Ok(None);
+    }
+    let (entry, backend) = select_requested(state, model, task, required, target)?;
+    Ok(Some(backend.lane_id(&entry.id)))
+}
+
+/// Write the chosen lane into the request itself, so that no later step can
+/// choose again, and hold off a Neural Engine pause while the request runs.
+pub(super) fn pin_request(
+    state: &ModuleState,
+    task: ModelTask,
+    model: &mut Option<String>,
+    required: Option<&str>,
+    target: Option<&str>,
+) -> Result<Option<tokio::sync::OwnedRwLockReadGuard<()>>, WireOperationError> {
+    if let Some(lane) = chosen_lane(state, model.as_deref(), task, required, target)? {
+        *model = Some(lane);
+    }
+    match model.as_deref() {
+        Some(lane) => lane_pause::admit(&state.runtime, lane),
+        None => Ok(None),
+    }
+}
+
+/// The lane for a request that names a catalog model, a lane, or no model.
+pub(super) fn select_requested<'a>(
+    state: &'a ModuleState,
+    requested: Option<&str>,
+    task: ModelTask,
+    required: Option<&str>,
+    target: Option<&str>,
+) -> Result<Lane<'a>, WireOperationError> {
+    match requested {
+        Some(id) => select_named(state, id, task, required, target),
+        None => select(state, task, required, target, |entry, backend| {
+            catalog_installed(state, entry, backend)
+        })?
+        .ok_or_else(|| missing_default(state, task)),
+    }
+}
+
 /// Select the lane for an omitted model without loading it or running a self-check.
-pub(super) fn select<'a>(
+fn select<'a>(
     state: &'a ModuleState,
     task: ModelTask,
     required: Option<&str>,
     target: Option<&str>,
+    installed: impl Fn(&catalog::CatalogEntry, &str) -> Result<bool, WireOperationError>,
 ) -> Result<Option<Lane<'a>>, WireOperationError> {
     if task == ModelTask::Generate {
         return Ok(None);
@@ -52,7 +110,7 @@ pub(super) fn select<'a>(
             for backend in entry.backends_in_preference_order() {
                 if fingerprint.is_none_or(|f| f == backend.fingerprint)
                     && runnable(state, entry, backend)
-                    && current_catalog_install(state, entry, &backend.backend)?.is_some()
+                    && installed(entry, &backend.backend)?
                 {
                     return Ok(Some((entry, backend)));
                 }
@@ -72,7 +130,7 @@ pub(super) fn select<'a>(
 /// Name the model to download for a task with nothing installed. Only a model
 /// that this machine can run is worth downloading, since `models.download`
 /// refuses the others; the catalog default comes first.
-pub(super) fn missing_default(state: &ModuleState, task: ModelTask) -> WireOperationError {
+fn missing_default(state: &ModuleState, task: ModelTask) -> WireOperationError {
     let entries = task_entries(state, task);
     let Some(default) = entries.clone().find(|entry| entry.default_for_task) else {
         return catalog_unknown(task.as_str());
@@ -88,7 +146,7 @@ pub(super) fn missing_default(state: &ModuleState, task: ModelTask) -> WireOpera
     catalog_backend_unavailable(state, default, None)
 }
 
-pub(super) fn select_named<'a>(
+fn select_named<'a>(
     state: &'a ModuleState,
     requested: &str,
     task: ModelTask,
@@ -132,7 +190,7 @@ pub(super) fn select_named<'a>(
         // runnable whose install only the next download adds.
         for backend in entry.backends_in_preference_order() {
             if runnable(state, entry, backend) {
-                let installed = current_catalog_install(state, entry, &backend.backend)?.is_some();
+                let installed = catalog_installed(state, entry, &backend.backend)?;
                 if installed || selected.is_none() {
                     selected = Some(backend);
                 }
@@ -170,10 +228,14 @@ pub(super) fn missing_install(
 
 pub(super) fn mark_list_defaults(
     state: &ModuleState,
+    installed: &Installed,
     rows: &mut [Value],
 ) -> Result<(), WireOperationError> {
     for task in [ModelTask::Embed, ModelTask::Rerank] {
-        if let Some((entry, backend)) = select(state, task, None, None)? {
+        let lane = select(state, task, None, None, |entry, backend| {
+            Ok(installed.current(entry, backend))
+        })?;
+        if let Some((entry, backend)) = lane {
             let lane = backend.lane_id(&entry.id);
             if let Some(row) = rows.iter_mut().find(|row| row["model_id"] == lane) {
                 row["default_for_task"] = json!(task.as_str());

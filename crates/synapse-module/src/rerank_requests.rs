@@ -27,12 +27,8 @@ struct RerankScorePayload {
 }
 
 pub(crate) async fn rerank_score(state: Arc<ModuleState>, params: Value) -> HandlerOutcome {
-    let _pause_guard = match lane_pause::admit_params(&state, &params, ModelTask::Rerank) {
-        Ok(guard) => guard,
-        Err(error) => return result_outcome(error_payload(&state, error)),
-    };
     let request_started = tokio::time::Instant::now();
-    let params: RerankScoreParams = match serde_json::from_value(params) {
+    let mut params: RerankScoreParams = match serde_json::from_value(params) {
         Ok(params) => params,
         Err(error) => {
             return channel_error(
@@ -52,6 +48,16 @@ pub(crate) async fn rerank_score(state: Arc<ModuleState>, params: Value) -> Hand
     if params.candidates.len() > state.runtime.inline.max_items {
         return inline_budget::refuse_rerank(&state, params.candidates.len(), None);
     }
+    let _pause_guard = match catalog_default::pin_request(
+        &state,
+        ModelTask::Rerank,
+        &mut params.model,
+        params.required_fingerprint.as_deref(),
+        params.target_fingerprint.as_deref(),
+    ) {
+        Ok(guard) => guard,
+        Err(error) => return result_outcome(error_payload(&state, error)),
+    };
     let params = Arc::new(params);
     let catalog_pairs = match preflight_catalog(
         &state,
@@ -72,6 +78,14 @@ pub(crate) async fn rerank_score(state: Arc<ModuleState>, params: Value) -> Hand
         Err(error) => return result_outcome(error_payload(&state, error)),
     };
     let catalog_request = catalog_pairs.is_some();
+    // The composed pairs are already counted, so a request over the budget is
+    // refused before its model is loaded for nothing.
+    if let Some(pairs) = &catalog_pairs {
+        let tokens = pairs.ids.iter().map(|pair| pair.len() as u64).sum::<u64>();
+        if tokens > state.runtime.inline.max_tokens {
+            return inline_budget::refuse_rerank(&state, params.candidates.len(), Some(tokens));
+        }
+    }
 
     let request_deadline = request_started
         + Duration::from_millis(
@@ -92,18 +106,6 @@ pub(crate) async fn rerank_score(state: Arc<ModuleState>, params: Value) -> Hand
         Ok(model) => model,
         Err(error) => return result_outcome(error_payload(&state, error)),
     };
-    if model.task != ModelTask::Rerank {
-        return result_outcome(error_payload(
-            &state,
-            WireOperationError::from_stable(
-                StableError::artifact_invalid(),
-                format!(
-                    "model '{}' is not configured for rerank.score",
-                    model.model_id
-                ),
-            ),
-        ));
-    }
     // Certification, admission and execution share the deadline used by resolution.
     let certify_deadline = Some(request_deadline);
     if let Err(error) = check_fingerprint_constraints(

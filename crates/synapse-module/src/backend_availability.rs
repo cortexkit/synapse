@@ -225,7 +225,9 @@ pub(crate) fn look_again_at(state: &Arc<ModuleState>, now: Instant) {
                 backend,
                 look: None,
             };
-            if !state.runtime.backends.is_runnable(backend) || has_failed_check(&state, backend) {
+            if !state.runtime.backends.is_runnable(backend)
+                || has_failed_check(&state, backend).unwrap_or(false)
+            {
                 end.look = Some(backend_check::look(backend, engine_of(backend)));
             }
             if !end.finish() {
@@ -263,19 +265,19 @@ impl Drop for EndLook<'_> {
     }
 }
 
-fn has_failed_check(state: &ModuleState, backend: &str) -> bool {
-    state
-        .store
-        .sqlite()
-        .with_conn(|conn| {
-            conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM catalog_self_checks \
-                 WHERE backend=?1 AND state='failed')",
-                [backend],
-                |row| row.get(0),
-            )
-        })
-        .unwrap_or(false)
+/// Whether an installed lane counts as failed now. A failure under an earlier
+/// driver doesn't count: the lane has a new check since.
+fn has_failed_check(state: &ModuleState, backend: &str) -> Result<bool, WireOperationError> {
+    for entry in &state.runtime.release_catalog.models {
+        for lane in entry.backends.iter().filter(|b| b.backend == backend) {
+            if catalog_installed(state, entry, backend)?
+                && catalog_self_check_projection(state, entry, lane)?["state"] == "failed"
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -361,5 +363,33 @@ mod tests {
             None,
             "a driver that isn't known must leave the self-check key as it is"
         );
+    }
+
+    #[test]
+    fn a_failure_under_an_earlier_driver_starts_no_further_probe() {
+        let (root, state) =
+            crate::catalog_runtime_tests::isolated_catalog_state("superseded-failure", false);
+        let entry = state
+            .runtime
+            .release_catalog
+            .entry("gte-modernbert-base")
+            .unwrap();
+        let lane = entry.backend("cuda").unwrap();
+        crate::catalog_lane_tests::install_record(&state, entry, "cuda");
+        let check = |driver: &str, outcome: &str| {
+            state.runtime.backends.set_observed(
+                "cuda",
+                json!({"device_name": "Test GPU", "driver_version": driver}),
+            );
+            let (id, key) = catalog_self_check_key(&state, entry, lane).unwrap();
+            let generation = catalog_check_generation(&state, &id, &key).unwrap();
+            assert!(catalog_complete_check(&state, &id, generation, outcome, None).unwrap());
+        };
+        check("580.1", "failed");
+        assert!(has_failed_check(&state, "cuda").unwrap());
+        check("580.2", "passed");
+        assert!(!has_failed_check(&state, "cuda").unwrap());
+        drop(state);
+        fs::remove_dir_all(root).unwrap();
     }
 }

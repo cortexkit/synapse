@@ -473,7 +473,6 @@ pub(crate) fn resolved_catalog_lane<'a>(
     let (entry, backend) = runtime.release_catalog.resolve_reserved(id)?;
     Some((entry, entry.backend(backend?)?))
 }
-use catalog_default::select_named as select_named_catalog_lane;
 pub(crate) fn select_catalog_lane(
     state: &ModuleState,
     requested: Option<&str>,
@@ -481,11 +480,8 @@ pub(crate) fn select_catalog_lane(
     required: Option<&str>,
     target: Option<&str>,
 ) -> Result<(catalog::CatalogEntry, catalog::CatalogBackend), WireOperationError> {
-    let (entry, backend) = match requested {
-        Some(id) => select_named_catalog_lane(state, id, task, required, target)?,
-        None => catalog_default::select(state, task, required, target)?
-            .ok_or_else(|| catalog_default::missing_default(state, task))?,
-    };
+    let (entry, backend) =
+        catalog_default::select_requested(state, requested, task, required, target)?;
     let lane = backend.lane_id(&entry.id);
     let ready_model = model_slot_snapshot(&state.runtime, &lane)
         .filter(|slot| matches!(slot.state, ModelRuntimeState::Ready))
@@ -517,7 +513,7 @@ pub(crate) fn select_catalog_lane(
             return Ok((entry.clone(), backend.clone()));
         }
     }
-    if current_catalog_install(state, entry, &backend.backend)?.is_none() {
+    if !catalog_installed(state, entry, &backend.backend)? {
         return Err(catalog_default::missing_install(
             state,
             entry,
@@ -1197,6 +1193,33 @@ async fn check_profile_model(
     complete_profile_preload_check(state, profile, &id, generation, &evaluation)
 }
 
+/// Refuses what a model from the settings can't answer, before it is loaded or
+/// used. For catalog lanes the lane choice refuses the same.
+fn check_preload_request(
+    runtime: &RuntimeState,
+    model_id: &str,
+    task: ModelTask,
+    required: Option<&str>,
+    target: Option<&str>,
+) -> Result<(), WireOperationError> {
+    if let Some(configured) = model_slot_snapshot(runtime, model_id)
+        .map(|slot| slot.spec.task)
+        .filter(|configured| configured != task.as_str())
+    {
+        return Err(artifact_invalid_error(format!(
+            "model '{model_id}' is configured for task '{configured}', not for '{}'",
+            task.as_str()
+        )));
+    }
+    if let Some((required, target)) = required.zip(target).filter(|(r, t)| r != t) {
+        return Err(WireOperationError::from_stable(
+            StableError::substitution_rejected(),
+            format!("required_fingerprint {required} and target_fingerprint {target} differ"),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) async fn resolve_serving_model(
     state: Arc<ModuleState>,
@@ -1219,7 +1242,11 @@ pub(crate) async fn resolve_serving_model_until(
     target: Option<&str>,
     deadline: tokio::time::Instant,
 ) -> Result<Arc<EmbeddingModel>, WireOperationError> {
-    if let Some(model_id) = requested {
+    let preload = requested.filter(|id| {
+        task == ModelTask::Generate || !state.runtime.release_catalog.is_reserved_id(id)
+    });
+    if let Some(model_id) = preload {
+        check_preload_request(&state.runtime, model_id, task, required, target)?;
         if model_slot_snapshot(&state.runtime, model_id).is_some_and(|slot| {
             !state.runtime.release_catalog.is_reserved_id(model_id)
                 && slot
@@ -1237,10 +1264,8 @@ pub(crate) async fn resolve_serving_model_until(
             .await;
         }
     }
-    if task == ModelTask::Generate
-        || requested.is_some_and(|id| !state.runtime.release_catalog.is_reserved_id(id))
-    {
-        return resolve_model_for_request(state, requested, task).await;
+    if task == ModelTask::Generate || preload.is_some() {
+        return resolve_model_for_request(state, preload, task).await;
     }
     let (entry, backend) = select_catalog_lane(&state, requested, task, required, target)?;
     let lane = backend.lane_id(&entry.id);

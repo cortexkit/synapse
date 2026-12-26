@@ -51,7 +51,8 @@ async fn speech_idle_release_reloads_and_reuses_persisted_check() {
     let (root, state) = fixture("speech-idle-reload", true);
     let (entry, backend) = select(&state, MODEL).unwrap();
     let lane = catalog_transcribe_lane(&entry, &backend).unwrap();
-    let cache = lane_cache(&state.runtime, &backend.lane_id(&entry.id));
+    let lane_id = backend.lane_id(&entry.id);
+    let cache = lane_cache(&state.runtime, &lane_id);
     let loads = Arc::new(AtomicUsize::new(0));
     let inferences = Arc::new(AtomicUsize::new(0));
     let unloads = Arc::new(AtomicUsize::new(0));
@@ -106,6 +107,10 @@ async fn speech_idle_release_reloads_and_reuses_persisted_check() {
         .unwrap();
     assert_eq!(loads.load(Ordering::SeqCst), 1);
     assert_eq!(inferences.load(Ordering::SeqCst), 0);
+    let id = lane_id.as_str();
+    let state_name =
+        || crate::model_runtime_state_name(&super::super::lane_state(&state.runtime, id));
+    assert_eq!(state_name(), "ready");
 
     advance(SPEECH_IDLE_LIMIT - Duration::from_secs(1)).await;
     sweep_once(&state).await;
@@ -116,6 +121,7 @@ async fn speech_idle_release_reloads_and_reuses_persisted_check() {
         cache.try_lock().unwrap().host.is_none(),
         "idle host should be evicted"
     );
+    assert_eq!(state_name(), "unloaded");
     assert_eq!(unloads.load(Ordering::SeqCst), 1);
 
     let id = call(&state, "alice", "media.submit", request("reload"))

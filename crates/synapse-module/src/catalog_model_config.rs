@@ -1095,11 +1095,39 @@ pub(crate) fn owned_tokenizer_max_tokens(
     max_tokens: usize,
     owned: Option<&OwnedCatalogConfig>,
 ) -> usize {
-    if owned.is_some_and(|profile| profile.family == OwnedFamily::Qwen3) {
+    family_tokenizer_max_tokens(max_tokens, owned.map(|profile| profile.family))
+}
+
+/// Qwen3 inputs end with a token that the tokenizer doesn't add, so the text
+/// gets one token less.
+fn family_tokenizer_max_tokens(max_tokens: usize, family: Option<OwnedFamily>) -> usize {
+    if family == Some(OwnedFamily::Qwen3) {
         max_tokens.saturating_sub(1).max(1)
     } else {
         max_tokens
     }
+}
+
+/// How an embedding or reranking lane of the catalog loads its tokenizer.
+/// Tokenizing before the load, checking the files and the load itself use these
+/// same settings, which lets them share one tokenizer (see `shared_tokenizer`).
+///
+/// A lane with a profile has no limit here: truncating could hide an oversized
+/// input instead of producing the required refusal for an 8193-token sequence.
+pub(crate) fn catalog_tokenizer_config(
+    backend: &catalog::CatalogBackend,
+) -> Result<TokenizerConfig, WireOperationError> {
+    let max_tokens = if backend.profile.is_some() {
+        usize::MAX
+    } else {
+        let family = OwnedFamily::parse(backend.family.as_deref().expect("validated family"))
+            .map_err(|error| artifact_invalid_error(error.to_string()))?;
+        family_tokenizer_max_tokens(
+            backend.max_tokens.expect("validated max_tokens") as usize,
+            Some(family),
+        )
+    };
+    Ok(TokenizerConfig { max_tokens })
 }
 
 pub(crate) fn owned_catalog_config(
@@ -1395,12 +1423,11 @@ pub(crate) fn catalog_lane_spec(
     }
     let files = entry.backend_files(&backend.backend);
     let tokenizer = files["tokenizer"];
-    let max_tokens = backend.max_tokens.expect("validated max_tokens") as usize;
     let tokenizer_path = state.model_cache.blob_path(&tokenizer.sha256);
     let sanitized_digest = if verify {
         format!(
             "sha256:{}",
-            SanitizedTokenizer::from_file(&tokenizer_path, TokenizerConfig { max_tokens })
+            shared_tokenizer(&tokenizer_path, catalog_tokenizer_config(backend)?)
                 .map_err(|e| artifact_invalid_error(e.to_string()))?
                 .sanitized_sha256()
         )
@@ -1573,17 +1600,8 @@ pub(crate) fn catalog_profile_lane_spec(
         });
     }
     let sanitized_digest = if verify {
-        // Count the tokens actually sent to the model, including special tokens
-        // and any query/document template, before enforcing the 8192-token limit.
-        // Truncating during tokenization could hide an oversized input instead
-        // of producing the required refusal for an 8193-token sequence.
-        let tokenizer = SanitizedTokenizer::from_file(
-            &tokenizer_path,
-            TokenizerConfig {
-                max_tokens: usize::MAX,
-            },
-        )
-        .map_err(|error| artifact_invalid_error(error.to_string()))?;
+        let tokenizer = shared_tokenizer(&tokenizer_path, catalog_tokenizer_config(backend)?)
+            .map_err(|error| artifact_invalid_error(error.to_string()))?;
         profile
             .validate_readout(&tokenizer)
             .map_err(|error| artifact_invalid_error(error.to_string()))?;

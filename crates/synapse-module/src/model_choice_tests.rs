@@ -1,0 +1,309 @@
+//! Which model answers a request, what a model from the settings refuses, and
+//! how a failed load, an unload and a cold load behave.
+
+use super::catalog_request_tests::installed_catalog_boundary_state;
+use super::*;
+use crate::catalog_lane_tests::install_record;
+use crate::catalog_runtime_tests::isolated_catalog_state;
+
+const GTE: &str = "gte-modernbert-base";
+const QWEN: &str = "qwen3-embedding-0.6b";
+const PRELOAD: &str = "stuck-model";
+
+/// A module with one model from the settings, for `task`.
+fn preload_state(label: &str, task: &str, profile: bool) -> (PathBuf, Arc<ModuleState>) {
+    let (root, state) = isolated_catalog_state(label, true);
+    let mut spec = stuck_model_spec();
+    spec.task = task.into();
+    if profile {
+        spec.engine_identity
+            .build_flags
+            .insert("profile".into(), "test".into());
+    }
+    state.runtime.catalog.lock().unwrap().insert(
+        PRELOAD.into(),
+        ModelSlot {
+            spec,
+            loaded: None,
+            state: ModelRuntimeState::Unloaded,
+            notify: Arc::new(Notify::new()),
+            last_cold_load_ms: None,
+        },
+    );
+    (root, state)
+}
+
+fn load_tasks(state: &ModuleState) -> usize {
+    state
+        .runtime
+        .model_load_tasks
+        .load(std::sync::atomic::Ordering::SeqCst)
+}
+
+fn take_loaded(state: &ModuleState, lane: &str) {
+    let mut slots = state.runtime.catalog.lock().unwrap();
+    let slot = slots.get_mut(lane).unwrap();
+    slot.loaded = None;
+    slot.state = ModelRuntimeState::Unloaded;
+}
+
+/// The preferred default finishes its download while a request without a model
+/// name is between its tokens and its engine. The tokens belong to the model
+/// that was the default before, so that one has to answer.
+#[test]
+fn a_download_between_tokenizing_and_serving_does_not_switch_the_model() {
+    let (root, state) = installed_catalog_boundary_state(GTE, "metal");
+    let served = model_slot_snapshot(&state.runtime, "gte-modernbert-base-metal")
+        .unwrap()
+        .spec
+        .fingerprint;
+    let (tokenized, resolve) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    *state.runtime.tokenized_gate.lock().unwrap() = Some((tokenized.clone(), resolve.clone()));
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let reply = runtime.block_on(async {
+        let request = tokio::spawn(embed_query(state.clone(), json!({"text": "a a"})));
+        tokenized.notified().await;
+        let preferred = state.runtime.release_catalog.entry(QWEN).unwrap();
+        install_record(&state, preferred, "metal");
+        let default =
+            catalog_default::chosen_lane(&state, None, ModelTask::Embed, None, None).unwrap();
+        assert_eq!(default.as_deref(), Some("qwen3-embedding-0.6b-metal"));
+        resolve.notify_one();
+        response_result(request.await.unwrap(), "embed.query")
+    });
+    assert_eq!(reply["fingerprint"], json!(served), "{reply}");
+    drop(runtime);
+    drop(state);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn a_preload_refuses_the_requests_of_another_task_before_it_loads() {
+    let (root, state) = preload_state("preload-task", "generate", false);
+    let query = json!({"model": PRELOAD, "text": "a"});
+    let batch = json!({"model": PRELOAD, "texts": ["a"]});
+    let pairs = json!({"model": PRELOAD, "query": "a", "candidates": ["a"]});
+    let mut replies = vec![
+        response_result(embed_query(state.clone(), query).await, "embed.query"),
+        response_result(embed_batch(state.clone(), batch).await, "embed.batch"),
+        response_result(rerank_score(state.clone(), pairs).await, "rerank.score"),
+    ];
+    state
+        .runtime
+        .catalog
+        .lock()
+        .unwrap()
+        .get_mut(PRELOAD)
+        .unwrap()
+        .spec
+        .task = "embed".into();
+    let prompt = json!({"model": PRELOAD, "prompt": "a", "max_tokens": 1});
+    replies.push(response_result(
+        microllm_oneshot(state.clone(), prompt).await,
+        "microllm.oneshot",
+    ));
+    for reply in replies {
+        assert_eq!(reply["error"]["code"], "artifact_invalid", "{reply}");
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert!(message.contains("is configured for task"), "{message}");
+    }
+    assert_eq!(load_tasks(&state), 0);
+    drop(state);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn a_preload_refuses_two_different_fingerprints() {
+    let (root, state) = preload_state("preload-fingerprints", "embed", false);
+    let query = |target: &str| {
+        let params = json!({"model": PRELOAD, "text": "a",
+            "required_fingerprint": "test-fingerprint", "target_fingerprint": target});
+        embed_query(state.clone(), params)
+    };
+    let refused = response_result(query("another").await, "embed.query");
+    assert_eq!(
+        refused["error"]["code"], "substitution_rejected",
+        "{refused}"
+    );
+    assert_eq!(load_tasks(&state), 0);
+    let accepted = response_result(query("test-fingerprint").await, "embed.query");
+    assert_eq!(accepted["error"]["code"], "model_loading", "{accepted}");
+    drop(state);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// A load that failed with an error that may be retried is tried again by the
+/// next request after the failure's wait. A permanent failure stays.
+#[tokio::test]
+async fn a_transient_load_failure_is_tried_again_after_its_wait() {
+    let (root, state) = preload_state("transient-load", "embed", true);
+    let runtime = &state.runtime;
+    let load = || async {
+        resolve_serving_model(
+            state.clone(),
+            Some(PRELOAD),
+            ModelTask::Embed,
+            None,
+            None,
+            Some(5_000),
+        )
+        .await
+        .err()
+        .expect("every load of this test fails")
+    };
+    let busy = WireOperationError::from_stable(StableError::engine_crashed(Some(60_000)), "busy");
+    *runtime.injected_load_failure.lock().unwrap() = Some(busy.clone());
+    assert_eq!(load().await, busy);
+    assert_eq!(load().await, busy);
+    assert_eq!(load_tasks(&state), 1, "its wait is not over");
+
+    let now = tokio::time::Instant::now();
+    let until = runtime
+        .failed_load_waits
+        .lock()
+        .unwrap()
+        .insert(PRELOAD.into(), now)
+        .expect("the failed load left its wait");
+    assert!(until > now + Duration::from_secs(30));
+    let broken = artifact_invalid_error("broken files");
+    *runtime.injected_load_failure.lock().unwrap() = Some(broken.clone());
+    assert_eq!(load().await, broken);
+    assert_eq!(load_tasks(&state), 2);
+    assert_eq!(load().await, broken);
+    assert_eq!(load_tasks(&state), 2, "a permanent failure stays");
+    drop(state);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_catalog_load_keeps_the_reason_of_a_full_gpu() {
+    let (root, state) = installed_catalog_boundary_state(GTE, "metal");
+    let lane = "gte-modernbert-base-metal";
+    *state.runtime.injected_load_failure.lock().unwrap() = Some(
+        worker_error::device_memory_exhausted("the GPU is full".into(), Some(250)),
+    );
+    let error = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(load_catalog_model_task(state.clone(), lane.into()))
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "engine_crashed");
+    assert_eq!(
+        error.details,
+        Some(json!({"reason": "device_memory_exhausted"}))
+    );
+    // Requests that waited for this load read the failure from the slot.
+    let slot = model_slot_snapshot(&state.runtime, lane).unwrap();
+    assert!(matches!(slot.state, ModelRuntimeState::Failed(kept) if kept == error));
+    drop(state);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// A removal that waits for the lane deletes its slot as soon as it can.
+#[test]
+fn an_unload_answers_before_a_waiting_removal_deletes_the_lane() {
+    let (root, state) = installed_catalog_boundary_state(GTE, "metal");
+    let lane = "gte-modernbert-base-metal";
+    let removal = async {
+        let _lifecycle = catalog_lane_lock(&state.runtime, lane).lock_owned().await;
+        state.runtime.catalog.lock().unwrap().remove(lane);
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (reply, ()) = runtime.block_on(async {
+        tokio::join!(
+            model_unload(state.clone(), json!({"model_id": lane})),
+            removal
+        )
+    });
+    let reply = response_result(reply, "model.unload");
+    assert_eq!(reply["state"], "unloaded", "{reply}");
+    assert!(model_slot_snapshot(&state.runtime, lane).is_none());
+    drop(state);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn unloading_unknown_models_leaves_nothing_behind() {
+    let (root, state) = isolated_catalog_state("unknown-unloads", true);
+    for id in ["gone-1", "gone-2"] {
+        let reply = model_unload(state.clone(), json!({"model_id": id})).await;
+        let reply = response_result(reply, "model.unload");
+        assert_eq!(reply["error"]["code"], "unknown_model");
+    }
+    assert!(state.runtime.catalog_locks.lock().unwrap().is_empty());
+    drop(state);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// The preflight, the check of the files and the load ask for the tokenizer with
+/// the same settings, so a cold request parses the file once.
+#[test]
+fn a_cold_lane_takes_the_tokenizer_of_its_first_request() {
+    let (root, state) = installed_catalog_boundary_state(QWEN, "metal");
+    let lane = "qwen3-embedding-0.6b-metal";
+    take_loaded(&state, lane);
+    let sequences = request_tokenization::preflight_catalog_sequences(
+        &state,
+        Some(lane),
+        None,
+        None,
+        None,
+        &["a a"],
+    )
+    .unwrap();
+    let (entry, backend) = resolved_catalog_lane(&state.runtime, lane).unwrap();
+    let spec = catalog_lane_spec(&state, entry, backend, true).unwrap();
+    let owned = stored_owned_profile(&spec).unwrap();
+    let path = state
+        .model_cache
+        .blob_path(&entry.backend_files("metal")["tokenizer"].sha256);
+    let loaded = shared_tokenizer(&path, loaded_tokenizer_config(&spec, owned.as_ref())).unwrap();
+    assert!(Arc::ptr_eq(&sequences.tokenizer, &loaded));
+
+    for entry in &state.runtime.release_catalog.models {
+        for backend in &entry.backends {
+            if entry.task == "transcribe" {
+                continue;
+            }
+            let spec = catalog_lane_spec(&state, entry, backend, false).unwrap();
+            let owned = stored_owned_profile(&spec).unwrap();
+            assert_eq!(
+                catalog_tokenizer_config(backend).unwrap().max_tokens,
+                loaded_tokenizer_config(&spec, owned.as_ref()).max_tokens,
+                "{}",
+                spec.model_id
+            );
+        }
+    }
+    drop(state);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_rerank_over_the_token_budget_is_refused_before_its_model_loads() {
+    let (root, mut state) =
+        installed_catalog_boundary_state("gte-reranker-modernbert-base", "metal");
+    let inner = Arc::get_mut(&mut state).unwrap();
+    Arc::get_mut(&mut inner.runtime).unwrap().inline.max_tokens = 13;
+    let lane = "gte-reranker-modernbert-base-metal";
+    take_loaded(&state, lane);
+    let request = json!({"model": lane, "query": "a a", "candidates": ["a", "a a a"]});
+    let reply = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(rerank_score(state.clone(), request));
+    let error = &response_result(reply, "rerank.score")["error"];
+    assert_eq!(error["code"], "request_too_large", "{error}");
+    // Each pair is [CLS] query [SEP] candidate [SEP].
+    assert_eq!(
+        error["details"],
+        json!({"tokens": 6 + 8, "max_tokens": 13, "candidates": 2, "max_candidates": 64})
+    );
+    assert_eq!(load_tasks(&state), 0);
+    let slot = model_slot_snapshot(&state.runtime, lane).unwrap();
+    assert!(matches!(slot.state, ModelRuntimeState::Unloaded));
+    drop(state);
+    let _ = fs::remove_dir_all(root);
+}

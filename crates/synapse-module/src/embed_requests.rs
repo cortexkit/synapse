@@ -70,12 +70,8 @@ pub(crate) struct EmbedBatchItem {
 }
 
 pub(crate) async fn embed_query(state: Arc<ModuleState>, params: Value) -> HandlerOutcome {
-    let _pause_guard = match lane_pause::admit_params(&state, &params, ModelTask::Embed) {
-        Ok(guard) => guard,
-        Err(error) => return result_outcome(error_payload(&state, error)),
-    };
     let request_started = tokio::time::Instant::now();
-    let params: EmbedQueryParams = match serde_json::from_value(params) {
+    let mut params: EmbedQueryParams = match serde_json::from_value(params) {
         Ok(params) => params,
         Err(error) => {
             return channel_error(
@@ -83,6 +79,16 @@ pub(crate) async fn embed_query(state: Arc<ModuleState>, params: Value) -> Handl
                 format!("invalid embed.query params: {error}"),
             )
         }
+    };
+    let _pause_guard = match catalog_default::pin_request(
+        &state,
+        ModelTask::Embed,
+        &mut params.model,
+        params.required_fingerprint.as_deref(),
+        params.target_fingerprint.as_deref(),
+    ) {
+        Ok(guard) => guard,
+        Err(error) => return result_outcome(error_payload(&state, error)),
     };
     let params = Arc::new(params);
     let catalog_sequences = match preflight_catalog(
@@ -207,13 +213,9 @@ pub(crate) fn sha256_text(text: &str) -> String {
 }
 
 pub(crate) async fn embed_batch(state: Arc<ModuleState>, params: Value) -> HandlerOutcome {
-    let _pause_guard = match lane_pause::admit_params(&state, &params, ModelTask::Embed) {
-        Ok(guard) => guard,
-        Err(error) => return result_outcome(error_payload(&state, error)),
-    };
     let resolution_started = Instant::now();
     let request_started = tokio::time::Instant::now();
-    let params: EmbedBatchParams = match serde_json::from_value(params) {
+    let mut params: EmbedBatchParams = match serde_json::from_value(params) {
         Ok(params) => params,
         Err(error) => {
             return channel_error(
@@ -229,6 +231,16 @@ pub(crate) async fn embed_batch(state: Arc<ModuleState>, params: Value) -> Handl
     if items.is_empty() {
         return channel_error("invalid_request", "embed.batch requires at least one item");
     }
+    let _pause_guard = match catalog_default::pin_request(
+        &state,
+        ModelTask::Embed,
+        &mut params.model,
+        params.required_fingerprint.as_deref(),
+        params.target_fingerprint.as_deref(),
+    ) {
+        Ok(guard) => guard,
+        Err(error) => return result_outcome(error_payload(&state, error)),
+    };
     let items = Arc::new(items);
     let catalog_sequences = match preflight_catalog(
         &state,
@@ -255,34 +267,24 @@ pub(crate) async fn embed_batch(state: Arc<ModuleState>, params: Value) -> Handl
             return result_outcome(error_payload(&state, error));
         }
     };
-    if params
+    let catalog_lane = params
         .model
         .as_deref()
-        .is_none_or(|id| state.runtime.release_catalog.is_reserved_id(id))
+        .and_then(|lane| resolved_catalog_lane(&state.runtime, lane));
+    if let Some((entry, backend)) =
+        catalog_lane.filter(|_| items.len() > state.runtime.inline.max_items)
     {
-        let (entry, backend) = match select_catalog_lane(
-            &state,
-            params.model.as_deref(),
-            ModelTask::Embed,
-            params.required_fingerprint.as_deref(),
-            params.target_fingerprint.as_deref(),
-        ) {
-            Ok(lane) => lane,
-            Err(e) => return result_outcome(error_payload(&state, e)),
+        let (entry, backend) = (entry.clone(), backend.clone());
+        let batch = CatalogEmbedBatch {
+            items,
+            sequences: catalog_sequences,
+            constraints: EmbedConstraints {
+                target_fingerprint: params.target_fingerprint,
+                required_fingerprint: params.required_fingerprint,
+                required_epoch: params.required_epoch,
+            },
         };
-        if items.len() > state.runtime.inline.max_items {
-            let batch = CatalogEmbedBatch {
-                items,
-                sequences: catalog_sequences,
-                constraints: EmbedConstraints {
-                    target_fingerprint: params.target_fingerprint,
-                    required_fingerprint: params.required_fingerprint,
-                    required_epoch: params.required_epoch,
-                },
-            };
-            return submit_catalog_embed_job(state, entry, backend, params.request_key, batch)
-                .await;
-        }
+        return submit_catalog_embed_job(state, entry, backend, params.request_key, batch).await;
     }
 
     let request_deadline = request_started

@@ -19,7 +19,7 @@ use std::{
 use synapse_core::StableError;
 use synapse_store::JobRecord;
 
-use crate::WireOperationError;
+use crate::{RuntimeState, WireOperationError};
 
 /// The tokio deadline matching the record's wall-clock execution TTL. A record
 /// without one has ended, so its time is over.
@@ -65,6 +65,39 @@ impl Drop for JobTextReservation {
     fn drop(&mut self) {
         self.held.fetch_sub(self.bytes, Ordering::Relaxed);
     }
+}
+
+/// Names a job as a user of its catalog model, so that a removal of the model
+/// waits for the job or reports it.
+pub(crate) struct CatalogJob {
+    runtime: Arc<RuntimeState>,
+    job_id: String,
+}
+
+impl CatalogJob {
+    pub(crate) fn register(runtime: &Arc<RuntimeState>, job_id: &str, catalog_id: &str) -> Self {
+        let mut jobs = runtime.catalog_jobs.lock().expect("catalog jobs");
+        jobs.insert(job_id.to_owned(), catalog_id.to_owned());
+        drop(jobs);
+        Self {
+            runtime: Arc::clone(runtime),
+            job_id: job_id.to_owned(),
+        }
+    }
+}
+
+impl Drop for CatalogJob {
+    fn drop(&mut self) {
+        let mut jobs = self.runtime.catalog_jobs.lock().expect("catalog jobs");
+        jobs.remove(&self.job_id);
+    }
+}
+
+/// What a new job holds from its admission until its task ends.
+pub(crate) struct JobHold {
+    pub(crate) _texts: JobTextReservation,
+    /// `None` for a model from the settings, which nobody can remove.
+    pub(crate) _model: Option<CatalogJob>,
 }
 
 /// Reported when a job's attempt finishes after the job had already ended,

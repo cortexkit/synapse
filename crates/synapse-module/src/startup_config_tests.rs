@@ -719,5 +719,8 @@ mod embed_job_runtime_tests;
 mod inference_params_tests;
 #[path = "model_cache_operations_tests.rs"]
 mod model_cache_operations_tests;
+#[cfg(unix)]
+#[path = "model_choice_tests.rs"]
+mod model_choice_tests;
 #[path = "model_loading_tests.rs"]
 mod model_loading_tests;

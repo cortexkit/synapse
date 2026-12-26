@@ -115,7 +115,8 @@ fn catalog_transcribe_lane_refuses_embed_and_rerank_before_token_length_checks()
         for query in [None, Some("query")] {
             let error =
                 preflight_catalog_sequences(&state, Some(&model), None, None, query, &[&oversized])
-                    .unwrap_err();
+                    .err()
+                    .unwrap();
             assert_eq!(error.code, "invalid_request");
             assert_eq!(
                 error.details.as_ref().unwrap()["catalog_task"],
@@ -384,13 +385,81 @@ async fn catalog_transcribe_models_download_installs_checksum_pinned_files_witho
     assert!(current_catalog_install(&state, entry, "metal")
         .unwrap()
         .is_some());
-    let slot = model_slot_snapshot(&state.runtime, &format!("{SPEECH}-metal")).unwrap();
-    assert_eq!(slot.spec.task, "transcribe");
-    assert!(slot.loaded.is_none());
+    let status = response_result(
+        model_status(
+            state.clone(),
+            json!({"model_id": format!("{SPEECH}-metal")}),
+        )
+        .await,
+        "model.status",
+    );
+    assert_eq!(status["task"], "transcribe");
+    assert_eq!(status["state"], "unloaded");
     assert_eq!(
-        slot.spec.fingerprint.0,
+        status["fingerprint"],
         entry.backend("metal").unwrap().fingerprint
     );
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Both speech models serve from engines outside the model slots. Their rows
+/// have the same shape, and their state is that of the engine.
+#[tokio::test]
+async fn both_speech_models_are_listed_with_the_state_of_their_engine() {
+    const NAME_LIST: &str = catalog::qwen_asr::MODEL;
+    let (root, state) = isolated_catalog_state("speech-inventory", true);
+    let lanes = [SPEECH, NAME_LIST].map(|id| format!("{id}-metal"));
+    let status = |lane: &str| model_status(state.clone(), json!({"model_id": lane}));
+    let unknown = response_result(status(&lanes[1]).await, "model.status");
+    assert_eq!(unknown["error"]["code"], "unknown_model");
+    for id in [SPEECH, NAME_LIST] {
+        let entry = state.runtime.release_catalog.entry(id).unwrap();
+        install_record(&state, entry, "metal");
+    }
+    let row = |lane: &str| {
+        let listed = models_list_payload(&state);
+        let rows = listed["models"].as_array().expect("rows").clone();
+        rows.into_iter()
+            .find(|row| row["model_id"] == lane)
+            .unwrap_or_else(|| panic!("{lane} is not listed"))
+    };
+    let fields = |row: &Value| row.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(fields(&row(&lanes[0])), fields(&row(&lanes[1])));
+    for (lane, id) in lanes.iter().zip([SPEECH, NAME_LIST]) {
+        let backend = state.runtime.release_catalog.entry(id).unwrap();
+        let backend = backend.backend("metal").unwrap();
+        let listed = row(lane);
+        assert_eq!(listed["state"], "unloaded");
+        assert_eq!(listed["fingerprints"], json!([backend.fingerprint]));
+        assert_eq!(listed["max_duration_ms"], 600_000);
+        assert_eq!(listed["self_check"]["state"], "pending");
+        assert!(listed.get("max_tokens").is_none(), "{listed}");
+        let answer = response_result(status(lane).await, "model.status");
+        assert_eq!(
+            answer,
+            json!({
+                "module_generation": state.module_generation, "model_id": lane,
+                "fingerprint": backend.fingerprint, "state": "unloaded",
+                "engine": backend.engine, "task": "transcribe",
+            })
+        );
+        media_jobs::track_load(&state.runtime, lane, || {
+            assert_eq!(row(lane)["state"], "loading");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(row(lane)["state"], "ready");
+        media_jobs::forget_engine(&state.runtime, lane);
+        assert_eq!(row(lane)["state"], "unloaded");
+        let failure = transient_model_load_error("no engine");
+        let _ = media_jobs::track_load(&state.runtime, lane, || Err::<(), _>(failure.clone()));
+        let answer = response_result(status(lane).await, "model.status");
+        assert_eq!(answer["state"], "failed");
+        assert_eq!(answer["error"], serde_json::to_value(&failure).unwrap());
+    }
+    let admission = response_result(admission_status(state.clone()).await, "admission.status");
+    assert_eq!(admission["catalog_lanes"], 2);
     drop(state);
     fs::remove_dir_all(root).unwrap();
 }

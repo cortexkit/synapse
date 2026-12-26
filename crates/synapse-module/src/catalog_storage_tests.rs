@@ -147,7 +147,8 @@ async fn a_model_file_that_cannot_be_read_is_kept() {
         None,
         &["hello"],
     )
-    .unwrap_err();
+    .err()
+    .unwrap();
     let loading = ensure_catalog_lane_ready(state.clone(), entry.clone(), backend, None)
         .await
         .err()

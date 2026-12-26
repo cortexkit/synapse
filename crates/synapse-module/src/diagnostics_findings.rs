@@ -83,11 +83,13 @@ fn inputs(state: &ModuleState, generated_at_ms: u64, read: EngineRead) -> Result
     state.store.storage_health_inputs().map_err(|_| ())?;
     let mut failed_checks = Vec::new();
     let mut quarantined = Vec::new();
-    let mut lanes = registered_model_slots(state);
-    lanes.sort_by(|a, b| a.spec.model_id.cmp(&b.spec.model_id));
-    for slot in lanes {
-        let lane_id = &slot.spec.model_id;
-        if let Some((entry, backend)) = resolved_catalog_lane(&state.runtime, lane_id) {
+    let mut models = Installed::read(state)
+        .and_then(|installed| inventory(state, &installed))
+        .map_err(|_| ())?;
+    models.sort_by_key(InventoryModel::model_id);
+    for model in models {
+        let lane_id = model.model_id();
+        if let Some((entry, backend)) = resolved_catalog_lane(&state.runtime, &lane_id) {
             let check = catalog_self_check_projection(state, entry, backend).map_err(|_| ())?;
             if check["state"] == "failed" {
                 let checked_at_ms = check["checked_at_ms"].as_u64();
@@ -97,6 +99,10 @@ fn inputs(state: &ModuleState, generated_at_ms: u64, read: EngineRead) -> Result
                 ));
             }
         }
+        // Speech workers have no model slot; their rests are added below.
+        let InventoryModel::Text(slot) = model else {
+            continue;
+        };
         let active = slot
             .loaded
             .as_ref()
@@ -111,7 +117,6 @@ fn inputs(state: &ModuleState, generated_at_ms: u64, read: EngineRead) -> Result
             ));
         }
     }
-    // Speech workers belong to the media lanes and have no loaded model slot.
     for lane_id in media_jobs::resting_lanes(&state.runtime) {
         quarantined.push((
             generated_at_ms,

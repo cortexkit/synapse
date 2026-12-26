@@ -101,14 +101,19 @@ struct ModelUnloadParams {
     model_id: String,
 }
 
-impl RuntimeState {
-    pub(crate) fn default_model_id(&self) -> Option<String> {
-        self.catalog
-            .lock()
-            .ok()
-            .and_then(|catalog| catalog.keys().next().cloned())
+impl ModelSlot {
+    pub(crate) fn snapshot(&self) -> ModelSlotSnapshot {
+        ModelSlotSnapshot {
+            spec: self.spec.clone(),
+            loaded: self.loaded.clone(),
+            state: self.state.clone(),
+            notify: Arc::clone(&self.notify),
+            last_cold_load_ms: self.last_cold_load_ms,
+        }
     }
+}
 
+impl RuntimeState {
     pub(crate) fn loaded_models(&self) -> Vec<Arc<EmbeddingModel>> {
         self.catalog
             .lock()
@@ -153,12 +158,7 @@ pub(crate) fn model_slot_snapshot(
         .lock()
         .ok()?
         .get(model_id)
-        .map(|slot| ModelSlotSnapshot {
-            spec: slot.spec.clone(),
-            loaded: slot.loaded.clone(),
-            state: slot.state.clone(),
-            notify: Arc::clone(&slot.notify),
-        })
+        .map(ModelSlot::snapshot)
 }
 
 pub(crate) fn set_model_slot_state(
@@ -249,16 +249,30 @@ pub(crate) fn register_runtime_catalog_model(
     }
 }
 
-fn model_status_payload(module_generation: u64, slot: &ModelSlotSnapshot) -> Value {
+fn model_status_payload(module_generation: u64, model: &InventoryModel<'_>) -> Value {
+    let (fingerprint, state, engine, task) = match model {
+        InventoryModel::Text(slot) => (
+            &slot.spec.fingerprint.0,
+            &slot.state,
+            &slot.spec.engine,
+            &slot.spec.task,
+        ),
+        InventoryModel::Speech(lane) => (
+            &lane.backend.fingerprint,
+            &lane.state,
+            &lane.backend.engine,
+            &lane.entry.task,
+        ),
+    };
     let mut payload = json!({
         "module_generation": module_generation,
-        "model_id": slot.spec.model_id,
-        "fingerprint": slot.spec.fingerprint,
-        "state": model_runtime_state_name(&slot.state),
-        "engine": slot.spec.engine,
-        "task": slot.spec.task,
+        "model_id": model.model_id(),
+        "fingerprint": fingerprint,
+        "state": model_runtime_state_name(state),
+        "engine": engine,
+        "task": task,
     });
-    if let ModelRuntimeState::Failed(error) = &slot.state {
+    if let ModelRuntimeState::Failed(error) = state {
         payload["error"] = serde_json::to_value(error).expect("model error serializes");
     }
     payload
@@ -286,9 +300,12 @@ pub(crate) async fn model_status(state: Arc<ModuleState>, params: Value) -> Hand
             Ok(None) => channel_error("invalid_request", "unknown or expired job_id"),
             Err(error) => channel_error("store_failure", error.to_string()),
         },
-        (None, Some(model_id)) => match model_slot_snapshot(&state.runtime, &model_id) {
-            Some(slot) => result_outcome(model_status_payload(state.module_generation, &slot)),
-            None => result_outcome(error_payload(&state, catalog_unknown(&model_id))),
+        (None, Some(model_id)) => match inventory_model(&state, &model_id) {
+            Ok(Some(model)) => {
+                result_outcome(model_status_payload(state.module_generation, &model))
+            }
+            Ok(None) => result_outcome(error_payload(&state, catalog_unknown(&model_id))),
+            Err(error) => result_outcome(error_payload(&state, error)),
         },
         _ => channel_error(
             "invalid_request",
@@ -331,11 +348,11 @@ pub(crate) async fn model_unload(state: Arc<ModuleState>, params: Value) -> Hand
             ),
         ));
     }
-    let lane_lock = catalog_lane_lock(&state.runtime, &params.model_id);
     let catalog_lane = resolved_catalog_lane(&state.runtime, &params.model_id).is_some();
     // Unload never waits: an in-flight inference (including one whose caller
     // has gone but whose reply is still draining) holds the serving gate.
     let catalog_guards = if catalog_lane {
+        let lane_lock = catalog_lane_lock(&state.runtime, &params.model_id);
         match lane_lock.try_lock_owned().ok().and_then(|guard| {
             lane_serving_gate(&state.runtime, &params.model_id)
                 .try_write_owned()
@@ -392,7 +409,9 @@ pub(crate) async fn model_unload(state: Arc<ModuleState>, params: Value) -> Hand
             ),
         ));
     }
-    if let Some(loaded) = snapshot.loaded {
+    // Held until the reply is built: a removal that waits for the lane deletes
+    // its slot, which the reply still reads.
+    let _catalog_guards = if let Some(loaded) = snapshot.loaded {
         if resolved_catalog_lane(&state.runtime, &params.model_id).is_some()
             && Arc::strong_count(&loaded) > 2
         {
@@ -412,10 +431,9 @@ pub(crate) async fn model_unload(state: Arc<ModuleState>, params: Value) -> Hand
                 ModelRuntimeState::Unloaded,
             );
         }
-        let invocation_guards = catalog_guards;
+        // The task owns the guards while it unloads, even if the caller has gone.
         let unload = tokio::task::spawn_blocking(move || {
-            let _invocation_guards = invocation_guards;
-            unload_embedding_model_blocking(loaded)
+            unload_embedding_model_blocking(loaded).map(|()| catalog_guards)
         })
         .await
         .map_err(|error| {
@@ -425,12 +443,14 @@ pub(crate) async fn model_unload(state: Arc<ModuleState>, params: Value) -> Hand
             )
         });
         match unload {
-            Ok(Ok(())) => {}
+            Ok(Ok(guards)) => guards,
             Ok(Err(error)) | Err(error) => {
                 return result_outcome(error_payload(&state, error));
             }
         }
-    }
+    } else {
+        catalog_guards
+    };
     if !catalog_lane {
         set_model_slot_state(
             &state.runtime,
@@ -440,7 +460,8 @@ pub(crate) async fn model_unload(state: Arc<ModuleState>, params: Value) -> Hand
     }
     let slot = model_slot_snapshot(&state.runtime, &params.model_id)
         .expect("unloaded model remains registered");
-    result_outcome(model_status_payload(state.module_generation, &slot))
+    let model = InventoryModel::Text(Box::new(slot));
+    result_outcome(model_status_payload(state.module_generation, &model))
 }
 
 pub(crate) async fn resolve_model_for_request(
@@ -465,34 +486,16 @@ async fn resolve_model_for_request_inner(
     requested: Option<&str>,
     task: ModelTask,
 ) -> Result<Arc<EmbeddingModel>, WireOperationError> {
-    let model_id = if let Some(requested) = requested {
-        requested.to_string()
-    } else {
-        let has_known_task = state
-            .runtime
-            .catalog
-            .lock()
-            .ok()
-            .map(|catalog| catalog.values().any(|slot| slot.spec.task == task.as_str()))
-            .unwrap_or(false);
-        if has_known_task {
-            return Err(WireOperationError::from_stable(
-                StableError::probe_required(),
-                format!(
-                    "task '{}' has no default model; specify a model id",
-                    task.as_str()
-                ),
-            ));
-        }
-        let Some(default_model_id) = state.runtime.default_model_id() else {
-            return Err(WireOperationError::from_stable(
-                StableError::probe_required(),
-                "synapse requests require a registered model",
-            ));
-        };
-        default_model_id
+    let Some(model_id) = requested else {
+        return Err(WireOperationError::from_stable(
+            StableError::probe_required(),
+            format!(
+                "task '{}' has no default model; specify a model id",
+                task.as_str()
+            ),
+        ));
     };
-    let Some(snapshot) = model_slot_snapshot(&state.runtime, &model_id) else {
+    let Some(snapshot) = model_slot_snapshot(&state.runtime, model_id) else {
         return Err(WireOperationError::from_stable(
             StableError::new(
                 synapse_core::StableErrorCode::UnknownModel,
@@ -508,17 +511,8 @@ async fn resolve_model_for_request_inner(
     };
     match (&snapshot.state, snapshot.loaded) {
         (ModelRuntimeState::Ready, Some(model)) => Ok(model),
-        (ModelRuntimeState::Failed(error), _) if error.class == ErrorClass::Permanent => {
-            Err(error.clone())
-        }
-        (ModelRuntimeState::Validating | ModelRuntimeState::Loading, _) => {
-            Err(WireOperationError::from_stable(
-                StableError::model_loading(Some(250)),
-                format!("model '{model_id}' is loading"),
-            ))
-        }
         _ => {
-            begin_background_catalog_load(Arc::clone(&state), model_id.clone());
+            begin_background_catalog_load(&state, model_id)?;
             Err(WireOperationError::from_stable(
                 StableError::model_loading(Some(250)),
                 format!("model '{model_id}' is loading"),
@@ -527,37 +521,43 @@ async fn resolve_model_for_request_inner(
     }
 }
 
-fn begin_background_catalog_load(state: Arc<ModuleState>, model_id: String) {
-    let should_spawn = {
-        let Ok(mut catalog) = state.runtime.catalog.lock() else {
-            return;
+/// Starts to load a model from the settings, unless it is loaded or loading. A
+/// failed load is answered with its error instead: for good if it was permanent,
+/// and otherwise until its own wait is over.
+fn begin_background_catalog_load(
+    state: &Arc<ModuleState>,
+    model_id: &str,
+) -> Result<(), WireOperationError> {
+    {
+        let mut catalog = state.runtime.catalog.lock().expect("runtime catalog");
+        let Some(slot) = catalog.get_mut(model_id) else {
+            return Ok(());
         };
-        let Some(slot) = catalog.get_mut(&model_id) else {
-            return;
-        };
-        if slot.loaded.is_some()
-            || matches!(
-                slot.state,
-                ModelRuntimeState::Validating
-                    | ModelRuntimeState::Loading
-                    | ModelRuntimeState::Ready
-            )
-        {
-            false
-        } else {
+        if let ModelRuntimeState::Failed(error) = &slot.state {
+            let waiting = state
+                .runtime
+                .failed_load_waits
+                .lock()
+                .expect("failed load waits")
+                .get(model_id)
+                .is_some_and(|until| tokio::time::Instant::now() < *until);
+            if waiting || error.class == ErrorClass::Permanent {
+                return Err(error.clone());
+            }
             if diagnostics_findings::cached_quarantine(&slot.state) {
                 state.runtime.findings_changed.notify_one();
             }
-            slot.state = ModelRuntimeState::Loading;
-            slot.notify.notify_waiters();
-            true
+        } else if slot.loaded.is_some() || !matches!(slot.state, ModelRuntimeState::Unloaded) {
+            return Ok(());
         }
-    };
-    if should_spawn {
-        tokio::spawn(async move {
-            let _ = load_catalog_model_task(state, model_id).await;
-        });
+        slot.state = ModelRuntimeState::Loading;
+        slot.notify.notify_waiters();
     }
+    let (state, model_id) = (Arc::clone(state), model_id.to_string());
+    tokio::spawn(async move {
+        let _ = load_catalog_model_task(state, model_id).await;
+    });
+    Ok(())
 }
 
 pub(crate) async fn ensure_model_loaded_until(
@@ -574,9 +574,8 @@ pub(crate) async fn ensure_model_loaded_until(
     };
     match (&snapshot.state, snapshot.loaded.clone()) {
         (ModelRuntimeState::Ready, Some(model)) => Ok(model),
-        (ModelRuntimeState::Failed(error), _) => Err(error.clone()),
         _ => {
-            begin_background_catalog_load(Arc::clone(&state), model_id.to_string());
+            begin_background_catalog_load(&state, model_id)?;
             wait_for_model_loaded(&state.runtime, model_id, deadline, timeout_ms).await
         }
     }
@@ -677,7 +676,13 @@ pub(crate) async fn load_catalog_model_task(
     let ane_supervisor = direct_ane_supervisor(&state.runtime, &spec.engine);
     let is_catalog = state.runtime.release_catalog.is_reserved_id(&model_id);
     let fault_lane = model_id.clone();
+    #[cfg(test)]
+    let injected = state.runtime.injected_load_failure.lock().unwrap().take();
     let loaded = tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        if let Some(error) = injected {
+            return Err(error);
+        }
         if is_catalog {
             catalog_call_fault(&fault_lane, "load")?;
         }
@@ -709,11 +714,23 @@ pub(crate) async fn load_catalog_model_task(
         }
         Err(error) => {
             let error = if is_catalog {
-                WireOperationError::from_stable(
-                    StableError::engine_crashed(Some(250)),
-                    error.message,
-                )
+                // A resting worker says itself when it can be asked again.
+                let wait = error.retry_after_ms.unwrap_or(250);
+                WireOperationError {
+                    details: error.details,
+                    ..WireOperationError::from_stable(
+                        StableError::engine_crashed(Some(wait)),
+                        error.message,
+                    )
+                }
             } else {
+                let wait = Duration::from_millis(error.retry_after_ms.unwrap_or(0));
+                state
+                    .runtime
+                    .failed_load_waits
+                    .lock()
+                    .expect("failed load waits")
+                    .insert(model_id.clone(), tokio::time::Instant::now() + wait);
                 error
             };
             set_model_slot_state(
@@ -724,33 +741,4 @@ pub(crate) async fn load_catalog_model_task(
             Err(error)
         }
     }
-}
-
-pub(crate) fn registered_model_slots(state: &ModuleState) -> Vec<ModelSlotSnapshot> {
-    state
-        .runtime
-        .catalog
-        .lock()
-        .map(|catalog| {
-            catalog
-                .values()
-                .map(|slot| ModelSlotSnapshot {
-                    spec: slot.spec.clone(),
-                    loaded: slot.loaded.clone(),
-                    state: slot.state.clone(),
-                    notify: Arc::clone(&slot.notify),
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|slot| {
-            resolved_catalog_lane(&state.runtime, &slot.spec.model_id).is_none_or(|(e, b)| {
-                current_catalog_install(state, e, &b.backend)
-                    .ok()
-                    .flatten()
-                    .is_some()
-            })
-        })
-        .collect()
 }

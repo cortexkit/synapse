@@ -90,22 +90,22 @@ fn job_request_key(request_key: Option<String>) -> Result<String, HandlerOutcome
 }
 
 /// Records a job for this key and content, or finds the one that the key
-/// already has. Only a new job comes with a reservation; the caller has to
-/// start it and to keep the reservation until the job's task ends.
+/// already has. Only a new job comes with a hold; the caller has to start it and
+/// to keep the hold until the job's task ends.
 fn admit_embed_job(
     state: &ModuleState,
     model_id: &str,
     request_key: &str,
     digest: &str,
     items: &[EmbedBatchItem],
-) -> Result<(JobRecord, Option<embed_job::JobTextReservation>), HandlerOutcome> {
+) -> Result<(JobRecord, Option<embed_job::JobHold>), HandlerOutcome> {
     let now = now_ms();
     let text_bytes = items.iter().map(|item| item.text.len() as u64).sum::<u64>();
-    let reservation = state.runtime.embed_job_texts.reserve(text_bytes);
-    let admission = if reservation.is_some() {
-        // The store is part of every backup, so it gets counts and sizes only.
-        // The job reads its texts from memory; a restart fails it, so nothing
-        // needs them later.
+    let texts = state.runtime.embed_job_texts.reserve(text_bytes);
+    let admission = if texts.is_some() {
+        // Texts are private, so the store gets counts and sizes only. The job
+        // reads its texts from memory, and a restart fails it, so nothing needs
+        // them later.
         let params = json!({
             "model": model_id,
             "items": items.len(),
@@ -136,7 +136,14 @@ fn admit_embed_job(
         Ok(Some(JobAdmission::Admitted(record))) => {
             state.runtime.admission_telemetry.record_job_minted();
             log_job_admitted(model_id, &record.job_id);
-            Ok((record, reservation))
+            let model = resolved_catalog_lane(&state.runtime, model_id).map(|(entry, _)| {
+                embed_job::CatalogJob::register(&state.runtime, &record.job_id, &entry.id)
+            });
+            let hold = texts.map(|texts| embed_job::JobHold {
+                _texts: texts,
+                _model: model,
+            });
+            Ok((record, hold))
         }
         Ok(Some(JobAdmission::Existing(record))) => Ok((record, None)),
         Ok(None) => {
@@ -188,12 +195,12 @@ pub(crate) fn submit_embed_batch_job(
         &request_digest,
         &items,
     );
-    let (record, reservation) = match admitted {
+    let (record, hold) = match admitted {
         Ok(admitted) => admitted,
         Err(refusal) => return refusal,
     };
     let response = job_status_payload(&state, &record);
-    if let Some(reservation) = reservation {
+    if let Some(hold) = hold {
         let deadline = embed_job::execution_deadline(&record);
         let work = EmbedBatchJobWork {
             model,
@@ -202,7 +209,7 @@ pub(crate) fn submit_embed_batch_job(
             tokenized,
         };
         tokio::spawn(async move {
-            let _reservation = reservation;
+            let _hold = hold;
             execute_embed_batch_job(state, record.job_id, deadline, work).await;
         });
     }
@@ -755,8 +762,8 @@ pub(crate) async fn embed_result(state: Arc<ModuleState>, params: Value) -> Hand
 }
 
 /// Runs an admitted catalog embed job: readies its lane within the job's
-/// execution budget, executes it, and always finalizes the job record and its
-/// `catalog_jobs` registration, whatever the outcome.
+/// execution budget, executes it, and always finalizes the job record, whatever
+/// the outcome.
 pub(crate) async fn run_catalog_embed_job(
     state: Arc<ModuleState>,
     record: JobRecord,
@@ -813,15 +820,9 @@ pub(crate) async fn run_catalog_embed_job(
     }
     .await;
     match prepared {
-        Ok(work) => execute_embed_batch_job(state.clone(), job.clone(), deadline, work).await,
+        Ok(work) => execute_embed_batch_job(state, job, deadline, work).await,
         Err(e) => fail_job_with_wire_error(&state, &job, e.class == ErrorClass::Transient, e),
     }
-    state
-        .runtime
-        .catalog_jobs
-        .lock()
-        .expect("catalog jobs")
-        .remove(&job);
 }
 
 pub(crate) async fn submit_catalog_embed_job(
@@ -860,21 +861,20 @@ fn start_catalog_embed_job(
         &batch.constraints,
         &batch.items,
     );
-    let (record, reservation) =
+    let (record, hold) =
         admit_catalog_embed_job(&state, &entry, &backend, key, &digest, &batch.items)?;
     let response = job_status_payload(&state, &record);
-    if let Some(reservation) = reservation {
+    if let Some(hold) = hold {
         tokio::spawn(async move {
-            let _reservation = reservation;
+            let _hold = hold;
             run_catalog_embed_job(state, record, entry, backend, batch, digest).await;
         });
     }
     Ok(result_outcome(response))
 }
 
-/// Records the job and registers it as a holder of its model, both under
-/// `catalog_disk`, so a removal either precedes the install check or finds the
-/// job. Blocks on that lock.
+/// Checks the install and admits the job, both under `catalog_disk`, so a
+/// removal either precedes the check or finds the job. Blocks on that lock.
 fn admit_catalog_embed_job(
     state: &ModuleState,
     entry: &catalog::CatalogEntry,
@@ -882,7 +882,7 @@ fn admit_catalog_embed_job(
     key: &str,
     digest: &str,
     items: &[EmbedBatchItem],
-) -> Result<(JobRecord, Option<embed_job::JobTextReservation>), HandlerOutcome> {
+) -> Result<(JobRecord, Option<embed_job::JobHold>), HandlerOutcome> {
     let lane = backend.lane_id(&entry.id);
     let _disk = state
         .runtime
@@ -898,14 +898,5 @@ fn admit_catalog_embed_job(
     ) {
         return Err(result_outcome(error_payload(state, e)));
     }
-    let (record, reservation) = admit_embed_job(state, &lane, key, digest, items)?;
-    if reservation.is_some() {
-        state
-            .runtime
-            .catalog_jobs
-            .lock()
-            .expect("catalog jobs")
-            .insert(record.job_id.clone(), entry.id.clone());
-    }
-    Ok((record, reservation))
+    admit_embed_job(state, &lane, key, digest, items)
 }

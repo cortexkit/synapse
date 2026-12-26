@@ -193,6 +193,21 @@ pub(crate) struct CatalogAwareModelSpec {
     pub(crate) worker_load_context: WorkerLoadContext,
 }
 
+/// The settings a model's tokenizer is loaded with. For a catalog lane they are
+/// those of [`catalog_tokenizer_config`].
+pub(crate) fn loaded_tokenizer_config(
+    spec: &StoredModelConfig,
+    owned: Option<&OwnedCatalogConfig>,
+) -> TokenizerConfig {
+    TokenizerConfig {
+        max_tokens: if release_profile(&spec.engine_identity).is_some() {
+            usize::MAX
+        } else {
+            owned_tokenizer_max_tokens(spec.max_tokens, owned)
+        },
+    }
+}
+
 pub(crate) fn load_catalog_model_blocking(
     spec: CatalogAwareModelSpec,
     model_cache: Arc<ModelCache>,
@@ -233,13 +248,7 @@ pub(crate) fn load_catalog_model_blocking(
     };
     let tokenizer = shared_tokenizer(
         &tokenizer_path.path,
-        TokenizerConfig {
-            max_tokens: if release_profile(&spec.engine_identity).is_some() {
-                usize::MAX
-            } else {
-                owned_tokenizer_max_tokens(spec.max_tokens, owned_profile.as_ref())
-            },
-        },
+        loaded_tokenizer_config(&spec, owned_profile.as_ref()),
     )
     .map_err(|error| artifact_invalid_error(error.to_string()))?;
     if let Some(id) = release_profile(&spec.engine_identity) {

@@ -274,6 +274,13 @@ struct RuntimeState {
     fast_path_gate: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
     #[cfg(test)]
     resolver_ready_delay: Mutex<Option<Duration>>,
+    /// Fails the next model load instead of starting an engine.
+    #[cfg(test)]
+    injected_load_failure: Mutex<Option<WireOperationError>>,
+    /// Holds a request between tokenizing for its catalog lane and resolving
+    /// the lane's model.
+    #[cfg(test)]
+    tokenized_gate: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
     download_locks: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
     download_bytes: Mutex<BTreeMap<String, (u64, u64)>>,
     download_timing: catalog_fetch::Timing,
@@ -334,6 +341,9 @@ struct RuntimeState {
     unwritten_download_failures: catalog_download_job::UnwrittenFailures,
     lane_pause: lane_pause::LanePause,
     catalog: Arc<Mutex<BTreeMap<String, ModelSlot>>>,
+    /// Until when a model from the settings isn't loaded again, for models
+    /// whose last load failed with an error that may be retried.
+    failed_load_waits: Mutex<BTreeMap<String, tokio::time::Instant>>,
     admission_telemetry: Arc<AdmissionTelemetry>,
     activity_telemetry: Arc<ActivityTelemetry>,
 }
@@ -352,6 +362,7 @@ struct ModelSlotSnapshot {
     loaded: Option<Arc<EmbeddingModel>>,
     state: ModelRuntimeState,
     notify: Arc<Notify>,
+    last_cold_load_ms: Option<f64>,
 }
 
 #[derive(Default)]
@@ -599,6 +610,8 @@ mod embed_job_runtime;
 use embed_job_runtime::*;
 mod model_operations;
 use model_operations::*;
+mod model_inventory;
+use model_inventory::*;
 mod model_loading;
 pub use model_loading::llama_backend_contract_runtime_config;
 use model_loading::*;

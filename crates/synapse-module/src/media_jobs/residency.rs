@@ -81,7 +81,7 @@ pub(super) fn sweep(state: &ModuleState) {
             continue;
         };
 
-        super::forget_rest(runtime, &id);
+        super::forget_engine(runtime, &id);
         match lane.retire() {
             Ok(()) => {
                 tracing::info!(target: "lifecycle", lane_id = %id, idle_ms = idle.as_millis() as u64, "released idle speech host")

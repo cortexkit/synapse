@@ -1,8 +1,7 @@
-//! What a finished speech job leaves behind. A transcript is private and the
-//! store is part of every backup, so the transcript goes to a file in the
-//! media-audio folder, which backups leave out. The store keeps the file's
-//! size, hash and lifetime as an object row, so quota, expiry and cleanup treat
-//! it like a recording.
+//! What a finished speech job leaves behind. A transcript is private, so it goes
+//! to a file in the media-audio folder, beside its recording, and not into the
+//! store. The store keeps the file's size, hash and lifetime as an object row,
+//! so quota, expiry and cleanup treat it like a recording.
 use super::persistence::{check_deadline, db, directory, failure, is_object_id, mutate, new_id};
 use super::*;
 use crate::sqlite_integer::sql_i64;

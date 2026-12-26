@@ -53,172 +53,142 @@ pub(crate) fn recommended_batch_for_engine(
     }
 }
 
-pub(crate) fn recommended_batch_for_model(
-    spec: &StoredModelConfig,
-    max_tokens: Option<usize>,
-) -> Option<RecommendedBatch> {
-    if spec.task == "transcribe" {
-        None
-    } else {
-        recommended_batch_for_engine(&spec.engine, max_tokens.unwrap_or(spec.max_tokens))
+/// The row of a model from the settings, or of an embedding or reranking lane.
+fn text_model_row(state: &ModuleState, slot: ModelSlotSnapshot) -> Value {
+    let ModelSlotSnapshot {
+        spec,
+        loaded,
+        state: runtime_state,
+        last_cold_load_ms,
+        ..
+    } = slot;
+    let exec_info = loaded
+        .as_ref()
+        .map(|model| model.execution_info())
+        .unwrap_or_default();
+    let mut bucket_ladder = exec_info.buckets;
+    if let Some(buckets) = bucket_ladder.as_mut() {
+        buckets.sort_unstable();
+        buckets.dedup();
     }
+
+    let (max_tokens, max_tokens_source) = if release_profile(&spec.engine_identity).is_some() {
+        (8192, "manifest")
+    } else if let Some(&largest_bucket) = bucket_ladder.as_ref().and_then(|b| b.last()) {
+        let source = if spec.engine == "owned-metal" {
+            "runtime_bucket"
+        } else {
+            "worker_bucket"
+        };
+        (largest_bucket, source)
+    } else if loaded.is_some() {
+        (spec.max_tokens, "catalog")
+    } else {
+        (spec.max_tokens, "catalog_unloaded")
+    };
+
+    let has_inline_budget = matches!(spec.task.as_str(), "embed" | "rerank");
+    let entry = ModelCatalogEntry {
+        state: model_runtime_state_name(&runtime_state).to_string(),
+        recommended_batch: recommended_batch_for_engine(&spec.engine, max_tokens),
+        max_tokens: Some(max_tokens),
+        max_tokens_source: Some(max_tokens_source.to_string()),
+        bucket_ladder,
+        dims: exec_info.dims,
+        dtype: dtype_for_slot(&spec, exec_info.dtype),
+        device_class: device_class_for_engine(&spec.engine),
+        certified: has_inline_budget.then_some(false),
+        warm_load_cost_hint_ms: last_cold_load_ms,
+        model_id: spec.model_id,
+        fingerprints: vec![spec.fingerprint],
+    };
+    let mut row = serde_json::to_value(entry).expect("catalog entry serializes");
+    state
+        .runtime
+        .certified_lanes
+        .project(&spec.engine, &mut row);
+    if has_inline_budget {
+        row["inline_budget"] = json!({
+            "max_items": state.runtime.inline.max_items,
+            "max_tokens": state.runtime.inline.max_tokens,
+        });
+    }
+    row
 }
 
-fn module_catalog_rows(state: &ModuleState) -> Vec<Value> {
-    let slots = state
+/// The row of a speech lane, which counts audio time instead of tokens.
+fn speech_model_row(state: &ModuleState, lane: &SpeechLane<'_>) -> Value {
+    let SpeechLane {
+        entry,
+        backend,
+        state: runtime_state,
+    } = lane;
+    let entry = ModelCatalogEntry {
+        model_id: backend.lane_id(&entry.id),
+        state: model_runtime_state_name(runtime_state).to_string(),
+        fingerprints: vec![Fingerprint(backend.fingerprint.clone())],
+        recommended_batch: None,
+        max_tokens: None,
+        max_tokens_source: None,
+        bucket_ladder: None,
+        dims: None,
+        dtype: backend.dtype.clone(),
+        device_class: device_class_for_engine(&backend.engine),
+        certified: None,
+        warm_load_cost_hint_ms: None,
+    };
+    let mut row = serde_json::to_value(entry).expect("catalog entry serializes");
+    state
         .runtime
-        .catalog
-        .lock()
-        .map(|catalog| {
-            catalog
-                .values()
-                .map(|slot| {
-                    (
-                        slot.spec.clone(),
-                        slot.loaded.clone(),
-                        slot.state.clone(),
-                        slot.last_cold_load_ms,
-                    )
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-
-    slots
-        .into_iter()
-        .filter(|(spec, _, _, _)| {
-            resolved_catalog_lane(&state.runtime, &spec.model_id).is_none_or(|(e, b)| {
-                current_catalog_install(state, e, &b.backend)
-                    .ok()
-                    .flatten()
-                    .is_some()
-            })
-        })
-        .map(|(spec, loaded, runtime_state, last_cold_load_ms)| {
-            let exec_info = loaded
-                .as_ref()
-                .map(|model| model.execution_info())
-                .unwrap_or_default();
-            let is_loaded = loaded.is_some();
-
-            let mut bucket_ladder = if is_loaded { exec_info.buckets } else { None };
-            if let Some(buckets) = bucket_ladder.as_mut() {
-                buckets.sort_unstable();
-                buckets.dedup();
-            }
-
-            let (max_tokens, max_tokens_source) = if spec.task == "transcribe" {
-                (None, None)
-            } else if release_profile(&spec.engine_identity).is_some() {
-                (Some(8192), Some("manifest".to_string()))
-            } else if let Some(ref buckets) = bucket_ladder {
-                if let Some(&largest_bucket) = buckets.last() {
-                    let source = if spec.engine == "owned-metal" {
-                        "runtime_bucket"
-                    } else {
-                        "worker_bucket"
-                    };
-                    (Some(largest_bucket), Some(source.to_string()))
-                } else {
-                    (Some(spec.max_tokens), Some("catalog".to_string()))
-                }
-            } else if is_loaded {
-                (Some(spec.max_tokens), Some("catalog".to_string()))
-            } else {
-                (Some(spec.max_tokens), Some("catalog_unloaded".to_string()))
-            };
-
-            let dims = if is_loaded { exec_info.dims } else { None };
-            let dtype = dtype_for_slot(&spec, exec_info.dtype);
-            let device_class = device_class_for_engine(&spec.engine);
-
-            let has_inline_budget = matches!(spec.task.as_str(), "embed" | "rerank");
-
-            let warm_load_cost_hint_ms = last_cold_load_ms;
-
-            let recommended_batch = recommended_batch_for_model(&spec, max_tokens);
-
-            let entry = ModelCatalogEntry {
-                model_id: spec.model_id,
-                state: model_runtime_state_name(&runtime_state).to_string(),
-                fingerprints: vec![spec.fingerprint],
-                recommended_batch,
-                max_tokens,
-                max_tokens_source,
-                bucket_ladder,
-                dims,
-                dtype,
-                device_class,
-                certified: has_inline_budget.then_some(false),
-                warm_load_cost_hint_ms,
-            };
-            let mut row = serde_json::to_value(entry).expect("catalog entry serializes");
-            state
-                .runtime
-                .certified_lanes
-                .project(&spec.engine, &mut row);
-            if has_inline_budget {
-                row["inline_budget"] = json!({
-                    "max_items": state.runtime.inline.max_items,
-                    "max_tokens": state.runtime.inline.max_tokens,
-                });
-            }
-            row
-        })
-        .collect()
+        .certified_lanes
+        .project(&backend.engine, &mut row);
+    row["max_duration_ms"] = json!(backend
+        .effective_max_duration_ms()
+        .expect("transcribe duration"));
+    row
 }
 
 pub(crate) fn models_list_payload(state: &ModuleState) -> Value {
-    // The durable download can become committed before its executor refreshes
-    // the in-memory registry. Project catalog rows from current install records.
-    if let Err(error) = sync_installed_catalog_slots(state) {
-        return error_payload(state, error);
-    }
+    models_list(state).unwrap_or_else(|error| error_payload(state, error))
+}
+
+fn models_list(state: &ModuleState) -> Result<Value, WireOperationError> {
+    let installed = Installed::read(state)?;
     let mut models = Vec::new();
-    for mut row in module_catalog_rows(state) {
-        if let Some((entry, backend)) =
-            resolved_catalog_lane(&state.runtime, row["model_id"].as_str().unwrap_or(""))
-        {
-            let installed = match current_catalog_install(state, entry, &backend.backend) {
-                Ok(install) => install.is_some(),
-                Err(error) => return error_payload(state, error),
-            };
-            if catalog_lane_backend_reason(
-                &state.runtime,
-                entry,
-                backend,
-                synapse_core::Platform::current(),
-            )
-            .is_some()
-                || !installed
-            {
-                continue;
+    for model in inventory(state, &installed)? {
+        let model_id = model.model_id();
+        let (mut row, profile) = match model {
+            InventoryModel::Text(slot) => {
+                let profile = slot
+                    .spec
+                    .engine_identity
+                    .build_flags
+                    .get("profile")
+                    .cloned();
+                (text_model_row(state, *slot), profile)
             }
+            InventoryModel::Speech(lane) => {
+                (speech_model_row(state, &lane), lane.backend.profile.clone())
+            }
+        };
+        if let Some((_, backend)) = resolved_catalog_lane(&state.runtime, &model_id) {
             backend.project_variant(&mut row);
         }
-        if let Some(spec) =
-            model_slot_snapshot(&state.runtime, row["model_id"].as_str().unwrap_or(""))
-        {
-            if let Some(profile) = spec.spec.engine_identity.build_flags.get("profile") {
-                row["profile"] = json!(profile);
-            }
+        if let Some(profile) = profile {
+            row["profile"] = json!(profile);
         }
-        if let Err(error) = catalog_list_row(state, &mut row) {
-            return error_payload(state, error);
-        }
+        catalog_list_row(state, &mut row)?;
         lane_pause::project(&state.runtime, &mut row);
         models.push(row);
     }
-    if let Err(error) = catalog_default::mark_list_defaults(state, &mut models) {
-        return error_payload(state, error);
-    }
+    catalog_default::mark_list_defaults(state, &installed, &mut models)?;
     models.sort_by(|left, right| left["model_id"].as_str().cmp(&right["model_id"].as_str()));
-    json!({
+    Ok(json!({
         "module_generation": state.module_generation,
         "table_epoch": FROZEN_TABLE_EPOCH,
         "models": models,
         "alias_rows": [],
-    })
+    }))
 }
 
 // Compiled release entries require a complete install and their own numerical
@@ -526,6 +496,19 @@ struct ModelsCatalogParams {
     runnable_here: Option<bool>,
     installed: Option<bool>,
 }
+/// Whether the backend is installed from the entry's current files.
+pub(crate) fn catalog_installed(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: &str,
+) -> Result<bool, WireOperationError> {
+    state
+        .store
+        .catalog_installed(&entry.id, &entry.manifest_digest(), backend)
+        .map_err(catalog_store_error)
+}
+
+/// The install with its files, for whoever checks, loads or removes them.
 pub(crate) fn current_catalog_install(
     state: &ModuleState,
     entry: &catalog::CatalogEntry,
@@ -569,7 +552,7 @@ pub(crate) fn catalog_install_complete(
     backend: &str,
 ) -> Result<bool, WireOperationError> {
     use store::CatalogBlobCache;
-    if current_catalog_install(state, entry, backend)?.is_none() {
+    if !catalog_installed(state, entry, backend)? {
         return Ok(false);
     }
     for (_, file) in entry.backend_named_files(backend) {
@@ -590,6 +573,7 @@ pub(crate) async fn models_catalog(state: Arc<ModuleState>, params: Value) -> Ha
         Err(e) => return channel_error("invalid_request", e.to_string()),
     };
     let result = (|| {
+        let installs = Installed::read(&state)?;
         let mut rows = Vec::new();
         for entry in &state.runtime.release_catalog.models {
             let query = params.query.as_deref().unwrap_or("").trim().to_lowercase();
@@ -620,32 +604,21 @@ pub(crate) async fn models_catalog(state: Arc<ModuleState>, params: Value) -> Ha
             {
                 continue;
             }
-            let installs = state
-                .store
-                .catalog_installs(&entry.id)
-                .map_err(catalog_store_error)?;
-            let manifest = entry.manifest_digest();
-            let installed = !runnable.is_empty()
-                && runnable.iter().all(|b| {
-                    installs
-                        .iter()
-                        .any(|i| i.manifest_digest == manifest && i.backend == *b)
-                });
+            let installed =
+                !runnable.is_empty() && runnable.iter().all(|b| installs.current(entry, b));
             if params.installed.is_some_and(|wanted| wanted != installed) {
                 continue;
             }
             let install_state = if installed {
                 "installed"
-            } else if installs.iter().any(|i| i.manifest_digest != manifest) {
+            } else if installs.stale(entry) {
                 "stale"
             } else {
                 "not_installed"
             };
             let mut backends = Vec::new();
             for b in &entry.backends {
-                let installed = installs
-                    .iter()
-                    .any(|i| i.manifest_digest == manifest && i.backend == b.backend);
+                let installed = installs.current(entry, &b.backend);
                 let check = if installed {
                     catalog_self_check_projection(&state, entry, b)?
                 } else {
@@ -672,7 +645,7 @@ pub(crate) async fn models_catalog(state: Arc<ModuleState>, params: Value) -> Ha
             }
             let download_bytes =
                 crate::catalog_downloads::catalog_download_bytes(&state, entry, &runnable)?;
-            let mut row = json!({"id":entry.id,"task":entry.task,"name":entry.name,"description":entry.description,"default_for_task":entry.default_for_task,"upstream":entry.upstream,"manifest_digest":manifest,"download_bytes":download_bytes,"install_state":install_state,"backends":backends});
+            let mut row = json!({"id":entry.id,"task":entry.task,"name":entry.name,"description":entry.description,"default_for_task":entry.default_for_task,"upstream":entry.upstream,"manifest_digest":entry.manifest_digest(),"download_bytes":download_bytes,"install_state":install_state,"backends":backends});
             if let Some(job) = state
                 .store
                 .active_download_job(&catalog_request_digest(entry))
@@ -693,44 +666,14 @@ pub(crate) async fn models_catalog(state: Arc<ModuleState>, params: Value) -> Ha
     }
 }
 
-pub(crate) fn sync_installed_catalog_slots(state: &ModuleState) -> Result<(), WireOperationError> {
-    for entry in &state.runtime.release_catalog.models {
-        for backend in &entry.backends {
-            if backend.asr.is_some() {
-                // ASR owns a direct speech host, not a legacy Parakeet or embedding slot.
-                continue;
-            }
-            if catalog_lane_backend_reason(
-                &state.runtime,
-                entry,
-                backend,
-                synapse_core::Platform::current(),
-            )
-            .is_some()
-                || current_catalog_install(state, entry, &backend.backend)?.is_none()
-            {
-                continue;
-            }
-            let id = backend.lane_id(&entry.id);
-            if model_slot_snapshot(&state.runtime, &id).is_some() {
-                continue;
-            }
-            let mut spec = catalog_lane_spec(state, entry, backend, false)?;
-            // Unloaded rows expose the fingerprint declared by the catalog backend.
-            // Loading recomputes it from verified artifact and tokenizer bytes and
-            // rejects a different value before invoking the engine.
-            spec.fingerprint = Fingerprint(backend.fingerprint.clone());
-            register_runtime_catalog_model(&state.runtime, spec)?;
-        }
-    }
-    Ok(())
-}
 /// Installed catalog lanes that passed a self-check before, but have no result
 /// under their current key. The key includes the OS build, so an OS update
 /// leaves every lane in use here, and `models.list` reports it `certified:
 /// false` until something loads it. A consumer that gates on that flag never
 /// sends the request that would load it, so startup checks these lanes itself.
-/// Lanes that never passed (fresh installs) are left to load on first use.
+/// Lanes that never passed (fresh installs) are left to load on first use. The
+/// fingerprint tells apart the lanes that share one install; OS and driver don't
+/// count, because a pass under an older one is what this looks for.
 pub(crate) fn catalog_lanes_needing_revalidation(
     state: &ModuleState,
 ) -> Result<Vec<(catalog::CatalogEntry, catalog::CatalogBackend)>, WireOperationError> {
@@ -744,7 +687,7 @@ pub(crate) fn catalog_lanes_needing_revalidation(
                 synapse_core::Platform::current(),
             )
             .is_some()
-                || current_catalog_install(state, entry, &backend.backend)?.is_none()
+                || !catalog_installed(state, entry, &backend.backend)?
                 || catalog_self_check_projection(state, entry, backend)?["state"] != "pending"
             {
                 continue;
@@ -755,8 +698,9 @@ pub(crate) fn catalog_lanes_needing_revalidation(
                 .with_conn(|conn| {
                     conn.query_row(
                         "SELECT EXISTS(SELECT 1 FROM catalog_self_checks \
-                         WHERE catalog_id=?1 AND backend=?2 AND state='passed')",
-                        [&entry.id, &backend.backend],
+                         WHERE catalog_id=?1 AND backend=?2 AND fingerprint=?3 \
+                         AND state='passed')",
+                        [&entry.id, &backend.backend, &backend.fingerprint],
                         |row| row.get(0),
                     )
                 })
@@ -820,7 +764,12 @@ pub(crate) async fn revalidate_catalog_lane(
             .map_err(|_| transient_model_load_error("ASR lane is busy; revalidation skipped"))?;
         return tokio::task::spawn_blocking(move || {
             let _guards = (pause, serving);
-            catalog::qwen_asr::ensure_host(&state, &entry, &backend).map(|_| ())
+            // This engine only runs the check. It is dropped at once, so the
+            // lane is afterwards what it was before.
+            let before = media_jobs::lane_state(&state.runtime, &id);
+            drop(catalog::qwen_asr::ensure_host(&state, &entry, &backend)?);
+            media_jobs::set_lane_state(&state.runtime, &id, before);
+            Ok(())
         })
         .await
         .map_err(|error| transient_model_load_error(format!("ASR revalidation: {error}")))?;
@@ -904,24 +853,6 @@ pub(crate) fn catalog_list_row(
 ) -> Result<(), WireOperationError> {
     let id = row["model_id"].as_str().unwrap_or("").to_string();
     if let Some((entry, backend)) = resolved_catalog_lane(&state.runtime, &id) {
-        if entry.task == "transcribe" {
-            let object = row.as_object_mut().expect("catalog row");
-            for field in [
-                "max_tokens",
-                "max_tokens_source",
-                "recommended_batch",
-                "bucket_ladder",
-                "dims",
-                "pooling",
-                "normalize",
-                "attention_units",
-            ] {
-                object.remove(field);
-            }
-            row["max_duration_ms"] = json!(backend
-                .effective_max_duration_ms()
-                .expect("transcribe duration"));
-        }
         let check = catalog_self_check_projection(state, entry, backend)?;
         row["certified"] = json!(check["state"] == "passed");
         row["serving_admission"] = json!(if check["state"] == "failed" {

@@ -1006,8 +1006,8 @@ async fn a_busy_engine_delays_neither_models_list_nor_findings() {
     fs::remove_dir_all(root).unwrap();
 }
 
-/// The store is part of every backup, so a job made from many texts must not
-/// leave them there.
+/// Texts are private, so a job made from many of them must not leave them in
+/// the store.
 #[cfg(unix)]
 #[test]
 fn catalog_batch_job_stores_counts_and_sizes_but_no_texts() {
@@ -1071,6 +1071,47 @@ async fn set_inline_limits(state: &mut Arc<ModuleState>, max_items: usize, max_t
     .expect("the job's task must end");
 }
 
+/// A removal of a model has to know the jobs that still need it, whichever limit
+/// made the batch a job.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_batch_job_uses_its_model_until_it_ends_whichever_limit_it_exceeds() {
+    let (root, mut state) = installed_catalog_boundary_state("gte-modernbert-base", "metal");
+    let lane = catalog::lane_id("gte-modernbert-base", "metal");
+    let (entry, backend) = resolved_catalog_lane(&state.runtime, &lane).unwrap();
+    let items = [EmbedBatchItem {
+        id: "x".into(),
+        text: "a a".into(),
+    }];
+    let digest = compute_request_digest(
+        "embed.batch",
+        &lane,
+        &backend.fingerprint,
+        &EmbedConstraints::default(),
+        &items,
+    );
+    let model = entry.id.clone();
+    for (key, max_items, max_tokens) in [("rows", 0, 8192), ("tokens", 64, 1)] {
+        set_inline_limits(&mut state, max_items, max_tokens).await;
+        // The job waits for its turn as long as the test holds its place.
+        let place = state.runtime.embed_digest_writers.acquire(&digest).await;
+        let batch = json!({"model":lane,"request_key":key,"items":[{"id":"x","text":"a a"}]});
+        let reply = embed_batch(state.clone(), batch).await;
+        let users = state.runtime.catalog_jobs.lock().unwrap().clone();
+        drop(place);
+        let job = finished_job(&state, reply).await;
+        assert_eq!(
+            users,
+            BTreeMap::from([(job.job_id, model.clone())]),
+            "{key}"
+        );
+    }
+    set_inline_limits(&mut state, 64, 8192).await;
+    assert!(state.runtime.catalog_jobs.lock().unwrap().is_empty());
+    drop(state);
+    let _ = fs::remove_dir_all(root);
+}
+
 /// A batch can become a job for its number of rows, before its model is loaded,
 /// or for its number of tokens. Both are the same job, so a caller's key finds
 /// it and another key's job takes over its pages.
@@ -1132,6 +1173,7 @@ async fn a_catalog_job_embeds_the_tokens_its_request_was_checked_with() {
             text: "a".into(),
         }]),
         sequences: Some(crate::request_tokenization::CatalogSequences {
+            tokenizer: make_test_tokenizer(&root, 8192),
             ids: vec![vec![3, 1, 1, 1, 2]],
             rerank_request: None,
         }),

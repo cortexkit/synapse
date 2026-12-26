@@ -2499,10 +2499,10 @@ async fn an_expired_catalog_job_never_loads_the_lane_once_it_holds_the_lock() {
 }
 
 /// An admitted catalog job that is already out of budget is still failed
-/// with deadline_exceeded and removed from the catalog job registry.
+/// with deadline_exceeded.
 #[tokio::test]
 #[cfg(unix)]
-async fn an_expired_catalog_job_is_failed_and_unregistered() {
+async fn an_expired_catalog_job_is_failed() {
     let fixture = ane_lane_fixture("ane-job-finalize", true).await;
     let state = fixture.state.clone();
     let (entry, backend) = ane_lane_entry(&state);
@@ -2524,12 +2524,6 @@ async fn an_expired_catalog_job_is_failed_and_unregistered() {
     let JobAdmission::Admitted(record) = admission else {
         panic!("the job was not admitted")
     };
-    state
-        .runtime
-        .catalog_jobs
-        .lock()
-        .unwrap()
-        .insert(record.job_id.clone(), entry.id.clone());
     run_catalog_embed_job(
         state.clone(),
         record.clone(),
@@ -2547,12 +2541,6 @@ async fn an_expired_catalog_job_is_failed_and_unregistered() {
     )
     .await;
     let stored = state.store.get_job(&record.job_id).unwrap().unwrap();
-    let registered = state
-        .runtime
-        .catalog_jobs
-        .lock()
-        .unwrap()
-        .contains_key(&record.job_id);
     finish_ane_lane_fixture(fixture).await;
     assert!(stored.is_terminal_failed(), "{}", stored.state);
     assert_eq!(
@@ -2562,7 +2550,6 @@ async fn an_expired_catalog_job_is_failed_and_unregistered() {
             .map(|error| error["code"].clone()),
         Some(json!("deadline_exceeded"))
     );
-    assert!(!registered, "the expired job stayed registered");
 }
 
 /// A caller sees the check pending, then the check passes and leaves the

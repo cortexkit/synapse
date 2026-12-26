@@ -16,12 +16,14 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use transcribe_host::Recording;
 
 mod asr;
+mod lane_state;
 mod persistence;
 mod removal;
 mod residency;
 mod results;
 #[cfg(test)]
 mod tests;
+pub(super) use lane_state::{lane_state, set_lane_state, track_load};
 pub(super) use removal::{holders, QuietLane};
 
 const RETENTION_MS: u64 = 3_600_000;
@@ -45,6 +47,7 @@ pub(super) struct Runtime {
     /// Lanes whose worker rests after repeated crashes, and until when. Kept
     /// apart from the lane, whose lock is held for a whole recording.
     resting: Mutex<BTreeMap<String, tokio::time::Instant>>,
+    states: lane_state::LaneStates,
     unwritten: results::Unwritten,
     leftovers: persistence::Leftovers,
     /// Uploads whose file is being written or checked.
@@ -553,10 +556,7 @@ fn guard_installed(
     let serving = lane_serving_gate(&state.runtime, lane)
         .try_read_owned()
         .map_err(|_| fault("model_loading", None))?;
-    if current_catalog_install(state, entry, &backend.backend)
-        .map_err(wire)?
-        .is_none()
-    {
+    if !catalog_installed(state, entry, &backend.backend).map_err(wire)? {
         let mut error = fault("model_not_installed", None);
         error.0["detail"]["download_op"] = json!("models.download");
         return Err(error);
@@ -624,8 +624,10 @@ fn note_rest(runtime: &RuntimeState, id: &str, lane: &Lane) {
     }
 }
 
-/// A rest belongs to one worker, so it ends when the lane retires that worker.
-fn forget_rest(runtime: &RuntimeState, id: &str) {
+/// Call it when a lane retires its engine. A rest belongs to one worker, so it
+/// ends with that worker.
+pub(super) fn forget_engine(runtime: &RuntimeState, id: &str) {
+    set_lane_state(runtime, id, ModelRuntimeState::Unloaded);
     let mut resting = runtime.media.resting.lock().expect("resting speech lanes");
     if resting.remove(id).is_some() {
         runtime.findings_changed.notify_one();
@@ -1336,7 +1338,7 @@ pub(super) async fn unload<G: Send + Sync + 'static>(
         .collect::<Vec<_>>();
     for (id, lane) in lanes {
         let mut lane = lane.lock_owned().await;
-        forget_rest(runtime, &id);
+        forget_engine(runtime, &id);
         let held = held.clone();
         // The blocking task owns the lane guard. If this future is dropped (a
         // pause deadline, resume or cancelled caller), the lane stays locked

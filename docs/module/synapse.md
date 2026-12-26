@@ -401,6 +401,8 @@ This is an advanced setting. An embedding or reranking entry must name a `profil
 
 If an entry itself is wrong, for example because it names an unknown profile, the settings are refused with the reason. If only its files are missing or can't be read, for example because a drive isn't connected, the engine starts without that model, writes the reason to its log, and serves the others. Make the files readable and restart the engine to get the model back.
 
+If a model on this list fails to load for a reason that can pass, for example because the GPU memory is full, the next request after a short wait tries again. A request that doesn't fit the model's `task` is refused.
+
 Each entry's fields follow.
 
 ### `/preload_models/engine`
