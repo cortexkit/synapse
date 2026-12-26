@@ -72,11 +72,13 @@ fn catalog_engine_identity(entry: &Value, backend: &Value) -> synapse_core::Engi
 
 #[test]
 fn every_catalog_backend_fingerprint_matches_its_declared_numeric_profile() {
-    let catalog: Value = serde_json::from_str(include_str!("../src/catalog/models.json")).unwrap();
+    let catalog: Value = serde_json::from_str(include_str!("models.json")).unwrap();
     // These are canonical sanitizer outputs for the pinned release tokenizers, not expected profile IDs.
     // Keeping just the digests makes the identity guard independent of external model snapshots.
-    let tokenizers: BTreeMap<String, String> =
-        serde_json::from_str(include_str!("fixtures/catalog-tokenizer-digests.json")).unwrap();
+    let tokenizers: BTreeMap<String, String> = serde_json::from_str(include_str!(
+        "../../tests/fixtures/catalog-tokenizer-digests.json"
+    ))
+    .unwrap();
     let mut checked = 0;
     for entry in catalog["models"]
         .as_array()
@@ -116,9 +118,11 @@ fn the_gte_metal_catalog_lane_moved_only_by_its_projection_opt_in() {
     // flag) the lane's fingerprint is b904dd7b...; recomputing it that way must
     // give exactly that value, which shows the opt-in is the only input that
     // differs between the two fingerprints.
-    let catalog: Value = serde_json::from_str(include_str!("../src/catalog/models.json")).unwrap();
-    let tokenizers: BTreeMap<String, String> =
-        serde_json::from_str(include_str!("fixtures/catalog-tokenizer-digests.json")).unwrap();
+    let catalog: Value = serde_json::from_str(include_str!("models.json")).unwrap();
+    let tokenizers: BTreeMap<String, String> = serde_json::from_str(include_str!(
+        "../../tests/fixtures/catalog-tokenizer-digests.json"
+    ))
+    .unwrap();
     let entry = catalog["models"]
         .as_array()
         .unwrap()
@@ -151,9 +155,11 @@ fn the_gte_metal_catalog_lane_moved_only_by_its_projection_opt_in() {
 
 #[test]
 fn the_reranker_metal_pin_moved_only_by_probability_readout() {
-    let catalog: Value = serde_json::from_str(include_str!("../src/catalog/models.json")).unwrap();
-    let tokenizers: BTreeMap<String, String> =
-        serde_json::from_str(include_str!("fixtures/catalog-tokenizer-digests.json")).unwrap();
+    let catalog: Value = serde_json::from_str(include_str!("models.json")).unwrap();
+    let tokenizers: BTreeMap<String, String> = serde_json::from_str(include_str!(
+        "../../tests/fixtures/catalog-tokenizer-digests.json"
+    ))
+    .unwrap();
     let entry = catalog["models"]
         .as_array()
         .unwrap()
@@ -187,13 +193,15 @@ fn the_reranker_metal_pin_moved_only_by_probability_readout() {
 
 #[test]
 fn ane_catalog_fingerprints_bind_the_pinned_manifest_profiles() {
-    let catalog: Value = serde_json::from_str(include_str!("../src/catalog/models.json")).unwrap();
+    let catalog: Value = serde_json::from_str(include_str!("models.json")).unwrap();
     let manifest = synapse_parity::manifest::Manifest::from_slice(include_bytes!(
-        "../../../bench/parity/models.json"
+        "../../../../bench/parity/models.json"
     ))
     .unwrap();
-    let tokenizers: BTreeMap<String, String> =
-        serde_json::from_str(include_str!("fixtures/catalog-tokenizer-digests.json")).unwrap();
+    let tokenizers: BTreeMap<String, String> = serde_json::from_str(include_str!(
+        "../../tests/fixtures/catalog-tokenizer-digests.json"
+    ))
+    .unwrap();
     let mut computed_pins = Vec::new();
     for entry in catalog["models"]
         .as_array()
@@ -254,13 +262,15 @@ pub(crate) mod qwen3_ane_golden {
 
 #[test]
 fn qwen3_ane_numeric_profile_and_engine_identity_match_golden() {
-    let catalog: Value = serde_json::from_str(include_str!("../src/catalog/models.json")).unwrap();
+    let catalog: Value = serde_json::from_str(include_str!("models.json")).unwrap();
     let manifest = synapse_parity::manifest::Manifest::from_slice(include_bytes!(
-        "../../../bench/parity/models.json"
+        "../../../../bench/parity/models.json"
     ))
     .unwrap();
-    let tokenizers: BTreeMap<String, String> =
-        serde_json::from_str(include_str!("fixtures/catalog-tokenizer-digests.json")).unwrap();
+    let tokenizers: BTreeMap<String, String> = serde_json::from_str(include_str!(
+        "../../tests/fixtures/catalog-tokenizer-digests.json"
+    ))
+    .unwrap();
     let entry = catalog["models"]
         .as_array()
         .unwrap()
@@ -325,9 +335,11 @@ fn catalog_tokenizer_pins_match_original_snapshots() {
     let hub = std::path::PathBuf::from(
         std::env::var_os("SYNAPSE_PINNED_HF_CACHE").expect("SYNAPSE_PINNED_HF_CACHE"),
     );
-    let catalog: Value = serde_json::from_str(include_str!("../src/catalog/models.json")).unwrap();
-    let tokenizers: BTreeMap<String, String> =
-        serde_json::from_str(include_str!("fixtures/catalog-tokenizer-digests.json")).unwrap();
+    let catalog: Value = serde_json::from_str(include_str!("models.json")).unwrap();
+    let tokenizers: BTreeMap<String, String> = serde_json::from_str(include_str!(
+        "../../tests/fixtures/catalog-tokenizer-digests.json"
+    ))
+    .unwrap();
     for entry in catalog["models"]
         .as_array()
         .unwrap()

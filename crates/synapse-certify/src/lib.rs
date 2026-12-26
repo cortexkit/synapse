@@ -183,9 +183,6 @@ impl Record {
         self.lane_id.as_deref().unwrap_or(&self.model)
     }
 
-    pub fn eligible(&self) -> bool {
-        self.status == "passed"
-    }
     pub fn path(&self, checkout: &Path) -> PathBuf {
         checkout
             .join("docs/evidence/certification")

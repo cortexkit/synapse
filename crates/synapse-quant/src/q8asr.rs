@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     q8artifact::{self, CachedQ8Artifact, QuantizerFamily},
-    q8ingest::Q8IngestRegistry,
     tensor_source::TensorSource,
 };
 use crate::ArtifactError;
@@ -52,14 +51,12 @@ pub fn hash_file(path: &Path, _expected: &str) -> Result<String> {
 ///
 /// ASR engine and catalog callers must use this boundary so both artifact files
 /// are verified before their paths are returned. `digest` reads each file's
-/// digest: [`hash_file`], or a caller's record of unchanged files. Unlike `load_or_ingest` alone,
-/// registry trust is not treated as evidence about the current file bytes.
+/// digest: [`hash_file`], or a caller's record of unchanged files.
 /// No path is returned on a mismatch; the typed cause is `ArtifactPoisoned`.
 /// Callers must propagate that error rather than using unverified artifacts.
 pub fn load_verified_asr_artifacts(
     source: &Path,
     cache: &Path,
-    registry: &mut Q8IngestRegistry,
     digest: FileDigest<'_>,
 ) -> Result<VerifiedAsrArtifacts> {
     let manifest: serde_json::Value =
@@ -69,13 +66,12 @@ pub fn load_verified_asr_artifacts(
     let source_digest = model["checkpoint_digest"]
         .as_str()
         .context("missing ASR checkpoint digest")?;
-    load_with_pins(source, cache, registry, source_digest, &pins, digest)
+    load_with_pins(source, cache, source_digest, &pins, digest)
 }
 
 fn load_with_pins(
     source: &Path,
     cache: &Path,
-    registry: &mut Q8IngestRegistry,
     source_digest: &str,
     pins: &AsrArtifactPins,
     digest: FileDigest<'_>,
@@ -91,7 +87,7 @@ fn load_with_pins(
         &|path| digest(path, q8_pin),
     )?;
     let f16_path = derive_f16(source, &q8)?;
-    // Check the bytes, not lineage or the registry's previously settled digest.
+    // The sidecar records the original digest; it cannot prove the object is unchanged.
     // A reused object was just read for its digest; a new one is read back.
     let q8_digest = if q8.reused {
         q8.derived_digest.clone()
@@ -101,13 +97,8 @@ fn load_with_pins(
     let f16_digest = digest(&f16_path, f16_pin)?;
     let valid = q8_digest == q8_pin && f16_digest == f16_pin;
     if !valid {
-        registry.mark_corrupted(source_digest, &pins.quantizer_revision);
         return Err(ArtifactError::ArtifactPoisoned.into());
     }
-    registry.register_expected_digest(source_digest, &pins.quantizer_revision, &q8.derived_digest);
-    registry.load_or_ingest(source_digest, &pins.quantizer_revision, "q8_0", &[], |_| {
-        q8.derived_digest.clone()
-    })?;
     Ok(VerifiedAsrArtifacts { q8, f16_path })
 }
 

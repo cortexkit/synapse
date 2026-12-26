@@ -1670,11 +1670,8 @@ fn show<T: std::fmt::Display>(value: Option<T>) -> String {
     value.map_or_else(|| "absent".to_string(), |value| value.to_string())
 }
 
-// Reuse the portable test source so install-path checks consume the very same
-// committed literals without exporting test fixtures from the production API.
 #[cfg(test)]
-#[path = "../../tests/catalog_fingerprints.rs"]
-mod fingerprint_anchors;
+mod fingerprint_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1751,7 +1748,7 @@ mod tests {
     #[test]
     #[ignore = "requires checksum-pinned tokenizer and original checkpoint; no accelerator inference"]
     fn qwen3_ane_catalog_install_matches_golden_identity() {
-        use super::fingerprint_anchors::qwen3_ane_golden;
+        use super::fingerprint_tests::qwen3_ane_golden;
         use crate::{
             catalog_profile_lane_spec, catalog_runtime_tests::isolated_catalog_state, sha256_file,
             CatalogProfile, InlineConfig, JobConfig,

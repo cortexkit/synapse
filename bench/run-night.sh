@@ -46,8 +46,6 @@ need "$PROMPTS"
 SNAP_MLX_EMBED=$(find_snapshot "$HOME/.cache/huggingface/hub/models--Qwen--Qwen3-Embedding-0.6B/snapshots/*" || true)
 SNAP_GGUF_EMBED=$(find_snapshot "$HOME/.cache/huggingface/hub/models--Qwen--Qwen3-Embedding-0.6B-GGUF/snapshots/*" || true)
 SNAP_GGUF_LLM=$(find_snapshot "$HOME/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B-GGUF/snapshots/*" || true)
-SNAP_MINILM=$(find_snapshot "$HOME/.cache/huggingface/hub/models--Qdrant--all-MiniLM-L6-v2-onnx/snapshots/*" || true)
-SNAP_MINILM_GGUF=$(find_snapshot "$HOME/.cache/huggingface/hub/models--second-state--All-MiniLM-L6-v2-Embedding-GGUF/snapshots/*" || true)
 SNAP_LFM=$(find_snapshot "$HOME/.cache/huggingface/hub/models--LiquidAI--LFM2.5-230M-GGUF/snapshots/*" || true)
 SNAP_GTE_MODERNBERT=$(find_snapshot "$HOME/.cache/huggingface/hub/models--Alibaba-NLP--gte-modernbert-base/snapshots/*" || true)
 SNAP_NOMIC_MODERNBERT=$(find_snapshot "$HOME/.cache/huggingface/hub/models--nomic-ai--modernbert-embed-base/snapshots/*" || true)
@@ -56,7 +54,7 @@ SNAP_NOMIC_GGUF=$(find_snapshot "$HOME/.cache/huggingface/hub/models--keisuke-mi
 SNAP_JINA=$(find_snapshot "$HOME/.cache/huggingface/hub/models--jinaai--jina-embeddings-v5-text-nano-retrieval/snapshots/*" || true)
 SNAP_QWEN_QUANTS=$(find_snapshot "$HOME/.cache/huggingface/hub/models--mradermacher--Qwen3-Embedding-0.6B-GGUF/snapshots/*" || true)
 
-for v in SNAP_MLX_EMBED SNAP_GGUF_EMBED SNAP_GGUF_LLM SNAP_MINILM SNAP_MINILM_GGUF SNAP_LFM SNAP_GTE_MODERNBERT SNAP_NOMIC_MODERNBERT SNAP_GTE_GGUF SNAP_NOMIC_GGUF SNAP_JINA SNAP_QWEN_QUANTS; do
+for v in SNAP_MLX_EMBED SNAP_GGUF_EMBED SNAP_GGUF_LLM SNAP_LFM SNAP_GTE_MODERNBERT SNAP_NOMIC_MODERNBERT SNAP_GTE_GGUF SNAP_NOMIC_GGUF SNAP_JINA SNAP_QWEN_QUANTS; do
   [ -n "${!v}" ] || { echo "MISSING snapshot: $v" >&2; fail=1; }
 done
 
@@ -95,23 +93,6 @@ run llama-metal-embed \
   --tokenizer "$SNAP_MLX_EMBED/tokenizer.json" \
   --corpus "$CORPUS" --out "$RESULTS/llama-metal-embed.json" \
   --model-label "Qwen3-Embedding-0.6B@gguf-f16"
-
-# --- Workload A comparison with the smaller all-MiniLM-L6-v2 model ----------
-run llama-metal-minilm-embed \
-  ./target/release/lane-llama embed --server-binary "$LLAMA_BIN" \
-  --model "$SNAP_MINILM_GGUF/all-MiniLM-L6-v2-ggml-model-f16.gguf" \
-  --tokenizer "$SNAP_MINILM/tokenizer.json" \
-  --corpus "$CORPUS" --out "$RESULTS/llama-metal-minilm-embed.json" \
-  --pooling mean \
-  --model-label "all-MiniLM-L6-v2@gguf-f16-metal"
-
-run llama-cpu-minilm-embed \
-  ./target/release/lane-llama embed --server-binary "$LLAMA_BIN" \
-  --model "$SNAP_MINILM_GGUF/all-MiniLM-L6-v2-ggml-model-f16.gguf" \
-  --tokenizer "$SNAP_MINILM/tokenizer.json" \
-  --corpus "$CORPUS" --out "$RESULTS/llama-cpu-minilm-embed.json" \
-  --pooling mean --gpu-layers 0 \
-  --model-label "all-MiniLM-L6-v2@gguf-f16-cpu"
 
 # --- Model matrix: ModernBERT-class + Jina + Qwen3 quant lanes ---------------
 run llama-metal-gte-modernbert-embed \

@@ -2,7 +2,6 @@
 
 pub mod q8artifact;
 pub mod q8asr;
-pub mod q8ingest;
 mod tensor_source;
 
 /// A failure to verify a quantized artifact against its expected digest.
@@ -10,9 +9,6 @@ mod tensor_source;
 pub enum ArtifactError {
     #[error("artifact_poisoned")]
     ArtifactPoisoned,
-    // Keep the existing diagnostic identifier for unregistered digests.
-    #[error("owned_decode_not_certified")]
-    NotCertified,
 }
 
 fn now_ms() -> u64 {

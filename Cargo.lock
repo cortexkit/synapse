@@ -3484,21 +3484,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "synapse-rig"
-version = "0.0.0"
-dependencies = [
- "ahash",
- "anyhow",
- "clap",
- "hex",
- "serde",
- "serde_json",
- "sha2",
- "synapse-bench",
- "tokenizers",
-]
-
-[[package]]
 name = "synapse-speech"
 version = "0.1.0"
 dependencies = [

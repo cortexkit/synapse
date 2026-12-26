@@ -6,13 +6,11 @@
 bench/                      benchmarks and reference data
   data/                     prompt sets and corpus inputs for bench runs
   eval-coir/                CoIR retrieval and rerank quality scoring (Python)
-  fixtures/                 shared bench fixtures
   harness/                  synapse-bench: corpus, idle gate, telemetry, parity, results schema
   lanes/                    llama.cpp and speech comparison runners
   parity/                   synapse-parity (own workspace): model manifest, fp32 reference
                             fixtures and generator, parity evaluator, parity-manifest tool
   results/                  ignored local bench outputs
-  rig/                      synapse-rig: candidate supervisor over framed stdio
 crates/                     production Rust crates
   synapse-build-stamp/      standard-library-only Git provenance helper for build scripts
   synapse-certify/          release certification records and their validator
@@ -80,8 +78,8 @@ backend for an existing model is a new lane; it must not change any live fingerp
 it, add a subcommand in `crates/synapse-opctl/src/lib.rs`.
 
 **New benchmark lane.** Add `bench/lanes/<lane>/`. A Rust lane is a workspace crate
-(add it to `Cargo.toml` members, not default members) that depends on `bench/harness`
-or runs under `bench/rig`; Python or JS lanes carry their own manifest. Emit the
+(add it to `Cargo.toml` members, not default members) that depends on `bench/harness`;
+Python or JS lanes carry their own manifest. Emit the
 `LaneResult` schema from `bench/harness/src/results.rs` and add the run to
 `bench/run-matrix.sh` (and `bench/run-night.sh` if it belongs in the nightly set).
 

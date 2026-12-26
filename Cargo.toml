@@ -23,7 +23,6 @@ default-members = [
 members = [
     "crates/synapse-speech",
     "bench/harness",
-    "bench/rig",
     "bench/lanes/llama",
     "bench/lanes/stt-common",
     "bench/lanes/stt-transcribe-cpp",

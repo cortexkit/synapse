@@ -11,8 +11,7 @@
 //!   way the real-weight hardware parity test feeds them, and one JSON line per
 //!   case reports its token count, cosine against the reference and the SHA-256
 //!   of the vector's little-endian f32 bytes.
-//! - With `CASE_ID`, only that case runs, alone. Pair it with `EXECUTION=lazy`
-//!   and `SYNAPSE_MODERNBERT_DUMP_DIR` to dump ModernBERT's per-stage tensors.
+//! - With `CASE_ID`, only that case runs, alone.
 //!
 //! The engine is loaded with the settings of the owned-metal catalog profiles:
 //! `max_tokens` 8,192, `attention_units` 8,192 squared.

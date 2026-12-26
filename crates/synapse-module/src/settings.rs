@@ -85,7 +85,7 @@ fn preload_schema() -> Value {
             "tokenizer_path": required_text("Tokenizer path", "Path to the tokenizer artifact."),
             "model_id": text("Model ID", "Model identifier; if omitted, derived from the engine and list position."),
             "profile": text("Profile", "Manifest profile; required for embedding and reranking preloads."),
-            "prompt_template": text("Prompt template", "Prompt template for the model."),
+            "prompt_template": text("Prompt template", "This setting has no effect and is kept so that existing settings files stay valid."),
             "task": text("Task", "Model task; if omitted, inferred from the engine."),
             "artifact_digest": text("Artifact digest", "Expected digest of the model artifact."),
             "format": text("Format", "Model artifact format."),

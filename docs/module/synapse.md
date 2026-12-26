@@ -437,7 +437,7 @@ Profile. The model profile to use. Required for embedding and reranking entries.
 
 ### `/preload_models/prompt_template`
 
-Prompt template. The prompt template for the model.
+This setting has no effect and is kept so that existing settings files stay valid.
 
 - Type: text, optional
 

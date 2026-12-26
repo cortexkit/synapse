@@ -82,9 +82,6 @@ typedef struct ModernBertPlan {
     uint64_t layer_count;
     MPSGraphExecutable *executable;
     NSArray<MPSGraphTensor *> *executable_feed_tensors;
-    NSArray<MPSGraphTensor *> *layer_outputs;
-    NSArray<MPSGraphTensor *> *debug_outputs;
-    NSArray<NSString *> *debug_names;
 } ModernBertPlan;
 
 typedef struct ModernBertContext {
@@ -264,9 +261,6 @@ static void modernbert_plan_free(ModernBertPlan *plan) {
     if (plan == NULL) {
         return;
     }
-    [plan->debug_names release];
-    [plan->debug_outputs release];
-    [plan->layer_outputs release];
     [plan->executable_feed_tensors release];
     [plan->executable release];
     if (plan->layers != NULL) {
@@ -414,9 +408,6 @@ static ModernBertPlan *modernbert_plan_new(
     MPSShape *head_shape = @[ @(batch), @(seq), @(heads), @(head_dim) ];
     double attention_scale = 1.0 / sqrt((double)head_dim);
     const uint64_t rows_at_a_time = modernbert_attention_rows_at_a_time(batch, heads, seq);
-    NSMutableArray<MPSGraphTensor *> *layer_outputs = [NSMutableArray arrayWithCapacity:(NSUInteger)layer_count];
-    NSMutableArray<MPSGraphTensor *> *debug_outputs = [NSMutableArray array];
-    NSMutableArray<NSString *> *debug_names = [NSMutableArray array];
 
     for (uint64_t index = 0; index < layer_count; index++) {
         ModernBertLayerTensors *layer = &plan->layers[index];
@@ -435,7 +426,6 @@ static ModernBertPlan *modernbert_plan_new(
             attention_input = modernbert_layer_norm(plan->graph, x, layer->attention_norm_weight, rows, epsilon, data_type);
         }
         MPSGraphTensor *qkv = modernbert_linear(plan->graph, attention_input, layer->qkv_weight, data_type, projection_type);
-        if (index == 0) { [debug_outputs addObject:qkv]; [debug_names addObject:@"qkv"]; }
         qkv = [plan->graph reshapeTensor:qkv withShape:qkv_shape name:nil];
         NSArray<MPSGraphTensor *> *parts = [plan->graph splitTensor:qkv numSplits:3 axis:2 name:nil];
         MPSGraphTensor *query = [plan->graph reshapeTensor:[parts objectAtIndex:0] withShape:head_shape name:nil];
@@ -449,7 +439,6 @@ static ModernBertPlan *modernbert_plan_new(
         MPSGraphTensor *sine = sliding ? plan->local_sin_tensor : plan->global_sin_tensor;
         query = modernbert_rope(plan->graph, query, cosine, sine, data_type);
         key = modernbert_rope(plan->graph, key, cosine, sine, data_type);
-        if (index == 0) { [debug_outputs addObject:query]; [debug_names addObject:@"query-rope"]; }
         MPSGraphTensor *mask = sliding ? plan->local_mask_tensor : plan->full_mask_tensor;
         MPSGraphTensor *context;
         if (rows_at_a_time == seq) {
@@ -464,29 +453,19 @@ static ModernBertPlan *modernbert_plan_new(
             }
             context = [plan->graph concatTensors:row_parts dimension:2 name:nil];
         }
-        if (index == 0) { [debug_outputs addObject:context]; [debug_names addObject:@"softmax"]; }
         context = [plan->graph transposeTensor:context permutation:@[ @0, @2, @1, @3 ] name:nil];
         context = [plan->graph reshapeTensor:context withShape:plan->hidden_2d_shape name:nil];
-        if (index == 0) { [debug_outputs addObject:context]; [debug_names addObject:@"context"]; }
         MPSGraphTensor *attention_output = modernbert_linear(plan->graph, context, layer->attention_output_weight, data_type, projection_type);
         x = [plan->graph additionWithPrimaryTensor:x secondaryTensor:attention_output name:nil];
-        if (index == 0) { [debug_outputs addObject:x]; [debug_names addObject:@"attention-residual"]; }
 
         MPSGraphTensor *mlp_input = modernbert_layer_norm(plan->graph, x, layer->mlp_norm_weight, rows, epsilon, data_type);
-        if (index == 0) { [debug_outputs addObject:mlp_input]; [debug_names addObject:@"mlp-norm"]; }
         MPSGraphTensor *projected = modernbert_linear(plan->graph, mlp_input, layer->mlp_input_weight, data_type, projection_type);
-        if (index == 0) { [debug_outputs addObject:projected]; [debug_names addObject:@"mlp-projected"]; }
         NSArray<MPSGraphTensor *> *mlp_parts = [plan->graph splitTensor:projected numSplits:2 axis:1 name:nil];
         MPSGraphTensor *activated = modernbert_gelu(plan->graph, [mlp_parts objectAtIndex:0], data_type);
         activated = [plan->graph multiplicationWithPrimaryTensor:activated secondaryTensor:[mlp_parts objectAtIndex:1] name:nil];
         MPSGraphTensor *mlp_output = modernbert_linear(plan->graph, activated, layer->mlp_output_weight, data_type, projection_type);
-        if (index == 0) { [debug_outputs addObject:mlp_output]; [debug_names addObject:@"mlp-output"]; }
         x = [plan->graph additionWithPrimaryTensor:x secondaryTensor:mlp_output name:nil];
-        [layer_outputs addObject:x];
     }
-    plan->layer_outputs = [layer_outputs copy];
-    plan->debug_outputs = [debug_outputs copy];
-    plan->debug_names = [debug_names copy];
     x = modernbert_layer_norm(plan->graph, x, plan->final_norm_tensor, rows, epsilon, data_type);
     if (rerank) {
         // Accumulate the masked mean and run the classifier in f32 even with a half-precision encoder.
@@ -791,38 +770,10 @@ int32_t synapse_modernbert_mps_forward(
                     upload_ms = (modernbert_profile_now() - upload_started) * 1000.0;
                     result = synapse_mps_run_executable(&context->runtime, plan->executable, inputs, profile ? &run_timing : NULL, &failure);
                 } else {
-                    NSString *dump_dir = [[[NSProcessInfo processInfo] environment] objectForKey:@"SYNAPSE_MODERNBERT_DUMP_DIR"];
                     NSArray<MPSGraphTensor *> *targets = @[ plan->output_tensor ];
-                    if (dump_dir != nil) {
-                        targets = [[plan->debug_outputs arrayByAddingObjectsFromArray:plan->layer_outputs] arrayByAddingObject:plan->output_tensor];
-                    }
                     NSDictionary<MPSGraphTensor *, MPSGraphTensorData *> *results =
                         [plan->graph runWithMTLCommandQueue:context->runtime.queue feeds:feeds targetTensors:targets targetOperations:nil];
                     result = [results objectForKey:plan->output_tensor];
-                    if (dump_dir != nil) {
-                        [[NSFileManager defaultManager] createDirectoryAtPath:dump_dir withIntermediateDirectories:YES attributes:nil error:nil];
-                        for (NSUInteger index = 0; index < plan->debug_outputs.count; index++) {
-                            MPSGraphTensor *tensor = [plan->debug_outputs objectAtIndex:index];
-                            NSUInteger count = 1;
-                            for (NSNumber *dimension in tensor.shape) count *= dimension.unsignedIntegerValue;
-                            NSUInteger stage_size = tensor.dataType == MPSDataTypeFloat16 ? sizeof(uint16_t) : sizeof(float);
-                            void *stage_bytes = malloc(count * stage_size);
-                            MPSGraphTensorData *stage_data = [results objectForKey:tensor];
-                            [[stage_data mpsndarray] readBytes:stage_bytes strideBytes:NULL];
-                            NSData *stage = [NSData dataWithBytes:stage_bytes length:count * stage_size];
-                            NSString *suffix = tensor.dataType == MPSDataTypeFloat16 ? @"f16" : @"f32";
-                            [stage writeToFile:[dump_dir stringByAppendingPathComponent:[NSString stringWithFormat:@"stage-%@.%@", [plan->debug_names objectAtIndex:index], suffix]] atomically:YES];
-                            free(stage_bytes);
-                        }
-                        void *dump_bytes = malloc(hidden_count * element_size);
-                        for (NSUInteger index = 0; index < plan->layer_outputs.count; index++) {
-                            MPSGraphTensorData *layer_data = [results objectForKey:[plan->layer_outputs objectAtIndex:index]];
-                            [[layer_data mpsndarray] readBytes:dump_bytes strideBytes:NULL];
-                            NSData *data = [NSData dataWithBytes:dump_bytes length:hidden_count * element_size];
-                            [data writeToFile:[dump_dir stringByAppendingPathComponent:[NSString stringWithFormat:@"layer-%02lu.raw", (unsigned long)index]] atomically:YES];
-                        }
-                        free(dump_bytes);
-                    }
                 }
                 if (profile) {
                     fprintf(stderr, "[synapse-embed-profile] modernbert_execute batch=%llu seq=%llu execute_ms=%.3f\n",

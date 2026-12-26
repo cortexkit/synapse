@@ -304,7 +304,7 @@ fn metal_never_probes_and_schema_three_has_only_record_fields() {
     mock.floor = "refused".into();
     let record = produce(&mut mock, &assets.0, "metal-m5", TEST_MODELS[0]).unwrap();
     assert_eq!(mock.probes, 0);
-    assert!(record.eligible());
+    assert_eq!(record.status, "passed");
     let value = serde_json::to_value(&record).unwrap();
     let keys = value
         .as_object()

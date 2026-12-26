@@ -4,10 +4,7 @@ use std::{env, path::PathBuf};
 
 use anyhow::{ensure, Context, Result};
 use synapse_engine_owned::qwen3_asr::MetalDecoder;
-use synapse_quant::{
-    q8asr::{hash_file, load_verified_asr_artifacts},
-    q8ingest::Q8IngestRegistry,
-};
+use synapse_quant::q8asr::{hash_file, load_verified_asr_artifacts};
 
 #[test]
 #[ignore = "requires a Metal GPU, pinned local ASR files, and explicit memory bounds"]
@@ -23,8 +20,7 @@ fn qwen3_asr_metal_post_load_residency() -> Result<()> {
     );
     let host_bound: u64 = env::var("SYNAPSE_ASR_MAX_LOAD_RSS_DELTA_BYTES")?.parse()?;
     let device_bound: u64 = env::var("SYNAPSE_ASR_MAX_DECODER_WEIGHT_BYTES")?.parse()?;
-    let mut registry = Q8IngestRegistry::default();
-    let artifacts = load_verified_asr_artifacts(&checkpoint, &cache, &mut registry, &hash_file)?;
+    let artifacts = load_verified_asr_artifacts(&checkpoint, &cache, &hash_file)?;
     let decoder = MetalDecoder::load(&checkpoint, &artifacts)?;
     let memory = decoder.load_memory();
     let delta = memory

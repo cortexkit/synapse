@@ -15,9 +15,7 @@ use synapse_core::{
     AsrAudioSpan, AsrTranscribeRequest, LoadedModel, RuntimeConfig, ValidatedArtifact,
     QWEN3_ASR_FORMAT,
 };
-use synapse_quant::{
-    q8asr::load_verified_asr_artifacts, q8ingest::Q8IngestRegistry, ArtifactError,
-};
+use synapse_quant::{q8asr::load_verified_asr_artifacts, ArtifactError};
 use synapse_speech::qwen::{self, Frontend, PromptRequest, Tokenizer};
 use synapse_worker_host::worker_host::{
     AsrTranscribeInput, WorkerEngine, WorkerHostConfig, WorkerHostError,
@@ -191,21 +189,19 @@ impl Host {
             #[cfg(not(target_os = "macos"))]
             return Err(artifact_invalid_error("the Metal ASR lane requires macOS"));
         } else {
-            let mut registry = Q8IngestRegistry::default();
-            let verified =
-                load_verified_asr_artifacts(source, &cache, &mut registry, &|path, expected| {
-                    digests.converted(path, expected)
-                })
-                .map_err(|error| {
-                    if matches!(
-                        error.downcast_ref::<ArtifactError>(),
-                        Some(ArtifactError::ArtifactPoisoned)
-                    ) {
-                        poisoned("derived weights differ from their pins")
-                    } else {
-                        artifact_invalid_error(error.to_string())
-                    }
-                })?;
+            let verified = load_verified_asr_artifacts(source, &cache, &|path, expected| {
+                digests.converted(path, expected)
+            })
+            .map_err(|error| {
+                if matches!(
+                    error.downcast_ref::<ArtifactError>(),
+                    Some(ArtifactError::ArtifactPoisoned)
+                ) {
+                    poisoned("derived weights differ from their pins")
+                } else {
+                    artifact_invalid_error(error.to_string())
+                }
+            })?;
             let directory =
                 verified.q8.object_path.parent().ok_or_else(|| {
                     artifact_invalid_error("Qwen3-ASR artifact directory missing")

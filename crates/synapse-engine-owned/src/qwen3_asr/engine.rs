@@ -9,7 +9,6 @@ use synapse_core::{
 };
 use synapse_quant::{
     q8asr::{load_verified_asr_artifacts, FileDigest},
-    q8ingest::Q8IngestRegistry,
     ArtifactError,
 };
 
@@ -66,9 +65,7 @@ impl MetalAsrEngine {
         lane: &str,
         digest: FileDigest<'_>,
     ) -> anyhow::Result<Self> {
-        let mut registry = Q8IngestRegistry::default();
-        let artifacts =
-            load_verified_asr_artifacts(checkpoint, artifact_cache, &mut registry, digest)?;
+        let artifacts = load_verified_asr_artifacts(checkpoint, artifact_cache, digest)?;
         let decoder = MetalDecoder::load(checkpoint, &artifacts)?;
         let encoder = MetalEncoder::load(&artifacts.f16_path)?;
         let mut load_memory = decoder.load_memory();

@@ -97,10 +97,8 @@ the model manifest, the fp32 reference fixtures, their generator and the parity
 evaluator that certification and catalog self-checks grade against, plus the
 `parity-manifest` tool that converts checkpoints into engine packages.
 `bench/harness` (`synapse-bench`) builds corpora, wraps runs with power telemetry and
-computes parity. `bench/rig` (`synapse-rig`) drives a candidate as a subprocess over
-framed stdio so timing and token accounting are measured outside it. `bench/lanes`
-holds the llama.cpp and speech comparison runners; `bench/eval-coir` holds tools
-for retrieval and rerank quality scoring.
+computes parity. `bench/lanes` holds the llama.cpp and speech comparison runners;
+`bench/eval-coir` holds tools for retrieval and rerank quality scoring.
 
 ## Code map
 
@@ -211,4 +209,3 @@ for retrieval and rerank quality scoring.
 - Certification and release evidence: [`docs/backend-certification.md`](docs/backend-certification.md),
   records in [`docs/evidence/certification/`](docs/evidence/certification/)
 - Decisions log and founding constraints: [`DECISIONS.md`](DECISIONS.md), [`FOUNDING.md`](FOUNDING.md)
-- Bench rig: [`bench/rig/RIG.md`](bench/rig/RIG.md)

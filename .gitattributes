@@ -2,7 +2,6 @@
 # bytes (compile-time include_str! / include_bytes!), so the checkout must
 # deliver identical bytes on every platform. Without this, Windows autocrlf
 # rewrites LF to CRLF and every baked digest check fails as tampered.
-bench/fixtures/** text eol=lf
 evidence/** text eol=lf
 bench/parity/models.json text eol=lf
 bench/parity/fixtures/** text eol=lf
