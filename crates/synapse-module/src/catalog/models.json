@@ -400,7 +400,7 @@
       "name": "Parakeet TDT 0.6B v3",
       "publisher": "NVIDIA",
       "description": "Batch speech transcription in 25 European languages with word timestamps.",
-      "note": "Smaller and faster, and the better choice for Danish, Finnish, Hungarian and Swedish. Knows 25 European languages. It doesn’t notice any other language and writes wrong text then.",
+      "note": "Smaller and faster, and the better choice for Czech, Danish, Finnish, Hungarian, Romanian and Swedish. Knows 25 European languages. It doesn’t notice any other language and writes wrong text then.",
       "languages": ["bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv", "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk"],
       "default_for_task": true,
       "upstream": {

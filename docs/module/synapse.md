@@ -29,7 +29,7 @@ The engine serves a fixed catalog of six models:
 | `gte-reranker-modernbert-base` | Reranking | Built on ModernBERT. Default for reranking. | about 600 MB |
 | `qwen3-reranker-0.6b` | Reranking | Multilingual. | about 1.2 GB |
 | `parakeet-tdt-0.6b-v3` | Speech-to-text | 25 European languages, word timestamps. Default for speech. | about 2.5 GB |
-| `qwen3-asr-1.7b` | Speech-to-text | Spells names and terms the way you list them, up to 30 per recording. | about 4.7 GB, plus `parakeet-tdt-0.6b-v3` |
+| `qwen3-asr-1.7b` | Speech-to-text | 22 languages, recognizes which one it hears. Spells names and terms the way you list them, up to 30 per recording. | about 4.7 GB |
 
 The download sizes are the sums of the file sizes the catalog pins for each model. The exact number depends on which backends your computer can run.
 
@@ -44,13 +44,15 @@ The engine prepares most models for your hardware when they are first used, and 
 | `parakeet-tdt-0.6b-v3` | 2.5 GB | 3.8 GB | 5.0 GB |
 | `qwen3-asr-1.7b` | 7.8 GB | not available | 7.8 GB |
 
-Add the space for `parakeet-tdt-0.6b-v3` to that of `qwen3-asr-1.7b`, which needs both. If you use a model on a second backend, it adds another prepared copy, but not another download. While a model is being prepared, it can need the space of its prepared copy once more. On a Mac, compiled programs for the GPU and the Neural Engine come on top.
+If you use a model on a second backend, it adds another prepared copy, but not another download. While a model is being prepared, it can need the space of its prepared copy once more. On a Mac, compiled programs for the GPU and the Neural Engine come on top.
 
 Parakeet TDT 0.6B v3 understands Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish and Ukrainian.
 
 Qwen3-ASR 1.7B transcribes on its own and recognizes the language. Install Parakeet separately if you want word timestamps: Qwen3-ASR can add them when Parakeet is available on the same backend and knows the language. Qwen3-ASR supports Arabic, Cantonese, Chinese, Czech, Dutch, English, French, German, Hindi, Indonesian, Italian, Japanese, Korean, Malay, Polish, Portuguese, Romanian, Russian, Spanish, Thai, Turkish and Vietnamese. On a Mac, Parakeet requires at least 8 GB of physical memory and Qwen3-ASR requires at least 16 GB. For a 10-minute recording Qwen3-ASR needs about 7 GB of free GPU memory.
 
-After a speech model downloads, the engine checks the model in the background. `models.catalog` reports how many seconds each measured backend takes to process one minute of audio on that computer.
+**Which one to choose.** Qwen3-ASR recognizes the language itself, tells you when it isn't one of its 22, and gets names right more often. Parakeet is smaller and faster, and it makes fewer mistakes in Czech, Danish, Finnish, Hungarian, Romanian and Swedish. It doesn't notice a language that it doesn't know, and writes wrong text then.
+
+After a speech model is downloaded, the engine prepares it, tests it and measures its speed in the background. `models.catalog` then says how many seconds of work one minute of sound takes on this computer.
 
 When a caller asks for embedding or reranking without naming a model, the engine uses the default model for that job if it's installed. Otherwise it uses the other model for that job, if you installed that one. For speech, the engine uses Parakeet unless the caller names Qwen3-ASR.
 
@@ -92,8 +94,6 @@ Run `ck synapse models list`. It prints one row per catalog model with its id, t
 ### Remove a model
 
 Run `ck synapse models remove <catalog-id>`. This deletes the download and everything the engine made from it, and frees the model's memory. If the model is working at that moment, the command waits up to 10 seconds. If the work takes longer, or the model is still being downloaded, nothing is removed and the reply names what holds it; try again when that has finished.
-
-Qwen3-ASR takes its word times from Parakeet, so `parakeet-tdt-0.6b-v3` can't be removed while `qwen3-asr-1.7b` is installed. Remove `qwen3-asr-1.7b` first.
 
 ### Pause the Neural Engine
 

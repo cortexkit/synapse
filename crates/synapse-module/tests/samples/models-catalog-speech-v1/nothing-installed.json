@@ -87,7 +87,7 @@
           ],
           "manifest_digest": "19e5cf4dbdd8038dc7cd009722ea0e48ad19e230d5753bd2052ef9182263460a",
           "name": "Parakeet TDT 0.6B v3",
-          "note": "Smaller and faster, and the better choice for Danish, Finnish, Hungarian and Swedish. Knows 25 European languages. It doesn’t notice any other language and writes wrong text then.",
+          "note": "Smaller and faster, and the better choice for Czech, Danish, Finnish, Hungarian, Romanian and Swedish. Knows 25 European languages. It doesn’t notice any other language and writes wrong text then.",
           "publisher": "NVIDIA",
           "task": "transcribe",
           "upstream": {
