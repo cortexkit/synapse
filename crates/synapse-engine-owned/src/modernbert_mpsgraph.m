@@ -66,7 +66,8 @@ typedef struct ModernBertPlan {
     MPSGraphTensor *output_tensor;
     MPSShape *hidden_shape;
     MPSShape *hidden_2d_shape;
-    MPSShape *mask_shape;
+    MPSShape *full_mask_shape;
+    MPSShape *local_mask_shape;
     MPSShape *rope_shape;
     MPSShape *hidden_vector_shape;
     MPSShape *pooling_mask_shape;
@@ -303,7 +304,8 @@ static void modernbert_plan_free(ModernBertPlan *plan) {
     [plan->pooling_mask_shape release];
     [plan->hidden_vector_shape release];
     [plan->rope_shape release];
-    [plan->mask_shape release];
+    [plan->full_mask_shape release];
+    [plan->local_mask_shape release];
     [plan->hidden_2d_shape release];
     [plan->hidden_shape release];
     [plan->graph release];
@@ -370,7 +372,9 @@ static ModernBertPlan *modernbert_plan_new(
     plan->layer_count = layer_count;
     plan->hidden_shape = [@[ @(batch), @(seq), @(hidden) ] retain];
     plan->hidden_2d_shape = [@[ @(rows), @(hidden) ] retain];
-    plan->mask_shape = [@[ @(batch), @1, @(seq), @(seq) ] retain];
+    // The full mask is the same for every query, so one row of it is enough.
+    plan->full_mask_shape = [@[ @(batch), @1, @1, @(seq) ] retain];
+    plan->local_mask_shape = [@[ @(batch), @1, @(seq), @(seq) ] retain];
     plan->rope_shape = [@[ @1, @1, @(seq), @(head_dim) ] retain];
     plan->hidden_vector_shape = [@[ @(hidden) ] retain];
     plan->pooling_mask_shape = [@[ @(batch), @(seq), @1 ] retain];
@@ -390,8 +394,8 @@ static ModernBertPlan *modernbert_plan_new(
     }
     plan->graph.options = MPSGraphOptionsSynchronizeResults;
     plan->input_tensor = modernbert_placeholder(plan->graph, plan->hidden_shape, data_type, @"hidden_input");
-    plan->full_mask_tensor = modernbert_placeholder(plan->graph, plan->mask_shape, MPSDataTypeFloat32, @"full_mask");
-    plan->local_mask_tensor = modernbert_placeholder(plan->graph, plan->mask_shape, MPSDataTypeFloat32, @"local_mask");
+    plan->full_mask_tensor = modernbert_placeholder(plan->graph, plan->full_mask_shape, MPSDataTypeFloat32, @"full_mask");
+    plan->local_mask_tensor = modernbert_placeholder(plan->graph, plan->local_mask_shape, MPSDataTypeFloat32, @"local_mask");
     plan->global_cos_tensor = modernbert_placeholder(plan->graph, plan->rope_shape, MPSDataTypeFloat32, @"global_cos");
     plan->global_sin_tensor = modernbert_placeholder(plan->graph, plan->rope_shape, MPSDataTypeFloat32, @"global_sin");
     plan->local_cos_tensor = modernbert_placeholder(plan->graph, plan->rope_shape, MPSDataTypeFloat32, @"local_cos");
@@ -455,7 +459,7 @@ static ModernBertPlan *modernbert_plan_new(
             for (uint64_t start = 0; start < seq; start += rows_at_a_time) {
                 const NSInteger count = (NSInteger)MIN(rows_at_a_time, seq - start);
                 MPSGraphTensor *query_rows = [plan->graph sliceTensor:query dimension:2 start:(NSInteger)start length:count name:nil];
-                MPSGraphTensor *mask_rows = [plan->graph sliceTensor:mask dimension:2 start:(NSInteger)start length:count name:nil];
+                MPSGraphTensor *mask_rows = sliding ? [plan->graph sliceTensor:mask dimension:2 start:(NSInteger)start length:count name:nil] : mask;
                 [row_parts addObject:modernbert_attention_rows(plan->graph, query_rows, key, value, mask_rows, attention_scale, data_type)];
             }
             context = [plan->graph concatTensors:row_parts dimension:2 name:nil];
@@ -654,8 +658,8 @@ int32_t synapse_modernbert_mps_forward(
     int32_t explicit_execution,
     const char *package_path,
     const void *input,
-    const float *full_mask,
-    const float *local_mask,
+    const uint8_t *attention_mask,
+    uint64_t local_half_window,
     const float *global_cos,
     const float *global_sin,
     const float *local_cos,
@@ -675,7 +679,7 @@ int32_t synapse_modernbert_mps_forward(
         @try {
             modernbert_clear_error();
             ModernBertContext *context = (ModernBertContext *)raw_context;
-            if (context == NULL || input == NULL || full_mask == NULL || local_mask == NULL ||
+            if (context == NULL || input == NULL || attention_mask == NULL ||
                 global_cos == NULL || global_sin == NULL || local_cos == NULL || local_sin == NULL ||
                 final_norm == NULL || params == NULL || output == NULL ||
                 (rerank && (pooling_mask == NULL || head_dense == NULL || head_norm == NULL || classifier_weight == NULL))) {
@@ -724,11 +728,10 @@ int32_t synapse_modernbert_mps_forward(
             }
             const double select_ms = (modernbert_profile_now() - executable_started) * 1000.0;
             const double upload_started = modernbert_profile_now();
-            NSUInteger mask_count = (NSUInteger)(batch * seq * seq);
             NSUInteger rope_count = (NSUInteger)(seq * (hidden / heads));
             id<MTLBuffer> input_buffer = [context->runtime.device newBufferWithBytes:input length:hidden_count * element_size options:MTLResourceStorageModeShared];
-            id<MTLBuffer> full_mask_buffer = [context->runtime.device newBufferWithBytes:full_mask length:mask_count * sizeof(float) options:MTLResourceStorageModeShared];
-            id<MTLBuffer> local_mask_buffer = [context->runtime.device newBufferWithBytes:local_mask length:mask_count * sizeof(float) options:MTLResourceStorageModeShared];
+            id<MTLBuffer> full_mask_buffer = synapse_mps_key_mask_buffer(context->runtime.device, attention_mask, batch, seq);
+            id<MTLBuffer> local_mask_buffer = synapse_mps_window_mask_buffer(context->runtime.device, attention_mask, batch, seq, local_half_window, local_half_window);
             id<MTLBuffer> global_cos_buffer = [context->runtime.device newBufferWithBytes:global_cos length:rope_count * sizeof(float) options:MTLResourceStorageModeShared];
             id<MTLBuffer> global_sin_buffer = [context->runtime.device newBufferWithBytes:global_sin length:rope_count * sizeof(float) options:MTLResourceStorageModeShared];
             id<MTLBuffer> local_cos_buffer = [context->runtime.device newBufferWithBytes:local_cos length:rope_count * sizeof(float) options:MTLResourceStorageModeShared];
@@ -748,8 +751,8 @@ int32_t synapse_modernbert_mps_forward(
             NSMutableDictionary<MPSGraphTensor *, MPSGraphTensorData *> *feeds = [[NSMutableDictionary alloc] initWithCapacity:(NSUInteger)(8 + layer_count * 6)];
             BOOL feeds_ok =
                 modernbert_add_feed(feeds, plan->input_tensor, plan->hidden_shape, input_buffer, data_type) &&
-                modernbert_add_feed(feeds, plan->full_mask_tensor, plan->mask_shape, full_mask_buffer, MPSDataTypeFloat32) &&
-                modernbert_add_feed(feeds, plan->local_mask_tensor, plan->mask_shape, local_mask_buffer, MPSDataTypeFloat32) &&
+                modernbert_add_feed(feeds, plan->full_mask_tensor, plan->full_mask_shape, full_mask_buffer, MPSDataTypeFloat32) &&
+                modernbert_add_feed(feeds, plan->local_mask_tensor, plan->local_mask_shape, local_mask_buffer, MPSDataTypeFloat32) &&
                 modernbert_add_feed(feeds, plan->global_cos_tensor, plan->rope_shape, global_cos_buffer, MPSDataTypeFloat32) &&
                 modernbert_add_feed(feeds, plan->global_sin_tensor, plan->rope_shape, global_sin_buffer, MPSDataTypeFloat32) &&
                 modernbert_add_feed(feeds, plan->local_cos_tensor, plan->rope_shape, local_cos_buffer, MPSDataTypeFloat32) &&

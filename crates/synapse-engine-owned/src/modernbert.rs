@@ -1105,7 +1105,6 @@ unsafe impl Send for MetalContext {}
 
 #[cfg(target_os = "macos")]
 struct MetalBucket {
-    band_mask: Vec<f32>,
     global_cos: Vec<f32>,
     global_sin: Vec<f32>,
     local_cos: Vec<f32>,
@@ -1183,14 +1182,12 @@ impl MetalContext {
                 rope_tables(seq, head_dim, model.config.global_rope_theta);
             let (local_cos, local_sin) = rope_tables(seq, head_dim, model.config.local_rope_theta);
             MetalBucket {
-                band_mask: band_mask(seq, model.config.local_attention / 2),
                 global_cos,
                 global_sin,
                 local_cos,
                 local_sin,
             }
         });
-        let masks = additive_masks_with_band(attention_mask, batch, seq, &bucket.band_mask);
         let input_f16 =
             matches!(self.precision, Precision::F16).then(|| encode_f16_bits(hidden_states));
         let host_params;
@@ -1230,8 +1227,8 @@ impl MetalContext {
                     .map_or(hidden_states.as_ptr().cast(), |values| {
                         values.as_ptr().cast()
                     }),
-                masks.full.as_ptr(),
-                masks.local.as_ptr(),
+                attention_mask.as_ptr(),
+                (model.config.local_attention / 2) as u64,
                 bucket.global_cos.as_ptr(),
                 bucket.global_sin.as_ptr(),
                 bucket.local_cos.as_ptr(),
@@ -1288,14 +1285,12 @@ impl MetalContext {
                 rope_tables(seq, head_dim, model.config.global_rope_theta);
             let (local_cos, local_sin) = rope_tables(seq, head_dim, model.config.local_rope_theta);
             MetalBucket {
-                band_mask: band_mask(seq, model.config.local_attention / 2),
                 global_cos,
                 global_sin,
                 local_cos,
                 local_sin,
             }
         });
-        let masks = additive_masks_with_band(attention_mask, batch, seq, &bucket.band_mask);
         let pooling_mask = attention_mask
             .iter()
             .map(|&value| f32::from(value))
@@ -1351,8 +1346,8 @@ impl MetalContext {
                     .map_or(hidden_states.as_ptr().cast(), |values| {
                         values.as_ptr().cast()
                     }),
-                masks.full.as_ptr(),
-                masks.local.as_ptr(),
+                attention_mask.as_ptr(),
+                (model.config.local_attention / 2) as u64,
                 bucket.global_cos.as_ptr(),
                 bucket.global_sin.as_ptr(),
                 bucket.local_cos.as_ptr(),
@@ -1429,8 +1424,8 @@ unsafe extern "C" {
         explicit_execution: i32,
         package_path: *const std::ffi::c_char,
         input: *const std::ffi::c_void,
-        full_mask: *const f32,
-        local_mask: *const f32,
+        attention_mask: *const u8,
+        local_half_window: u64,
         global_cos: *const f32,
         global_sin: *const f32,
         local_cos: *const f32,
@@ -1479,52 +1474,6 @@ impl MetalContext {
     ) -> Result<Vec<f32>> {
         bail!("ModernBERT Metal MPSGraph is only available on macOS")
     }
-}
-
-#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
-struct AdditiveMasks {
-    full: Vec<f32>,
-    local: Vec<f32>,
-}
-
-#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
-fn band_mask(seq: usize, half_window: usize) -> Vec<f32> {
-    let mut band = vec![0.0; seq * seq];
-    for query in 0..seq {
-        for key in 0..seq {
-            if query.abs_diff(key) > half_window {
-                band[query * seq + key] = -10_000.0;
-            }
-        }
-    }
-    band
-}
-
-#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
-fn additive_masks_with_band(mask: &[u8], batch: usize, seq: usize, band: &[f32]) -> AdditiveMasks {
-    debug_assert_eq!(band.len(), seq * seq);
-    let mut full = vec![0.0; batch * seq * seq];
-    let mut local = vec![0.0; batch * seq * seq];
-    for batch_index in 0..batch {
-        for query in 0..seq {
-            for key in 0..seq {
-                let index = (batch_index * seq + query) * seq + key;
-                let padding: f32 = if mask[batch_index * seq + key] == 0 {
-                    -10_000.0
-                } else {
-                    0.0
-                };
-                full[index] = padding;
-                local[index] = padding.min(band[query * seq + key]);
-            }
-        }
-    }
-    AdditiveMasks { full, local }
-}
-
-#[cfg(test)]
-fn additive_masks(mask: &[u8], batch: usize, seq: usize, half_window: usize) -> AdditiveMasks {
-    additive_masks_with_band(mask, batch, seq, &band_mask(seq, half_window))
 }
 
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]

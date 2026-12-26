@@ -45,6 +45,20 @@ id<MTLBuffer> synapse_mps_cached_static_buffer(
     const void *values,
     NSUInteger byte_count
 );
+// Additive attention masks: 0 where a query may look at a key, -10,000 elsewhere.
+// `keys` has one byte per batch row and position, 0 for padding. The values are
+// written straight into the shared buffer: for an 8,192-token text a mask over all
+// queries and keys takes 256 MB, and a copy in host memory would double that.
+//
+// Shape [batch, 1, 1, seq]: every query may look at every key that isn't padding.
+id<MTLBuffer> synapse_mps_key_mask_buffer(id<MTLDevice> device, const uint8_t *keys,
+                                          uint64_t batch, uint64_t seq);
+// Shape [batch, 1, seq, seq]: a query looks at no key further back than `before`
+// positions, and at none further ahead than `after`.
+id<MTLBuffer> synapse_mps_window_mask_buffer(id<MTLDevice> device, const uint8_t *keys,
+                                             uint64_t batch, uint64_t seq,
+                                             uint64_t before, uint64_t after);
+
 BOOL synapse_mps_add_feed(
     NSMutableDictionary<MPSGraphTensor *, MPSGraphTensorData *> *feeds,
     MPSGraphTensor *tensor,

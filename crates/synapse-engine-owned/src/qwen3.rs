@@ -930,16 +930,6 @@ mod metal {
                 "Qwen3 final norm shape mismatch"
             );
             let prep_started = std::time::Instant::now();
-            let mut additive_mask = vec![0.0f32; batch * seq * seq];
-            for b in 0..batch {
-                for query in 0..seq {
-                    for key in 0..seq {
-                        if key > query || attention_mask[b * seq + key] == 0 {
-                            additive_mask[(b * seq + query) * seq + key] = -10_000.0;
-                        }
-                    }
-                }
-            }
             let mut rope_cos = vec![0.0f32; seq * head_dim];
             let mut rope_sin = vec![0.0f32; seq * head_dim];
             for position in 0..seq {
@@ -1005,7 +995,7 @@ mod metal {
                         .map_or(hidden_states.as_ptr().cast(), |values| {
                             values.as_ptr().cast()
                         }),
-                    additive_mask.as_ptr(),
+                    attention_mask.as_ptr(),
                     cos_f16
                         .as_ref()
                         .map_or(rope_cos.as_ptr().cast(), |values| values.as_ptr().cast()),
@@ -1085,7 +1075,7 @@ mod metal {
             explicit_execution: i32,
             package_path: *const c_char,
             input: *const c_void,
-            mask: *const f32,
+            attention_mask: *const u8,
             rope_cos: *const c_void,
             rope_sin: *const c_void,
             layers: *const LayerParams,

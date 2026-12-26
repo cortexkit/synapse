@@ -122,6 +122,46 @@ id<MTLBuffer> synapse_mps_weight_buffer(SynapseMpsRuntimeContext *context, const
     return synapse_mps_cached_static_buffer(context, values, byte_count);
 }
 
+static const float MASKED = -10000.0f;
+
+static void write_key_mask(float *row, const uint8_t *keys, uint64_t seq) {
+    for (uint64_t key = 0; key < seq; key++) row[key] = keys[key] == 0 ? MASKED : 0.0f;
+}
+
+id<MTLBuffer> synapse_mps_key_mask_buffer(id<MTLDevice> device, const uint8_t *keys,
+                                          uint64_t batch, uint64_t seq) {
+    id<MTLBuffer> buffer = [device newBufferWithLength:(NSUInteger)(batch * seq * sizeof(float))
+                                               options:MTLResourceStorageModeShared];
+    if (buffer != nil) write_key_mask(buffer.contents, keys, batch * seq);
+    return buffer;
+}
+
+id<MTLBuffer> synapse_mps_window_mask_buffer(id<MTLDevice> device, const uint8_t *keys,
+                                             uint64_t batch, uint64_t seq,
+                                             uint64_t before, uint64_t after) {
+    float *visible = malloc((size_t)seq * sizeof(float));
+    id<MTLBuffer> buffer = [device newBufferWithLength:(NSUInteger)(batch * seq * seq * sizeof(float))
+                                               options:MTLResourceStorageModeShared];
+    if (visible == NULL || buffer == nil) {
+        free(visible);
+        [buffer release];
+        return nil;
+    }
+    float *row = buffer.contents;
+    for (uint64_t item = 0; item < batch; item++) {
+        write_key_mask(visible, keys + item * seq, seq);
+        for (uint64_t query = 0; query < seq; query++, row += seq) {
+            const uint64_t first = query > before ? query - before : 0;
+            const uint64_t end = MIN(seq, query + after + 1);
+            memset_pattern4(row, &MASKED, (size_t)first * sizeof(float));
+            memcpy(row + first, visible + first, (size_t)(end - first) * sizeof(float));
+            memset_pattern4(row + end, &MASKED, (size_t)(seq - end) * sizeof(float));
+        }
+    }
+    free(visible);
+    return buffer;
+}
+
 BOOL synapse_mps_add_feed(
     NSMutableDictionary<MPSGraphTensor *, MPSGraphTensorData *> *feeds,
     MPSGraphTensor *tensor,

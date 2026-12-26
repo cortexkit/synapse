@@ -449,7 +449,7 @@ int32_t synapse_qwen3_forward(
     int32_t explicit_execution,
     const char *package_path,
     const void *input,
-    const float *mask,
+    const uint8_t *attention_mask,
     const void *rope_cos,
     const void *rope_sin,
     const Qwen3LayerParams *params,
@@ -460,7 +460,7 @@ int32_t synapse_qwen3_forward(
         @try {
             qwen3_error[0] = '\0';
             Qwen3Context *context = raw;
-            if (context == NULL || input == NULL || mask == NULL || params == NULL || output == NULL ||
+            if (context == NULL || input == NULL || attention_mask == NULL || params == NULL || output == NULL ||
                 batch == 0 || seq == 0 || hidden == 0 || query_heads == 0 || kv_heads == 0 ||
                 query_heads % kv_heads != 0 || head_dim % 2 != 0 || layer_count == 0) {
                 set_error(@"invalid Qwen3 MPSGraph forward arguments");
@@ -495,7 +495,7 @@ int32_t synapse_qwen3_forward(
             const double upload_started = synapse_mps_now_ms();
             const NSUInteger rows = (NSUInteger)(batch * seq);
             id<MTLBuffer> input_buffer = [context->runtime.device newBufferWithBytes:input length:rows * hidden * element_size options:MTLResourceStorageModeShared];
-            id<MTLBuffer> mask_buffer = [context->runtime.device newBufferWithBytes:mask length:batch * seq * seq * sizeof(float) options:MTLResourceStorageModeShared];
+            id<MTLBuffer> mask_buffer = synapse_mps_window_mask_buffer(context->runtime.device, attention_mask, batch, seq, /* before */ seq, /* after */ 0);
             id<MTLBuffer> cos_buffer = [context->runtime.device newBufferWithBytes:rope_cos length:seq * head_dim * element_size options:MTLResourceStorageModeShared];
             id<MTLBuffer> sin_buffer = [context->runtime.device newBufferWithBytes:rope_sin length:seq * head_dim * element_size options:MTLResourceStorageModeShared];
             NSMutableDictionary *feeds = [[NSMutableDictionary alloc] initWithCapacity:(NSUInteger)(5 + layer_count * 11)];
