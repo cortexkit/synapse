@@ -508,6 +508,9 @@ pub struct SpeechFixture {
     pub trace: Artifact,
     pub encoder: Option<Artifact>,
     pub text: String,
+    /// The text where it differed until December 2026, when equal ids beside each
+    /// other were made one, here and in the engines. Older results have it, too.
+    pub grouped_text: Option<String>,
     pub split: Option<String>,
     pub ground_truth: Option<String>,
 }

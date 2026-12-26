@@ -448,6 +448,7 @@ mod tests {
                 trace: trace.clone(),
                 encoder: Some(encoder.clone()),
                 text: "a b".into(),
+                grouped_text: None,
                 split: Some(split.into()),
                 ground_truth: Some("a b".into()),
             })

@@ -31,13 +31,16 @@ revision `541d1f99c6b0c3cd0b11a95167540bb8edefd82b`, licensed under
   projected encoder output. Observation is passive, and progress is reported
   only after each 125 completed encoder frames.
 - `Tokenizer::pinned` uses the bundled, SHA-256-checked tokenizer vocabulary and
-  pinned Parakeet decoding behavior: adjacent identical ids collapse before pad
-  ids are removed and Metaspace is decoded. Other special ids are not skipped.
+  the decoding that the official processor uses for this model: pad ids are
+  removed and Metaspace is decoded. Equal ids beside each other all count, as in
+  "10.000"; only CTC models repeat an id for one sound. Other special ids are not
+  skipped.
   Word groups use the original token pieces, with fractional-millisecond timing
   clamped to the supplied audio duration.
 
 `SPEECH_FRONTEND_REVISION` covers WAV decode, scaling, downmix, resampling and
-features. `DECODE_RULE_REVISION` covers greedy policy, detokenization and timing.
+features. `DECODE_RULE_REVISION` covers greedy policy and timing. It isn't raised for the step
+from ids to text, which is the same code on every computer and changes no engine's output.
 The per-frame cap is the reference's bounded adaptation, not the unbounded
 Transformers TDT rule. It forces progress only after the tenth zero-advance
 evaluation; a positive duration on that evaluation does not get an extra frame.

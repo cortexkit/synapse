@@ -71,14 +71,15 @@ impl Tokenizer {
             .ok_or_else(|| Error::InvalidTokenizer(format!("unknown token {id}")))
     }
 
-    /// Matches ParakeetTokenizer.decode with its defaults: collapse adjacent
-    /// identical ids, then remove pad ids, then Metaspace decode without cleanup.
+    /// Removes pad ids and joins the pieces. Equal ids beside each other are
+    /// separate emissions of this kind of decoder, such as the three zeros of
+    /// "10.000", and all of them count. ParakeetTokenizer.decode makes them one
+    /// unless `group_tokens=False`, which only suits CTC models.
     pub fn decode(&self, ids: &[u32]) -> Result<String> {
         let mut text = String::new();
-        let mut previous = None;
         let mut decoded = 0;
         for &id in ids {
-            if previous.replace(id) == Some(id) || id == PAD_TOKEN {
+            if id == PAD_TOKEN {
                 continue;
             }
             let piece = self.piece(id)?;

@@ -328,6 +328,14 @@ pub fn validate_claims(
     let mut ladder = BTreeSet::new();
     let mut rerun = BTreeSet::new();
     let mut wer = Vec::new();
+    // An older result was graded against the older texts of the reference.
+    let grouped = fixtures.iter().any(|f| {
+        f.grouped_text.as_deref().is_some_and(|text| {
+            graded
+                .get(f.id.as_str())
+                .is_some_and(|result| result.text == text)
+        })
+    });
     for f in fixtures {
         if f.duration_ms > r.max_duration_ms {
             let g = refused
@@ -393,10 +401,14 @@ pub fn validate_claims(
             ladder.insert(f.id.as_str());
         }
         if let (Some(split), Some(truth)) = (&f.split, &f.ground_truth) {
+            let reference = match &f.grouped_text {
+                Some(text) if grouped => text,
+                _ => &f.text,
+            };
             wer.push((
                 split.as_str(),
                 truth.as_str(),
-                f.text.as_str(),
+                reference.as_str(),
                 g.text.as_str(),
             ));
         }

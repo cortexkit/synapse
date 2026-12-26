@@ -1,3 +1,4 @@
+import itertools
 import unittest
 
 import parakeet_reference as ref
@@ -66,19 +67,22 @@ class GreedyTests(unittest.TestCase):
         self.assertEqual(ref.frame_counts(16000), (101, 100, 13))
         self.assertEqual(ref.frame_counts(16000 + 1), (101, 100, 13))
 
-    def test_word_boundaries_zero_duration_and_final_clamp(self):
+    def test_words_keep_doubled_pieces_and_clamp_the_end(self):
         class Tokenizer:
-            pieces = {1: "▁hello", 2: "!", 3: "▁world"}
+            pieces = {1: "▁10", 2: "0", 3: "▁world"}
 
             def convert_ids_to_tokens(self, id):
                 return self.pieces[id]
 
-            def decode(self, ids):
+            def decode(self, ids, group_tokens=True):
+                if group_tokens:
+                    ids = [id for id, _ in itertools.groupby(ids)]
                 return "".join(self.pieces[id].replace("▁", " ") for id in ids).lstrip()
 
-        result = ref.words_from_triples(Tokenizer(), [[1, 1, 0], [2, 1, 0], [3, 2, 4]], 3200)
-        self.assertEqual(result, {"text": "hello! world", "no_speech": False,
-                         "words": [{"word": "hello!", "start_ms": 80, "end_ms": 160},
+        result = ref.words_from_triples(
+            Tokenizer(), [[1, 1, 0], [2, 1, 0], [2, 1, 0], [3, 2, 4]], 3200)
+        self.assertEqual(result, {"text": "1000 world", "no_speech": False,
+                         "words": [{"word": "1000", "start_ms": 80, "end_ms": 160},
                                    {"word": "world", "start_ms": 160, "end_ms": 200.0}]})
         self.assertEqual(ref.words_from_triples(Tokenizer(), [], 16000),
                          {"text": "", "words": [], "no_speech": True})

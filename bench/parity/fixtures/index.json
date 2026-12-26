@@ -9535,11 +9535,11 @@
         }
       }
     },
-    "bytes": 5371361,
+    "bytes": 5385783,
     "model": "parakeet-tdt-0.6b-v3",
     "path": "fixtures/parakeet-tdt-0.6b-v3/reference.json",
     "seed": 0,
-    "sha256": "931e22464f4ddd98f4675a2ddfed9228538bcee9d575842e4dcab19c6fda6931",
+    "sha256": "c9bbceb479f5fdd12bad2c336d872af68888783e6351cefb18b378796cfdf913",
     "transformers_version": "5.16.1"
   },
   "qwen3-asr-1.7b.ref-v1.transformers-4.57.6.seed-0": {

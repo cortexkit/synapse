@@ -246,6 +246,7 @@ async fn transcribe_above_limit_requires_c4_details_and_no_engine_or_shape_work(
         },
         encoder: None,
         text: "".into(),
+        grouped_text: None,
         split: None,
         ground_truth: None,
     };

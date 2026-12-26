@@ -269,6 +269,7 @@ fn speech_evaluator_requires_finite_encoder_observations_without_a_stored_tensor
         },
         encoder: None,
         text: "".into(),
+        grouped_text: None,
         split: None,
         ground_truth: None,
     };
@@ -449,6 +450,7 @@ fn speech_fp16_reports_trace_and_encoder_differences_but_keeps_output_and_wer_ga
             &1.0f32.to_le_bytes().repeat(1024),
         )),
         text: "hello".into(),
+        grouped_text: None,
         split: Some("test".into()),
         ground_truth: Some("hello".into()),
     };

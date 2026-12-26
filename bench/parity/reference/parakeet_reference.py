@@ -96,7 +96,15 @@ def greedy(joint, valid_encoder_frames, blank=BLANK, cap=MAX_SYMBOLS_PER_FRAME,
 
 
 def words_from_triples(tokenizer, triples, sample_count):
-    """SentencePiece word boundaries and 80-ms timestamps, clamped to PCM."""
+    """SentencePiece word boundaries and 80-ms timestamps, clamped to PCM.
+
+    `group_tokens` makes equal ids beside each other one, which suits CTC models
+    only. The official processor turns it off for this model; the tokenizer alone
+    doesn't, and then "10.000" becomes "10.0".
+    """
+    def text(ids):
+        return tokenizer.decode(ids, group_tokens=False)
+
     groups = []
     for triple in triples:
         piece = tokenizer.convert_ids_to_tokens(triple[0])
@@ -107,10 +115,10 @@ def words_from_triples(tokenizer, triples, sample_count):
     words = []
     for group in groups:
         first, last = group[0], group[-1]
-        words.append({"word": tokenizer.decode([x[0] for x in group]).strip(),
+        words.append({"word": text([x[0] for x in group]).strip(),
                       "start_ms": min(80 * first[1], duration_ms),
                       "end_ms": min(80 * (last[1] + max(last[2], 1)), duration_ms)})
-    return {"text": tokenizer.decode([x[0] for x in triples]) if triples else "",
+    return {"text": text([x[0] for x in triples]) if triples else "",
             "words": words, "no_speech": not triples}
 
 

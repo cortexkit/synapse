@@ -332,6 +332,26 @@ fn blank_preserves_predictor_ties_are_lowest_and_observe_is_passive() {
 }
 
 #[test]
+fn equal_pieces_beside_each_other_all_count() {
+    let tokenizer = Tokenizer::pinned();
+    let id = |text: &str| {
+        (0..BLANK)
+            .find(|&id| tokenizer.piece(id).unwrap() == text)
+            .unwrap()
+    };
+    let triples = ["▁", "1", "9", "9", "0"]
+        .map(id)
+        .into_iter()
+        .enumerate()
+        .map(|(frame, id)| [id, frame as u32, 1])
+        .collect::<Vec<_>>();
+    let result = tokenizer.transcript(&triples, 1000.0).unwrap();
+    assert_eq!(result.text, "1990");
+    assert_eq!(result.words.len(), 1);
+    assert_eq!(result.words[0].word, "1990");
+}
+
+#[test]
 fn words_clamp_final_frame_and_keep_zero_duration_pieces() {
     let tokenizer = Tokenizer::pinned();
     let word_id = (0..BLANK)
@@ -357,18 +377,18 @@ fn words_clamp_final_frame_and_keep_zero_duration_pieces() {
 }
 
 #[test]
-fn parakeet_decode_groups_before_pad_filtering_without_skipping_other_specials() {
+fn decode_leaves_out_pads_and_no_other_special() {
     let tokenizer = Tokenizer::pinned();
     let word = (0..BLANK)
         .find(|&id| tokenizer.piece(id).unwrap() == "▁the")
         .unwrap();
-    assert_eq!(tokenizer.decode(&[word, word]).unwrap(), "the");
+    assert_eq!(tokenizer.decode(&[word, word]).unwrap(), "the the");
     assert_eq!(
         tokenizer.decode(&[word, PAD_TOKEN, word]).unwrap(),
         "the the"
     );
     assert_eq!(tokenizer.decode(&[PAD_TOKEN, word]).unwrap(), "the");
-    assert_eq!(tokenizer.decode(&[0, 0]).unwrap(), "<unk>");
+    assert_eq!(tokenizer.decode(&[0]).unwrap(), "<unk>");
     assert!(tokenizer.decode(&[VOCAB_SIZE as u32]).is_err());
 }
 
