@@ -68,13 +68,13 @@ pub fn run(options: &Options) -> Result<()> {
                 "{}",
                 json!({"connection": scratch.join(live::CONNECTION_FILE)})
             );
-            let mut input = tokio::io::stdin();
+            let (mut input, mut nowhere) = (tokio::io::stdin(), tokio::io::sink());
             tokio::select! {
                 ended = session.ended() => {
                     ended?;
                     Err(refuse("the engine stopped by itself; its log says why"))
                 }
-                closed = tokio::io::copy(&mut input, &mut tokio::io::sink()) => {
+                closed = tokio::io::copy(&mut input, &mut nowhere) => {
                     closed.map_err(err)?;
                     session.shutdown().await
                 }
