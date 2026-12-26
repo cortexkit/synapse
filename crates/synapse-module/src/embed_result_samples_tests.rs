@@ -2,6 +2,8 @@ use crate::*;
 use std::collections::BTreeMap;
 use subc_protocol::ErrorBody;
 
+/// Names a folder that gets the new samples. They aren't written over the
+/// recorded ones, because the build server keeps the sources read-only.
 const REGENERATE: &str = "SYNAPSE_REGENERATE_EMBED_RESULT_SAMPLES";
 pub(super) const MODEL: &str = "test-minilm";
 pub(super) const ITEMS: [(&str, &str); 3] =
@@ -110,7 +112,6 @@ pub(super) fn fixture_with_vocabulary(
             result_retention_ttl_ms: retention_ms,
             result_page_bytes: 1024,
             bulk_quantum_tokens: 1,
-            ..JobConfig::default()
         },
         ..ModuleConfig::default()
     };
@@ -478,10 +479,18 @@ impl Samples {
 
     fn verify(self) {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/samples/embed-result-v1");
-        let regenerate = std::env::var(REGENERATE).as_deref() == Ok("1");
-        if regenerate {
-            std::fs::create_dir_all(&dir).unwrap();
+        let write_to = std::env::var_os(REGENERATE).map(PathBuf::from);
+        if let Some(folder) = &write_to {
+            std::fs::create_dir_all(folder).unwrap();
         }
+        let check = |file: &str, bytes: &[u8]| match &write_to {
+            Some(folder) => std::fs::write(folder.join(file), bytes).unwrap(),
+            None => assert!(
+                std::fs::read(dir.join(file)).ok().as_deref() == Some(bytes),
+                "{} is missing or stale; rerun with {REGENERATE}=<folder>",
+                dir.join(file).display()
+            ),
+        };
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|ext| ext == "json") {
@@ -498,21 +507,8 @@ impl Samples {
         for (name, bytes) in self.0 {
             let file = format!("{name}.json");
             sums.push_str(&format!("{}  {file}\n", sha256_hex(&bytes)));
-            check_sample_file(dir.join(file), &bytes, regenerate);
+            check(&file, &bytes);
         }
-        check_sample_file(dir.join("SHA256SUMS"), sums.as_bytes(), regenerate);
-    }
-}
-
-fn check_sample_file(path: PathBuf, bytes: &[u8], regenerate: bool) {
-    if regenerate {
-        std::fs::write(path, bytes).unwrap();
-    } else {
-        let current = std::fs::read(&path).ok();
-        assert!(
-            current.as_deref() == Some(bytes),
-            "{} is missing or stale; rerun with {REGENERATE}=1",
-            path.display()
-        );
+        check("SHA256SUMS", sums.as_bytes());
     }
 }

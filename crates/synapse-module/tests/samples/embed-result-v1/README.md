@@ -50,10 +50,12 @@ Regenerate from the repository root on the Linux build server, with the
 `SYNAPSE_TEST_DETERMINISTIC_*` overrides unset:
 
 ```sh
-SYNAPSE_REGENERATE_EMBED_RESULT_SAMPLES=1 cargo test --locked -p synapse-module \
+SYNAPSE_REGENERATE_EMBED_RESULT_SAMPLES="$PWD/new-samples" cargo test --locked -p synapse-module \
   --features test-support --lib \
   embed_job::embed_result_samples_tests::embed_result_samples_v1_are_current -- --exact
 ```
 
-Without the regeneration variable the test checks the files and `SHA256SUMS`
+The variable names a folder that gets the new files, because the build server
+keeps the sources read-only. Bring that folder back and copy its files here.
+Without the variable the test checks the files and `SHA256SUMS`
 without rewriting them.
