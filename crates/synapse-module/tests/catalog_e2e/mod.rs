@@ -1346,18 +1346,14 @@ async fn catalog_real_metal_redirect_download_self_checks_and_serves_without_pro
     );
     // The model is still loaded: removal stops it by itself.
     let cache = h.fixture_root.join("cache");
-    let before_remove = directory_bytes(&cache.join("blobs"))
-        + directory_bytes(&cache.join("owned-metal-packages"))
-        + directory_bytes(&cache.join("owned-metal-models"));
+    let before_remove = disk_bytes(&cache);
     let removed = h
         .call(
             "models.remove",
             serde_json::json!({"catalog_id":"gte-modernbert-base"}),
         )
         .await;
-    let after_remove = directory_bytes(&cache.join("blobs"))
-        + directory_bytes(&cache.join("owned-metal-packages"))
-        + directory_bytes(&cache.join("owned-metal-models"));
+    let after_remove = disk_bytes(&cache);
     assert_eq!(removed["freed_bytes"], before_remove - after_remove);
     assert_eq!(directory_bytes(&cache.join("owned-metal-models")), 0);
     assert_eq!(directory_bytes(&cache.join("blobs")), 0);
@@ -1367,6 +1363,31 @@ async fn catalog_real_metal_redirect_download_self_checks_and_serves_without_pro
         serde_json::json!([])
     );
     h.server.assert_pinned_requests();
+}
+
+/// What the models take on the disk. A package's names for downloaded files are
+/// hard links, so each file counts once.
+#[cfg(target_os = "macos")]
+fn disk_bytes(cache: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let mut folders = vec![
+        cache.join("blobs"),
+        cache.join("owned-metal-packages"),
+        cache.join("owned-metal-models"),
+    ];
+    let mut files = BTreeMap::new();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten() {
+            let entry = entry.unwrap();
+            let metadata = entry.metadata().unwrap();
+            if metadata.is_dir() {
+                folders.push(entry.path());
+            } else {
+                files.insert(metadata.ino(), metadata.len());
+            }
+        }
+    }
+    files.values().sum()
 }
 
 fn directory_bytes(path: &Path) -> u64 {

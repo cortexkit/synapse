@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{CatalogBackend, CatalogEntry, CatalogFile};
-use crate::{artifact_invalid_error, catalog_artifact_error, catalog_file_stamp, io_to_load_error};
-use crate::{ModelCache, WireOperationError};
+use crate::{artifact_invalid_error, catalog_artifact_error, io_to_load_error, same_catalog_file};
+use crate::{link_or_copy, remove_owned_package_directory, ModelCache, WireOperationError};
 
 /// Reads the digest of one of an install's files.
 pub(crate) trait PackageDigests {
@@ -89,21 +89,29 @@ fn check_file(
     Ok(())
 }
 
-/// Checks the downloaded files and the package's names for them. A name that is
-/// a hard link of its download is that same file, so checking it once is enough.
-fn check_package(
+fn check_downloads(
+    files: &BTreeMap<&str, &CatalogFile>,
+    cache: &ModelCache,
+    digests: &dyn PackageDigests,
+) -> Result<(), WireOperationError> {
+    for file in files.values() {
+        let blob = cache.blob_path(&file.sha256);
+        check_file(&blob, file, |file, path| digests.downloaded(file, path))?;
+    }
+    Ok(())
+}
+
+/// Checks the package's names for files whose downloads are checked. A name that
+/// is a hard link of its download is that same file and needs no second look.
+fn check_names(
     files: &BTreeMap<&str, &CatalogFile>,
     package: &Path,
     cache: &ModelCache,
     digests: &dyn PackageDigests,
 ) -> Result<(), WireOperationError> {
     for (name, file) in files {
-        let blob = cache.blob_path(&file.sha256);
-        check_file(&blob, file, |file, path| digests.downloaded(file, path))?;
         let assembled = package.join(name);
-        let linked = catalog_file_stamp(&assembled)
-            .is_some_and(|stamp| catalog_file_stamp(&blob) == Some(stamp));
-        if !linked {
+        if !same_catalog_file(&assembled, &cache.blob_path(&file.sha256)) {
             check_file(&assembled, file, |file, path| digests.copied(file, path))?;
         }
     }
@@ -125,8 +133,13 @@ fn assemble_verified_files(
     if package.is_dir() {
         // Downloads are checked even when an assembled directory exists: it
         // must not hide a missing or modified shard.
-        check_package(&files, &package, cache, digests)?;
-        return Ok(package);
+        check_downloads(&files, cache, digests)?;
+        if check_names(&files, &package, cache, digests).is_ok() {
+            return Ok(package);
+        }
+        // A name still stands for a damaged file that was downloaded again.
+        remove_owned_package_directory(&package)
+            .map_err(|error| io_to_load_error("replace ASR source package", &package, &error))?;
     }
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let temporary = packages.join(format!(
@@ -145,13 +158,8 @@ fn assemble_verified_files(
                 return Err(catalog_artifact_error(file, digest, size));
             }
             let destination = temporary.join(name);
-            // A link costs no disk space. Some file systems have none, and then
-            // the package needs a copy of its own.
-            if fs::hard_link(&blob, &destination).is_err() {
-                fs::copy(&blob, &destination).map_err(|error| {
-                    io_to_load_error("copy ASR source file", &destination, &error)
-                })?;
-            }
+            link_or_copy(&blob, &destination)
+                .map_err(|error| io_to_load_error("link ASR source file", &destination, &error))?;
         }
         // Reuse the existing package garbage collector's roots descriptor, so
         // every shard and sidecar keeps the assembled directory alive.
@@ -166,10 +174,11 @@ fn assemble_verified_files(
         .map_err(|error| io_to_load_error("write ASR source roots", &descriptor, &error))?;
         // Only now, because making a link changes the times by which a checked
         // file is recognised later.
-        check_package(&files, &temporary, cache, digests)?;
+        check_downloads(&files, cache, digests)?;
+        check_names(&files, &temporary, cache, digests)?;
         match fs::rename(&temporary, &package) {
             Ok(()) => {}
-            Err(_) if package.is_dir() => check_package(&files, &package, cache, digests)?,
+            Err(_) if package.is_dir() => check_names(&files, &package, cache, digests)?,
             Err(error) => {
                 return Err(io_to_load_error(
                     "publish ASR source package",
@@ -470,16 +479,21 @@ mod tests {
     }
 
     #[test]
-    fn catalog_multishard_cached_package_is_rehashed() {
+    fn catalog_multishard_damaged_name_is_made_again_from_the_download() {
         let installed = Installed::new();
         let package = installed.assemble().unwrap();
-        // A file system without hard links leaves a copy that can change alone.
-        let copy = package.join(&installed.shard().path);
-        fs::remove_file(&copy).unwrap();
-        fs::write(&copy, b"modified").unwrap();
-        let error = installed.assemble().unwrap_err();
-        assert_eq!(error.code, "artifact_invalid");
-        assert_eq!(error.details.unwrap()["file"], installed.shard().path);
+        // What's left when a damaged file was deleted and downloaded again: the
+        // package's name still stands for the damaged one.
+        let shard = installed.shard();
+        let name = package.join(&shard.path);
+        fs::remove_file(&name).unwrap();
+        fs::write(&name, b"damaged").unwrap();
+        assert_eq!(installed.assemble().unwrap(), package);
+        assert_eq!(sha256_file(&name).unwrap(), shard.sha256);
+        assert!(same_catalog_file(
+            &name,
+            &installed.cache.blob_path(&shard.sha256)
+        ));
     }
 
     #[test]
@@ -494,9 +508,11 @@ mod tests {
         )
         .unwrap();
         for file in &installed.entry.files {
-            assert_eq!(
-                catalog_file_stamp(&package.join(&file.path)),
-                catalog_file_stamp(&installed.cache.blob_path(&file.sha256)),
+            assert!(
+                same_catalog_file(
+                    &package.join(&file.path),
+                    &installed.cache.blob_path(&file.sha256)
+                ),
                 "{} takes disk space of its own",
                 file.path
             );

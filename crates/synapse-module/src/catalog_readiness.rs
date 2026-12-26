@@ -1548,6 +1548,11 @@ pub(crate) async fn ensure_catalog_lane_ready(
     }
 }
 
+/// Whether both paths are names of the same file, not copies of each other.
+pub(crate) fn same_catalog_file(one: &Path, other: &Path) -> bool {
+    catalog_file_stamp(one).is_some_and(|stamp| catalog_file_stamp(other) == Some(stamp))
+}
+
 // Nanosecond ctime is essential: restoring mtime after an in-place write must
 // not make corrupted bytes eligible for the persisted verification fast path.
 pub(crate) fn catalog_file_stamp(path: &Path) -> Option<[String; 5]> {

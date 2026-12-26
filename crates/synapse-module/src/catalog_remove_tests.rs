@@ -478,10 +478,42 @@ fn a_failed_package_copy_leaves_no_partial_model() {
     let profile = stored_owned_profile(&spec).unwrap().unwrap();
     let files = entry.backend_files("metal");
     let model = write_blob(&state, &files["model"].sha256, b"weights");
-    // The config was never downloaded, so the second copy fails.
+    // The config was never downloaded, so the second file fails.
     assemble_owned_model_package(&spec, &model, &state.model_cache, &profile).unwrap_err();
     let packages = state.model_cache.root().join("owned-metal-models");
     assert_eq!(fs::read_dir(packages).unwrap().count(), 0);
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Only the download is checked before a load. A package made of copies would
+/// give an engine weights that nobody has looked at since they were copied.
+#[test]
+fn an_owned_package_holds_the_checked_download_itself() {
+    let (root, state) = isolated_catalog_state("linked-package", true);
+    let entry = state.runtime.release_catalog.entry(GTE).unwrap();
+    let backend = entry.backend("metal").unwrap();
+    let spec =
+        catalog_native_lane_spec(&state, entry, backend, format!("sha256:{}", "0".repeat(64)))
+            .unwrap();
+    let profile = stored_owned_profile(&spec).unwrap().unwrap();
+    let files = entry.backend_files("metal");
+    let model = write_blob(&state, &files["model"].sha256, b"weights");
+    let config = write_blob(&state, &files["config"].sha256, b"config");
+    let assemble =
+        || assemble_owned_model_package(&spec, &model, &state.model_cache, &profile).unwrap();
+    let package = assemble();
+    // An earlier version's copy, damaged since.
+    fs::remove_file(package.join("model.safetensors")).unwrap();
+    fs::write(package.join("model.safetensors"), b"wrong!!").unwrap();
+    assert_eq!(assemble(), package);
+    assert!(same_catalog_file(
+        &model,
+        &package.join("model.safetensors")
+    ));
+    assert!(same_catalog_file(&config, &package.join("config.json")));
+    let packages = package.parent().unwrap();
+    assert_eq!(fs::read_dir(packages).unwrap().count(), 1);
     drop(state);
     fs::remove_dir_all(root).unwrap();
 }

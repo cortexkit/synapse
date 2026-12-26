@@ -103,8 +103,19 @@ pub(crate) fn assemble_owned_model_package(
     // packages are reused rather than re-copied for a cuda row.
     let packages_root = model_cache.root().join("owned-metal-models");
     let package_root = packages_root.join(package_key);
-    if package_root.join("config.json").is_file()
-        && package_root.join("model.safetensors").is_file()
+    let files = [
+        (model_path, "model.safetensors"),
+        (config.path.as_path(), "config.json"),
+    ];
+    // Two lanes can share a package, and one must not replace it under the other.
+    static ASSEMBLING: Mutex<()> = Mutex::new(());
+    let _assembling = ASSEMBLING.lock().unwrap_or_else(|error| error.into_inner());
+    // Before a load only the download is checked, so a package counts only if its
+    // names are the downloaded files themselves. A copy, as earlier versions made
+    // it, could have been damaged since without anybody noticing.
+    if files
+        .iter()
+        .all(|(download, name)| same_catalog_file(download, &package_root.join(name)))
     {
         record_owned_package_roles(&package_root, spec)?;
         return Ok(package_root);
@@ -120,20 +131,18 @@ pub(crate) fn assemble_owned_model_package(
     fs::create_dir_all(&temporary)
         .map_err(|error| io_to_load_error("create owned package temp", &temporary, &error))?;
     let assembled = (|| {
-        fs::copy(model_path, temporary.join("model.safetensors"))
-            .map_err(|error| io_to_load_error("copy owned model", model_path, &error))?;
-        fs::copy(&config.path, temporary.join("config.json"))
-            .map_err(|error| io_to_load_error("copy owned config", &config.path, &error))?;
-        record_owned_package_roles(&temporary, spec)?;
-        match fs::rename(&temporary, &package_root) {
-            Err(error) if !package_root.is_dir() => Err(io_to_load_error(
-                "publish owned model package",
-                &package_root,
-                &error,
-            )),
-            // Published here, or by another load of the same package.
-            _ => Ok(()),
+        for (download, name) in files {
+            link_or_copy(download, &temporary.join(name))
+                .map_err(|error| io_to_load_error("link owned model file", download, &error))?;
         }
+        record_owned_package_roles(&temporary, spec)?;
+        if package_root.is_dir() {
+            remove_owned_package_directory(&package_root).map_err(|error| {
+                io_to_load_error("replace owned model package", &package_root, &error)
+            })?;
+        }
+        fs::rename(&temporary, &package_root)
+            .map_err(|error| io_to_load_error("publish owned model package", &package_root, &error))
     })();
     // Gone already after a successful rename. After any failure the partial copy
     // of a whole model must not keep its disk space.

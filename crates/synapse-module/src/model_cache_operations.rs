@@ -130,7 +130,17 @@ fn catalog_directory_bytes(root: &Path) -> std::io::Result<u64> {
     Ok(bytes)
 }
 
-fn remove_owned_package_directory(path: &Path) -> std::io::Result<u64> {
+/// Gives a downloaded file the name that an engine expects. A hard link costs no
+/// disk space and is the downloaded file itself, so whatever checks the download
+/// has checked it, too. Some file systems have no links; there it's a copy.
+pub(crate) fn link_or_copy(download: &Path, name: &Path) -> std::io::Result<()> {
+    if fs::hard_link(download, name).is_err() {
+        fs::copy(download, name)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn remove_owned_package_directory(path: &Path) -> std::io::Result<u64> {
     let name = path.file_name().expect("package name").to_string_lossy();
     let orphan = path.with_file_name(format!(
         ".{name}.removing-{}-{}",
