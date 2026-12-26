@@ -189,7 +189,8 @@ message. A failed download carries `error` beside `state` in its flat status.
   A load whose worker crashes, stalls or can't use the GPU answers this code,
   never `artifact_invalid`, because it says nothing about the model's files.
   So does a converted package that has gone bad on the disk; the next load
-  converts it again from the download.
+  converts it again from the download. If a model that is loaded has to load
+  again and finds its package bad, that takes a `model.unload` or a restart.
   A CUDA or Vulkan device-memory allocation refusal during load, and on CUDA also
   during a transcription, uses the same retry delay with
   `details.reason: "device_memory_exhausted"`; it does not add a crash strike.
@@ -522,7 +523,7 @@ These execution failures are reported in `media.status`:
 | `model_not_installed` | `permanent` | The required Parakeet install is missing. |
 | `self_check_failed` | `permanent` | The selected lane or its companion failed its self-check. |
 | `engine_crashed` | `transient` | The companion could not load or run, or an engine failed during execution. |
-| `model_loading` | `transient` | The model's files could not be read or written at the moment. A worker or engine that fails is `engine_crashed` instead. |
+| `model_loading` | `transient` | Qwen3-ASR's files could not be read or written at the moment. A worker or engine that fails is `engine_crashed` instead. |
 | `download_failed` | `transient` | `failure.detail.reason` is `storage_full`: the disk is full, so the model could not be prepared at its first use. A person has to free disk space. |
 | `engine_empty_result` | `transient` | The companion heard speech but the job could not produce text with timed words. |
 | `decode_limit_reached` | `permanent` | Qwen3-ASR did not stop within its generation cap; no truncated result is returned. |

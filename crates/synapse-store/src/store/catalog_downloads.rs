@@ -834,9 +834,9 @@ impl SynapseStore {
         Ok(())
     }
 
-    /// Forget every record of [`Self::record_catalog_derived_verification`] for
-    /// an install, so that its built files are hashed again before their next use.
-    pub fn forget_catalog_derived_verifications(
+    /// Forget that an install's files, downloaded or built, were found right, so
+    /// that each is hashed again before its next use.
+    pub fn forget_catalog_file_verifications(
         &self,
         catalog_id: &str,
         manifest_digest: &str,
@@ -845,13 +845,8 @@ impl SynapseStore {
         self.store.with_conn_fenced(|tx| {
             tx.execute(
                 "DELETE FROM catalog_file_verifications WHERE catalog_id=?1
-                 AND manifest_digest=?2 AND backend=?3 AND path LIKE ?4",
-                params![
-                    catalog_id,
-                    manifest_digest,
-                    backend,
-                    derived_verification_path("%")
-                ],
+                 AND manifest_digest=?2 AND backend=?3",
+                params![catalog_id, manifest_digest, backend],
             )?;
             Ok(())
         })?;

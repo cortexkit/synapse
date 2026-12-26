@@ -412,6 +412,34 @@ async fn media_asr_full_disk_at_first_use_is_named_and_remembered() {
 }
 
 #[tokio::test]
+async fn media_asr_recording_that_waited_gets_its_own_try_after_a_failed_load() {
+    let (root, state) = asr_fixture("media-asr-own-try", true);
+    preload_companion(&state, heard_speech).await;
+    let loads = Arc::new(AtomicUsize::new(0));
+    let count = loads.clone();
+    *state.runtime.media.asr_loader.lock().unwrap() = Some(Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        let refusal = StableError::engine_crashed(Some(30_000));
+        Err(WireOperationError::from_stable(refusal, "the GPU is full"))
+    }));
+    let (entry, backend) = select(&state, ASR).unwrap();
+    let lane = lane_cache(&state.runtime, &backend.lane_id(&entry.id));
+    let busy = lane.lock().await;
+    let mut jobs = Vec::new();
+    for id in ["first", "second"] {
+        let job = call(&state, "alice", "media.submit", asr_request(id)).await;
+        jobs.push(job.unwrap()["job_id"].as_str().unwrap().to_owned());
+    }
+    drop(busy);
+    for job in &jobs {
+        let status = done(&state, job).await;
+        assert_eq!(status["failure"]["code"], "engine_crashed", "{status}");
+    }
+    assert_eq!(loads.load(Ordering::SeqCst), 2);
+    cleanup(root, state).await;
+}
+
+#[tokio::test]
 async fn media_asr_empty_text_over_companion_speech_fails_without_fallback() {
     let (root, state) = asr_fixture("media-asr-empty", true);
     preload_companion(&state, heard_speech).await;

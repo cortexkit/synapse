@@ -618,10 +618,27 @@ fn check_self_check(
 }
 
 impl Lane {
+    /// For a new submit, whose caller still has the recording and learns when to
+    /// try again.
     fn check_available(&mut self, runtime: &RuntimeState, lane: &str) -> Answer<()> {
+        self.check_waited(runtime, lane)?;
+        self.check_retry()
+    }
+
+    /// For a recording that has waited for its turn. A short failure of the one
+    /// before it isn't its own, so it gets its try. A resting worker or a full disk
+    /// would only cost it a long attempt.
+    fn check_waited(&mut self, runtime: &RuntimeState, lane: &str) -> Answer<()> {
         if let Some(retry) = runtime.lane_crashes(lane).rest_ms() {
             return Err(quarantined(lane, retry));
         }
+        match &self.retry {
+            Some((_, error)) if error.0["code"] == "download_failed" => self.check_retry(),
+            _ => Ok(()),
+        }
+    }
+
+    fn check_retry(&mut self) -> Answer<()> {
         if let Some((until, error)) = &self.retry {
             let left = until.saturating_duration_since(Instant::now());
             if !left.is_zero() {
@@ -1343,7 +1360,7 @@ impl Lane {
         loaded: Result<T, WireOperationError>,
     ) -> Result<T, WireOperationError> {
         if let Err(error) = &loaded {
-            distrust_built_files(state, entry, backend, error);
+            distrust_files(state, entry, backend, error);
         }
         match &loaded {
             Ok(_) => {

@@ -98,15 +98,9 @@ impl InstallDigests<'_> {
         name: &str,
         expected: &str,
         path: &Path,
+        hash: impl FnOnce(&Path) -> std::io::Result<String>,
     ) -> Result<Option<String>, WireOperationError> {
-        verified_derived_file_digest(
-            &self.state.store,
-            self.install,
-            name,
-            expected,
-            path,
-            hash_model_file,
-        )
+        verified_derived_file_digest(&self.state.store, self.install, name, expected, path, hash)
     }
 
     /// For the two weight files converted from the source package.
@@ -115,8 +109,9 @@ impl InstallDigests<'_> {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        // A missing file has no digest, which matches no pin.
-        self.built(&format!("converted/{name}"), expected, path)
+        // What is missing or can't be read has no digest and matches no pin.
+        let read = |path: &Path| Ok(hash_model_file(path).unwrap_or_default());
+        self.built(&format!("converted/{name}"), expected, path, read)
             .map(Option::unwrap_or_default)
             // Typed as a file's error: it says nothing about the model.
             .map_err(|error| std::io::Error::other(error.message).into())
@@ -144,7 +139,8 @@ impl PackageDigests for InstallDigests<'_> {
         file: &CatalogFile,
         path: &Path,
     ) -> Result<Option<String>, WireOperationError> {
-        self.built(&format!("package/{}", file.path), &file.sha256, path)
+        let name = format!("package/{}", file.path);
+        self.built(&name, &file.sha256, path, hash_model_file)
     }
 }
 

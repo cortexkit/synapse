@@ -1772,26 +1772,26 @@ pub(crate) fn package_file_digest(
     }
 }
 
-/// After a failed load, makes the next one read the lane's built files again.
+/// After a failed load, makes the next one read the lane's files again: the
+/// download, and what was built from it.
 ///
-/// A file can go bad on the disk without a new stamp. The engine then refuses it
-/// for its digest or, where it can't be read, dies of it, and the record would
-/// vouch for the file for ever. Another crash only costs one more read. An error
-/// with details has a known cause: a full GPU, or a worker that isn't started for
-/// some minutes because it crashed repeatedly.
-pub(crate) fn distrust_built_files(
+/// A file can go bad on the disk without a new stamp, and its record would vouch
+/// for it for ever. An engine refuses a wrong file or, where it can't be read,
+/// dies of it; a wrong download shows in the file that is built from it. Another
+/// crash only costs one more read. A full GPU, or a worker that isn't started for
+/// some minutes because it crashed repeatedly, says nothing about the files.
+pub(crate) fn distrust_files(
     state: &ModuleState,
     entry: &catalog::CatalogEntry,
     backend: &catalog::CatalogBackend,
     error: &WireOperationError,
 ) {
-    let may_be_a_file = matches!(
-        error.code.as_str(),
-        "engine_crashed" | "artifact_invalid" | synapse_core::ERR_PACKAGE_DIGEST_MISMATCH
-    );
-    if may_be_a_file && error.details.is_none() {
+    let another_cause = error.details.as_ref().is_some_and(|details| {
+        details["quarantined"] == true || details["reason"] == "device_memory_exhausted"
+    });
+    if matches!(error.code.as_str(), "engine_crashed" | "artifact_invalid") && !another_cause {
         // If the store fails, the next load fails as this one did and comes here again.
-        let _ = state.store.forget_catalog_derived_verifications(
+        let _ = state.store.forget_catalog_file_verifications(
             &entry.id,
             &entry.manifest_digest(),
             &backend.backend,
@@ -1982,6 +1982,7 @@ async fn ensure_catalog_lane_ready_owned(
         let _lease = match verified {
             Ok(lease) => lease,
             Err(error) => {
+                distrust_files(&state, &entry, &backend, &error);
                 set_model_slot_state(
                     &state.runtime,
                     &lane,

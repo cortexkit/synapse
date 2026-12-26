@@ -748,7 +748,7 @@ pub(crate) async fn load_catalog_model_task(
         }
         Err(error) => {
             if let Some((entry, backend)) = resolved_catalog_lane(&state.runtime, &model_id) {
-                distrust_built_files(&state, entry, backend, &error);
+                distrust_files(&state, entry, backend, &error);
             }
             let error = if is_catalog && error.code == "download_failed" {
                 // In a load only a full disk has this code. Its caller has to

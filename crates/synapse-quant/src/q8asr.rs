@@ -53,14 +53,15 @@ pub struct VerifiedAsrArtifacts {
     pub f16_path: PathBuf,
 }
 
-/// Returns a file's SHA-256 as bare hex. Called with the file and the digest it
-/// should have, so that an implementation can keep a record of files it already
-/// hashed and answer from it while a file is provably unchanged.
+/// Returns a file's SHA-256 as bare hex, or nothing for a file that can't be read.
+/// Called with the file and the digest it should have, so that an implementation
+/// can keep a record of files it already hashed and answer from it while a file is
+/// provably unchanged. An error ends the load and says nothing about the file.
 pub type FileDigest<'a> = &'a dyn Fn(&Path, &str) -> Result<String>;
 
 /// Hash the file, whatever its digest should be.
 pub fn hash_file(path: &Path, _expected: &str) -> Result<String> {
-    q8artifact::sha256_file(path)
+    Ok(q8artifact::sha256_file(path).unwrap_or_default())
 }
 
 /// Derive missing and damaged files, and check both files on *every* load, cold
@@ -96,8 +97,7 @@ fn load_with_pins(
             QuantizerFamily::Qwen3Asr,
             source_digest,
             &pins.quantizer_revision,
-            // A cached file that can't be read counts as a wrong one.
-            &|path| Ok(digest(path, q8_pin).unwrap_or_default()),
+            &|path| digest(path, q8_pin),
         )?;
         let f16_cached = f16_path(&q8).is_file();
         let f16_path = derive_f16(source, &q8)?;
@@ -108,10 +108,7 @@ fn load_with_pins(
         } else {
             digest(&q8.object_path, q8_pin)?
         };
-        let f16_digest = match digest(&f16_path, f16_pin) {
-            Err(_) if f16_cached => String::new(),
-            read => read?,
-        };
+        let f16_digest = digest(&f16_path, f16_pin)?;
         let files = [
             (&q8.object_path, q8_digest == q8_pin, q8.reused),
             (&f16_path, f16_digest == f16_pin, f16_cached),

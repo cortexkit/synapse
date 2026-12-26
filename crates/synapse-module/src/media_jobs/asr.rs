@@ -178,7 +178,7 @@ impl Companion {
         let lane = &self.id;
         let result = (|| {
             check_self_check(state, &self.entry, &self.backend)?;
-            self.cached.check_available(&state.runtime, lane)?;
+            self.cached.check_waited(&state.runtime, lane)?;
             let check = catalog_transcribe_lane(&self.entry, &self.backend).map_err(wire)?;
             let step = || {
                 ensure_host(state, &self.entry, &self.backend, &check, &mut self.cached)
@@ -230,9 +230,8 @@ pub(super) fn run(
         duration_ms,
         _permit,
     } = pass;
-    // The worker may have begun its rest after repeated crashes while this job
-    // waited. Then the companion's pass would be for nothing.
-    cached.check_available(&state.runtime, &backend.lane_id(&entry.id))?;
+    // The companion's pass would be for nothing if this model can't run now.
+    cached.check_waited(&state.runtime, &backend.lane_id(&entry.id))?;
     let companion_id = companion.id.clone();
     let timing = companion.transcribe(state, audio, cached, &backend.lane_id(&entry.id))?;
     #[cfg(test)]

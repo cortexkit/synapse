@@ -179,11 +179,22 @@ fn a_damaged_derived_file_is_made_again() {
         load_with_pins(&root, &cache, "source", &pins, &hash_file).unwrap();
         assert_eq!(fs::read(path).unwrap(), right);
 
+        // An error of whoever keeps the record isn't the file's fault.
+        let written = fs::metadata(path).unwrap().modified().unwrap();
+        let digest = |asked: &Path, expected: &str| {
+            anyhow::ensure!(asked != path, "the record can't be written");
+            hash_file(asked, expected)
+        };
+        assert!(load_with_pins(&root, &cache, "source", &pins, &digest).is_err());
+        assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), written);
+
         // The disk can't read the old file; the new one is fine.
         let unreadable = std::cell::Cell::new(true);
-        let digest = |asked: &Path, _: &str| {
-            anyhow::ensure!(asked != path || !unreadable.take(), "can't be read");
-            q8artifact::sha256_file(asked)
+        let digest = |asked: &Path, expected: &str| {
+            if asked == path && unreadable.take() {
+                return Ok(String::new());
+            }
+            hash_file(asked, expected)
         };
         load_with_pins(&root, &cache, "source", &pins, &digest).unwrap();
         assert!(!unreadable.get());

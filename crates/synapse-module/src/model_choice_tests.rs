@@ -377,6 +377,40 @@ fn small_installed_lane(label: &str) -> (PathBuf, Arc<ModuleState>) {
     (root, state)
 }
 
+/// A dying disk changes a download without a new time on the file. What is built
+/// from it is wrong as well, so a failed load must end the trust in both.
+#[tokio::test]
+async fn a_download_that_went_bad_is_found_after_a_failed_load() {
+    let (root, state) = small_installed_lane("bad-download");
+    let lane = "gte-modernbert-base-metal";
+    let entry = state.runtime.release_catalog.entry(GTE).unwrap();
+    let file = entry.backend_files("metal")["model"].clone();
+    let path = state.model_cache.blob_path(&file.sha256);
+    fs::write(&path, vec![b'x'; file.size_bytes as usize]).unwrap();
+    let install = current_catalog_install(&state, entry, "metal").unwrap();
+    let stamp = catalog_file_stamp(&path).unwrap();
+    state
+        .store
+        .record_catalog_file_verification(&install.unwrap(), &file.path, &file.sha256, &stamp)
+        .unwrap();
+    let ask = || async {
+        let task = ModelTask::Embed;
+        resolve_serving_model(state.clone(), Some(lane), task, None, None, Some(30_000))
+            .await
+            .err()
+            .expect("every load of this test fails")
+    };
+    let crash = WireOperationError::from_stable(StableError::engine_crashed(Some(250)), "crash");
+    *state.runtime.injected_load_failure.lock().unwrap() = Some(crash.clone());
+    assert_eq!(ask().await, crash);
+    let damaged = ask().await;
+    assert_eq!(damaged.code, "artifact_invalid", "{damaged:?}");
+    assert_eq!(damaged.details.unwrap()["file"], file.path);
+    assert_eq!(load_tasks(&state), 1);
+    drop(state);
+    let _ = fs::remove_dir_all(root);
+}
+
 /// Told once, a failure must not come back: its time is over, or somebody has
 /// removed its cause.
 #[tokio::test]
