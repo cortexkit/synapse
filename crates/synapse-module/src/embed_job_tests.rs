@@ -76,7 +76,11 @@ async fn waiting_jobs_hold_a_bounded_amount_of_text() {
     };
     let waiting = job_id(&submit("waiting").await).to_owned();
     let texts = &state.runtime.embed_job_texts;
-    let held = ITEMS.iter().map(|(_, text)| text.len() as u64).sum::<u64>();
+    let items = ITEMS.map(|(id, text)| EmbedBatchItem {
+        id: id.into(),
+        text: text.into(),
+    });
+    let held = embed_job::held_bytes(&items);
     assert!(texts.reserve(JOB_TEXT_BYTES - held + 1).is_none());
     let rest = texts.reserve(JOB_TEXT_BYTES - held).unwrap();
 

@@ -282,6 +282,36 @@ fn a_cold_lane_takes_the_tokenizer_of_its_first_request() {
     let _ = fs::remove_dir_all(root);
 }
 
+/// A caller of a long batch gets its job at once, and an answer to a forgotten
+/// key costs no load.
+#[test]
+fn a_batch_over_the_token_budget_is_a_job_before_its_model_loads() {
+    let (root, mut state) = installed_catalog_boundary_state(GTE, "metal");
+    let inner = Arc::get_mut(&mut state).unwrap();
+    Arc::get_mut(&mut inner.runtime).unwrap().inline.max_tokens = 6;
+    let lane = "gte-modernbert-base-metal";
+    take_loaded(&state, lane);
+    let batch = |key: Option<&str>| {
+        json!({"model": lane, "request_key": key,
+            "items": [{"id": "x", "text": "a a"}, {"id": "y", "text": "a"}]})
+    };
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        // [CLS] a a [SEP] and [CLS] a [SEP] are seven tokens.
+        let refused = embed_batch(state.clone(), batch(None)).await;
+        let HandlerOutcome::Error { code, .. } = refused else {
+            panic!("a job needs a request key");
+        };
+        assert_eq!(code, "invalid_request");
+        assert_eq!(load_tasks(&state), 0);
+        let reply = embed_batch(state.clone(), batch(Some("long"))).await;
+        let reply = response_result(reply, "embed.batch");
+        assert!(reply["job_id"].is_string(), "{reply}");
+        assert_eq!(reply["state"], "queued", "{reply}");
+    });
+    drop(state);
+    let _ = fs::remove_dir_all(root);
+}
+
 #[test]
 fn a_rerank_over_the_token_budget_is_refused_before_its_model_loads() {
     let (root, mut state) =

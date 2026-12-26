@@ -19,7 +19,7 @@ use std::{
 use synapse_core::StableError;
 use synapse_store::JobRecord;
 
-use crate::{RuntimeState, WireOperationError};
+use crate::{embed_requests::EmbedBatchItem, RuntimeState, WireOperationError};
 
 /// The tokio deadline matching the record's wall-clock execution TTL. A record
 /// without one has ended, so its time is over.
@@ -30,9 +30,21 @@ pub(crate) fn execution_deadline(record: &JobRecord) -> tokio::time::Instant {
 }
 
 /// The most text that all queued and running embedding jobs may hold together.
-/// The CortexKit service delivers requests of at most a quarter of it, so there
-/// is room for any single job when nothing else waits.
+/// The CortexKit service delivers requests of at most a quarter of it.
 pub(crate) const JOB_TEXT_BYTES: u64 = 256 * 1024 * 1024;
+
+/// What a job's row holds beside its text and id: its tokens, checksums and
+/// bookkeeping.
+const JOB_ROW_BYTES: u64 = 256;
+
+/// The share of `JOB_TEXT_BYTES` that a job for `items` takes. A job never counts
+/// for more than all of it, so there is room for any job when nothing else waits.
+pub(crate) fn held_bytes(items: &[EmbedBatchItem]) -> u64 {
+    let rows = items
+        .iter()
+        .map(|item| (item.text.len() + item.id.len()) as u64 + JOB_ROW_BYTES);
+    rows.sum::<u64>().min(JOB_TEXT_BYTES)
+}
 
 /// How many bytes of text the jobs hold that have not ended yet. A job keeps its
 /// texts or their tokens in memory from its admission to its end, while its

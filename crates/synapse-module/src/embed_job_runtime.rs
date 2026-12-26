@@ -108,8 +108,10 @@ fn admit_embed_job(
     items: &[EmbedBatchItem],
 ) -> Result<(JobRecord, Option<embed_job::JobHold>), HandlerOutcome> {
     let now = now_ms();
-    let text_bytes = items.iter().map(|item| item.text.len() as u64).sum::<u64>();
-    let texts = state.runtime.embed_job_texts.reserve(text_bytes);
+    let texts = state
+        .runtime
+        .embed_job_texts
+        .reserve(embed_job::held_bytes(items));
     let admission = if texts.is_some() {
         // Texts are private, so the store gets counts and sizes only. The job
         // reads its texts from memory, and a restart fails it, so nothing needs

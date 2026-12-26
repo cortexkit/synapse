@@ -286,9 +286,18 @@ pub(crate) async fn embed_batch(state: Arc<ModuleState>, params: Value) -> Handl
         .model
         .as_deref()
         .and_then(|lane| resolved_catalog_lane(&state.runtime, lane));
-    if let Some((entry, backend)) =
-        catalog_lane.filter(|_| items.len() > state.runtime.inline.max_items)
-    {
+    // The tokens are those the model gets, so a batch over either limit becomes a
+    // job here, before its model is loaded.
+    let composed_tokens = catalog_sequences.as_ref().map_or(0, |sequences| {
+        sequences
+            .ids
+            .iter()
+            .map(|ids| ids.len() as u64)
+            .sum::<u64>()
+    });
+    let over_budget = items.len() > state.runtime.inline.max_items
+        || composed_tokens > state.runtime.inline.max_tokens;
+    if let Some((entry, backend)) = catalog_lane.filter(|_| over_budget) {
         let (entry, backend) = (entry.clone(), backend.clone());
         let batch = CatalogEmbedBatch {
             items,
@@ -367,6 +376,7 @@ pub(crate) async fn embed_batch(state: Arc<ModuleState>, params: Value) -> Handl
     // Composition and tokenizer policy, after tokenization.
     ane_lane_timing("batch_prepare", &model.model_id, None, prepare_started);
 
+    // Preloaded models only: their tokens aren't known before they are loaded.
     if items.len() > state.runtime.inline.max_items
         || total_tokens > state.runtime.inline.max_tokens
     {

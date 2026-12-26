@@ -318,7 +318,7 @@ Background jobs. Limits and retention for work that runs as a background job, su
 
 A large embedding batch stores its results page by page while it runs. If it fails or the engine restarts, the finished pages stay. Sending the same batch again continues after them.
 
-The texts of all waiting and running embedding jobs together may take 256 MiB of memory. Until there is room again, a new job is refused with `queue_full`. `ck synapse embed batch` tries again by itself for up to ten minutes. This limit has no setting.
+The texts of all waiting and running embedding jobs, with their ids and tokens, may together take about 256 MiB of memory. Until there is room again, a new job is refused with `queue_full`. `ck synapse embed batch` tries again by itself for up to ten minutes. This limit has no setting.
 
 ### `/jobs/execution_ttl_ms`
 
