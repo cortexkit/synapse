@@ -34,9 +34,12 @@ pub fn certification_catalog() -> synapse_certify::Result<synapse_certify::Catal
     })
 }
 
+/// The batch size that suits an engine, within the person's limits for direct
+/// requests. A caller that follows this advice gets its vectors in the reply;
+/// over those limits its batch would become a job.
 pub(crate) fn recommended_batch_for_engine(
     engine: &str,
-    _max_tokens: usize,
+    inline: &InlineConfig,
 ) -> Option<RecommendedBatch> {
     match engine {
         // Every owned embed/rerank engine shares the module's batch planner,
@@ -46,8 +49,10 @@ pub(crate) fn recommended_batch_for_engine(
         | CUDA_WORKER_ENGINE
         | "owned-vulkan"
         | synapse_core::ANE_DIRECT_WORKER_ENGINE => Some(RecommendedBatch {
-            rows: MAX_ENGINE_BATCH_ITEMS,
-            token_budget: DEFAULT_ENGINE_BATCH_TOKEN_BUDGET,
+            rows: MAX_ENGINE_BATCH_ITEMS.min(inline.max_items).max(1),
+            token_budget: DEFAULT_ENGINE_BATCH_TOKEN_BUDGET
+                .min(inline.max_tokens)
+                .max(1),
         }),
         _ => None,
     }
@@ -90,7 +95,7 @@ fn text_model_row(state: &ModuleState, slot: ModelSlotSnapshot) -> Value {
     let has_inline_budget = matches!(spec.task.as_str(), "embed" | "rerank");
     let entry = ModelCatalogEntry {
         state: model_runtime_state_name(&runtime_state).to_string(),
-        recommended_batch: recommended_batch_for_engine(&spec.engine, max_tokens),
+        recommended_batch: recommended_batch_for_engine(&spec.engine, &state.runtime.inline),
         max_tokens: Some(max_tokens),
         max_tokens_source: Some(max_tokens_source.to_string()),
         bucket_ladder,

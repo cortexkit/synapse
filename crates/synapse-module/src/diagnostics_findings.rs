@@ -139,7 +139,7 @@ fn reply(state: &ModuleState, window_ms: u64, generated_at_ms: u64) -> Result<Va
         failed_checks,
         generated_at_ms,
         "catalog lanes have a failed on-device self-check.",
-        "Inspect models.catalog for the failed lanes before retrying their self-checks.",
+        "Another check needs a new download: `ck synapse models remove <catalog-id>`, then `ck synapse models download <catalog-id>`. If it fails again, use another backend of the model.",
     ));
     findings.extend(finding(
         "worker_quarantined",
@@ -147,7 +147,7 @@ fn reply(state: &ModuleState, window_ms: u64, generated_at_ms: u64) -> Result<Va
         quarantined,
         generated_at_ms,
         "lanes have worker-crash quarantine evidence (cached samples may outlive the fence).",
-        "Inspect models.catalog for the affected lanes and worker health before retrying requests.",
+        "The rest ends by itself after 10 minutes. If it comes back, check the graphics driver and the engine's log.",
     ));
     let mut body = json!({"result": {"generated_at_ms": generated_at_ms, "window_ms": window_ms, "findings": findings}});
     // Keep aggregate counts when large identifiers force evidence trimming.

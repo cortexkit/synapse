@@ -187,6 +187,12 @@ impl SynapseStore {
                 }
                 return Err(rusqlite::Error::InvalidQuery);
             }
+            if changed_fields
+                .iter()
+                .any(|field| field == "chip_model" || field == "arch")
+            {
+                set_aside_self_checks(tx)?;
+            }
             let event_id = rotation_event_id(&current_hash, next_epoch);
             let previous_snapshot_json = previous_snapshot
                 .as_ref()
@@ -372,6 +378,21 @@ fn profile_state_from_row(row: &Row<'_>) -> rusqlite::Result<ProfileState> {
         last_rotation_reason: row.get(4)?,
         last_rotation_at_ms: row_optional_u64(row, 5)?,
     })
+}
+
+/// This store came from another computer, for example with a Mac that was copied
+/// to a new one. A self-check says how a model calculates on one chip, and its
+/// id doesn't name the chip, so the results found here must not count under it.
+/// A lane that passed there keeps a passed row, because that is how the start
+/// finds the lanes to check again by itself.
+fn set_aside_self_checks(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE catalog_self_checks
+         SET check_id = 'another computer: ' || check_id, os_build = 'another computer'
+         WHERE os_build != 'another computer'",
+        [],
+    )?;
+    Ok(())
 }
 
 fn changed_profile_fields(previous: &MachineProfile, current: &MachineProfile) -> Vec<String> {

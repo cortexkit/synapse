@@ -538,6 +538,60 @@ fn profile_activation_is_epoch_one_then_single_parent_per_rotation() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// A self-check that another chip passed doesn't count on this one, but the lane
+/// stays known as one that passed. A new system on the same chip leaves the row
+/// alone: the id has the system's version in it.
+#[test]
+fn self_checks_of_another_chip_are_set_aside() {
+    let (root, descriptor) = temp_descriptor("another-chip");
+    let store = SynapseStore::open(&descriptor).unwrap();
+    let mut profile = MachineProfile {
+        os_build: "os-a".to_string(),
+        arch: "aarch64".to_string(),
+        chip_model: "chip-a".to_string(),
+        ram_class: "le_32_gib".to_string(),
+        ane_subtype: None,
+        engine_identities: Vec::new(),
+    };
+    store.observe_profile(&profile, 10, 1).unwrap();
+    store
+        .store
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO catalog_self_checks (check_id, catalog_id, manifest_digest, backend,
+                     fingerprint, engine_identity_json, os_build, fixture_revision, state, generation)
+                 VALUES ('check', 'model', 'manifest', 'metal', 'fp', '{}', 'os-a', '1', 'passed', 1)",
+                [],
+            )
+        })
+        .unwrap();
+    let rows = || {
+        store
+            .store
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT (SELECT COUNT(*) FROM catalog_self_checks WHERE check_id = 'check'),
+                            (SELECT COUNT(*) FROM catalog_self_checks
+                             WHERE catalog_id = 'model' AND state = 'passed')",
+                    [],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+                )
+            })
+            .unwrap()
+    };
+
+    profile.os_build = "os-b".to_string();
+    assert!(store.observe_profile(&profile, 20, 1).unwrap().rotated);
+    assert_eq!(rows(), (1, 1));
+
+    for chip in ["chip-b", "chip-c"] {
+        profile.chip_model = chip.to_string();
+        assert!(store.observe_profile(&profile, 30, 1).unwrap().rotated);
+        assert_eq!(rows(), (0, 1), "{chip}");
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
 pub(super) fn table_count(store: &SynapseStore, table: &str) -> i64 {
     store
         .store

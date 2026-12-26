@@ -266,7 +266,7 @@ Items per request. The most texts in one direct request. A larger embedding requ
 
 ### `/inline/max_tokens`
 
-Tokens per request. The most input tokens, summed over all texts, in one direct request. A larger embedding request becomes a background job. A larger rerank request is refused with `queue_full`. This is not the per-text limit of 8,192 tokens, which comes from the model.
+Tokens per request. The most input tokens, summed over all texts, in one direct request. A larger embedding request becomes a background job. A larger rerank request is refused with `request_too_large`. This is not the per-text limit of 8,192 tokens, which comes from the model.
 
 - Type: whole number, 0 or more
 - Default: `8192`

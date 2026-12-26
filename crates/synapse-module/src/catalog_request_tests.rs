@@ -21,18 +21,19 @@ fn huggingface_resolve_url_uses_repo_segments_and_pinned_revision() {
 
 #[test]
 fn recommended_batch_policy_uses_engine_constants_and_omits_unknown_advice() {
-    let owned = recommended_batch_for_engine("owned-metal", 512).unwrap();
+    let limits = InlineConfig::default();
+    let owned = recommended_batch_for_engine("owned-metal", &limits).unwrap();
     assert_eq!(owned.rows, MAX_ENGINE_BATCH_ITEMS);
     assert_eq!(owned.token_budget, DEFAULT_ENGINE_BATCH_TOKEN_BUDGET);
 
-    let cuda = recommended_batch_for_engine(CUDA_WORKER_ENGINE, 2048)
+    let cuda = recommended_batch_for_engine(CUDA_WORKER_ENGINE, &limits)
         .expect("CUDA clients need usable batch advice");
     let wire = serde_json::to_value(cuda).expect("serialize CUDA batch advice");
     assert_eq!(wire["rows"], MAX_ENGINE_BATCH_ITEMS);
     assert_eq!(wire["token_budget"], DEFAULT_ENGINE_BATCH_TOKEN_BUDGET);
 
     for engine in ["owned-vulkan", synapse_core::ANE_DIRECT_WORKER_ENGINE] {
-        let advice = recommended_batch_for_engine(engine, 8192)
+        let advice = recommended_batch_for_engine(engine, &limits)
             .unwrap_or_else(|| panic!("{engine} clients need usable batch advice"));
         assert_eq!(advice.rows, MAX_ENGINE_BATCH_ITEMS, "{engine}");
         assert_eq!(
@@ -41,7 +42,16 @@ fn recommended_batch_policy_uses_engine_constants_and_omits_unknown_advice() {
         );
     }
 
-    assert!(recommended_batch_for_engine(LLAMA_ENGINE, 512).is_none());
+    assert!(recommended_batch_for_engine(LLAMA_ENGINE, &limits).is_none());
+
+    // A caller that follows the advice stays below the person's own limits.
+    let lowered = InlineConfig {
+        max_items: 4,
+        max_tokens: 1_000,
+        ..InlineConfig::default()
+    };
+    let advice = recommended_batch_for_engine("owned-metal", &lowered).unwrap();
+    assert_eq!((advice.rows, advice.token_budget), (4, 1_000));
 }
 
 #[cfg(unix)]

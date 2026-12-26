@@ -211,6 +211,10 @@ message. A failed download carries `error` beside `state` in its flat status.
   when it unloads a speech model that is idle or whose memory is needed.
   Caller-deadline expiry on live work neither strikes nor clears; its eventual
   detached serving success does.
+  Don't send the same request more than twice after this code or after a route
+  that ended while it ran: its own text may be the cause, and on Metal, which
+  runs inside the module, each crash ends the whole engine. Send the texts in
+  smaller groups to find the one, and leave that one out.
 - `model_loading` — transient, `retry_after_ms: 250`, safe to retry. Inline
   serving waits up to `min(remaining deadline, 5000 ms)` for load/self-check;
   this code is used only when that cap expires with deadline remaining. A
@@ -971,16 +975,18 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
     enforcement — consumers should not carry their own batch knobs). When present,
     `recommended_batch` is `{ "rows": positive_integer, "token_budget": positive_integer }`;
     `rows` is the advised request-row cap and `token_budget` is the corresponding
-    aggregate token cap across an entire batch. The field is omitted when an engine
-    has no measured policy.
+    aggregate token cap across an entire batch. Neither is above `inline_budget`, so a
+    batch within both is answered directly and never becomes a job, unless a limit is
+    set to 0. The field is omitted when an engine has no measured policy.
   - `max_tokens` (positive integer) — the per-row token ceiling the lane will accept.
     Sourced from what the module actually enforces at request time (the largest loaded
     bucket on bucketed lanes such as ANE and Metal, or catalog config when unloaded).
     Consumers must use this row limit rather than inferring a per-row cap from
     `recommended_batch.token_budget`.
-  - `max_tokens_source` (`"worker_bucket"` | `"runtime_bucket"` | `"catalog_unloaded"` | `"catalog"`) —
+  - `max_tokens_source` (`"worker_bucket"` | `"runtime_bucket"` | `"catalog_unloaded"` | `"catalog"` | `"manifest"`) —
     discloses the origin of `max_tokens`. Distinguishes live enforced bucket limits from
     unloaded catalog values so consumers know whether live worker state was consulted.
+    It is information only: accept a row whose source you don't know.
   - `bucket_ladder` (array of positive integers, e.g. `[128, 256, 512]`) — the ladder
     of sequence lengths the lane accepts. Present when the lane is loaded and enforces
     discrete bucket envelopes; omitted when unloaded or when the lane accepts continuous
@@ -1068,7 +1074,10 @@ catalog id, manifest digest, backend, fingerprint, engine identity, OS build and
 fixture revision, and for CUDA and Vulkan lanes also `gpu_driver
 {device_name, driver_version}` of the GPU that the lane loads on, if the
 backend's probe named both. Key changes reset it to pending; persisted numerical failure
-refuses without rerunning. Remove and redownload also permits a new check.
+refuses without rerunning. Remove and redownload also permits a new check. When
+the module finds itself on another chip, for example after a Mac was copied to a
+new one, no earlier result counts, and the lanes that had passed are checked again
+at the start.
 
 Worker quarantine is a catalog serving error:
 it returns transient `engine_crashed` with `{lane_id, quarantined: true}` and a

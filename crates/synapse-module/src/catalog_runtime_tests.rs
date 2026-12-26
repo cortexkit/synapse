@@ -114,7 +114,7 @@ fn every_release_catalog_lane_meets_its_engine_and_client_contract() {
                 spec.engine
             );
             if entry.task != "transcribe" {
-                let advice = recommended_batch_for_engine(&spec.engine, spec.max_tokens)
+                let advice = recommended_batch_for_engine(&spec.engine, &state.runtime.inline)
                     .unwrap_or_else(|| {
                         panic!("{lane}: engine {} has no batch advice", spec.engine)
                     });
