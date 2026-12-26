@@ -108,14 +108,18 @@ fn flow_routes_serve_diagnostics_and_event_bodies_only() {
         .any(|op| op.name == "events_get" && op.kind == ManagementOperationKind::Query));
     assert_eq!(
         manifest.events,
-        Some(vec![subc_protocol::manifest::EventDeclaration::new(
-            "findings_changed",
-            1
-        )
-        .with_headers(vec!["event_key".into()])
-        .with_summary(Some(
-            "the result of the Local AI Engine's own check changes".into()
-        ))])
+        Some(vec![
+            subc_protocol::manifest::EventDeclaration::new("findings_changed", 1)
+                .with_headers(vec!["event_key".into()])
+                .with_summary(Some(
+                    "the result of the Local AI Engine's own check changes".into()
+                )),
+            subc_protocol::manifest::EventDeclaration::new("models_changed", 1)
+                .with_headers(vec!["event_key".into()])
+                .with_summary(Some(
+                    "a model of the Local AI Engine was installed, removed or checked".into()
+                )),
+        ])
     );
     assert!(operations.iter().any(|op| op.name == "embed.query"));
     for op in &operations {

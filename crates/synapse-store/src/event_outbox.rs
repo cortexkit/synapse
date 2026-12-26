@@ -8,6 +8,27 @@ use crate::{
 pub(crate) const MIGRATION: &str = include_str!("event_outbox.sql");
 const RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
+pub const MODELS_CHANGED_SUBJECT: &str = "event.synapse.models_changed.v1";
+
+/// Keep the notice and its generation in the transaction that changed the catalog.
+pub fn enqueue_models_changed(tx: &rusqlite::Transaction<'_>, now: u64) -> rusqlite::Result<()> {
+    let generation: i64 = tx.query_row(
+        "UPDATE models_changed_state SET generation=generation+1 WHERE id=0 RETURNING generation",
+        [],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        "INSERT INTO event_outbox(event_id,subject,body,created_at)
+         SELECT event_id,?1,json_object('event_id',event_id,'generation',?2),?3
+         FROM (WITH event AS MATERIALIZED (SELECT lower(hex(randomblob(4))) || '-' ||
+         lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))),2) || '-' ||
+         substr('89ab',1+(random() & 3),1) || substr(lower(hex(randomblob(2))),2) || '-' ||
+         lower(hex(randomblob(6))) AS event_id) SELECT event_id FROM event)",
+        params![MODELS_CHANGED_SUBJECT, generation, sql_i64(now)?],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn enqueue_job_page(
     tx: &rusqlite::Transaction<'_>,
     job_id: &str,

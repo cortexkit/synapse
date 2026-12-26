@@ -248,6 +248,70 @@ fn speech_self_check_in_process_outcomes() {
     outcomes("metal");
 }
 
+#[test]
+fn speech_self_check_background_measures_a_cached_pass_without_rechecking() {
+    let (root, state, lane) = fixture("speech-speed", "metal");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let load = || Ok(host(&lane, Behavior::Pass, calls.clone()));
+    drop(ensure(&state, &lane, load, |_| {}).unwrap());
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert!(seconds_per_minute(&state, &lane).unwrap().is_none());
+
+    let mut runs = 0;
+    drop(
+        ensure_measured(
+            &state,
+            &lane,
+            load,
+            |_| {},
+            |_| {
+                measure_second_run(|| {
+                    runs += 1;
+                    if runs == 2 {
+                        Err(())
+                    } else {
+                        Ok(())
+                    }
+                })
+            },
+        )
+        .unwrap(),
+    );
+    assert_eq!(runs, 2);
+    assert!(seconds_per_minute(&state, &lane).unwrap().is_none());
+    assert_eq!(projection(&state, &lane).unwrap()["state"], "passed");
+
+    drop(
+        ensure_measured(
+            &state,
+            &lane,
+            load,
+            |_| {},
+            |_| Some(Duration::from_millis(1549)),
+        )
+        .unwrap(),
+    );
+    assert_eq!(seconds_per_minute(&state, &lane).unwrap(), Some(1.5));
+    drop(
+        ensure_measured(
+            &state,
+            &lane,
+            load,
+            |_| {},
+            |_| panic!("a measured pass isn't measured again"),
+        )
+        .unwrap(),
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    let events = state.store.sqlite().with_conn(|conn| conn.query_row(
+        "SELECT group_concat(json_extract(body, '$.generation')) FROM (SELECT body FROM event_outbox WHERE subject=?1 ORDER BY rowid)",
+        [store::MODELS_CHANGED_SUBJECT], |row| row.get::<_, String>(0),
+    )).unwrap();
+    assert_eq!(events, "1,2", "one check event and one speed event");
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn speech_self_check_mock_worker_outcomes() {
@@ -283,6 +347,7 @@ fn reference_failures(backend: &str) {
                     synapse_certify::self_check::speech::load("absent")
                 }
             },
+            None::<fn(&mut TranscribeHost) -> Option<Duration>>,
         )
         .err()
         .unwrap();

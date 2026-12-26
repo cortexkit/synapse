@@ -245,7 +245,7 @@ fn remote_removal_migrates_v14_and_preserves_finished_jobs_and_pages() {
             .unwrap();
     }
     let store = SynapseStore::open(&descriptor).unwrap();
-    assert_eq!(newest_schema_version(), 23);
+    assert_eq!(newest_schema_version(), 24);
     let finished = store.get_job("finished").unwrap().unwrap();
     assert_eq!(finished.state, JOB_STATE_DONE);
     assert_eq!(finished.request_digest, "digest");

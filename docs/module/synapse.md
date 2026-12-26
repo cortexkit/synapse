@@ -48,7 +48,9 @@ Add the space for `parakeet-tdt-0.6b-v3` to that of `qwen3-asr-1.7b`, which need
 
 Parakeet TDT 0.6B v3 understands Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish and Ukrainian.
 
-Qwen3-ASR 1.7B needs Parakeet for its word timestamps, so downloading it also downloads Parakeet if it's missing. It understands the languages that both models know: Czech, Danish, Dutch, English, Finnish, French, German, Greek, Hungarian, Italian, Polish, Portuguese, Romanian, Russian, Spanish and Swedish. For a 10-minute recording it needs about 7 GB of free GPU memory.
+Qwen3-ASR 1.7B transcribes on its own and recognizes the language. Install Parakeet separately if you want word timestamps: Qwen3-ASR can add them when Parakeet is available on the same backend and knows the language. Qwen3-ASR supports Arabic, Cantonese, Chinese, Czech, Dutch, English, French, German, Hindi, Indonesian, Italian, Japanese, Korean, Malay, Polish, Portuguese, Romanian, Russian, Spanish, Thai, Turkish and Vietnamese. On a Mac, Parakeet requires at least 8 GB of physical memory and Qwen3-ASR requires at least 16 GB. For a 10-minute recording Qwen3-ASR needs about 7 GB of free GPU memory.
+
+After a speech model downloads, the engine checks the model in the background. `models.catalog` reports how many seconds each measured backend takes to process one minute of audio on that computer.
 
 When a caller asks for embedding or reranking without naming a model, the engine uses the default model for that job if it's installed. Otherwise it uses the other model for that job, if you installed that one. For speech, the engine uses Parakeet unless the caller names Qwen3-ASR.
 

@@ -167,21 +167,18 @@ async fn a_busy_caller_cannot_take_the_lane_while_it_is_being_removed() {
 }
 
 #[tokio::test]
-async fn parakeet_stays_while_qwen_asr_is_installed() {
+async fn parakeet_can_be_removed_while_qwen_asr_is_installed() {
     let (root, state) = isolated_catalog_state("remove-companion", true);
     install(&state, PARAKEET, "metal", &[]);
     install(&state, QWEN_ASR, "metal", &[]);
-    let refused = remove(&state, PARAKEET).await;
-    assert_eq!(refused["error"]["code"], "model_in_use", "{refused}");
+    let removed = remove(&state, PARAKEET).await;
+    assert!(removed.get("error").is_none(), "{removed}");
+    assert!(state.store.catalog_installs(PARAKEET).unwrap().is_empty());
+    assert_eq!(state.store.catalog_installs(QWEN_ASR).unwrap().len(), 1);
     assert_eq!(
-        refused["error"]["details"]["holders"],
-        json!([{"kind":"installed_model","model_id":QWEN_ASR}])
+        state.store.next_event().unwrap().unwrap().subject,
+        store::MODELS_CHANGED_SUBJECT
     );
-    assert_eq!(state.store.catalog_installs(PARAKEET).unwrap().len(), 1);
-    for id in [QWEN_ASR, PARAKEET] {
-        let removed = remove(&state, id).await;
-        assert!(removed.get("error").is_none(), "{removed}");
-    }
     drop(state);
     fs::remove_dir_all(root).unwrap();
 }

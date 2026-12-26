@@ -132,9 +132,7 @@ result envelope below. In particular, undeclared engines use `unsupported`
   is still held. `details`: `{catalog_id, holders[]}` (`catalog_id` is null for a
   model from the settings), each holder
   `{kind: "job", job_id}` | `{kind: "media_job", job_id}` |
-  `{kind: "self_check", check_id}` | `{kind: "request", lease_id}` |
-  `{kind: "installed_model", model_id}`. An `installed_model` can't work without
-  the refused model; it has to be removed first.
+  `{kind: "self_check", check_id}` | `{kind: "request", lease_id}`.
   **Consumer disposition:** release or wait out the named holders, then issue
   a new request.
 - `download_failed` — class `transient`, `retry_after_ms: 1000`, safe to retry
@@ -842,7 +840,7 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   `{catalog_revision, models[]}`. Unknown params are rejected. Filters intersect;
   query is trimmed, case-insensitive substring search over id, name and description;
   task matches exactly. Rows are ordered by id. Each row carries `{id, task, name,
-  description, default_for_task, upstream {hf_repo, revision}, manifest_digest,
+  description, publisher, default_for_task, upstream {hf_repo, revision}, manifest_digest,
   download_bytes, install_state, backends[]}`. Install state is `not_installed`,
   `installed` or `stale`; `installed: false` includes both not-installed and stale.
   A backend row is `{backend, lane_id, fingerprint, runnable, reason, installed,
@@ -857,13 +855,18 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   runnable, otherwise `not_supported_on_platform`, `device_missing`,
   `device_below_floor`, `driver_missing` (for CUDA also when `ck setup` left its worker out,
   because the computer has no NVIDIA driver) or `worker_missing`. `download_bytes` sums the sizes of
-  distinct manifest files for runnable backends (zero with none). For Qwen3-ASR,
-  this includes the files of any missing same-backend Parakeet installs.
+  distinct manifest files of the named model for runnable backends (zero with none).
   `download_job_id` is present only while a download of the entry runs; it is the
   id that `model.status` and `models.download.cancel` take.
   Catalog values and pinned upstream revisions come from the compiled document.
-  Transcribe backend rows additionally carry their certified `max_duration_ms`;
-  token-shaped limits are not part of those rows.
+  Transcribe model rows also carry `languages` (language codes) and a `note` for
+  display. Each speech backend reports its certified `max_duration_ms` and, when
+  measured on this computer under its current self-check key, `seconds_per_minute`.
+  This number is rounded to one decimal place and is omitted until measured.
+  The model row repeats the speed of the backend a job gets when it does not
+  name one, if that backend has been measured. Token limits are not part
+  of these rows. On Mac, less than 8 GB of physical memory for Parakeet or 16 GB
+  for Qwen3-ASR is `device_below_floor`.
 - **`models.download`** (mutate) `{catalog_id, request_key?}` → a flat download
   status, initially `queued` or `downloading`, before off-request-path fetching
   completes. No automatic downloads occur. Checks, in order: a derived lane id
@@ -897,10 +900,13 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   state: cancelled}`. Progress counts (`bytes_done`, `bytes_total`) appear only
   while downloading, include what an earlier job had fetched of an unfinished
   file, and `error` only on failure. Qwen3-ASR job statuses also
-  include `download_bytes`, the total size of distinct manifest files for
-  Qwen3-ASR and any missing same-backend Parakeet installs when the job was
-  admitted. This is not a remaining network-byte count. A zero-network-byte
-  job moves directly from queued to committed.
+  include `download_bytes`, the total size of Qwen3-ASR's distinct manifest
+  files for runnable backends when admitted. This is not a remaining network-byte
+  count. A zero-network-byte job moves directly from queued to committed.
+  A speech download installs only the named model. After commit, the module
+  prepares its default runnable backend, self-checks it and measures its speed
+  in the background. The measurement is not part of download success or required
+  before a recording can run.
   `model.status {job_id}` accepts these jobs and adds `kind: "models.download"`.
   Failure codes include `download_failed {file, reason: network | http_status |
   storage_full, http_status | null}`, `artifact_invalid {file, expected_sha256,
@@ -935,9 +941,9 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   again; `cache.gc` reclaims blobs. Checks, in order: a derived lane id is
   `invalid_request {model_id, catalog_id}`; an absent catalog id is
   `unknown_model {model_id}`; an active holder is `model_in_use {catalog_id,
-  holders[]}`. A download of the model (`{kind: job, job_id}`) and an installed
-  model that depends on it (`{kind: installed_model, model_id}`: Qwen3-ASR for
-  Parakeet) refuse at once. Work that is still running after the wait refuses as
+  holders[]}`. A download of the model (`{kind: job, job_id}`) refuses at once.
+  An installed Qwen3-ASR does not prevent removing Parakeet. Work that is still
+  running after the wait refuses as
   `{kind: job, job_id}`, `{kind: media_job, job_id}`, `{kind: self_check,
   check_id}` or `{kind: request, lease_id}`, and leaves the model loaded. An idle
   loaded lane is not a holder. An active first download is a holder even before
@@ -1060,8 +1066,7 @@ A backend's probe accepts a GPU that can serve its smallest search model; a lane
 that needs more is refused by itself as `device_below_floor`. A Vulkan lane is
 judged by the GPU that it would load on: the first one, discrete GPUs before
 integrated ones, that has what this model needs. `qwen3-asr-1.7b-vulkan` needs
-room for the longest recording it accepts, and its Parakeet companion must be
-runnable, too.
+room for the longest recording it accepts, whether or not Parakeet can run.
 There is no CPU fallback.
 
 A catalog id selects the first runnable backend in catalog order that is installed,
@@ -1329,6 +1334,7 @@ subject names, not unqualified NATS subjects.
 | --- | --- |
 | `ck.{acct}.event.synapse.job_page.v1` | `{event_id, job_id, page_seq, job_state}` |
 | `ck.{acct}.event.synapse.findings_changed.v1` | `{event_id, generation, worst_severity}` |
+| `ck.{acct}.event.synapse.models_changed.v1` | `{event_id, generation}` |
 | `ck.{acct}.event.synapse.download_state.v1` | `{event_id, download_id, state}` |
 
 `event_id` is a fresh UUID v4 and is also sent as `Nats-Msg-Id = event_id`, so
@@ -1338,6 +1344,9 @@ retries use the same message id. Identifiers are opaque strings; `page_seq` and
 actual `models.download` state change, including initial `queued`. Findings events
 carry only the generation and worst severity (`ok`, `warn`, or `error`), not finding
 bodies; readers re-read `diagnostics.findings`.
+Model events follow an install, removal, self-check pass or failure, or completed
+speed measurement. Readers re-read `models.catalog` rather than inferring the
+changed model from the event.
 
 Events are hints to **look now**, not replacements for polling. Existing replies
 and polling remain unchanged and authoritative. Fact and outbox writes
@@ -1347,20 +1356,20 @@ that could not be published within seven days of its commit is dropped. Synapse
 declares no durable consumer. Flow-scoped routes allow only `diagnostics.findings`
 and `events_get`.
 
-### Findings claim-check and `events_get`
+### Catalog and findings event retrieval with `events_get`
 
-`job_page` and `download_state` carry their bodies inline. Only `findings_changed`
-is declared in the HELLO manifest's `events`, at version 1 with `headers: ["event_key"]`.
-Its notice has an **empty payload**, `Nats-Msg-Id` and `event_key` equal to the
+`job_page` and `download_state` carry their bodies inline. `findings_changed` and
+`models_changed` are declared in the HELLO manifest's `events`, at version 1
+with `headers: ["event_key"]`. Their notices have an **empty payload**,
+`Nats-Msg-Id` and `event_key` equal to the
 event's UUID, and `Ck-Content-Digest` equal to the bare lowercase SHA-256 hex of
 the exact stored body bytes. The shared bus stream codec writes the digest and
 message-id headers; no findings text or job content is published.
 
 The read-only query `events_get` accepts
-`{event_key, event_name: "findings_changed", version: 1}` and replies with
+`{event_key, event_name: "findings_changed" | "models_changed", version: 1}` and replies with
 `{body, digest, event_key, event_name, published_at}`. `body` is a JSON **string**
-containing the original serialized `{event_id, generation, worst_severity}`,
-not a newly computed finding. `digest` is the same bare lowercase SHA-256 hex as
+containing the original serialized event, not a new snapshot. `digest` is the same bare lowercase SHA-256 hex as
 the notice. An unknown key, another event name, or another version is refused
 `event_not_visible`. `published_at` is RFC 3339 UTC and always denotes the event's
 store commit time, not the outbox publisher's internal sent marker. Fetches work

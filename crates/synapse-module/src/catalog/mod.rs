@@ -352,6 +352,8 @@ pub(crate) enum CatalogError {
     SelfCheckUnexpected { id: String },
     #[error("catalog entry '{id}' self_check is invalid: {reason}")]
     SelfCheckShape { id: String, reason: String },
+    #[error("{id}: languages must list known Qwen3-ASR language codes")]
+    InvalidQwenLanguages { id: String },
     #[error("compiled catalog ids are {actual:?}, the frozen set is {expected:?}")]
     FrozenIdSet {
         expected: Vec<String>,

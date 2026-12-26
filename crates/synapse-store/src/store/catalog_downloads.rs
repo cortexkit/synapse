@@ -553,6 +553,9 @@ impl SynapseStore {
                 "DELETE FROM download_acquisitions WHERE job_id = ?1",
                 params![job_id],
             )?;
+            if !installs.is_empty() {
+                crate::enqueue_models_changed(tx, now_ms)?;
+            }
             Ok(DownloadTransition::Applied {
                 record: job_by_id_tx(tx, job_id)?.expect("committed download job is readable"),
                 cleanup: DownloadCleanup::default(),

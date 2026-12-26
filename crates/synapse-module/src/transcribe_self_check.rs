@@ -1,9 +1,8 @@
 use super::*;
 use transcribe_host::{TranscribeHost, TranscribeHostError};
 
-const SAMPLES_PER_SECOND: usize = 16_000;
-
 /// Both speech engines hear the same minute, independent of user recordings.
+#[allow(dead_code)]
 pub(crate) fn measurement_pcm() -> Vec<f32> {
     const CLIP: &[u8] = include_bytes!(
         "../../../bench/parity/fixtures/parakeet-tdt-0.6b-v3/self-check/speech-clean.wav"
@@ -11,53 +10,17 @@ pub(crate) fn measurement_pcm() -> Vec<f32> {
     let clip = synapse_speech::decode_wav(CLIP)
         .and_then(|wav| wav.into_samples_16khz())
         .unwrap_or_default();
-    clip.into_iter()
-        .cycle()
-        .take(60 * SAMPLES_PER_SECOND)
-        .collect()
+    clip.into_iter().cycle().take(60 * 16_000).collect()
 }
 
 /// First use can compile GPU programs or prepare a new shape. Report only
 /// the steady-state run, and omit the measurement if either attempt refuses.
+#[allow(dead_code)]
 pub(crate) fn measure_second_run<E>(mut run: impl FnMut() -> Result<(), E>) -> Option<Duration> {
     run().ok()?;
     let start = Instant::now();
     run().ok()?;
     Some(start.elapsed())
-}
-
-fn measure_parakeet(host: &mut TranscribeHost) -> Option<Duration> {
-    let pcm = measurement_pcm();
-    let recordings = pcm
-        .chunks(30 * SAMPLES_PER_SECOND)
-        .map(|samples| transcribe_host::Recording::decode(pcm16_wav(samples)))
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    if recordings.len() != 2 {
-        return None;
-    }
-    measure_second_run(|| {
-        for recording in &recordings {
-            host.transcribe_self_check(recording, |_| {})?;
-        }
-        Ok::<(), TranscribeHostError>(())
-    })
-}
-
-fn pcm16_wav(samples: &[f32]) -> Vec<u8> {
-    let data_bytes = (samples.len() * 2) as u32;
-    let mut wav = b"RIFF".to_vec();
-    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
-    wav.extend_from_slice(&(SAMPLES_PER_SECOND as u32).to_le_bytes());
-    wav.extend_from_slice(&(2 * SAMPLES_PER_SECOND as u32).to_le_bytes());
-    wav.extend_from_slice(b"\x02\0\x10\0data");
-    wav.extend_from_slice(&data_bytes.to_le_bytes());
-    wav.reserve(data_bytes as usize);
-    for sample in samples {
-        wav.extend_from_slice(&((*sample * 32768.0) as i16).to_le_bytes());
-    }
-    wav
 }
 
 #[derive(Clone)]
@@ -138,6 +101,33 @@ pub(crate) fn ensure(
     load: impl FnOnce() -> Result<TranscribeHost, TranscribeHostError>,
     phase: impl FnMut(&'static str),
 ) -> Result<TranscribeHost, WireOperationError> {
+    ensure_tracked(
+        state,
+        lane,
+        load,
+        phase,
+        None::<fn(&mut TranscribeHost) -> Option<Duration>>,
+    )
+}
+
+#[allow(dead_code)]
+pub(crate) fn ensure_measured(
+    state: &ModuleState,
+    lane: &Lane,
+    load: impl FnOnce() -> Result<TranscribeHost, TranscribeHostError>,
+    phase: impl FnMut(&'static str),
+    measure: impl FnOnce(&mut TranscribeHost) -> Option<Duration>,
+) -> Result<TranscribeHost, WireOperationError> {
+    ensure_tracked(state, lane, load, phase, Some(measure))
+}
+
+fn ensure_tracked(
+    state: &ModuleState,
+    lane: &Lane,
+    load: impl FnOnce() -> Result<TranscribeHost, TranscribeHostError>,
+    phase: impl FnMut(&'static str),
+    measure: Option<impl FnOnce(&mut TranscribeHost) -> Option<Duration>>,
+) -> Result<TranscribeHost, WireOperationError> {
     let id = catalog::lane_id(&lane.catalog_id, &lane.backend);
     media_jobs::track_load(&state.runtime, &id, || {
         ensure_using(
@@ -146,6 +136,7 @@ pub(crate) fn ensure(
             load,
             phase,
             synapse_certify::self_check::speech::load,
+            measure,
         )
     })
 }
@@ -169,6 +160,28 @@ pub(crate) fn seconds_per_minute(
     }).map_err(catalog_store_error)
 }
 
+fn record_speed(state: &ModuleState, id: &str, generation: u64, elapsed: Duration) {
+    let seconds_per_minute = (elapsed.as_secs_f64() * 10.0).round() / 10.0;
+    let result = state.store.sqlite().with_conn_fenced(|tx| {
+        let changed = tx.execute(
+            "UPDATE catalog_self_checks SET seconds_per_minute=?3
+             WHERE check_id=?1 AND generation=?2 AND state='passed' AND seconds_per_minute IS NULL",
+            rusqlite::params![
+                id,
+                crate::sqlite_integer::sql_i64(generation)?,
+                seconds_per_minute
+            ],
+        )?;
+        if changed != 0 {
+            store::enqueue_models_changed(tx, now_ms())?;
+        }
+        Ok(())
+    });
+    if let Err(error) = result {
+        tracing::warn!(%error, check_id = id, "could not record speech speed");
+    }
+}
+
 fn ensure_using(
     state: &ModuleState,
     lane: &Lane,
@@ -178,8 +191,9 @@ fn ensure_using(
         &str,
     )
         -> synapse_certify::Result<Vec<synapse_certify::self_check::speech::Case>>,
+    measure: Option<impl FnOnce(&mut TranscribeHost) -> Option<Duration>>,
 ) -> Result<TranscribeHost, WireOperationError> {
-    ensure_direct_measured(
+    ensure_direct_inner(
         state,
         lane,
         || references(&lane.profile),
@@ -244,7 +258,7 @@ fn ensure_using(
             }
             Ok((start.elapsed(), mismatch))
         },
-        measure_parakeet,
+        measure,
     )
 }
 
@@ -262,10 +276,35 @@ pub(crate) fn ensure_direct<T, C>(
         &mut dyn FnMut(&'static str),
     ) -> Result<(Duration, Option<String>), WireOperationError>,
 ) -> Result<T, WireOperationError> {
-    ensure_direct_measured(state, lane, references, load, phase, check, |_| None)
+    ensure_direct_inner(
+        state,
+        lane,
+        references,
+        load,
+        phase,
+        check,
+        None::<fn(&mut T) -> Option<Duration>>,
+    )
 }
 
+#[allow(dead_code)]
 pub(crate) fn ensure_direct_measured<T, C>(
+    state: &ModuleState,
+    lane: &Lane,
+    references: impl FnOnce() -> synapse_certify::Result<C>,
+    load: impl FnOnce() -> Result<T, WireOperationError>,
+    phase: impl FnMut(&'static str),
+    check: impl FnOnce(
+        &mut T,
+        &C,
+        &mut dyn FnMut(&'static str),
+    ) -> Result<(Duration, Option<String>), WireOperationError>,
+    measure: impl FnOnce(&mut T) -> Option<Duration>,
+) -> Result<T, WireOperationError> {
+    ensure_direct_inner(state, lane, references, load, phase, check, Some(measure))
+}
+
+fn ensure_direct_inner<T, C>(
     state: &ModuleState,
     lane: &Lane,
     references: impl FnOnce() -> synapse_certify::Result<C>,
@@ -276,7 +315,7 @@ pub(crate) fn ensure_direct_measured<T, C>(
         &C,
         &mut dyn FnMut(&'static str),
     ) -> Result<(Duration, Option<String>), WireOperationError>,
-    measure: impl FnOnce(&mut T) -> Option<Duration>,
+    measure: Option<impl FnOnce(&mut T) -> Option<Duration>>,
 ) -> Result<T, WireOperationError> {
     let model_id = catalog::lane_id(&lane.catalog_id, &lane.backend);
     let _guard = catalog_lane_lock(&state.runtime, &model_id).blocking_lock_owned();
@@ -310,7 +349,6 @@ pub(crate) fn ensure_direct_measured<T, C>(
         }
     };
     let mut elapsed_ms = None;
-    let mut seconds_per_minute = None;
     let execution = (|| {
         phase("loading");
         let mut host = load()?;
@@ -319,14 +357,10 @@ pub(crate) fn ensure_direct_measured<T, C>(
         }
         let (elapsed, mismatch) = check(&mut host, &references, &mut phase)?;
         elapsed_ms = Some(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
-        if mismatch.is_none() {
-            seconds_per_minute =
-                measure(&mut host).map(|d| (d.as_secs_f64() * 10.0).round() / 10.0);
-        }
         Ok((host, mismatch))
     })();
     match execution {
-        Ok((host, mismatch)) => {
+        Ok((mut host, mismatch)) => {
             let status = if mismatch.is_some() {
                 "failed"
             } else {
@@ -334,7 +368,7 @@ pub(crate) fn ensure_direct_measured<T, C>(
             };
             if let Some(generation) = generation {
                 state.store.sqlite().with_conn_fenced(|tx| {
-                    tx.execute("UPDATE catalog_self_checks SET self_check_wall_ms=?3, seconds_per_minute=?4 WHERE check_id=?1 AND generation=?2 AND state='running'", rusqlite::params![id,crate::sqlite_integer::sql_i64(generation)?,elapsed_ms.map(crate::sqlite_integer::sql_i64).transpose()?,seconds_per_minute])?;
+                    tx.execute("UPDATE catalog_self_checks SET self_check_wall_ms=?3,seconds_per_minute=NULL WHERE check_id=?1 AND generation=?2 AND state='running'", rusqlite::params![id,crate::sqlite_integer::sql_i64(generation)?,elapsed_ms.map(crate::sqlite_integer::sql_i64).transpose()?])?;
                     Ok(())
                 }).map_err(catalog_store_error)?;
                 if !catalog_complete_check(state, &id, generation, status, mismatch.as_deref())? {
@@ -343,6 +377,9 @@ pub(crate) fn ensure_direct_measured<T, C>(
             }
             if let Some(reason) = mismatch {
                 return Err(failed(lane, &id, &reason));
+            }
+            if let Some(measure) = measure {
+                measure_if_missing(state, &id, || measure(&mut host));
             }
             phase("ready");
             Ok(host)
@@ -353,6 +390,26 @@ pub(crate) fn ensure_direct_measured<T, C>(
             }
             Err(error)
         }
+    }
+}
+
+fn measure_if_missing(state: &ModuleState, id: &str, measure: impl FnOnce() -> Option<Duration>) {
+    use rusqlite::OptionalExtension;
+    let result = state.store.sqlite().with_conn(|conn| {
+        conn.query_row(
+            "SELECT generation FROM catalog_self_checks WHERE check_id=?1 AND state='passed' AND seconds_per_minute IS NULL",
+            [id],
+            |r| crate::sqlite_integer::row_u64(r, 0),
+        ).optional()
+    });
+    match result {
+        Ok(Some(generation)) => {
+            if let Some(elapsed) = measure() {
+                record_speed(state, id, generation, elapsed);
+            }
+        }
+        Ok(None) => {}
+        Err(error) => tracing::warn!(%error, check_id = id, "could not read speech speed"),
     }
 }
 

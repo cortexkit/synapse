@@ -211,9 +211,8 @@ pub(super) fn validate_companions(
                 })
         });
         if !valid {
-            return Err(CatalogError::SelfCheckShape {
+            return Err(CatalogError::InvalidQwenLanguages {
                 id: entry.id.clone(),
-                reason: "languages must list known Qwen3-ASR language codes".into(),
             });
         }
     }

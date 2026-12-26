@@ -555,6 +555,9 @@ pub(super) fn isolated_catalog_state(label: &str, runnable: bool) -> (PathBuf, A
     let runtime = Arc::get_mut(&mut inner.runtime).unwrap();
     runtime.catalog.lock().unwrap().clear();
     runtime.backends.set_runnable(runnable.then_some("metal"));
+    runtime
+        .backends
+        .set_observed("metal", json!({"physical_memory_bytes": 32_u64 << 30}));
     (root, state)
 }
 
@@ -1184,7 +1187,7 @@ fn catalog_self_check_generation_fences_late_completion_and_projects_mirrors() {
 /// consumer gating on `certified` would never load it), but must not
 /// auto-load a fresh install that never passed.
 #[test]
-fn catalog_startup_revalidates_only_lanes_that_passed_under_an_earlier_key() {
+fn catalog_startup_revalidates_earlier_passes_and_measures_unmeasured_speech() {
     let (root, state) = isolated_catalog_state("revalidate-after-os-update", true);
     let selected = |state: &ModuleState| {
         catalog_lanes_needing_revalidation(state)
@@ -1220,6 +1223,20 @@ fn catalog_startup_revalidates_only_lanes_that_passed_under_an_earlier_key() {
         assert_eq!(selected(&state), vec![format!("{model}-metal")]);
         let generation = catalog_check_generation(&state, &id, &key).unwrap();
         assert!(catalog_complete_check(&state, &id, generation, "passed", None).unwrap());
+        if entry.task == "transcribe" {
+            assert_eq!(selected(&state), vec![format!("{model}-metal")]);
+            state
+                .store
+                .sqlite()
+                .with_conn_fenced(|tx| {
+                    tx.execute(
+                        "UPDATE catalog_self_checks SET seconds_per_minute=1.5 WHERE check_id=?1",
+                        [&id],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+        }
         assert!(selected(&state).is_empty());
     }
     drop(state);

@@ -400,7 +400,7 @@
       "name": "Parakeet TDT 0.6B v3",
       "publisher": "NVIDIA",
       "description": "Batch speech transcription in 25 European languages with word timestamps.",
-      "note": "Lighter and faster. Knows 25 European languages. It doesn’t notice any other language and writes wrong text then.",
+      "note": "Smaller and faster, and the better choice for Danish, Finnish, Hungarian and Swedish. Knows 25 European languages. It doesn’t notice any other language and writes wrong text then.",
       "languages": ["bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv", "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk"],
       "default_for_task": true,
       "upstream": {
@@ -465,7 +465,7 @@
       "publisher": "Qwen (Alibaba)",
       "description": "Batch speech transcription with an optional list of names or terms.",
       "note": "Recognizes the language itself and gets names right more often. Needs more memory.",
-      "languages": ["cs", "da", "nl", "en", "fi", "fr", "de", "el", "hu", "it", "pl", "pt", "ro", "ru", "es", "sv", "tr", "zh", "yue", "ja", "ko", "ar", "hi", "vi", "th", "id", "ms"],
+      "languages": ["en", "de", "es", "fr", "it", "nl", "pl", "ru", "cs", "pt", "ro", "tr", "ar", "zh", "yue", "ja", "ko", "hi", "vi", "th", "id", "ms"],
       "default_for_task": false,
       "upstream": {
         "hf_repo": "Qwen/Qwen3-ASR-1.7B",

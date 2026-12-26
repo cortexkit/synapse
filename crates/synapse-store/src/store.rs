@@ -920,7 +920,14 @@ const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 24,
-        statements: "ALTER TABLE catalog_self_checks ADD COLUMN seconds_per_minute REAL;",
+        statements: r#"
+            ALTER TABLE catalog_self_checks ADD COLUMN seconds_per_minute REAL;
+            CREATE TABLE models_changed_state (
+                id INTEGER PRIMARY KEY CHECK (id = 0),
+                generation INTEGER NOT NULL
+            );
+            INSERT INTO models_changed_state (id, generation) VALUES (0, 0);
+        "#,
     },
 ];
 

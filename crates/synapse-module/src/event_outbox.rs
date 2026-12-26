@@ -5,7 +5,7 @@ use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::store::{Event, SynapseStore};
+use crate::store::{Event, SynapseStore, MODELS_CHANGED_SUBJECT};
 
 const FINDINGS_SUBJECT: &str = "event.synapse.findings_changed.v1";
 
@@ -30,13 +30,15 @@ pub(super) fn events_get(
             )
         }
     };
-    if params.event_name != "findings_changed" || params.version != 1 {
-        return crate::channel_error("event_not_visible", "event is not visible");
-    }
+    let subject = match (params.event_name.as_str(), params.version) {
+        ("findings_changed", 1) => FINDINGS_SUBJECT,
+        ("models_changed", 1) => MODELS_CHANGED_SUBJECT,
+        _ => return crate::channel_error("event_not_visible", "event is not visible"),
+    };
     let row = state.store.sqlite().with_conn(|conn| {
         conn.query_row(
             "SELECT body,created_at FROM event_outbox WHERE event_id=?1 AND subject=?2",
-            params![params.event_key, FINDINGS_SUBJECT],
+            params![params.event_key, subject],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
         )
         .optional()
@@ -66,7 +68,10 @@ enum Content {
 }
 
 fn content(event: &Event) -> Content {
-    if event.subject == FINDINGS_SUBJECT {
+    if matches!(
+        event.subject.as_str(),
+        FINDINGS_SUBJECT | MODELS_CHANGED_SUBJECT
+    ) {
         Content::ClaimCheck {
             digest: ContentDigest::of_bytes(event.body.as_bytes()),
             headers: Headers::from([("event_key".into(), event.event_id.clone())]),
@@ -125,14 +130,7 @@ impl EventBus for FleetBus {
                 .await
                 .map_err(|e| e.to_string())?,
             Content::ClaimCheck { digest, headers } => client
-                .publish_claim_check(
-                    "findings_changed",
-                    1,
-                    None,
-                    &event.event_id,
-                    digest,
-                    headers,
-                )
+                .publish_claim_check(name, 1, None, &event.event_id, digest, headers)
                 .await
                 .map_err(|e| e.to_string())?,
         };

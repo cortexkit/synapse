@@ -369,7 +369,12 @@ pub(crate) fn catalog_complete_check(
             tx.execute("UPDATE self_check_run_seq SET value=value+1 WHERE id=0",[])?;
             Ok(tx.execute("UPDATE catalog_self_checks SET state='pending',generation=(SELECT value FROM self_check_run_seq WHERE id=0),checked_at_ms=NULL,reason=NULL WHERE check_id=?1 AND state='running' AND generation=?2",rusqlite::params![id,crate::sqlite_integer::sql_i64(generation)?])? > 0)
         } else {
-            Ok(tx.execute("UPDATE catalog_self_checks SET state=?3,checked_at_ms=?4,reason=?5 WHERE check_id=?1 AND state='running' AND generation=?2",rusqlite::params![id,crate::sqlite_integer::sql_i64(generation)?,status,crate::sqlite_integer::sql_i64(now_ms())?,reason])? > 0)
+            let now = now_ms();
+            let changed = tx.execute("UPDATE catalog_self_checks SET state=?3,checked_at_ms=?4,reason=?5 WHERE check_id=?1 AND state='running' AND generation=?2",rusqlite::params![id,crate::sqlite_integer::sql_i64(generation)?,status,crate::sqlite_integer::sql_i64(now)?,reason])? > 0;
+            if changed && matches!(status, "passed" | "failed") {
+                store::enqueue_models_changed(tx, now)?;
+            }
+            Ok(changed)
         }
     }).map_err(catalog_store_error);
     invalidate_validated_readiness(&state.runtime);

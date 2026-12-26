@@ -54,14 +54,16 @@ fn catalog_qwen_asr_pins_all_three_backends_without_changing_the_default() {
 }
 
 #[tokio::test]
-async fn catalog_qwen_asr_fresh_download_installs_same_backend_companion_and_counts_both() {
-    let (root, mut state) = isolated_catalog_state("asr-with-companion", true);
+async fn catalog_qwen_asr_download_installs_only_qwen_and_schedules_its_check() {
+    let (root, mut state) = isolated_catalog_state("asr-without-companion", true);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
+    runtime
+        .backends
+        .set_observed("metal", json!({"physical_memory_bytes": 16_u64 << 30}));
     runtime.hf_endpoint = format!("http://{}", listener.local_addr().unwrap());
     let mut responses = BTreeMap::new();
     let mut asr_total = 0;
-    let mut combined = 0;
     for entry in runtime
         .release_catalog
         .models
@@ -72,7 +74,6 @@ async fn catalog_qwen_asr_fresh_download_installs_same_backend_companion_and_cou
             let body = format!("{}/{}", entry.id, file.path);
             file.sha256 = sha256_hex(body.as_bytes());
             file.size_bytes = body.len() as u64;
-            combined += file.size_bytes;
             if entry.id == ASR {
                 asr_total += file.size_bytes;
             }
@@ -107,38 +108,69 @@ async fn catalog_qwen_asr_fresh_download_installs_same_backend_companion_and_cou
         models_download(state.clone(), json!({"catalog_id":ASR})).await,
         "models.download",
     );
-    assert_eq!(accepted["download_bytes"], combined);
+    assert_eq!(accepted["download_bytes"], asr_total);
     let job = accepted["job_id"].as_str().unwrap();
     wait_for_asr_download(&state, job, Duration::from_secs(15)).await;
-    for id in [ASR, PARAKEET] {
-        let entry = state.runtime.release_catalog.entry(id).unwrap();
-        let installs = state.store.catalog_installs(id).unwrap();
+    let entry = state.runtime.release_catalog.entry(ASR).unwrap();
+    let installs = state.store.catalog_installs(ASR).unwrap();
+    assert_eq!(installs.len(), 1);
+    assert!(current_catalog_install(&state, entry, "metal")
+        .unwrap()
+        .is_some());
+    assert_eq!(installs[0].members.len(), entry.files.len());
+    assert!(state.store.catalog_installs(PARAKEET).unwrap().is_empty());
+    assert!(crate::catalog_runtime::catalog_entry_complete(&state, entry).unwrap());
+    for file in &entry.files {
         assert_eq!(
-            installs.len(),
-            1,
-            "{id} should install only the selected backend"
+            sha256_file(&state.model_cache.blob_path(&file.sha256)).unwrap(),
+            file.sha256
         );
-        assert!(current_catalog_install(&state, entry, "metal")
-            .unwrap()
-            .is_some());
-        assert_eq!(installs[0].members.len(), entry.files.len());
-        for file in &entry.files {
-            assert_eq!(
-                sha256_file(&state.model_cache.blob_path(&file.sha256)).unwrap(),
-                file.sha256
-            );
-        }
     }
-    assert_eq!(seen.lock().unwrap().len(), 13);
+    assert_eq!(seen.lock().unwrap().len(), entry.files.len());
     let row = response_result(
         models_catalog(state.clone(), json!({"query":ASR})).await,
         "models.catalog",
     );
     assert_eq!(row["models"][0]["download_bytes"], asr_total);
+    assert_eq!(row["models"][0]["install_state"], "installed");
+    // The test download contains no valid checkpoint, so preparation cannot
+    // pass, but it should have started a check before any recording was sent.
+    let attempts = state
+        .store
+        .sqlite()
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT count(*) FROM catalog_self_checks WHERE catalog_id=?1 AND backend='metal'",
+                [ASR],
+                |r| r.get::<_, i64>(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(attempts, 1);
     server.abort();
     let _ = server.await;
     drop(state);
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn catalog_qwen_asr_languages_accept_model_codes_and_refuse_unknown_codes() {
+    let mut document: serde_json::Value =
+        serde_json::from_str(super::COMPILED_CATALOG_JSON).unwrap();
+    let index = document["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|row| row["id"] == ASR)
+        .unwrap();
+    document["models"][index]["languages"] = json!(["yue", "mk", "fil"]);
+    assert!(super::load_schema_valid(&document.to_string()).is_ok());
+    document["models"][index]["languages"] = json!(["yue", "xx"]);
+    let error = super::load_schema_valid(&document.to_string()).unwrap_err();
+    assert!(
+        error.to_string().contains("known Qwen3-ASR language codes"),
+        "{error}"
+    );
 }
 
 async fn wait_for_asr_download(state: &Arc<crate::ModuleState>, job: &str, limit: Duration) {

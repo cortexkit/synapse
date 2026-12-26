@@ -496,10 +496,18 @@ pub(crate) fn default_speech_backend<'a>(
     runtime: &RuntimeState,
     entry: &'a catalog::CatalogEntry,
 ) -> Option<&'a catalog::CatalogBackend> {
-    entry.backends.iter().find(|backend| {
-        catalog_lane_backend_reason(runtime, entry, backend, synapse_core::Platform::current())
-            .is_none()
-    })
+    speech_backend_for(runtime, entry, synapse_core::Platform::current())
+}
+
+fn speech_backend_for<'a>(
+    runtime: &RuntimeState,
+    entry: &'a catalog::CatalogEntry,
+    platform: synapse_core::Platform,
+) -> Option<&'a catalog::CatalogBackend> {
+    entry
+        .backends
+        .iter()
+        .find(|backend| catalog_lane_backend_reason(runtime, entry, backend, platform).is_none())
 }
 
 #[cfg(test)]
@@ -635,12 +643,20 @@ pub(crate) fn catalog_install_complete(
 }
 
 pub(crate) async fn models_catalog(state: Arc<ModuleState>, params: Value) -> HandlerOutcome {
+    models_catalog_for(&state, params, synapse_core::Platform::current())
+}
+
+fn models_catalog_for(
+    state: &ModuleState,
+    params: Value,
+    platform: synapse_core::Platform,
+) -> HandlerOutcome {
     let params: ModelsCatalogParams = match serde_json::from_value(params) {
         Ok(p) => p,
         Err(e) => return channel_error("invalid_request", e.to_string()),
     };
     let result = (|| {
-        let installs = Installed::read(&state)?;
+        let installs = Installed::read(state)?;
         let mut rows = Vec::new();
         for entry in &state.runtime.release_catalog.models {
             let query = params.query.as_deref().unwrap_or("").trim().to_lowercase();
@@ -655,13 +671,7 @@ pub(crate) async fn models_catalog(state: Arc<ModuleState>, params: Value) -> Ha
                 .backends
                 .iter()
                 .filter(|b| {
-                    catalog_lane_backend_reason(
-                        &state.runtime,
-                        entry,
-                        b,
-                        synapse_core::Platform::current(),
-                    )
-                    .is_none()
+                    catalog_lane_backend_reason(&state.runtime, entry, b, platform).is_none()
                 })
                 .map(|b| b.backend.as_str())
                 .collect::<Vec<_>>();
@@ -685,22 +695,17 @@ pub(crate) async fn models_catalog(state: Arc<ModuleState>, params: Value) -> Ha
             };
             let mut backends = Vec::new();
             let default = (entry.task == "transcribe")
-                .then(|| default_speech_backend(&state.runtime, entry))
+                .then(|| speech_backend_for(&state.runtime, entry, platform))
                 .flatten();
             let mut default_speed = None;
             for b in &entry.backends {
                 let installed = installs.current(entry, &b.backend);
                 let check = if installed {
-                    catalog_self_check_projection(&state, entry, b)?
+                    catalog_self_check_projection(state, entry, b)?
                 } else {
                     Value::Null
                 };
-                let refusal = catalog_lane_backend_reason(
-                    &state.runtime,
-                    entry,
-                    b,
-                    synapse_core::Platform::current(),
-                );
+                let refusal = catalog_lane_backend_reason(&state.runtime, entry, b, platform);
                 let mut row = json!({"backend":b.backend,"lane_id":b.lane_id(&entry.id),"fingerprint":b.fingerprint,"runnable":refusal.is_none(),"reason":refusal.as_ref().map(|r| r.code),"installed":installed,"self_check":check});
                 b.project_variant(&mut row);
                 if refusal.is_none() {
@@ -714,7 +719,7 @@ pub(crate) async fn models_catalog(state: Arc<ModuleState>, params: Value) -> Ha
                 }
                 if installed && entry.task == "transcribe" {
                     let lane = catalog_transcribe_lane(entry, b)?;
-                    if let Some(speed) = transcribe_self_check::seconds_per_minute(&state, &lane)? {
+                    if let Some(speed) = transcribe_self_check::seconds_per_minute(state, &lane)? {
                         row["seconds_per_minute"] = json!(speed);
                         if default.is_some_and(|backend| std::ptr::eq(backend, b)) {
                             default_speed = Some(speed);
@@ -750,18 +755,17 @@ pub(crate) async fn models_catalog(state: Arc<ModuleState>, params: Value) -> Ha
     })();
     match result {
         Ok(v) => result_outcome(v),
-        Err(e) => result_outcome(error_payload(&state, e)),
+        Err(e) => result_outcome(error_payload(state, e)),
     }
 }
 
-/// Installed catalog lanes that passed a self-check before, but have no result
-/// under their current key. The key includes the OS build, so an OS update
-/// leaves every lane in use here, and `models.list` reports it `certified:
-/// false` until something loads it. A consumer that gates on that flag never
-/// sends the request that would load it, so startup checks these lanes itself.
-/// Lanes that never passed (fresh installs) are left to load on first use. The
-/// fingerprint tells apart the lanes that share one install; OS and driver don't
-/// count, because a pass under an older one is what this looks for.
+#[cfg(test)]
+#[path = "catalog_speech_tests.rs"]
+mod speech_tests;
+
+/// A pass under an older OS or driver won't make a lane ready for consumers
+/// that gate on readiness, so startup rechecks it before they send work.
+/// Speech lanes with a current pass but no speed also get a background run.
 pub(crate) fn catalog_lanes_needing_revalidation(
     state: &ModuleState,
 ) -> Result<Vec<(catalog::CatalogEntry, catalog::CatalogBackend)>, WireOperationError> {
@@ -776,8 +780,17 @@ pub(crate) fn catalog_lanes_needing_revalidation(
             )
             .is_some()
                 || !catalog_installed(state, entry, &backend.backend)?
-                || catalog_self_check_projection(state, entry, backend)?["state"] != "pending"
             {
+                continue;
+            }
+            let check = catalog_self_check_projection(state, entry, backend)?;
+            if entry.task == "transcribe" && check["state"] == "passed" {
+                let lane = catalog_transcribe_lane(entry, backend)?;
+                if transcribe_self_check::seconds_per_minute(state, &lane)?.is_none() {
+                    lanes.push((entry.clone(), backend.clone()));
+                }
+            }
+            if check["state"] != "pending" {
                 continue;
             }
             let passed_before: bool = state
@@ -822,19 +835,25 @@ pub(crate) fn start_catalog_revalidation(state: Arc<ModuleState>) {
             }
         };
         for (entry, backend) in lanes {
-            let lane = backend.lane_id(&entry.id);
-            tracing::info!(target: "catalog", model_id = %lane,
-                "catalog self-check scheduled: no result for the current key");
-            match revalidate_catalog_lane(state.clone(), entry, backend).await {
-                Ok(()) => tracing::info!(target: "catalog", model_id = %lane,
-                    "catalog self-check passed at startup"),
-                Err(error) => tracing::warn!(target: "catalog", model_id = %lane,
-                    code = %error.code, error = %error.message,
-                    "catalog self-check at startup did not pass"),
-            }
+            check_installed_lane(state.clone(), entry, backend).await;
         }
         let _ = tokio::task::spawn_blocking(move || diagnostics_findings::refresh(&state)).await;
     });
+}
+
+pub(crate) async fn check_installed_lane(
+    state: Arc<ModuleState>,
+    entry: catalog::CatalogEntry,
+    backend: catalog::CatalogBackend,
+) {
+    let lane = backend.lane_id(&entry.id);
+    match revalidate_catalog_lane(state, entry, backend).await {
+        Ok(()) => tracing::info!(target: "catalog", model_id = %lane,
+            "background catalog self-check passed"),
+        Err(error) => tracing::warn!(target: "catalog", model_id = %lane,
+            code = %error.code, error = %error.message,
+            "background catalog self-check did not pass"),
+    }
 }
 
 /// Speech lanes have no embedding model slot: their self-check belongs to the

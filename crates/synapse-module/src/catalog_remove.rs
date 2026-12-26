@@ -404,10 +404,13 @@ fn remove_install(
                 "catalog_file_verifications",
                 "catalog_self_checks",
             ] {
-                tx.execute(
+                let removed = tx.execute(
                     &format!("DELETE FROM {table} WHERE catalog_id=?1"),
                     [&entry.id],
                 )?;
+                if table == "catalog_installs" && removed > 0 {
+                    store::enqueue_models_changed(tx, now_ms())?;
+                }
             }
             Ok(digests)
         })

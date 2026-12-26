@@ -359,6 +359,42 @@ fn events_get_preserves_stored_bytes_and_refuses_other_events() {
 }
 
 #[test]
+fn models_changed_v1_is_a_fetchable_claim_check() {
+    let (root, store) = fixture("models-changed-claim-check");
+    let state = module_state(&store);
+    store
+        .sqlite()
+        .with_conn_fenced(|tx| crate::store::enqueue_models_changed(tx, 1700000000000))
+        .unwrap();
+    let event = store.next_event().unwrap().unwrap();
+    assert_eq!(event.subject, MODELS_CHANGED_SUBJECT);
+    let notice = capture(&event, content(&event));
+    assert!(notice.body.is_empty());
+    assert_eq!(notice.headers["event_key"], event.event_id);
+    let reply = outcome_json(events_get(
+        &state,
+        json!({"event_key":event.event_id,"event_name":"models_changed","version":1}),
+    ));
+    assert_eq!(
+        reply["result"]["digest"],
+        notice.headers["Ck-Content-Digest"]
+    );
+    assert_eq!(reply["result"]["body"], event.body);
+    assert_eq!(
+        serde_json::from_str::<Value>(&event.body).unwrap(),
+        json!({"event_id":event.event_id,"generation":1})
+    );
+    let wrong = outcome_json(events_get(
+        &state,
+        json!({"event_key":event.event_id,"event_name":"findings_changed","version":1}),
+    ));
+    assert_eq!(wrong["error"]["code"], "event_not_visible");
+    drop(state);
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn findings_changed_samples_v1_are_current() {
     let (root, store) = fixture("outbox-event-samples");
     insert_sample(&store);

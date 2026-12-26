@@ -145,7 +145,7 @@ async fn run_catalog_download(
     }
     let commit_state = state.clone();
     let commit_record = record.clone();
-    catalog_download_blocking(move || {
+    let committed = catalog_download_blocking(move || {
         catalog_test_barrier("pre-commit", &commit_record.job_id);
         let lock = download_publish_lock(&commit_state.runtime, &commit_record.job_id);
         let _publish = lock.lock().expect("publish lock");
@@ -164,10 +164,22 @@ async fn run_catalog_download(
                 .admission_telemetry
                 .record_job_completed();
             sync_installed_catalog_slots(&commit_state)?;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     })
-    .await
+    .await?;
+    if committed {
+        if let Some(entry) = job_entry(state, record).filter(|entry| entry.task == "transcribe") {
+            if let Some(backend) = catalog_runtime::default_speech_backend(&state.runtime, entry) {
+                let (state, entry, backend) = (state.clone(), entry.clone(), backend.clone());
+                tokio::spawn(async move {
+                    catalog_runtime::check_installed_lane(state, entry, backend).await;
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 fn plan_download(

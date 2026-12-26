@@ -73,7 +73,7 @@ fn assert_owner_and_legacy_ledger(store: &SynapseStore) {
             assert_eq!(legacy, expected);
             assert!(upgraded.iter().all(|(namespace, _, _)| namespace == NAMESPACE));
             let versions = upgraded.iter().map(|(_, version, _)| *version);
-            assert_eq!(versions.collect::<Vec<_>>(), [20, 21, 22, 23]);
+            assert_eq!(versions.collect::<Vec<_>>(), [20, 21, 22, 23, 24]);
             Ok(())
         })
         .unwrap();
