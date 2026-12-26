@@ -301,14 +301,7 @@ async fn catalog_transcribe_list_and_catalog_publish_duration_not_token_advice()
         .iter()
         .flat_map(|entry| entry["backends"].as_array().unwrap())
     {
-        assert_eq!(
-            row["max_duration_ms"],
-            if row["backend"] == "ane" {
-                81_850
-            } else {
-                600_000
-            }
-        );
+        assert_eq!(row["max_duration_ms"], 600_000);
         for field in [
             "max_tokens",
             "attention_units",
