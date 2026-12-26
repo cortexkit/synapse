@@ -13,7 +13,10 @@
 //!   converted package and print its digest.
 //! - `reconvert --hf-cache <dir> [--profile <id>]`: reconvert worker profiles
 //!   without storing them and fail unless each digest equals the pinned one.
+//! - `reconvert --inputs [--profile <id>]`: print the files that the same
+//!   command reads, one per line as `<repository> <revision> <file>`, each once.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -23,6 +26,9 @@ use synapse_parity::manifest::{Manifest, MANIFEST_FILE};
 use synapse_parity::validate::{validate_dir, validate_manifest};
 use synapse_parity::vulkan::{vulkan_floors, FLOOR_SEQUENCES};
 use synapse_parity::{parity_dir, perr, Result};
+
+/// The only file of a checkpoint that a package is converted from.
+const CHECKPOINT_FILE: &str = "model.safetensors";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -83,13 +89,25 @@ fn run(args: &[String]) -> Result<()> {
         }
         Some("reconvert") => {
             let manifest = Manifest::load(&dir.join(MANIFEST_FILE))?;
-            let cache = PathBuf::from(required(args, "--hf-cache")?);
             let only = option(args, "--profile");
-            let mut failures = Vec::new();
-            for (id, profile) in &manifest.profiles {
-                if !profile.lane.is_worker() || only.as_ref().is_some_and(|only| only != id) {
-                    continue;
+            let profiles = manifest.profiles.iter().filter(|(id, profile)| {
+                profile.lane.is_worker() && only.as_ref().is_none_or(|only| only == *id)
+            });
+            if flag(args, "--inputs") {
+                // Several profiles are converted from one checkpoint.
+                let mut inputs = BTreeSet::new();
+                for (_, profile) in profiles {
+                    let model = manifest.model(&profile.model)?;
+                    inputs.insert((&model.hf_repo, &model.hf_revision));
                 }
+                for (repo, revision) in inputs {
+                    println!("{repo} {revision} {CHECKPOINT_FILE}");
+                }
+                return Ok(());
+            }
+            let cache = PathBuf::from(required(args, "--hf-cache")?);
+            let mut failures = Vec::new();
+            for (id, profile) in profiles {
                 let checkpoint = checkpoint_path(&manifest, id, &cache)?;
                 let package = converted_package(&manifest, id, &checkpoint)?;
                 let digest = format!("sha256:{}", package.sha256);
@@ -107,7 +125,7 @@ fn run(args: &[String]) -> Result<()> {
             }
         }
         _ => Err(perr!(
-            "usage: parity-manifest validate | seal [--check] | generate --hf-cache <dir> [--convert] [--check] | convert --profile <id> --hf-cache <dir> --out <file> | reconvert --hf-cache <dir> [--profile <id>]"
+            "usage: parity-manifest validate | seal [--check] | generate --hf-cache <dir> [--convert] [--check] | convert --profile <id> --hf-cache <dir> --out <file> | reconvert (--inputs | --hf-cache <dir>) [--profile <id>]"
         )),
     }
 }
@@ -118,7 +136,7 @@ fn checkpoint_path(manifest: &Manifest, profile_id: &str, cache: &Path) -> Resul
         .get(profile_id)
         .ok_or_else(|| perr!("unknown profile `{profile_id}`"))?;
     let model = manifest.model(&profile.model)?;
-    Ok(snapshot_dir(cache, model).join("model.safetensors"))
+    Ok(snapshot_dir(cache, model).join(CHECKPOINT_FILE))
 }
 
 fn seal(dir: &Path, cache: Option<&Path>, convert: bool, check: bool) -> Result<()> {

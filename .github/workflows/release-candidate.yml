@@ -712,11 +712,23 @@ jobs:
           fi
           "$PYTHON" crates/synapse-release-checks/check.py extract --os-arch "$OS_ARCH" --downloads dist --assets "$RUNNER_TEMP/extracted"
           "$PYTHON" crates/synapse-release-checks/smoke.py "$RUNNER_TEMP/extracted/$OS_ARCH" "$SOURCE_COMMIT"
+      # The tag's workflow refuses a draft without this file, so the draft stays
+      # unusable until the last job has uploaded it.
+      - name: Hold back the release manifest and its checksum
+        if: matrix.os_arch == 'linux-x64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-manifest
+          path: dist/release-manifest.json*
+          if-no-files-found: error
       - name: Upload assets to candidate draft
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: gh release upload "candidate-$SOURCE_COMMIT" dist/*
+        run: |
+          set -euo pipefail
+          rm -f dist/release-manifest.json*
+          gh release upload "candidate-$SOURCE_COMMIT" dist/*
 
   # The program that tests a candidate on real graphics cards. It is never
   # released. Our Windows test computers have no compiler, so build it here, from
@@ -761,7 +773,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Download every pinned checkpoint into a fresh environment
+      - name: Download the checkpoints that packages are converted from into a fresh environment
         shell: bash
         run: |
           set -euo pipefail
@@ -769,18 +781,22 @@ jobs:
           "$RUNNER_TEMP/reconvert-venv/bin/pip" install huggingface-hub==0.34.4
           export HF_HUB_CACHE="$RUNNER_TEMP/reconvert-hub"
           test ! -e "$HF_HUB_CACHE"
-          "$RUNNER_TEMP/reconvert-venv/bin/python" - <<'PY'
-          import json, os
-          from huggingface_hub import snapshot_download
-          models = json.load(open('bench/parity/models.json'))['models']
-          for slug, model in models.items():
-              print('Downloading pinned checkpoint', slug, model['hf_revision'], flush=True)
-              snapshot_download(repo_id=model['hf_repo'], revision=model['hf_revision'], cache_dir=os.environ['HF_HUB_CACHE'])
+          # The command that converts names what it reads, so this can't fetch less or more.
+          inputs="$RUNNER_TEMP/reconvert-inputs.txt"
+          cargo run --release --locked --manifest-path bench/parity/Cargo.toml --bin parity-manifest -- reconvert --inputs > "$inputs"
+          "$RUNNER_TEMP/reconvert-venv/bin/python" - "$inputs" <<'PY'
+          import os, sys
+          from huggingface_hub import hf_hub_download
+          for line in open(sys.argv[1]):
+              repo, revision, file = line.split()
+              print('Downloading pinned checkpoint', repo, revision, file, flush=True)
+              hf_hub_download(repo_id=repo, revision=revision, filename=file, cache_dir=os.environ['HF_HUB_CACHE'])
           PY
           echo "HF_HUB_CACHE=$HF_HUB_CACHE" >> "$GITHUB_ENV"
       - name: Reproduce every converted-package digest
         run: cargo run --release --locked --manifest-path bench/parity/Cargo.toml --bin parity-manifest -- reconvert --hf-cache "$HF_HUB_CACHE"
 
+  # Completes the draft, so it must need every job whose failure forbids a release.
   inventory:
     needs: [build, reconvert]
     runs-on: ubuntu-24.04
@@ -791,6 +807,16 @@ jobs:
           persist-credentials: false
       - name: Require exact source commit
         run: python3 scripts/check-release-candidate.py source --commit "$SOURCE_COMMIT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-manifest
+          path: ${{ runner.temp }}/release-manifest
+      - name: Upload the held-back release manifest to the candidate draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        # A second try of this job uploads the same bytes again.
+        run: gh release upload "candidate-$SOURCE_COMMIT" "$RUNNER_TEMP"/release-manifest/* --clobber
       - name: Require every inventory entry and sidecar in the draft
         env:
           GH_TOKEN: ${{ github.token }}

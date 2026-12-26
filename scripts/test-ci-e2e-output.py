@@ -7,7 +7,9 @@ import os
 import re
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -327,6 +329,88 @@ cpio() { mkdir -p usr/lib64 && touch usr/lib64/libvulkan.so.1; }
                 self.assertEqual(steps[generate].get("if", ""), gen_condition)
                 self.assertEqual(steps[check].get("if", ""), check_condition)
                 self.assertEqual(steps[generate].get("env"), steps[check].get("env"))
+
+    def test_reconversion_downloads_only_the_files_it_names(self):
+        candidate = yaml.safe_load((ROOT / ".github/workflows/release-candidate.yml").read_text())
+        steps = candidate["jobs"]["reconvert"]["steps"]
+        download = next(s for s in steps if s.get("name", "").startswith("Download "))
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            venv = root / "reconvert-venv/bin"
+            venv.mkdir(parents=True)
+            (venv / "pip").write_text("#!/bin/sh\n")
+            (venv / "python").write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} \"$@\"\n")
+            for tool in venv.iterdir():
+                tool.chmod(0o755)
+            (root / "huggingface_hub.py").write_text(
+                "import json\n"
+                "def record(**request):\n"
+                "    with open('requests.jsonl', 'a') as out:\n"
+                "        out.write(json.dumps(request) + '\\n')\n"
+                "hf_hub_download = snapshot_download = record\n"
+            )
+            # A step that read the whole model list from here would ask for other files.
+            parity = root / "bench/parity"
+            parity.mkdir(parents=True)
+            (parity / "models.json").write_bytes((ROOT / "bench/parity/models.json").read_bytes())
+            stubs = """
+python3() { :; }
+cargo() {
+  [[ "$*" == *"--bin parity-manifest -- reconvert --inputs" ]] || return 1
+  printf 'owner/one rev-1 model.safetensors\nowner/two rev-2 model.safetensors\n'
+}
+"""
+            env = dict(os.environ, RUNNER_TEMP=temp, GITHUB_ENV=str(root / "env"), PYTHONPATH=temp)
+            run = subprocess.run(["bash", "-c", stubs + download["run"]], cwd=root, env=env,
+                                 text=True, capture_output=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            cache = str(root / "reconvert-hub")
+            self.assertEqual([json.loads(line) for line in (root / "requests.jsonl").read_text().splitlines()],
+                             [{"repo_id": repo, "revision": revision, "filename": "model.safetensors", "cache_dir": cache}
+                              for repo, revision in (("owner/one", "rev-1"), ("owner/two", "rev-2"))])
+
+    def test_draft_is_complete_only_after_the_last_job(self):
+        candidate = yaml.safe_load((ROOT / ".github/workflows/release-candidate.yml").read_text())
+        jobs = candidate["jobs"]
+        inventory = json.loads((ROOT / "bench/parity/release-assets.json").read_text())
+        expected = {entry["asset"] + suffix for entry in inventory["assets"]
+                    for suffix in ("", inventory["sidecar_suffix"])}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            draft, artifact = root / "draft", root / "release-manifest"
+            for directory in (root / "dist", draft, artifact):
+                directory.mkdir()
+            for name in expected:
+                (root / "dist" / name).write_text(f"built {name}")
+            stubs = """
+gh() {
+  [[ "$1 $2 $3" == "release upload candidate-commit" ]] || return 1
+  shift 3
+  local file
+  for file in "$@"; do
+    [[ $file == --clobber ]] || cp "$file" "$RUNNER_TEMP/draft/"
+  done
+}
+"""
+            env = dict(os.environ, RUNNER_TEMP=temp, SOURCE_COMMIT="commit")
+
+            def run_uploads(job):
+                for step in jobs[job]["steps"]:
+                    if step.get("uses", "").startswith("actions/upload-artifact@"):
+                        for path in root.glob(step["with"]["path"]):
+                            shutil.copy(path, artifact)
+                    if "gh release upload" in step.get("run", ""):
+                        run = subprocess.run(["bash", "-e", "-c", stubs + step["run"]], cwd=root, env=env,
+                                             text=True, capture_output=True)
+                        self.assertEqual(run.returncode, 0, run.stderr)
+                return {path.name for path in draft.iterdir()}
+
+            self.assertEqual(expected - run_uploads("build"),
+                             {"release-manifest.json", "release-manifest.json.sha256"})
+            self.assertCountEqual(jobs["inventory"]["needs"], ["build", "reconvert"])
+            self.assertEqual(run_uploads("inventory"), expected)
+            for name in expected:
+                self.assertEqual((draft / name).read_text(), f"built {name}")
 
     def test_windows_probes_use_system_loader_setup_not_sdk_setup(self):
         candidate = yaml.safe_load((ROOT / ".github/workflows/release-candidate.yml").read_text())

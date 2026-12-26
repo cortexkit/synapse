@@ -1,16 +1,16 @@
 //! Worker protocol v3 against the built llama worker: HELLO, PING to PONG, and
-//! the unsupported-request exchange. The llama worker does not serve
-//! `RERANK_SEQUENCES` or `ANE_ADMIT_SHAPE` (only the owned CUDA, Vulkan and
-//! direct-ANE workers do); each must be refused with `unsupported_request`,
-//! and a PING on the same connection must still return PONG.
+//! the unsupported-request exchange. The llama worker only generates text.
+//! Each embedding, reranking or direct-ANE request must be refused with
+//! `unsupported_request`, and a PING on the same connection must still return
+//! PONG.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use synapse_core::{
     accept_worker_handshake_with_engine_and_protocol_version, encode_i32_frame, prepare_listener,
-    read_json, worker_engine_names::LLAMA_WORKER_ENGINE, write_json, write_raw, WorkerRequest,
-    WorkerResponse, WorkerSequence, WorkerTransportStream, DEFAULT_MAX_FRAME_BYTES,
-    ERR_UNSUPPORTED_REQUEST,
+    read_json, worker_engine_names::LLAMA_WORKER_ENGINE, write_json, write_raw, WorkerCandidate,
+    WorkerPooling, WorkerRequest, WorkerResponse, WorkerSequence, WorkerTokenItem,
+    WorkerTransportStream, DEFAULT_MAX_FRAME_BYTES, ERR_UNSUPPORTED_REQUEST,
 };
 
 const MAX_FRAME: u32 = DEFAULT_MAX_FRAME_BYTES;
@@ -64,7 +64,7 @@ async fn expect_unsupported(stream: &mut WorkerTransportStream, req_id: &str) {
 }
 
 #[tokio::test]
-async fn llama_worker_speaks_protocol_v3_and_refuses_owned_worker_requests() {
+async fn llama_worker_speaks_protocol_v3_and_refuses_what_it_does_not_serve() {
     let suffix = unique_suffix();
     // macOS temp dirs are too long for a Unix socket path (SUN_LEN), so the
     // socket lives under /tmp there, as the host's own tests do.
@@ -104,7 +104,46 @@ async fn llama_worker_speaks_protocol_v3_and_refuses_owned_worker_requests() {
 
     ping(&mut stream, "ping-0").await;
 
-    // RERANK_SEQUENCES carries a raw frame the worker must read and discard.
+    // Embedding and reranking requests carry a raw frame the worker must read
+    // and discard.
+    write_json(
+        &mut stream,
+        &WorkerRequest::EmbedBatch {
+            req_id: "embed-1".into(),
+            model_ref: "llama:0".into(),
+            pooling: WorkerPooling::Mean,
+            normalize: true,
+            items: vec![WorkerTokenItem {
+                id: "row".into(),
+                n_tokens: 2,
+            }],
+        },
+        MAX_FRAME,
+    )
+    .await
+    .unwrap();
+    write_raw(&mut stream, &encode_i32_frame(&[1, 2]), MAX_FRAME)
+        .await
+        .unwrap();
+    expect_unsupported(&mut stream, "embed-1").await;
+    ping(&mut stream, "ping-after-embed").await;
+    write_json(
+        &mut stream,
+        &WorkerRequest::Rerank {
+            req_id: "rerank-1".into(),
+            model_ref: "llama:0".into(),
+            query_n_tokens: 1,
+            candidates: vec![WorkerCandidate { n_tokens: 2 }],
+        },
+        MAX_FRAME,
+    )
+    .await
+    .unwrap();
+    write_raw(&mut stream, &encode_i32_frame(&[1, 2, 3]), MAX_FRAME)
+        .await
+        .unwrap();
+    expect_unsupported(&mut stream, "rerank-1").await;
+    ping(&mut stream, "ping-after-rerank").await;
     write_json(
         &mut stream,
         &WorkerRequest::RerankSequences {
@@ -130,7 +169,7 @@ async fn llama_worker_speaks_protocol_v3_and_refuses_owned_worker_requests() {
             req_id: "packed-1".into(),
             model_ref: "llama:0".into(),
             program_revision: 1,
-            items: vec![synapse_core::WorkerTokenItem {
+            items: vec![WorkerTokenItem {
                 id: "row".into(),
                 n_tokens: 2,
             }],

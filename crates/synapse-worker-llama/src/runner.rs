@@ -31,16 +31,13 @@ use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use synapse_core::WorkerHelloAck;
 use synapse_core::{
-    decode_i32_frame, encode_f32_frame, worker_engine_names::LLAMA_WORKER_ENGINE, EngineIdentity,
-    WorkerHello, WorkerPooling, WorkerRequest, WorkerResponse, DEFAULT_MAX_FRAME_BYTES,
-    WORKER_PROTOCOL_VERSION,
+    decode_i32_frame, worker_engine_names::LLAMA_WORKER_ENGINE, EngineIdentity, WorkerHello,
+    WorkerRequest, WorkerResponse, DEFAULT_MAX_FRAME_BYTES, WORKER_PROTOCOL_VERSION,
 };
 
 const ENGINE_VERSION: &str = "llama-cpp-2-0.1.151";
 const BACKEND_UNAVAILABLE_REASON: &str = "backend_unavailable";
-const MAX_BATCH_SEQUENCES: usize = 256;
 const DEFAULT_MAX_GENERATE_TOKENS: u32 = 512;
-const LLAMA_TOKEN_NULL: i32 = -1;
 
 #[derive(Parser)]
 #[command(name = "ck-synapse-worker-llama")]
@@ -59,29 +56,10 @@ struct Args {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PoolingImplementation {
-    Builtin,
-    Manual,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FlashAttentionSetting {
     Auto,
     Enabled,
     Disabled,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ForwardPassSetting {
-    Auto,
-    Encode,
-    Decode,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ForwardPass {
-    Encode,
-    Decode,
 }
 
 #[derive(Clone, Debug)]
@@ -91,9 +69,7 @@ struct WorkerRuntimeConfig {
     ubatch_size: usize,
     gpu_layers: usize,
     threads: usize,
-    pooling_implementation: PoolingImplementation,
     flash_attention: FlashAttentionSetting,
-    forward_pass: ForwardPassSetting,
     max_generate_tokens: u32,
 }
 
@@ -101,7 +77,6 @@ struct LoadedRuntime {
     backend: LlamaBackend,
     model: LlamaModel,
     config: WorkerRuntimeConfig,
-    dims: usize,
 }
 
 struct WorkerState {
@@ -118,38 +93,12 @@ impl WorkerState {
     }
 }
 
-impl PoolingImplementation {
-    fn context_pooling_type(self, pooling: WorkerPooling) -> LlamaPoolingType {
-        match self {
-            Self::Builtin => match pooling {
-                WorkerPooling::Mean => LlamaPoolingType::Mean,
-                WorkerPooling::Last => LlamaPoolingType::Last,
-                WorkerPooling::Cls => LlamaPoolingType::Cls,
-            },
-            Self::Manual => LlamaPoolingType::None,
-        }
-    }
-}
-
 impl FlashAttentionSetting {
     fn raw_policy(self) -> llama_flash_attn_type {
         match self {
             Self::Auto => LLAMA_FLASH_ATTN_TYPE_AUTO,
             Self::Enabled => LLAMA_FLASH_ATTN_TYPE_ENABLED,
             Self::Disabled => LLAMA_FLASH_ATTN_TYPE_DISABLED,
-        }
-    }
-}
-
-impl ForwardPassSetting {
-    fn resolve(self, pooling: WorkerPooling) -> ForwardPass {
-        match self {
-            Self::Auto => match pooling {
-                WorkerPooling::Mean | WorkerPooling::Cls => ForwardPass::Encode,
-                WorkerPooling::Last => ForwardPass::Decode,
-            },
-            Self::Encode => ForwardPass::Encode,
-            Self::Decode => ForwardPass::Decode,
         }
     }
 }
@@ -162,15 +111,6 @@ impl WorkerRuntimeConfig {
             ubatch_size: parse_usize(values, "ubatch_size", 1024)?,
             gpu_layers: parse_usize(values, "gpu_layers", default_gpu_layers())?,
             threads: parse_usize(values, "threads", default_threads())?,
-            pooling_implementation: match values
-                .get("pooling_implementation")
-                .map(String::as_str)
-                .unwrap_or("manual")
-            {
-                "manual" => PoolingImplementation::Manual,
-                "builtin" => PoolingImplementation::Builtin,
-                other => bail!("invalid pooling_implementation '{other}'"),
-            },
             flash_attention: match values
                 .get("flash_attention")
                 .map(String::as_str)
@@ -180,16 +120,6 @@ impl WorkerRuntimeConfig {
                 "enabled" => FlashAttentionSetting::Enabled,
                 "disabled" => FlashAttentionSetting::Disabled,
                 other => bail!("invalid flash_attention '{other}'"),
-            },
-            forward_pass: match values
-                .get("forward_pass")
-                .map(String::as_str)
-                .unwrap_or("auto")
-            {
-                "auto" => ForwardPassSetting::Auto,
-                "encode" => ForwardPassSetting::Encode,
-                "decode" => ForwardPassSetting::Decode,
-                other => bail!("invalid forward_pass '{other}'"),
             },
             max_generate_tokens: parse_u32(
                 values,
@@ -293,64 +223,6 @@ fn worker_request_loop<S: Read + Write>(
                     Err(error) => WorkerResponse::Err {
                         req_id: Some(req_id),
                         code: classify_load_error(&error).to_string(),
-                        msg: error.to_string(),
-                        memory_admission: None,
-                    },
-                };
-                synapse_core::worker_framing_sync::write_json_frame(stream, &response, max_frame)?;
-            }
-            WorkerRequest::EmbedBatch {
-                req_id,
-                model_ref,
-                pooling,
-                normalize,
-                items,
-            } => {
-                let response = match handle_embed_batch(
-                    &mut state, &req_id, &model_ref, pooling, normalize, &items, &raw,
-                ) {
-                    Ok((response, vectors)) => {
-                        synapse_core::worker_framing_sync::write_json_frame(
-                            stream, &response, max_frame,
-                        )?;
-                        synapse_core::worker_framing_sync::write_frame(
-                            stream, &vectors, max_frame,
-                        )?;
-                        continue;
-                    }
-                    Err(error) => WorkerResponse::Err {
-                        req_id: Some(req_id),
-                        code: "inference_failed".to_string(),
-                        msg: error.to_string(),
-                        memory_admission: None,
-                    },
-                };
-                synapse_core::worker_framing_sync::write_json_frame(stream, &response, max_frame)?;
-            }
-            WorkerRequest::Rerank {
-                req_id,
-                query_n_tokens,
-                candidates,
-                model_ref,
-            } => {
-                let response = match handle_rerank(
-                    &mut state,
-                    &req_id,
-                    &model_ref,
-                    query_n_tokens,
-                    &candidates,
-                    &raw,
-                ) {
-                    Ok((response, scores)) => {
-                        synapse_core::worker_framing_sync::write_json_frame(
-                            stream, &response, max_frame,
-                        )?;
-                        synapse_core::worker_framing_sync::write_frame(stream, &scores, max_frame)?;
-                        continue;
-                    }
-                    Err(error) => WorkerResponse::Err {
-                        req_id: Some(req_id),
-                        code: "inference_failed".to_string(),
                         msg: error.to_string(),
                         memory_admission: None,
                     },
@@ -525,7 +397,6 @@ fn handle_load(
             backend,
             model,
             config,
-            dims,
         },
     );
     Ok(WorkerResponse::loaded(
@@ -536,180 +407,6 @@ fn handle_load(
         None,
         None,
     ))
-}
-
-fn handle_embed_batch(
-    state: &mut WorkerState,
-    req_id: &str,
-    model_ref: &str,
-    pooling: WorkerPooling,
-    normalize: bool,
-    items: &[synapse_core::WorkerTokenItem],
-    raw: &[u8],
-) -> Result<(WorkerResponse, Vec<u8>)> {
-    ensure!(!items.is_empty(), "EMBED_BATCH requires at least one item");
-    ensure!(
-        items.len() <= MAX_BATCH_SEQUENCES,
-        "too many sequences in one worker request"
-    );
-    let runtime = state
-        .models
-        .get(model_ref)
-        .ok_or_else(|| anyhow!("unknown model_ref '{model_ref}'"))?;
-    let ids = decode_i32_frame(raw).map_err(|error| anyhow!(error.to_string()))?;
-    let expected_tokens = items.iter().map(|item| item.n_tokens).sum::<usize>();
-    ensure!(
-        ids.len() == expected_tokens,
-        "raw id frame has {} tokens, expected {expected_tokens}",
-        ids.len()
-    );
-    let mut sequences = Vec::with_capacity(items.len());
-    let mut offset = 0_usize;
-    for item in items {
-        ensure!(item.n_tokens > 0, "item '{}' has zero tokens", item.id);
-        let end = offset + item.n_tokens;
-        sequences.push(ids[offset..end].to_vec());
-        offset = end;
-    }
-
-    let max_tokens_per_seq = items.iter().map(|item| item.n_tokens).max().unwrap_or(1);
-    let total_tokens = ids.len();
-    let mut context = new_context(
-        runtime,
-        pooling,
-        items.len(),
-        max_tokens_per_seq,
-        total_tokens,
-    )?;
-    let forward_pass = runtime.config.forward_pass.resolve(pooling);
-    let embeddings = embed_token_batches(
-        &mut context,
-        &sequences,
-        pooling,
-        runtime.config.pooling_implementation,
-        forward_pass,
-        normalize,
-    )?;
-    ensure!(embeddings.len() == items.len(), "embedding count mismatch");
-    let dims = embeddings.first().map(Vec::len).unwrap_or(runtime.dims);
-    ensure!(
-        dims == runtime.dims,
-        "embedding dims mismatch: got {dims}, expected {}",
-        runtime.dims
-    );
-    let flat = embeddings.into_iter().flatten().collect::<Vec<_>>();
-    Ok((
-        WorkerResponse::Vectors {
-            req_id: req_id.to_string(),
-            dims,
-            n: items.len(),
-        },
-        encode_f32_frame(&flat),
-    ))
-}
-
-fn handle_rerank(
-    state: &mut WorkerState,
-    req_id: &str,
-    model_ref: &str,
-    query_n_tokens: usize,
-    candidates: &[synapse_core::WorkerCandidate],
-    raw: &[u8],
-) -> Result<(WorkerResponse, Vec<u8>)> {
-    ensure!(query_n_tokens > 0, "RERANK query has zero tokens");
-    ensure!(
-        !candidates.is_empty(),
-        "RERANK requires at least one candidate"
-    );
-    ensure!(
-        candidates.len() <= MAX_BATCH_SEQUENCES,
-        "too many candidates in one worker request"
-    );
-    let runtime = state
-        .models
-        .get(model_ref)
-        .ok_or_else(|| anyhow!("unknown model_ref '{model_ref}'"))?;
-    reject_qwen3_reranker(runtime)?;
-
-    let ids = decode_i32_frame(raw).map_err(|error| anyhow!(error.to_string()))?;
-    let expected_tokens = query_n_tokens
-        + candidates
-            .iter()
-            .map(|candidate| candidate.n_tokens)
-            .sum::<usize>();
-    ensure!(
-        ids.len() == expected_tokens,
-        "raw id frame has {} tokens, expected {expected_tokens}",
-        ids.len()
-    );
-
-    let query = trim_rerank_segment(&runtime.model, &ids[..query_n_tokens]);
-    ensure!(
-        !query.is_empty(),
-        "RERANK query is empty after special-token trimming"
-    );
-    let mut offset = query_n_tokens;
-    let mut sequences = Vec::with_capacity(candidates.len());
-    for (index, candidate) in candidates.iter().enumerate() {
-        ensure!(candidate.n_tokens > 0, "candidate {index} has zero tokens");
-        let end = offset + candidate.n_tokens;
-        let document = trim_rerank_segment(&runtime.model, &ids[offset..end]);
-        ensure!(
-            !document.is_empty(),
-            "candidate {index} is empty after special-token trimming"
-        );
-        sequences.push(build_rerank_sequence(&runtime.model, query, document)?);
-        offset = end;
-    }
-
-    let max_tokens_per_seq = sequences.iter().map(Vec::len).max().unwrap_or(1);
-    let mut context = new_context_with(
-        runtime,
-        LlamaPoolingType::Rank,
-        LlamaAttentionType::NonCausal,
-        true,
-        1,
-        max_tokens_per_seq,
-        max_tokens_per_seq,
-    )?;
-    let mut scores = Vec::with_capacity(sequences.len());
-    for (seq_id, token_ids) in sequences.iter().enumerate() {
-        scores.push(score_rerank_sequence(&mut context, seq_id, token_ids)?);
-    }
-    Ok((
-        WorkerResponse::Scores {
-            req_id: req_id.to_string(),
-        },
-        encode_f32_frame(&scores),
-    ))
-}
-
-fn score_rerank_sequence(
-    context: &mut LlamaContext<'_>,
-    seq_id: usize,
-    token_ids: &[i32],
-) -> Result<f32> {
-    context.clear_kv_cache();
-    let llama_tokens = token_ids
-        .iter()
-        .copied()
-        .map(LlamaToken::new)
-        .collect::<Vec<_>>();
-    let mut batch = LlamaBatch::new(token_ids.len(), 1);
-    batch
-        .add_sequence(&llama_tokens, 0, false)
-        .with_context(|| format!("add rerank sequence {seq_id} to llama batch"))?;
-    context
-        .encode(&mut batch)
-        .with_context(|| format!("llama_encode rerank sequence {seq_id} failed"))?;
-    let embedding = context
-        .embeddings_seq_ith(0)
-        .with_context(|| format!("read rerank score for sequence {seq_id}"))?;
-    ensure!(
-        !embedding.is_empty(),
-        "rerank head returned no values for sequence {seq_id}"
-    );
-    Ok(embedding[0])
 }
 
 fn handle_generate(
@@ -739,15 +436,7 @@ fn handle_generate(
         .checked_add(usize::try_from(max_tokens).context("max_tokens does not fit usize")?)
         .context("prompt + max_tokens overflowed")?
         .max(1);
-    let mut context = new_context_with(
-        runtime,
-        LlamaPoolingType::None,
-        LlamaAttentionType::Causal,
-        false,
-        1,
-        total_capacity,
-        total_capacity,
-    )?;
+    let mut context = new_context(runtime, total_capacity)?;
     let prompt_tokens = prompt_ids
         .iter()
         .copied()
@@ -815,61 +504,6 @@ fn generate_tokens(
     Ok((generated, "length"))
 }
 
-fn reject_qwen3_reranker(runtime: &LoadedRuntime) -> Result<()> {
-    let architecture = runtime
-        .model
-        .meta_val_str("general.architecture")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    ensure!(
-        !architecture.contains("qwen3"),
-        "Qwen3 reranker GGUFs are disabled because their rerank templates are not faithful in this worker"
-    );
-    Ok(())
-}
-
-fn build_rerank_sequence(model: &LlamaModel, query: &[i32], document: &[i32]) -> Result<Vec<i32>> {
-    let bos = model.token_bos().0;
-    let sep = model.token_sep().0;
-    let eos = model.token_eos().0;
-    ensure!(
-        bos != LLAMA_TOKEN_NULL,
-        "rerank model vocab has no BOS/CLS token"
-    );
-    ensure!(
-        sep != LLAMA_TOKEN_NULL,
-        "rerank model vocab has no SEP token"
-    );
-    let end = if eos != LLAMA_TOKEN_NULL { eos } else { sep };
-
-    let mut sequence = Vec::with_capacity(query.len() + document.len() + 3);
-    sequence.push(bos);
-    sequence.extend_from_slice(query);
-    sequence.push(sep);
-    sequence.extend_from_slice(document);
-    sequence.push(end);
-    Ok(sequence)
-}
-
-fn trim_rerank_segment<'a>(model: &LlamaModel, ids: &'a [i32]) -> &'a [i32] {
-    let bos = model.token_bos().0;
-    let sep = model.token_sep().0;
-    let eos = model.token_eos().0;
-    let mut start = 0;
-    let mut end = ids.len();
-    if ids.first().is_some_and(|token| *token == bos) {
-        start = 1;
-    }
-    while end > start
-        && ids
-            .get(end - 1)
-            .is_some_and(|token| *token == sep || *token == eos)
-    {
-        end -= 1;
-    }
-    &ids[start..end]
-}
-
 fn decode_generated_text(model: &LlamaModel, tokens: &[LlamaToken]) -> Result<String> {
     let mut bytes = Vec::new();
     for token in tokens {
@@ -893,214 +527,29 @@ fn decode_token_piece_bytes(model: &LlamaModel, token: LlamaToken) -> Result<Vec
     }
 }
 
-fn new_context<'a>(
-    runtime: &'a LoadedRuntime,
-    pooling: WorkerPooling,
-    n_seq_max: usize,
-    max_tokens_per_seq: usize,
-    total_tokens: usize,
-) -> Result<LlamaContext<'a>> {
-    let forward_pass = runtime.config.forward_pass.resolve(pooling);
-    let attention_type = match forward_pass {
-        ForwardPass::Encode => LlamaAttentionType::NonCausal,
-        ForwardPass::Decode => LlamaAttentionType::Causal,
-    };
-    new_context_with(
-        runtime,
-        runtime
-            .config
-            .pooling_implementation
-            .context_pooling_type(pooling),
-        attention_type,
-        true,
-        n_seq_max,
-        max_tokens_per_seq,
-        total_tokens,
-    )
-}
-
-fn new_context_with<'a>(
-    runtime: &'a LoadedRuntime,
-    pooling_type: LlamaPoolingType,
-    attention_type: LlamaAttentionType,
-    embeddings: bool,
-    n_seq_max: usize,
-    max_tokens_per_seq: usize,
-    total_tokens: usize,
-) -> Result<LlamaContext<'a>> {
-    let logical_ctx = runtime.config.ctx_size.max(max_tokens_per_seq).max(1);
-    let total_ctx_size = logical_ctx
-        .checked_mul(n_seq_max.max(1))
-        .context("ctx_size * n_seq_max overflowed")?;
+fn new_context(runtime: &LoadedRuntime, total_tokens: usize) -> Result<LlamaContext<'_>> {
+    let ctx_size = runtime.config.ctx_size.max(total_tokens).max(1);
     let ctx_size =
-        NonZeroU32::new(u32::try_from(total_ctx_size).context("ctx_size does not fit into u32")?)
+        NonZeroU32::new(u32::try_from(ctx_size).context("ctx_size does not fit into u32")?)
             .context("ctx_size must be > 0")?;
-    let batch_size = if pooling_type == LlamaPoolingType::Rank {
-        total_tokens.max(1)
-    } else {
-        runtime.config.batch_size.max(total_tokens).max(1)
-    };
-    let ubatch_size = if pooling_type == LlamaPoolingType::Rank {
-        batch_size
-    } else {
-        runtime.config.ubatch_size.min(batch_size).max(1)
-    };
-    let n_seq_max = n_seq_max.clamp(1, MAX_BATCH_SEQUENCES);
+    let batch_size = runtime.config.batch_size.max(total_tokens).max(1);
+    let ubatch_size = runtime.config.ubatch_size.min(batch_size).max(1);
     let threads = i32::try_from(runtime.config.threads).context("threads does not fit into i32")?;
     let params = LlamaContextParams::default()
         .with_n_ctx(Some(ctx_size))
         .with_n_batch(u32::try_from(batch_size).context("batch_size does not fit into u32")?)
         .with_n_ubatch(u32::try_from(ubatch_size).context("ubatch_size does not fit into u32")?)
-        .with_n_seq_max(u32::try_from(n_seq_max).context("n_seq_max does not fit into u32")?)
+        .with_n_seq_max(1)
         .with_n_threads(threads)
         .with_n_threads_batch(threads)
-        .with_embeddings(embeddings)
-        .with_pooling_type(pooling_type)
-        .with_attention_type(attention_type)
+        .with_embeddings(false)
+        .with_pooling_type(LlamaPoolingType::None)
+        .with_attention_type(LlamaAttentionType::Causal)
         .with_flash_attention_policy(runtime.config.flash_attention.raw_policy());
     runtime
         .model
         .new_context(&runtime.backend, params)
         .context("create llama context")
-}
-
-fn embed_token_batches(
-    context: &mut LlamaContext<'_>,
-    sequences: &[Vec<i32>],
-    pooling: WorkerPooling,
-    pooling_implementation: PoolingImplementation,
-    forward_pass: ForwardPass,
-    normalize: bool,
-) -> Result<Vec<Vec<f32>>> {
-    let total_tokens = sequences.iter().map(Vec::len).sum::<usize>();
-    ensure!(total_tokens > 0, "cannot embed a batch with zero tokens");
-    let seq_count =
-        i32::try_from(sequences.len()).context("sequence count does not fit into i32")?;
-    let mut batch = LlamaBatch::new(total_tokens, seq_count);
-    for (seq_id, token_ids) in sequences.iter().enumerate() {
-        ensure!(!token_ids.is_empty(), "sequence {seq_id} has zero tokens");
-        let llama_tokens = token_ids
-            .iter()
-            .copied()
-            .map(LlamaToken::new)
-            .collect::<Vec<_>>();
-        batch
-            .add_sequence(
-                &llama_tokens,
-                i32::try_from(seq_id).context("sequence id does not fit into i32")?,
-                true,
-            )
-            .with_context(|| format!("add sequence {seq_id} to llama batch"))?;
-    }
-    match forward_pass {
-        ForwardPass::Encode => context.encode(&mut batch).context("llama_encode failed")?,
-        ForwardPass::Decode => context.decode(&mut batch).context("llama_decode failed")?,
-    }
-
-    match pooling_implementation {
-        PoolingImplementation::Builtin => collect_builtin_embeddings(context, sequences, normalize),
-        PoolingImplementation::Manual => {
-            pool_manual_embeddings(context, sequences, pooling, normalize)
-        }
-    }
-}
-
-fn collect_builtin_embeddings(
-    context: &LlamaContext<'_>,
-    sequences: &[Vec<i32>],
-    normalize: bool,
-) -> Result<Vec<Vec<f32>>> {
-    let mut embeddings = Vec::with_capacity(sequences.len());
-    for seq_id in 0..sequences.len() {
-        let mut vector = context
-            .embeddings_seq_ith(i32::try_from(seq_id).context("sequence id does not fit into i32")?)
-            .with_context(|| format!("read sequence embedding {seq_id}"))?
-            .to_vec();
-        if normalize {
-            l2_normalize(&mut vector);
-        }
-        embeddings.push(vector);
-    }
-    Ok(embeddings)
-}
-
-fn pool_manual_embeddings(
-    context: &LlamaContext<'_>,
-    sequences: &[Vec<i32>],
-    pooling: WorkerPooling,
-    normalize: bool,
-) -> Result<Vec<Vec<f32>>> {
-    let mut pooled = Vec::with_capacity(sequences.len());
-    let mut token_offset = 0_i32;
-    for sequence in sequences {
-        pooled.push(pool_sequence(
-            context,
-            token_offset,
-            sequence.len(),
-            pooling,
-            normalize,
-        )?);
-        token_offset +=
-            i32::try_from(sequence.len()).context("token count does not fit into i32")?;
-    }
-    Ok(pooled)
-}
-
-fn pool_sequence(
-    context: &LlamaContext<'_>,
-    start_token: i32,
-    token_count: usize,
-    pooling: WorkerPooling,
-    normalize: bool,
-) -> Result<Vec<f32>> {
-    ensure!(token_count > 0, "cannot pool an empty sequence");
-    let mut vector = match pooling {
-        WorkerPooling::Mean => {
-            let first = context
-                .embeddings_ith(start_token)
-                .context("read first token embedding")?;
-            let mut pooled = vec![0.0_f32; first.len()];
-            for index in 0..token_count {
-                let embedding = context
-                    .embeddings_ith(
-                        start_token
-                            + i32::try_from(index).context("token index does not fit into i32")?,
-                    )
-                    .with_context(|| format!("read token embedding {index}"))?;
-                for (slot, value) in pooled.iter_mut().zip(embedding.iter().copied()) {
-                    *slot += value;
-                }
-            }
-            let denom = token_count as f32;
-            for value in &mut pooled {
-                *value /= denom;
-            }
-            pooled
-        }
-        WorkerPooling::Last => context
-            .embeddings_ith(
-                start_token
-                    + i32::try_from(token_count - 1)
-                        .context("last token index does not fit into i32")?,
-            )
-            .context("read last token embedding")?
-            .to_vec(),
-        WorkerPooling::Cls => context
-            .embeddings_ith(start_token)
-            .context("read cls token embedding")?
-            .to_vec(),
-    };
-    if normalize {
-        l2_normalize(&mut vector);
-    }
-    Ok(vector)
-}
-
-fn l2_normalize(vector: &mut [f32]) {
-    let norm = vector.iter().map(|value| value * value).sum::<f32>().sqrt() + 1e-12;
-    for value in vector {
-        *value /= norm;
-    }
 }
 
 fn parse_usize(values: &BTreeMap<String, String>, key: &str, default: usize) -> Result<usize> {

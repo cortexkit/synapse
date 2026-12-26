@@ -31,6 +31,10 @@ results changes. A record counts while its fingerprint equals the catalog's.
 
 ## 1. Prepare a matching candidate and runner
 
+The `release-candidate` workflow uploads `release-manifest.json` last, once all
+builds have passed and the pinned checkpoints still convert to the same packages.
+A draft without that file can't be released.
+
 Obtain the immutable release-candidate assets and extract their platform archives
 under one aggregate root, using their published digests. Work from the exact
 candidate source commit in a clean checkout; do not rebuild the extracted assets.
