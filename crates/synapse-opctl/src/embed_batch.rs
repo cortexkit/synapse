@@ -61,11 +61,18 @@ pub(super) async fn submit(
     }
 }
 
-/// How long the engine asks to wait before the same texts are sent again.
+/// How long the engine asks to wait before the same texts are sent again. A full
+/// disk stays full until a person frees space, so that is an answer for them.
 fn short_wait(output: &CommandOutput) -> Option<Duration> {
-    let wait = response_error(output.primary())?
-        .get("retry_after_ms")?
-        .as_u64()?;
+    let error = response_error(output.primary())?;
+    let disk_full = error.get("code")? == "ane_temp_space_low"
+        || error
+            .get("details")
+            .is_some_and(|details| details["reason"] == "storage_full");
+    if disk_full {
+        return None;
+    }
+    let wait = error.get("retry_after_ms")?.as_u64()?;
     Some(Duration::from_millis(wait)).filter(|wait| *wait <= LONGEST_WAIT)
 }
 
@@ -160,5 +167,23 @@ mod tests {
         let (times, output) = asked(600_000).await;
         assert_eq!(times, 1);
         assert!(response_error(output.primary()).is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_disk_is_told_at_once() {
+        let mut asked = 0;
+        let output = submit("model", &items(&["a"]), async |_| {
+            asked += 1;
+            Ok(CommandOutput::one(json!({ "result": { "error": {
+                "code": "download_failed", "retry_after_ms": 1000,
+                "message": "the disk is full; free some space and try again",
+                "details": { "file": "", "reason": "storage_full", "http_status": null },
+            } } })))
+        })
+        .await
+        .unwrap();
+        assert_eq!(asked, 1);
+        let error = crate::ensure_no_error_envelope(&output).unwrap_err();
+        assert!(error.to_string().contains("free some space"), "{error}");
     }
 }

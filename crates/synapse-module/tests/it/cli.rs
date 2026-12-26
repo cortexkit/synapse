@@ -70,3 +70,19 @@ fn cli_verb_prevents_a_later_version_flag_from_taking_over() {
     assert!(stderr.contains("unexpected argument '--version'"));
     assert!(stderr.contains("ck synapse models list"));
 }
+
+#[test]
+fn a_mode_beside_other_arguments_is_refused_instead_of_answered() {
+    for (args, code) in [
+        (&["--version", "--check-backend"][..], 3),
+        (&["--check-backend", "--json", "--manifest"][..], 3),
+        (&["--manifest", "--version"][..], 2),
+        (&["--json", "models", "list", "--version"][..], 2),
+        (&["--check-backnd", "--version"][..], 2),
+    ] {
+        let output = invoke(args);
+        assert_eq!(output.status.code(), Some(code), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(!output.stderr.is_empty(), "{args:?}");
+    }
+}

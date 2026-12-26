@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     fs,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -367,6 +368,39 @@ fn full_check_hashes_same_size_blobs_against_their_pin() {
     fixture.expect_issue(Mode::Full, "digest_mismatch");
     fs::write(&fixture.blob, b"abc").unwrap();
     assert!(fixture.check(Mode::Full).is_empty());
+}
+
+#[test]
+fn a_file_that_cannot_be_read_to_its_end_is_not_called_damaged() {
+    struct BadDisk;
+    impl Read for BadDisk {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
+    }
+    let fixture = ModelFixture::new();
+    fs::write(&fixture.blob, b"abc").unwrap();
+    let installs = models::read_installs(&fixture.conn).unwrap();
+    let root = fixture.home.join("cortexkit/models");
+    let findings = models::check_with(
+        &installs,
+        &root,
+        &fixture.catalog,
+        Mode::Full,
+        |_: &Path| Ok(BadDisk),
+    );
+    assert_eq!(findings.len(), 1);
+    assert_finding(
+        &findings[0],
+        "models.files_unreadable.gte-modernbert-base",
+        Severity::Error,
+    );
+    assert!(findings[0].summary().contains("account may read them"));
+    assert!(!findings[0].summary().contains("download"));
+    assert_eq!(
+        findings[0].evidence()[0].value(),
+        &EvidenceValue::Code("file_unreadable".into())
+    );
 }
 
 #[cfg(unix)]

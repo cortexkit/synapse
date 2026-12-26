@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    io::Read,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -14,6 +14,9 @@ use crate::{
     catalog::{Catalog, CatalogFile},
     integrity::sha256_reader,
 };
+
+/// The reason given for a file about whose content nothing is known.
+const UNREADABLE: &str = "file_unreadable";
 
 /// One backend's install record and its files, as the engine wrote them.
 pub(super) struct Install {
@@ -56,6 +59,20 @@ pub(super) fn check(
     root: &Path,
     catalog: &Catalog,
     mode: Mode,
+) -> Vec<Finding> {
+    check_with(installs, root, catalog, mode, open_file)
+}
+
+fn open_file(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
+pub(super) fn check_with<R: Read>(
+    installs: &[Install],
+    root: &Path,
+    catalog: &Catalog,
+    mode: Mode,
+    open: impl Fn(&Path) -> io::Result<R>,
 ) -> Vec<Finding> {
     let cache = ModelCache::new(root);
     // The folder itself may be a link to another disk. Its files may not lead
@@ -109,24 +126,32 @@ pub(super) fn check(
             }
         }
 
+        let mut unreadable = None;
+        let mut report =
+            |reason: &'static str, path: &Path, file: &CatalogFile, size: Option<u64>| {
+                let found = if reason == UNREADABLE {
+                    &mut unreadable
+                } else {
+                    &mut problem
+                };
+                found.get_or_insert_with(|| file_evidence(path, file, reason, size));
+            };
         let mut to_hash = Vec::new();
         for (path, file) in files {
             match check_file_size(root, &path, file) {
                 Ok(()) if mode == Mode::Full => to_hash.push((path, file)),
                 Ok(()) => {}
-                Err(evidence) => {
-                    problem.get_or_insert(evidence);
-                }
+                Err((reason, size)) => report(reason, &path, file, size),
             }
         }
         // Prefer the same finding and evidence as the quick check if both a
         // missing file and a digest mismatch would trigger one repair command.
         for (path, file) in to_hash {
-            let matches = hashes
+            let fault = *hashes
                 .entry(path.clone())
-                .or_insert_with(|| digest_matches(root, &path, file));
-            if !*matches {
-                problem.get_or_insert_with(|| file_evidence(&path, file, "digest_mismatch", None));
+                .or_insert_with(|| content_fault(root, &path, file, &open));
+            if let Some(reason) = fault {
+                report(reason, &path, file, None);
             }
         }
         if let Some(evidence) = problem {
@@ -140,39 +165,70 @@ pub(super) fn check(
                 evidence,
             ));
         }
+        if let Some(evidence) = unreadable {
+            findings.push(finding(
+                &format!("models.files_unreadable.{}", model.id),
+                Severity::Error,
+                format!(
+                    "Some files of the model {} can't be read. They may be intact. Check that your user account may read them and that the disk works, then check again.",
+                    model.id
+                ),
+                evidence,
+            ));
+        }
     }
     findings
 }
 
-fn check_file_size(root: &Path, path: &Path, file: &CatalogFile) -> Result<(), Vec<Evidence>> {
-    let size = confined_file(root, path).map(|(_, meta)| meta.len());
-    if size == Some(file.size_bytes) {
-        return Ok(());
+/// The reason why the file can't be the pinned one, with its size if known.
+fn check_file_size(
+    root: &Path,
+    path: &Path,
+    file: &CatalogFile,
+) -> Result<(), (&'static str, Option<u64>)> {
+    match confined_file(root, path) {
+        Ok(Some((_, meta))) if meta.len() == file.size_bytes => Ok(()),
+        Ok(Some((_, meta))) => Err(("size_mismatch", Some(meta.len()))),
+        Ok(None) => Err(("file_missing", None)),
+        Err(_) => Err((UNREADABLE, None)),
     }
-    let reason = if size.is_some() {
-        "size_mismatch"
-    } else {
-        "file_missing"
-    };
-    Err(file_evidence(path, file, reason, size))
 }
 
-fn confined_file(root: &Path, path: &Path) -> Option<(PathBuf, fs::Metadata)> {
-    let resolved = path.canonicalize().ok()?;
+/// `None` if there is no such file inside the models folder. An error means that
+/// the system didn't let this check look.
+fn confined_file(root: &Path, path: &Path) -> io::Result<Option<(PathBuf, fs::Metadata)>> {
+    let resolved = match path.canonicalize() {
+        Ok(resolved) => resolved,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
     if !resolved.starts_with(root) {
-        return None;
+        return Ok(None);
     }
-    let meta = resolved.metadata().ok()?;
-    meta.is_file().then_some((resolved, meta))
+    let meta = resolved.metadata()?;
+    Ok(meta.is_file().then_some((resolved, meta)))
 }
 
-fn digest_matches(root: &Path, path: &Path, file: &CatalogFile) -> bool {
-    let Some((resolved, _)) = confined_file(root, path) else {
-        return false;
+/// Compares the content with its checksum. Only a file that was read to its end
+/// has a wrong one.
+fn content_fault<R: Read>(
+    root: &Path,
+    path: &Path,
+    file: &CatalogFile,
+    open: impl Fn(&Path) -> io::Result<R>,
+) -> Option<&'static str> {
+    let resolved = match confined_file(root, path) {
+        Ok(Some((resolved, _))) => resolved,
+        Ok(None) => return Some("file_missing"),
+        Err(_) => return Some(UNREADABLE),
     };
-    File::open(resolved)
-        .and_then(|reader| sha256_reader(reader.take(file.size_bytes.saturating_add(1))))
-        .is_ok_and(|digest| digest == file.sha256)
+    let digest = open(&resolved)
+        .and_then(|reader| sha256_reader(reader.take(file.size_bytes.saturating_add(1))));
+    match digest {
+        Ok(digest) if digest == file.sha256 => None,
+        Ok(_) => Some("digest_mismatch"),
+        Err(_) => Some(UNREADABLE),
+    }
 }
 
 fn file_evidence(

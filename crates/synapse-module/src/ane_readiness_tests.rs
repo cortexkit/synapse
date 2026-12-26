@@ -134,6 +134,46 @@ fn profile_preload_serving_requires_numeric_self_check() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// The list and serving look for a startup model's self-check under one key, and
+/// the list finds it without the model in memory.
+#[cfg(unix)]
+#[test]
+fn models_list_shows_the_stored_self_check_of_an_unloaded_startup_model() {
+    let (root, descriptor) = test_storage_descriptor("profile-preload-list");
+    let state = catalog_test_state(&root, &descriptor, "gte-modernbert-base.owned-vulkan");
+    let model = state.runtime.loaded_models().into_iter().next().unwrap();
+    let (id, key) = profile_check_identity(&state, &model).unwrap();
+    {
+        let mut slots = state.runtime.catalog.lock().unwrap();
+        let slot = slots.get_mut(&model.model_id).unwrap();
+        slot.loaded = None;
+        slot.state = ModelRuntimeState::Unloaded;
+    }
+    let listed = || {
+        let list = models_list_payload(&state);
+        let rows = list["models"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["model_id"] == model.model_id);
+        let row = row.unwrap();
+        json!([
+            row["self_check"]["state"],
+            row["certified"],
+            row["serving_admission"]
+        ])
+    };
+    assert_eq!(listed(), json!(["pending", false, "enabled"]));
+    for (outcome, expected) in [
+        ("passed", json!(["passed", true, "enabled"])),
+        ("failed", json!(["failed", false, "disabled"])),
+    ] {
+        let generation = catalog_check_generation(&state, &id, &key).unwrap();
+        assert!(catalog_complete_check(&state, &id, generation, outcome, None).unwrap());
+        assert_eq!(listed(), expected);
+    }
+    drop(model);
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[cfg(unix)]
 async fn assert_direct_ane_absolute_deadline(cold: bool) {
     let (root, _) = test_storage_descriptor("ane-deadline");

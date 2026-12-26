@@ -92,3 +92,18 @@ fn a_startup_model_with_a_wrong_entry_is_refused_whatever_the_disk_holds() {
         assert!(error.contains(reason), "{changes}: {error}");
     }
 }
+
+#[test]
+fn two_startup_models_with_one_id_are_refused_before_any_file_is_read() {
+    let entry = |id| generation_preload(Path::new("missing"), id, "model.gguf");
+    let mut unnamed = entry("");
+    unnamed.as_object_mut().unwrap().remove("model_id");
+    for (first, second, id) in [
+        (entry("writer"), entry("writer"), "'writer'"),
+        // Without a name of its own an entry is called after its engine and place.
+        (unnamed, entry("llama-0"), "'llama-0'"),
+    ] {
+        let error = config(json!([first, second])).unwrap_err().to_string();
+        assert!(error.contains(id), "{error}");
+    }
+}

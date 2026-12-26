@@ -425,7 +425,7 @@ Tokenizer path. The path to the model's tokenizer file.
 
 ### `/preload_models/model_id`
 
-Model ID. The name callers use for this model. If left out, it is made from the engine name and the entry's position in the list.
+Model ID. The name callers use for this model. If left out, it is made from the engine name and the entry's position in the list. Two entries can't have the same name.
 
 - Type: text, optional
 
@@ -588,7 +588,7 @@ The reasons it can give:
 
 ### `ck synapse --version`
 
-Prints the program name and its version.
+Prints the program name and its version. It takes no other arguments.
 
 ### `ck synapse`
 
@@ -642,7 +642,7 @@ Shows how many requests are running and waiting in the whole engine, typical wai
 - **Programs.** Every worker program that belongs to this kind of computer is there. If one is missing, run `ck setup synapse`. The program for NVIDIA GPUs is needed only if NVIDIA's driver is installed.
 - **GPU.** A supported GPU is there and its driver and libraries are found. A computer without a supported GPU gets a note, not an error.
 - **Store.** The store isn't newer than the installed program. While the engine is running, this check and the next one are skipped with a note. They run when the engine is stopped.
-- **Models.** The files of every installed model are there and have the right size. The complete check, `ck doctor --full`, also compares their checksums. If a file is missing or damaged, run `ck synapse models download <catalog-id>` again.
+- **Models.** The files of every installed model are there and have the right size. The complete check, `ck doctor --full`, also compares their checksums. If a file is missing or damaged, run `ck synapse models download <catalog-id>` again. A file that can't be read is reported separately: check that your user account may read it and that the disk works.
 
 The engine also reports the problems below as findings.
 

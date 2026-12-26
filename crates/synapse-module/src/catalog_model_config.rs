@@ -67,8 +67,16 @@ pub(crate) fn sync_and_load_catalog_models(
 /// fault, so it is found when the engine starts.
 pub(crate) fn check_preload_entries(config: &ModuleConfig) -> Result<(), ModuleError> {
     let catalog = runtime_release_catalog();
+    let mut ids = BTreeSet::new();
     for (index, preload) in config.preload_models.iter().enumerate() {
         let model_id = preload_model_id(index, preload);
+        // The later one would replace the earlier one, or serve in its place
+        // whenever the files of only one of them can be read.
+        if !ids.insert(model_id.clone()) {
+            return Err(ModuleError::Config(format!(
+                "two startup models in preload_models have the model_id '{model_id}'; give each one its own"
+            )));
+        }
         if catalog
             .as_ref()
             .is_ok_and(|catalog| catalog.is_reserved_id(&model_id))

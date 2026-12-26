@@ -15,6 +15,7 @@ use subc_client_rs::{discover, CallError, CallOptions, ConsumerOptions, SubcCons
 use subc_protocol::{BindIdentity, RouteTarget};
 
 mod embed_batch;
+mod job;
 mod model_cancel;
 mod model_download;
 mod output;
@@ -24,6 +25,13 @@ use output::print_note;
 
 const MODULE_ID: &str = "synapse";
 const DEFAULT_COMPONENTS: usize = 8;
+
+/// How long a call waits for its answer. The engine itself ends a batch at its
+/// deadline, and the settings can put that far beyond a minute. So the limit for
+/// a batch only catches an answer that never comes.
+fn answer_limit(method: &str) -> Duration {
+    Duration::from_secs(if method == "embed.batch" { 10 * 60 } else { 60 })
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -275,12 +283,12 @@ async fn execute(
             response.embedding_components = Some(args.components);
             Ok(response)
         }
-        Command::Job { command } => match command {
-            JobCommand::Status { id } => {
-                call(consumer, identity, "embed.result", json!({ "job_id": id })).await
-            }
-            JobCommand::Pages { id } => job_pages(consumer, identity, id).await,
-        },
+        Command::Job { command } => {
+            job::read(command, async |params| {
+                call(consumer, identity, "embed.result", params).await
+            })
+            .await
+        }
     }?;
     emit_output(&output, raw_json)?;
     ensure_no_error_envelope(&output)
@@ -321,9 +329,8 @@ async fn call(
 ) -> Result<CommandOutput> {
     let request = serde_json::to_vec(&json!({ "method": method, "params": params }))
         .context("encode Synapse request")?;
-    let timeout = Duration::from_secs(60);
     let options = CallOptions {
-        timeout,
+        timeout: answer_limit(method),
         ..CallOptions::default()
     };
     let bytes = consumer
@@ -340,63 +347,6 @@ async fn call(
     let response = serde_json::from_slice(&bytes)
         .with_context(|| format!("decode {method} response as JSON"))?;
     Ok(CommandOutput::one(response))
-}
-
-async fn job_pages(
-    consumer: &SubcConsumer,
-    identity: &BindIdentity,
-    job_id: &str,
-) -> Result<CommandOutput> {
-    let first = single_response(
-        call(
-            consumer,
-            identity,
-            "embed.result",
-            json!({ "job_id": job_id, "page": 0 }),
-        )
-        .await?,
-    )?;
-    if response_error(&first).is_some() {
-        return Ok(CommandOutput::one(first));
-    }
-    let available = first
-        .pointer("/result/pages_available")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    if available == 0 {
-        return Ok(CommandOutput::one(first));
-    }
-
-    let mut pages = vec![first];
-    for page in 1..available {
-        let page = u32::try_from(page).context("job has more pages than the wire can address")?;
-        let response = single_response(
-            call(
-                consumer,
-                identity,
-                "embed.result",
-                json!({ "job_id": job_id, "page": page }),
-            )
-            .await?,
-        )?;
-        if response_error(&response).is_some() {
-            pages.push(response);
-            break;
-        }
-        pages.push(response);
-    }
-    Ok(CommandOutput {
-        responses: pages,
-        embedding_components: None,
-    })
-}
-
-fn single_response(output: CommandOutput) -> Result<Value> {
-    output
-        .responses
-        .into_iter()
-        .next()
-        .context("Synapse call returned no response envelope")
 }
 
 /// A call that got no answer from the engine, or only that it is starting.
@@ -776,11 +726,16 @@ fn read_submitted_items(args: &EmbedBatchArgs) -> Result<Vec<SubmittedItem>> {
                             )
                         })?
                         .to_string();
-                    let id = object
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                        .unwrap_or(generated_id);
+                    let id = match object.get("id") {
+                        None => generated_id,
+                        Some(Value::String(id)) => id.clone(),
+                        Some(other) => bail!(
+                            "JSONL line {} in {}: `id` is {other}, but it has to be text in \
+                             quotes, such as \"42\"; or leave `id` out to get one by position",
+                            line_index + 1,
+                            path.display()
+                        ),
+                    };
                     SubmittedItem { id, text }
                 }
                 _ => bail!(
@@ -971,6 +926,38 @@ mod tests {
         };
         assert!(batch(&[]).is_ok());
         assert!(batch(&["--input-type", "query"]).is_err());
+    }
+
+    #[test]
+    fn a_batch_may_take_longer_than_other_calls() {
+        assert_eq!(answer_limit("embed.batch"), Duration::from_secs(600));
+        assert_eq!(answer_limit("models.list"), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn an_id_that_is_not_text_is_refused_with_its_line() {
+        let path = std::env::temp_dir().join(format!("opctl-texts-{}.jsonl", std::process::id()));
+        let read = |id: &str| {
+            let lines = format!("{{\"text\": \"a\"}}\n{{\"id\": {id}, \"text\": \"b\"}}\n");
+            fs::write(&path, lines).unwrap();
+            read_submitted_items(&EmbedBatchArgs {
+                model: "m".into(),
+                texts_file: Some(path.clone()),
+                text: Vec::new(),
+                components: DEFAULT_COMPONENTS,
+            })
+        };
+        let named = read("\"42\"");
+        let refused = ["42", "null"].map(|id| read(id).unwrap_err().to_string());
+        fs::remove_file(&path).unwrap();
+        let ids: Vec<_> = named.unwrap().into_iter().map(|item| item.id).collect();
+        assert_eq!(ids, ["item-0000", "42"]);
+        for error in refused {
+            assert!(
+                error.contains("line 2") && error.contains("`id`"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

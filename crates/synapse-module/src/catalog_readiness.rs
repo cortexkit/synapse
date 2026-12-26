@@ -285,15 +285,34 @@ pub(crate) fn catalog_self_check_projection(
     if entry.task == "transcribe" {
         return transcribe_self_check::projection(state, &catalog_transcribe_lane(entry, backend)?);
     }
+    stored_self_check(state, &catalog_self_check_key(state, entry, backend)?.0)
+}
+
+/// The stored self-check of a startup model, which need not be loaded.
+pub(crate) fn preload_self_check_projection(
+    state: &ModuleState,
+    spec: &StoredModelConfig,
+    profile: &str,
+) -> Result<Value, WireOperationError> {
+    let (id, _) = preload_check_key(
+        state,
+        &spec.model_id,
+        &spec.fingerprint,
+        &spec.engine_identity,
+        profile,
+    )?;
+    stored_self_check(state, &id)
+}
+
+fn stored_self_check(state: &ModuleState, id: &str) -> Result<Value, WireOperationError> {
     use rusqlite::OptionalExtension;
-    let (id, _) = catalog_self_check_key(state, entry, backend)?;
     let row = state
         .store
         .sqlite()
         .with_conn(|conn| {
             conn.query_row(
                 "SELECT state, checked_at_ms, reason FROM catalog_self_checks WHERE check_id=?1",
-                [&id],
+                [id],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
@@ -558,11 +577,29 @@ pub(crate) fn profile_preload_check_key(
     model: &EmbeddingModel,
     profile: &str,
 ) -> Result<(String, Value), WireOperationError> {
+    preload_check_key(
+        state,
+        &model.model_id,
+        &model.fingerprint,
+        &model.engine_identity,
+        profile,
+    )
+}
+
+/// Loading a model takes these three from its settings unchanged, so the key is
+/// the same before and after.
+fn preload_check_key(
+    state: &ModuleState,
+    model_id: &str,
+    fingerprint: &Fingerprint,
+    engine_identity: &EngineIdentity,
+    profile: &str,
+) -> Result<(String, Value), WireOperationError> {
     let seal = synapse_certify::self_check::seal_digest(profile)
         .map_err(|error| profile_preload_check_error(profile, &error.to_string()))?;
     let catalog = CatalogProfile::load(profile)
         .map_err(|error| profile_preload_check_error(profile, &error.to_string()))?;
-    let mut key = json!({"catalog_id": model.model_id, "manifest_digest": catalog.typed.manifest_digest(), "backend": catalog.profile()["lane"], "fingerprint": model.fingerprint.0, "engine_identity": model.engine_identity, "os_build": state.machine_profile.os_build, "fixture_revision": seal});
+    let mut key = json!({"catalog_id": model_id, "manifest_digest": catalog.typed.manifest_digest(), "backend": catalog.profile()["lane"], "fingerprint": fingerprint.0, "engine_identity": engine_identity, "os_build": state.machine_profile.os_build, "fixture_revision": seal});
     if let Some(backend) = catalog.profile()["lane"]
         .as_str()
         .and_then(|lane| lane.strip_prefix("owned-"))

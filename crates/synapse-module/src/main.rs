@@ -38,20 +38,8 @@ fn run(arguments: Vec<OsString>) {
     }
 
     // Standalone probes do not start the runtime or parse supervised arguments.
-    if arguments.iter().any(|argument| argument == "--version") {
-        println!(concat!(
-            env!("CARGO_BIN_NAME"),
-            " ",
-            env!("CARGO_PKG_VERSION")
-        ));
-        return;
-    }
-
-    if arguments.iter().any(|argument| argument == "--manifest") {
-        print_line(synapse_module::manifest_json());
-        return;
-    }
-
+    // The backend check comes first and refuses other arguments itself, with
+    // exit code 3: a 2 from it would mean that no backend can run here.
     if arguments
         .iter()
         .any(|argument| argument == "--check-backend")
@@ -64,6 +52,31 @@ fn run(arguments: Vec<OsString>) {
                 std::process::exit(3);
             }
         }
+    }
+
+    // Answering these beside other arguments would leave the rest undone and
+    // still report success.
+    if let Some(mode) = arguments
+        .iter()
+        .find(|argument| *argument == "--version" || *argument == "--manifest")
+    {
+        if arguments.len() > 1 {
+            eprintln!(
+                "error: {} can't be combined with other arguments; run it by itself",
+                mode.to_string_lossy()
+            );
+            std::process::exit(2);
+        }
+        if mode == "--version" {
+            println!(concat!(
+                env!("CARGO_BIN_NAME"),
+                " ",
+                env!("CARGO_PKG_VERSION")
+            ));
+        } else {
+            print_line(synapse_module::manifest_json());
+        }
+        return;
     }
 
     // Let the standalone checks claim their flags first: --json also works

@@ -14,6 +14,54 @@ fn embed_batch_refuses_an_explicit_id_that_collides_with_a_positional_id() {
     assert!(error.contains("'1'"), "{error}");
 }
 
+/// An embedding request that says `model_id` must not be answered by the default
+/// model. The reranker shows which model was looked up, because it refuses to
+/// embed before anything is loaded.
+#[tokio::test]
+async fn an_embedding_request_may_name_its_model_with_model_id() {
+    use super::tests::{
+        response_result, test_machine_profile, test_module_state, test_storage_descriptor,
+    };
+    const RERANKER: &str = "gte-reranker-modernbert-base";
+    let (dir, descriptor) = test_storage_descriptor("embed-model-id");
+    let store = Arc::new(SynapseStore::open(&descriptor).unwrap());
+    let profile = test_machine_profile("test-os");
+    store.activate_profile(&profile, 1, 1000).unwrap();
+    let state = test_module_state(store, profile);
+    let query = json!({"text": "a", "model_id": RERANKER});
+    let batch = json!({"texts": ["a"], "model_id": RERANKER});
+    let both = |params: &Value, model: &str| {
+        let mut params = params.clone();
+        params["model"] = json!(model);
+        params
+    };
+    let answers = [
+        embed_query(state.clone(), query.clone()).await,
+        embed_query(state.clone(), both(&query, RERANKER)).await,
+        embed_batch(state.clone(), batch.clone()).await,
+        embed_batch(state.clone(), both(&batch, RERANKER)).await,
+    ];
+    let refusals = [
+        embed_query(state.clone(), both(&query, "gte-modernbert-base")).await,
+        embed_batch(state.clone(), both(&batch, "gte-modernbert-base")).await,
+    ];
+    drop(state);
+    let _ = fs::remove_dir_all(dir);
+    for answer in answers {
+        let result = response_result(answer, "embedding");
+        let details = &result["error"]["details"];
+        assert_eq!(details["catalog_id"], RERANKER, "{result}");
+        assert_eq!(details["requested_task"], "embed", "{result}");
+    }
+    for refusal in refusals {
+        let HandlerOutcome::Error { code, message } = refusal else {
+            panic!("two different models must be refused");
+        };
+        assert_eq!(code, "invalid_request");
+        assert!(message.contains("gte-modernbert-base"), "{message}");
+    }
+}
+
 /// An over-count catalog rerank refuses on its fixed candidate limit before
 /// composing and tokenizing any pair, so an over-long candidate in it is
 /// never measured.

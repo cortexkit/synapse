@@ -38,6 +38,8 @@ pub(crate) struct EmbedQueryParams {
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
+    model_id: Option<String>,
+    #[serde(default)]
     deadline_ms: Option<u64>,
     #[serde(default)]
     max_queue_ms: Option<u64>,
@@ -59,6 +61,8 @@ pub(crate) struct EmbedBatchParams {
     request_key: Option<String>,
     #[serde(default)]
     model: Option<String>,
+    #[serde(default)]
+    model_id: Option<String>,
     #[serde(default)]
     deadline_ms: Option<u64>,
     #[serde(default)]
@@ -84,6 +88,19 @@ pub(crate) struct EmbedBatchItem {
     pub(crate) text: String,
 }
 
+/// The model a request names. `models.list` and the other operations say
+/// `model_id`, so an embedding request may say that, too: ignoring it would
+/// answer with vectors of the default model instead.
+fn named_model(model: Option<String>, model_id: Option<String>) -> Result<Option<String>, String> {
+    match (model, model_id) {
+        (Some(model), Some(model_id)) if model != model_id => Err(format!(
+            "the request names two models: model is '{model}' and model_id is '{model_id}'; \
+             send only one of them"
+        )),
+        (model, model_id) => Ok(model.or(model_id)),
+    }
+}
+
 pub(crate) async fn embed_query(state: Arc<ModuleState>, params: Value) -> HandlerOutcome {
     let request_started = tokio::time::Instant::now();
     let mut params: EmbedQueryParams = match serde_json::from_value(params) {
@@ -94,6 +111,10 @@ pub(crate) async fn embed_query(state: Arc<ModuleState>, params: Value) -> Handl
                 format!("invalid embed.query params: {error}"),
             )
         }
+    };
+    params.model = match named_model(params.model.take(), params.model_id.take()) {
+        Ok(model) => model,
+        Err(message) => return channel_error("invalid_request", message),
     };
     let _pause_guard = match catalog_default::pin_request(
         &state,
@@ -238,6 +259,10 @@ pub(crate) async fn embed_batch(state: Arc<ModuleState>, params: Value) -> Handl
                 format!("invalid embed.batch params: {error}"),
             )
         }
+    };
+    params.model = match named_model(params.model.take(), params.model_id.take()) {
+        Ok(model) => model,
+        Err(message) => return channel_error("invalid_request", message),
     };
     let items = match batch_items(params.items, params.texts) {
         Ok(items) => items,

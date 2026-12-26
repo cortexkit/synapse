@@ -852,8 +852,20 @@ pub(crate) fn catalog_list_row(
     row: &mut Value,
 ) -> Result<(), WireOperationError> {
     let id = row["model_id"].as_str().unwrap_or("").to_string();
-    if let Some((entry, backend)) = resolved_catalog_lane(&state.runtime, &id) {
-        let check = catalog_self_check_projection(state, entry, backend)?;
+    let check = if let Some((entry, backend)) = resolved_catalog_lane(&state.runtime, &id) {
+        row["fingerprints"] = json!([backend.fingerprint]);
+        Some(catalog_self_check_projection(state, entry, backend)?)
+    } else if let Some(slot) = model_slot_snapshot(&state.runtime, &id)
+        .filter(|slot| matches!(slot.spec.task.as_str(), "embed" | "rerank"))
+    {
+        row["self_check"] = json!({"state":"not_applicable","checked_at_ms":null,"reason":null});
+        release_profile(&slot.spec.engine_identity)
+            .map(|profile| preload_self_check_projection(state, &slot.spec, profile))
+            .transpose()?
+    } else {
+        None
+    };
+    if let Some(check) = check {
         row["certified"] = json!(check["state"] == "passed");
         row["serving_admission"] = json!(if check["state"] == "failed" {
             "disabled"
@@ -868,11 +880,6 @@ pub(crate) fn catalog_list_row(
                 .remove("serving_admission_reason");
         }
         row["self_check"] = check;
-        row["fingerprints"] = json!([backend.fingerprint]);
-    } else if model_slot_snapshot(&state.runtime, &id)
-        .is_some_and(|s| matches!(s.spec.task.as_str(), "embed" | "rerank"))
-    {
-        row["self_check"] = json!({"state":"not_applicable","checked_at_ms":null,"reason":null});
     }
     Ok(())
 }
