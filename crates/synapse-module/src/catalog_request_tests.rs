@@ -1176,7 +1176,7 @@ async fn a_catalog_job_embeds_the_tokens_its_request_was_checked_with() {
             text: "a".into(),
         }]),
         sequences: Some(crate::request_tokenization::CatalogSequences {
-            tokenizer: make_test_tokenizer(&root, 8192),
+            _tokenizer: make_test_tokenizer(&root, 8192),
             ids: vec![vec![3, 1, 1, 1, 2]],
             rerank_request: None,
         }),

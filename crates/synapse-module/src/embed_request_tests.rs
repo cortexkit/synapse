@@ -175,3 +175,35 @@ fn catalog_file_stamp_identifies_and_tracks_files_on_windows() {
     let before = before.expect("an NTFS file must have a stamp");
     assert_ne!(Some(before), after);
 }
+
+#[test]
+fn a_vector_is_written_short_and_reads_back_as_the_same_f32() {
+    let mut state = 0x9e37_79b9_u32;
+    let mut vector = vec![0.021_165_038, -0.003_040_838, 1.0, -0.0, f32::MIN_POSITIVE];
+    while vector.len() < 100_000 {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let number = f32::from_bits(state);
+        if number.is_finite() {
+            vector.push(number);
+        }
+    }
+    let row = EmbedVector {
+        id: "a".into(),
+        vector: vector.clone(),
+        content_sha256: String::new(),
+        submitted_sha256: String::new(),
+    };
+    let direct = serde_json::to_string(&row).unwrap();
+    assert!(direct.contains("[0.021165038,-0.003040838,1.0,-0.0,"));
+    // A reply is built as a JSON value, a stored page as text. Both have to
+    // carry the same numbers.
+    for text in [direct, json!(row).to_string()] {
+        let reply = serde_json::from_str::<Value>(&text).unwrap();
+        let numbers = reply["vector"].as_array().unwrap();
+        assert_eq!(numbers.len(), vector.len());
+        for (number, sent) in numbers.iter().zip(&vector) {
+            let read = number.as_f64().unwrap() as f32;
+            assert_eq!(read.to_bits(), sent.to_bits(), "{number} for {sent:e}");
+        }
+    }
+}

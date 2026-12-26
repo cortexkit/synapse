@@ -51,7 +51,7 @@ pub(super) async fn preflight_catalog<T: Send + 'static>(
 pub(super) struct CatalogSequences {
     /// Kept until the lane is resolved: a lane that has to be loaded then takes
     /// this tokenizer instead of parsing the file again.
-    pub tokenizer: Arc<SanitizedTokenizer>,
+    pub _tokenizer: Arc<SanitizedTokenizer>,
     pub ids: Vec<Vec<u32>>,
     pub rerank_request: Option<RerankRequest>,
 }
@@ -159,7 +159,7 @@ pub(super) fn preflight_catalog_sequences(
             }
         }
         CatalogSequences {
-            tokenizer,
+            _tokenizer: tokenizer,
             ids,
             rerank_request: None,
         }
@@ -376,7 +376,7 @@ pub(super) fn tokenize_rerank_pairs(
                 })
                 .collect();
             return Ok(CatalogSequences {
-                tokenizer: Arc::clone(tokenizer),
+                _tokenizer: Arc::clone(tokenizer),
                 ids,
                 rerank_request: None,
             });
@@ -420,7 +420,7 @@ pub(super) fn tokenize_rerank_pairs(
         ));
     }
     Ok(CatalogSequences {
-        tokenizer: Arc::clone(tokenizer),
+        _tokenizer: Arc::clone(tokenizer),
         ids,
         rerank_request,
     })
