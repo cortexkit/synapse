@@ -94,14 +94,10 @@ cargo test --locked -p synapse-quant
 python3 -m unittest discover -s crates/synapse-release-checks -v
 python3 scripts/check-release-candidate.py --self-test
 python3 -m unittest discover -s bench/harness -p test_release_matrix.py -v
-bash bench/campaign/ane-direct-embed-harness.sh --self-test .
 bash scripts/train-push.test.sh
 ```
 
 Doc changes can affect include_str! and release inputs.
-`bench/campaign/ane-direct-embed-pack.jsonc` selects excerpts by literal path and
-line range, including the probe under `bench/campaign/ane-direct-probe/`. Update
-those paths or ranges when the referenced text moves.
 Keep every live reader's required files tracked. Public docs are
 flat topic guides/contracts; canonical certification JSON remains at the paths
 consumed by validators. Internal originals and operational records are ignored.

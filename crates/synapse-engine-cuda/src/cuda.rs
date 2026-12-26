@@ -10,26 +10,6 @@ mod enabled {
     use crate::Precision;
 
     #[repr(C)]
-    struct MiniLmLayerParams {
-        query_weight: *const f32,
-        query_bias: *const f32,
-        key_weight: *const f32,
-        key_bias: *const f32,
-        value_weight: *const f32,
-        value_bias: *const f32,
-        attention_output_weight: *const f32,
-        attention_output_bias: *const f32,
-        attention_ln_weight: *const f32,
-        attention_ln_bias: *const f32,
-        intermediate_weight: *const f32,
-        intermediate_bias: *const f32,
-        output_weight: *const f32,
-        output_bias: *const f32,
-        output_ln_weight: *const f32,
-        output_ln_bias: *const f32,
-    }
-
-    #[repr(C)]
     struct ModernBertLayerParams {
         qkv_weight: *const f32,
         attention_output_weight: *const f32,
@@ -436,88 +416,6 @@ mod enabled {
         String::from_utf8_lossy(&bytes).trim().to_owned()
     }
 
-    pub struct MiniLmContext {
-        binding: DeviceBinding,
-        raw: NonNull<c_void>,
-    }
-
-    impl MiniLmContext {
-        pub fn new(graphs: bool) -> Result<Self> {
-            let binding = DeviceBinding::capture()?;
-            let raw = unsafe { synapse_cuda_context_new(i32::from(graphs)) };
-            Ok(Self {
-                binding,
-                raw: NonNull::new(raw).ok_or_else(last_error)?,
-            })
-        }
-
-        #[allow(clippy::too_many_arguments)]
-        pub fn forward(
-            &mut self,
-            hidden_states: &[u16],
-            attention_mask: &[u8],
-            batch: usize,
-            seq: usize,
-            hidden: usize,
-            heads: usize,
-            intermediate: usize,
-            epsilon: f32,
-            layers: &[crate::model::MiniLmLayer],
-        ) -> Result<Vec<Vec<f32>>> {
-            self.binding.bind()?;
-            ensure!(batch > 0 && seq > 0 && hidden > 0 && heads > 0);
-            ensure!(hidden_states.len() == batch * seq * hidden);
-            ensure!(attention_mask.len() == batch * seq);
-            let params = layers
-                .iter()
-                .map(|layer| MiniLmLayerParams {
-                    query_weight: layer.query.weight.as_ptr(),
-                    query_bias: layer.query.bias.as_ptr(),
-                    key_weight: layer.key.weight.as_ptr(),
-                    key_bias: layer.key.bias.as_ptr(),
-                    value_weight: layer.value.weight.as_ptr(),
-                    value_bias: layer.value.bias.as_ptr(),
-                    attention_output_weight: layer.attention_output.weight.as_ptr(),
-                    attention_output_bias: layer.attention_output.bias.as_ptr(),
-                    attention_ln_weight: layer.attention_norm.weight.as_ptr(),
-                    attention_ln_bias: layer.attention_norm.bias.as_ptr(),
-                    intermediate_weight: layer.intermediate.weight.as_ptr(),
-                    intermediate_bias: layer.intermediate.bias.as_ptr(),
-                    output_weight: layer.output.weight.as_ptr(),
-                    output_bias: layer.output.bias.as_ptr(),
-                    output_ln_weight: layer.output_norm.weight.as_ptr(),
-                    output_ln_bias: layer.output_norm.bias.as_ptr(),
-                })
-                .collect::<Vec<_>>();
-            let mut output = vec![0.0f32; batch * hidden];
-            let status = unsafe {
-                synapse_cuda_encoder_forward(
-                    self.raw.as_ptr(),
-                    batch as u64,
-                    seq as u64,
-                    hidden as u64,
-                    heads as u64,
-                    intermediate as u64,
-                    params.len() as u64,
-                    epsilon,
-                    hidden_states.as_ptr(),
-                    attention_mask.as_ptr(),
-                    output.as_mut_ptr(),
-                    params.as_ptr(),
-                )
-            };
-            check_status(status)?;
-            Ok(output.chunks_exact(hidden).map(<[f32]>::to_vec).collect())
-        }
-    }
-
-    impl Drop for MiniLmContext {
-        fn drop(&mut self) {
-            let _ = self.binding.bind();
-            unsafe { synapse_cuda_context_free(self.raw.as_ptr()) }
-        }
-    }
-
     pub struct ModernBertContext {
         binding: DeviceBinding,
         raw: NonNull<c_void>,
@@ -806,22 +704,6 @@ mod enabled {
         fn cudaGetDevice(device: *mut i32) -> i32;
         fn cudaSetDevice(device: i32) -> i32;
         fn cudaGetErrorString(status: i32) -> *const c_char;
-        fn synapse_cuda_context_new(graphs_enabled: i32) -> *mut c_void;
-        fn synapse_cuda_context_free(context: *mut c_void);
-        fn synapse_cuda_encoder_forward(
-            context: *mut c_void,
-            batch: u64,
-            seq: u64,
-            hidden: u64,
-            heads: u64,
-            intermediate: u64,
-            layer_count: u64,
-            layer_norm_eps: f32,
-            input: *const u16,
-            attention_mask: *const u8,
-            output: *mut f32,
-            layers: *const MiniLmLayerParams,
-        ) -> i32;
         fn synapse_cuda_modernbert_context_new(graphs_enabled: i32, precision: i32) -> *mut c_void;
         fn synapse_cuda_modernbert_context_free(context: *mut c_void);
         fn synapse_cuda_modernbert_forward(
@@ -875,7 +757,7 @@ mod enabled {
 mod enabled {
     use anyhow::{bail, Result};
 
-    use crate::model::{MiniLmLayer, ModernBertLayer, Qwen3Layer};
+    use crate::model::{ModernBertLayer, Qwen3Layer};
     use crate::Precision;
 
     pub fn ensure_available() -> Result<()> {
@@ -892,28 +774,6 @@ mod enabled {
 
     pub fn driver_identity() -> Option<crate::DriverIdentity> {
         None
-    }
-
-    pub struct MiniLmContext;
-    impl MiniLmContext {
-        pub fn new(_graphs: bool) -> Result<Self> {
-            bail!("owned CUDA is unavailable in this build")
-        }
-        #[allow(clippy::too_many_arguments)]
-        pub fn forward(
-            &mut self,
-            _hidden_states: &[u16],
-            _attention_mask: &[u8],
-            _batch: usize,
-            _seq: usize,
-            _hidden: usize,
-            _heads: usize,
-            _intermediate: usize,
-            _epsilon: f32,
-            _layers: &[MiniLmLayer],
-        ) -> Result<Vec<Vec<f32>>> {
-            bail!("owned CUDA is unavailable in this build")
-        }
     }
 
     pub struct ModernBertContext;
@@ -975,6 +835,6 @@ mod enabled {
 #[cfg(all(feature = "cuda", windows))]
 pub use enabled::load_only_beside_program;
 pub use enabled::{
-    driver_identity, ensure_available, load_math_libraries, probe_hardware_floor, MiniLmContext,
+    driver_identity, ensure_available, load_math_libraries, probe_hardware_floor,
     ModernBertContext, Qwen3Context,
 };

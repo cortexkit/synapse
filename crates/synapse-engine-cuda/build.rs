@@ -8,8 +8,7 @@ fn main() {
 
     for source in [
         "src/port/cuda_family_common.cuh",
-        "src/port/cuda_minilm.h",
-        "src/port/cuda_minilm.cu",
+        "src/port/cuda_runtime_support.cu",
         "src/port/cuda_modernbert.cu",
         "src/port/cuda_qwen3.cu",
         "src/port/cuda_qwen3_bundle.cu",
@@ -77,7 +76,7 @@ fn main() {
         .flag("-O3")
         .flag("--threads=4")
         .flag("-Wno-deprecated-gpu-targets")
-        .file("src/port/cuda_minilm.cu")
+        .file("src/port/cuda_runtime_support.cu")
         .file("src/port/cuda_modernbert.cu")
         .file("src/port/cuda_qwen3_bundle.cu");
     build.file("src/port/cuda_parakeet.cu");

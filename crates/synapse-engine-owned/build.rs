@@ -1,6 +1,6 @@
 fn main() {
     for source in [
-        "src/metal_mpsgraph.m",
+        "src/metal_matmul.m",
         "src/qwen3_mpsgraph.m",
         "src/modernbert_mpsgraph.m",
         "src/parakeet_mpsgraph.m",
@@ -20,7 +20,7 @@ fn main() {
 
     cc::Build::new()
         .file("src/mpsgraph_runtime.m")
-        .file("src/metal_mpsgraph.m")
+        .file("src/metal_matmul.m")
         .file("src/qwen3_mpsgraph.m")
         .file("src/modernbert_mpsgraph.m")
         .flag("-fobjc-exceptions")

@@ -30,73 +30,16 @@ pub use cuda::{driver_identity, load_math_libraries, probe_hardware_floor};
 pub use failure::CudaFailure;
 
 pub const ENGINE_VERSION: &str = "owned-cuda-v1";
-/// The source revision from which the CUDA kernels were ported.
+/// A fixed part of the engine identity, named after the revision the kernels
+/// were first ported from. It does not change when the source files change.
 pub const KERNEL_REVISION: &str = "4d0ded67c30286fe2be37cc7413359ad745dd751";
 pub const PTX_VIRTUAL_ARCH: &str = "compute_75";
 pub const MINIMUM_CUDA_DRIVER_API: u32 = synapse_core::cuda::OWNED_CUDA_MINIMUM_DRIVER_API;
 pub const RISK_CLASS: EngineRiskClass = EngineRiskClass::AbortCapable;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-pub struct PortSourceProvenance {
-    pub production_path: &'static str,
-    pub spike_path: &'static str,
-    pub source_revision: &'static str,
-    pub source_digest: &'static str,
-    pub production_digest: &'static str,
-    /// `byte-identical` means the kernel has no production difference.
-    pub reviewed_difference: &'static str,
-}
-
-#[must_use]
-pub const fn port_provenance() -> [PortSourceProvenance; 5] {
-    [
-        PortSourceProvenance {
-            production_path: "src/port/cuda_family_common.cuh",
-            spike_path: "bench/spikes/unified-rt/src/cuda_family_common.cuh",
-            source_revision: KERNEL_REVISION,
-            source_digest: "937a01e329822277fa15eeac8498fcca6890b40665b531adb9c92f67b4eb53c5",
-            production_digest: "937a01e329822277fa15eeac8498fcca6890b40665b531adb9c92f67b4eb53c5",
-            reviewed_difference: "byte-identical",
-        },
-        PortSourceProvenance {
-            production_path: "src/port/cuda_minilm.h",
-            spike_path: "bench/spikes/unified-rt/src/cuda_minilm.h",
-            source_revision: KERNEL_REVISION,
-            source_digest: "21a0bcee2d21b17fea795807eab2070e848c416df1cb94c7ae7bb9adfa514de5",
-            production_digest: "21a0bcee2d21b17fea795807eab2070e848c416df1cb94c7ae7bb9adfa514de5",
-            reviewed_difference: "byte-identical",
-        },
-        PortSourceProvenance {
-            production_path: "src/port/cuda_minilm.cu",
-            spike_path: "bench/spikes/unified-rt/src/cuda_minilm.cu",
-            source_revision: KERNEL_REVISION,
-            source_digest: "9848c050015d7f2ecd0ecc6aa628bb4e4d4280778e4a7eb6590475e937f30375",
-            production_digest: "9848c050015d7f2ecd0ecc6aa628bb4e4d4280778e4a7eb6590475e937f30375",
-            reviewed_difference: "byte-identical",
-        },
-        PortSourceProvenance {
-            production_path: "src/port/cuda_modernbert.cu",
-            spike_path: "bench/spikes/unified-rt/src/cuda_modernbert.cu",
-            source_revision: KERNEL_REVISION,
-            source_digest: "455e4419c0c6996b004153e1709e9d6ef001ca0d865e42bc7af2ad6809b350b9",
-            production_digest: "455e4419c0c6996b004153e1709e9d6ef001ca0d865e42bc7af2ad6809b350b9",
-            reviewed_difference: "byte-identical",
-        },
-        PortSourceProvenance {
-            production_path: "src/port/cuda_qwen3.cu",
-            spike_path: "bench/spikes/unified-rt/src/cuda_qwen3.cu",
-            source_revision: KERNEL_REVISION,
-            source_digest: "a4c05d7cf119b39ffe52cdfa77f39859ddee8ac3e18139d8094219fbc8a1588b",
-            production_digest: "a4c05d7cf119b39ffe52cdfa77f39859ddee8ac3e18139d8094219fbc8a1588b",
-            reviewed_difference: "byte-identical",
-        },
-    ]
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ModelFamily {
-    MiniLm,
     GteModernBert,
     Qwen3,
 }
@@ -105,7 +48,6 @@ impl ModelFamily {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::MiniLm => "minilm",
             Self::GteModernBert => "gte-modernbert",
             Self::Qwen3 => "qwen3-0.6b",
         }
@@ -113,7 +55,6 @@ impl ModelFamily {
 
     pub fn parse(value: &str) -> Result<Self, CudaEngineError> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "minilm" | "all-minilm-l6-v2" => Ok(Self::MiniLm),
             "gte-modernbert" | "modernbert" => Ok(Self::GteModernBert),
             "qwen3" | "qwen3-0.6b" | "qwen3-embedding-0.6b" => Ok(Self::Qwen3),
             other => Err(CudaEngineError::UnsupportedFamily(other.to_owned())),
@@ -146,15 +87,14 @@ impl StorageDType {
     }
 }
 
-/// Resolved serving dtypes used by the v1 C1-C3 manifests.
+/// Resolved serving dtypes used by the v1 manifests.
 #[must_use]
 pub const fn resolved_storage_dtype(family: ModelFamily) -> StorageDType {
     match family {
-        ModelFamily::MiniLm | ModelFamily::GteModernBert | ModelFamily::Qwen3 => StorageDType::F16,
+        ModelFamily::GteModernBert | ModelFamily::Qwen3 => StorageDType::F16,
     }
 }
 
-pub const C1_STORAGE_DTYPE: StorageDType = StorageDType::F16;
 pub const C2_STORAGE_DTYPE: StorageDType = StorageDType::F16;
 pub const C3_STORAGE_DTYPE: StorageDType = StorageDType::F16;
 
@@ -240,10 +180,6 @@ pub struct TokenizerPolicy {
 }
 
 enum LoadedFamily {
-    MiniLm {
-        model: model::MiniLmModel,
-        context: cuda::MiniLmContext,
-    },
     GteModernBert {
         model: model::ModernBertModel,
         context: cuda::ModernBertContext,
@@ -298,7 +234,6 @@ impl OwnedCudaEmbedEngine {
         self.models.get(&model.model_id).and_then(|entry| {
             let entry = entry.lock().ok()?;
             Some(match &*entry {
-                LoadedFamily::MiniLm { model, .. } => model.hidden,
                 LoadedFamily::GteModernBert { model, .. } => model.hidden,
                 LoadedFamily::Qwen3 { model, .. } => model.hidden,
             })
@@ -310,10 +245,6 @@ impl OwnedCudaEmbedEngine {
         self.models.get(&model.model_id).and_then(|entry| {
             let entry = entry.lock().ok()?;
             Some(match &*entry {
-                LoadedFamily::MiniLm { model, .. } => TokenizerPolicy {
-                    pad_token_id: model.pad_token_id(),
-                    terminal_token_id: None,
-                },
                 LoadedFamily::GteModernBert { model, .. } => TokenizerPolicy {
                     pad_token_id: model.pad_token_id,
                     terminal_token_id: None,
@@ -406,12 +337,6 @@ impl OwnedCudaEmbedEngine {
         }
         self.graphs = Self::parse_graphs(cfg)?;
         let loaded = match self.family {
-            ModelFamily::MiniLm => LoadedFamily::MiniLm {
-                model: model::MiniLmModel::load(path)
-                    .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?,
-                context: cuda::MiniLmContext::new(self.graphs)
-                    .map_err(|error| Self::cuda_error(EngineErrorStage::Load, &error))?,
-            },
             ModelFamily::GteModernBert => LoadedFamily::GteModernBert {
                 model: model::ModernBertModel::load(path, profile.as_ref())
                     .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?,
@@ -437,12 +362,6 @@ impl OwnedCudaEmbedEngine {
         self.next_model += 1;
         self.models.insert(model_id.clone(), Mutex::new(loaded));
         Ok(LoadedModel { model_id })
-    }
-}
-
-impl Default for OwnedCudaEmbedEngine {
-    fn default() -> Self {
-        Self::serving(ModelFamily::MiniLm)
     }
 }
 
@@ -529,7 +448,6 @@ impl EmbedEngine for OwnedCudaEmbedEngine {
             )
         })?;
         match &mut *entry {
-            LoadedFamily::MiniLm { model, context } => model.embed(context, &batch.items),
             LoadedFamily::GteModernBert { model, context } => {
                 model.embed(context, &batch.items, precision(self.dtype))
             }
@@ -592,9 +510,7 @@ pub fn detect_family(model_path: impl AsRef<Path>) -> Result<ModelFamily, CudaEn
         .get("model_type")
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
-    if model_type == "bert" {
-        Ok(ModelFamily::MiniLm)
-    } else if model_type == "modernbert" {
+    if model_type == "modernbert" {
         Ok(ModelFamily::GteModernBert)
     } else if model_type.starts_with("qwen3")
         || config
@@ -657,26 +573,33 @@ mod tests {
 
     #[test]
     fn engine_identity_separates_family_and_dtype() {
-        let minilm = OwnedCudaEmbedEngine::serving(ModelFamily::MiniLm).identity();
+        let gte = OwnedCudaEmbedEngine::serving(ModelFamily::GteModernBert).identity();
+        let gte_f32 =
+            OwnedCudaEmbedEngine::new(ModelFamily::GteModernBert, StorageDType::F32).identity();
         let qwen = OwnedCudaEmbedEngine::serving(ModelFamily::Qwen3).identity();
+        assert_ne!(gte.build_flags["family"], qwen.build_flags["family"]);
         assert_ne!(
-            minilm.build_flags.get("family"),
-            qwen.build_flags.get("family")
+            gte.build_flags["storage_dtype"],
+            gte_f32.build_flags["storage_dtype"]
         );
-        assert_eq!(minilm.engine, "owned-cuda");
+        assert_eq!(gte.engine, "owned-cuda");
     }
 
     #[cfg(not(all(feature = "cuda", not(target_os = "macos"))))]
     #[test]
     fn default_disabled_stub_refuses_load() {
-        let mut engine = OwnedCudaEmbedEngine::default();
+        let mut engine = OwnedCudaEmbedEngine::serving(ModelFamily::GteModernBert);
+        let mut config = RuntimeConfig::default();
+        config
+            .values
+            .insert("model_path".into(), "unused.safetensors".into());
         let result = engine.load(
             &ValidatedArtifact {
                 digest: String::new(),
                 format: "safetensors-package".to_owned(),
             },
-            &RuntimeConfig::default(),
+            &config,
         );
-        assert!(result.is_err());
+        assert!(result.unwrap_err().message.contains("cargo feature `cuda`"));
     }
 }

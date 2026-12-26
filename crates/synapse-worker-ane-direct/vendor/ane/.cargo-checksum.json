@@ -1,7 +1,7 @@
 {
   "files": {
-    "Cargo.toml": "0ec91f6738f885dccd9ae4b1f0c6e17fe9857223d295be99929f1a609a2982ca",
-    "VENDORED.md": "2185b029e314acf2251e9a9654df08ba53b27e1625773dd4f402870fb6565ca2",
+    "Cargo.toml": "8bd3ef124e0fa76b56105d26b7ce2719d9dc1b02fafdd39988f0579846f06964",
+    "VENDORED.md": "9c7c650315c8cd32b99a9a6f276b8bb1f2cab7e1856f4c3b1481324715c4eccf",
     "build.rs": "d5339f906b4cb1c86b2b7d539729f74c8bc7b3a79f950bf4fffbd312842e8c59",
     "src/ane_client.rs": "9aabbf44811f23a0f13f56349b0f981be55aafe328608c65094a6ba2b681ebf1",
     "src/ane_in_memory_model.rs": "49fc57ef3513dd21f81a829cb71299283b4248ad6df7706b97e2ecb6f9907a26",

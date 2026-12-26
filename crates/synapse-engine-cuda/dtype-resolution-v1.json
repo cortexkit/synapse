@@ -3,17 +3,6 @@
   "source_revision": "4d0ded67c30286fe2be37cc7413359ad745dd751",
   "artifact_tensor_dtype": "f32 canonical safetensors; f16 and bf16 are decoded to f32 before the CUDA ABI",
   "cells": {
-    "C1": {
-      "cell_id": "owned-cuda/minilm/f16",
-      "family": "minilm",
-      "kernel_input_abi": "uint16_t host buffer containing IEEE-754 binary16 bits",
-      "kernel_weight_abi": "const float* host pointers copied to CUDA half resident weights; fp32 norm parameters",
-      "conversion_points": [
-        "Rust f32 embedding state -> encode_f16_bits before synapse_cuda_encoder_forward",
-        "cuda_minilm.cu copy_half converts host f32 weights to half device storage"
-      ],
-      "selected_manifest_storage_dtype": "f16"
-    },
     "C2": {
       "cell_id": "owned-cuda/gte-modernbert/f16",
       "family": "gte-modernbert",

@@ -87,7 +87,7 @@ is not a hardware pass. See [development verification](docs/development.md) and
 - [Installation support check](docs/installation.md) for macOS, Linux, and Windows.
 - [Architecture](docs/architecture.md) and [configuration](docs/configuration.md).
 - [Wire contract](docs/wire-contract-v1.md) and [worker protocol](docs/worker-protocol.md).
-- [Direct ANE serving](docs/ane-serving.md) and [graph layout](docs/ane-graph-layout.md).
+- [Direct ANE serving](docs/ane-serving.md).
 - [Reference generation](docs/reference-generation.md) and [token identity](docs/catalog-token-identity.md).
 - [Contributing](CONTRIBUTING.md), [security reporting](SECURITY.md), and [third-party notices](THIRD-PARTY-NOTICES.md).
 

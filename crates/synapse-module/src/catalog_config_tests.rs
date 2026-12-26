@@ -427,7 +427,6 @@ fn only_catalog_f16_modernbert_lanes_opt_in_and_the_engine_is_told() {
     for (family, dtype) in [
         (OwnedFamily::GteModernBert, OwnedDType::F32),
         (OwnedFamily::Qwen3, OwnedDType::F16),
-        (OwnedFamily::MiniLm, OwnedDType::F16),
     ] {
         assert_eq!(
             catalog_projection_dtype(family, dtype),

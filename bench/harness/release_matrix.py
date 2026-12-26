@@ -101,11 +101,19 @@ class Adapter:
         return raw, response
 
 
+def adapter_request(request, action, **fields):
+    result = dict(request, action=action, **fields)
+    if request['runtime'] == 'synapse' and request['operation'] == 'embed':
+        # Assign the key before invoking the bridge so retrying the same request reuses it.
+        result['request_key'] = uuid.uuid4().hex
+    return result
+
+
 def series(adapter, request, memory_kind):
     samples, loads, memories = [], [], []
     for index in range(23):
         before = machine_load()
-        _, response = adapter.call(dict(request, action='sample', sample_index=index, warmup=index < 3))
+        _, response = adapter.call(adapter_request(request, 'sample', sample_index=index, warmup=index < 3))
         require(positive(response['elapsed_ms']), 'missing request latency')
         if before['load_average'] is None:
             require(response.get('machine_load'), 'platform needs runtime CPU/device load telemetry')
@@ -131,7 +139,7 @@ def binding(response, base, config):
 
 
 def measure(adapter, base, config, row_fixture, memory_kind):
-    probe, response = adapter.call(dict(base, action='probe'), allow_failure=True)
+    probe, response = adapter.call(adapter_request(base, 'probe'), allow_failure=True)
     cell = {'row_id': base['row_id'], 'model': base['model'], 'runtime': base['runtime'],
             'probe': probe, 'metrics': dict.fromkeys(METRICS), 'inline_max_items': row_fixture['inline']['max_items'],
             'command': config['command'], 'manifest_digest': base['manifest_digest'],

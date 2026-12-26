@@ -267,25 +267,69 @@ class ProducerTests(unittest.TestCase):
             competitor.invoke('llama.cpp', request, 'http://test', 5)
         self.assertEqual(calls, [['a', 'b'], ['c']])
 
-    def test_owned_adapter_completes_job_pages_and_checks_path(self):
-        request = dict(self.base(), texts=['a', 'b'], request_path='job')
-        methods = []
+    def test_owned_adapter_executes_each_large_sample_and_completes_all_pages(self):
+        request = dict(self.base(), texts=['shared text'] * 128, request_path='job')
+        jobs, checkpoints, executions, pages = {}, set(), [], []
+
         def run(argv, **kwargs):
             method, params = argv[1], json.loads(argv[2])
-            methods.append((method, params))
             if method == 'embed.batch':
-                value = {'job_id': 'j'}
+                self.assertEqual(params['required_fingerprint'], 'fp')
+                key = params.get('request_key')
+                self.assertTrue(isinstance(key, str) and key.strip(), 'large jobs need a request key')
+                items = params['items']
+                self.assertEqual([item['text'] for item in items], request['texts'])
+                rows = {(item['id'], item['text']) for item in items}
+                self.assertEqual(len(rows), 128)
+                if key not in jobs:
+                    executions.append(len(rows - checkpoints))
+                    checkpoints.update(rows)
+                    jobs[key] = items
+                value = {'job_id': key}
             elif 'page' not in params:
                 value = {'state': 'done', 'page_count': 2}
             else:
-                value = {'vectors': [[0.1]]}
+                job_id, page = params['job_id'], params['page']
+                pages.append((job_id, page))
+                value = {'vectors': [{'id': item['id'], 'vector': [0.1]}
+                                     for item in jobs[job_id][page * 64:(page + 1) * 64]]}
             return subprocess.CompletedProcess(argv, 0, json.dumps({'result': value}), '')
+
         cfg = {'rpc_command': ['rpc', '{method}', '{params}'], 'model_id': 'm', 'fingerprint': 'fp'}
-        with patch.object(synapse.subprocess, 'run', run):
-            _, path = synapse.invoke(cfg, request)
-        self.assertEqual(path, 'job')
-        self.assertEqual([params['page'] for _, params in methods if 'page' in params], [0, 1])
-        self.assertEqual(methods[0][1]['required_fingerprint'], 'fp')
+
+        class Adapter:
+            def call(self, sample):
+                elapsed, path = synapse.invoke(cfg, sample)
+                return {}, {'elapsed_ms': elapsed, 'request_path': path,
+                            'memory': {'kind': 'footprint', 'process_bytes': 1000}}
+
+        with patch.object(synapse.subprocess, 'run', run), \
+             patch.object(matrix, 'machine_load', return_value={'load_average': [0, 0, 0]}):
+            matrix.series(Adapter(), request, 'footprint')
+        self.assertEqual(executions, [128] * 23)
+        self.assertEqual(pages, [(key, page) for key in jobs for page in (0, 1)])
+
+    def test_owned_series_needs_and_records_controller_load_without_load_averages(self):
+        request = dict(self.base(), request_path='inline')
+        memory = {'kind': 'footprint', 'process_bytes': 1000, 'machine_load': {'cpu_percent': 17}}
+
+        class Adapter:
+            def call(self, sample):
+                return {}, synapse.bridge({'controller': ['control']}, sample)
+
+        def run(argv, *, input, **kwargs):
+            self.assertEqual(argv, ['control'])
+            self.assertEqual(json.loads(input)['action'], 'memory')
+            return subprocess.CompletedProcess(argv, 0, json.dumps(memory), '')
+
+        with patch.object(matrix, 'machine_load', return_value={'load_average': None}), \
+             patch.object(synapse, 'invoke', return_value=(1, 'inline')), \
+             patch.object(synapse.subprocess, 'run', run):
+            result = matrix.series(Adapter(), request, 'footprint')
+            self.assertEqual([load['runtime'] for load in result['machine_load']], [{'cpu_percent': 17}] * 23)
+            del memory['machine_load']
+            with self.assertRaisesRegex(ValueError, 'platform needs runtime CPU/device load telemetry'):
+                matrix.series(Adapter(), request, 'footprint')
 
 
 if __name__ == '__main__':

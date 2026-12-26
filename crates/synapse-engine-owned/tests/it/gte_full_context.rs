@@ -73,6 +73,56 @@ fn gte_public_load_and_inference_cover_8192_context() {
 }
 
 #[test]
+#[ignore = "requires a local gte-modernbert-base safetensors snapshot"]
+fn gte_reuses_precompiled_packages_across_calls() {
+    let snapshot = gte_snapshot().expect(
+        "set SYNAPSE_GTE_MODERNBERT_SAFETENSORS_SNAPSHOT or cache Alibaba-NLP/gte-modernbert-base",
+    );
+    let cache = unique_temp_dir("owned-metal-gte-packages");
+    let mut runtime = RuntimeConfig::default();
+    runtime.values.insert(
+        "model_path".into(),
+        snapshot.join("model.safetensors").display().to_string(),
+    );
+    runtime
+        .values
+        .insert("package_cache_root".into(), cache.display().to_string());
+    runtime.values.insert("execution".into(), "explicit".into());
+    runtime.values.insert("max_tokens".into(), "512".into());
+    let mut engine = OwnedMetalEmbedEngine::new(ModelFamily::GteModernBert, OwnedDType::F16);
+    let loaded = engine
+        .load(
+            &ValidatedArtifact {
+                digest: "sha256:fixture".into(),
+                format: "safetensors-package".into(),
+            },
+            &runtime,
+        )
+        .expect("load owned-metal GTE ModernBERT");
+    assert_eq!(package_count(&cache), 10);
+
+    // Both calls pad to 64 tokens. Two rows use the precompiled eight-row graph;
+    // the single-row graph compiles on demand.
+    let batch = TokenBatch {
+        items: vec![vec![50281, 100, 50282], vec![50281, 200, 300, 50282]],
+    };
+    let first = engine.embed_batch(&loaded, batch.clone()).unwrap();
+    assert_eq!(first, engine.embed_batch(&loaded, batch).unwrap());
+    assert_eq!(first.iter().map(Vec::len).collect::<Vec<_>>(), [768, 768]);
+    assert_eq!(package_count(&cache), 10);
+
+    let singleton = TokenBatch {
+        items: vec![vec![50281, 400, 50282]],
+    };
+    let first = engine.embed_batch(&loaded, singleton.clone()).unwrap();
+    assert_eq!(first.iter().map(Vec::len).collect::<Vec<_>>(), [768]);
+    assert_eq!(package_count(&cache), 11);
+    assert_eq!(first, engine.embed_batch(&loaded, singleton).unwrap());
+    assert_eq!(package_count(&cache), 11);
+    fs::remove_dir_all(cache).unwrap();
+}
+
+#[test]
 fn encode_hidden_cls_normalized_matches_gte_embed() {
     let snapshot = gte_snapshot().expect("GTE fixture required for hidden-state equivalence");
     let cache = unique_temp_dir("owned-metal-gte-hidden");

@@ -163,14 +163,6 @@ jobs:
         working-directory: synapse
         run: python3 -m unittest scripts.test_module_runtime_deps -v
 
-      # The ANE campaign harness pins the probe's comparator, gate and row set by
-      # digest, and refuses every candidate when they drift. A spike merge once
-      # changed that code without re-pinning and nothing noticed until a later
-      # measurement run. The self-test needs only Python and the tracked files.
-      - name: ANE campaign harness self-test
-        working-directory: synapse
-        run: bash bench/campaign/ane-direct-embed-harness.sh --self-test .
-
   # Stable branch-protection contexts. always() is essential: skipped or
   # cancelled children must produce a failing check, not a skipped green gate.
   # The macOS job counts towards the linux context, because a landing waits only

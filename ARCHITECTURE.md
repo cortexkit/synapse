@@ -99,9 +99,8 @@ evaluator that certification and catalog self-checks grade against, plus the
 `bench/harness` (`synapse-bench`) builds corpora, wraps runs with power telemetry and
 computes parity. `bench/rig` (`synapse-rig`) drives a candidate as a subprocess over
 framed stdio so timing and token accounting are measured outside it. `bench/lanes`
-holds the llama.cpp and speech comparison runners,
-`bench/campaign` sandboxed campaign controllers, and `bench/eval-coir` retrieval and
-rerank quality scoring.
+holds the llama.cpp and speech comparison runners; `bench/eval-coir` holds tools
+for retrieval and rerank quality scoring.
 
 ## Code map
 
@@ -204,8 +203,7 @@ rerank quality scoring.
 - Module architecture: [`docs/architecture.md`](docs/architecture.md)
 - Worker protocol and supervision: [`docs/worker-protocol.md`](docs/worker-protocol.md)
 - Direct Neural Engine serving: [`docs/ane-serving.md`](docs/ane-serving.md),
-  [`docs/design-ane-compile-scheduling.md`](docs/design-ane-compile-scheduling.md),
-  [`docs/ane-graph-layout.md`](docs/ane-graph-layout.md)
+  [`docs/design-ane-compile-scheduling.md`](docs/design-ane-compile-scheduling.md)
 - Configuration: [`docs/configuration.md`](docs/configuration.md)
 - Development and verification: [`docs/development.md`](docs/development.md)
 - Reference generation: [`docs/reference-generation.md`](docs/reference-generation.md)
@@ -213,4 +211,4 @@ rerank quality scoring.
 - Certification and release evidence: [`docs/backend-certification.md`](docs/backend-certification.md),
   records in [`docs/evidence/certification/`](docs/evidence/certification/)
 - Decisions log and founding constraints: [`DECISIONS.md`](DECISIONS.md), [`FOUNDING.md`](FOUNDING.md)
-- Bench rig: [`bench/rig/RIG.md`](bench/rig/RIG.md); campaigns: [`bench/campaign/README.md`](bench/campaign/README.md)
+- Bench rig: [`bench/rig/RIG.md`](bench/rig/RIG.md)

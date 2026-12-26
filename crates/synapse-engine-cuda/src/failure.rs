@@ -127,7 +127,7 @@ mod tests {
         }
         for text in [
             "cudaStreamSynchronize(stream) failed at src/port/cuda_qwen3.cu:560: the launch timed out and was terminated",
-            "cublasLtMatmul(lt) failed at src/port/cuda_minilm.cu:260 with cuBLAS status 13",
+            "cublasLtMatmul(handle, plan.operation, &alpha, a, plan.a_layout, b, plan.b_layout, &beta, c, plan.c_layout, c, plan.c_layout, &plan.algorithm, workspace, plan.workspace_bytes, stream) failed at src/port/cuda_family_common.cuh:385 with cuBLAS status 13",
         ] {
             assert_eq!(
                 native(text).downcast_ref(),

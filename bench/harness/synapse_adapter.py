@@ -24,9 +24,13 @@ def invoke(config, request):
     model = config['model_id']
     fingerprint = config['fingerprint']
     common = {'model': model, 'required_fingerprint': fingerprint}
-    start = time.perf_counter_ns()
     if request['operation'] == 'embed':
-        result = rpc('embed.batch', dict(common, texts=request.get('texts', [request['inputs']['text']])))
+        texts = request.get('texts', [request['inputs']['text']])
+        request_key = request['request_key']
+        # Checkpoints can be shared across request keys, so give each sample fresh item ids too.
+        items = [{'id': f'{request_key}-{index}', 'text': text} for index, text in enumerate(texts)]
+        start = time.perf_counter_ns()
+        result = rpc('embed.batch', dict(common, request_key=request_key, items=items))
         path = 'job' if 'job_id' in result else 'inline'
         if path == 'job':
             deadline = time.monotonic() + config.get('timeout_seconds', 300)
@@ -43,11 +47,12 @@ def invoke(config, request):
                 page = rpc('embed.result', {'job_id': result['job_id'], 'page': page_index})
                 require('vectors' in page, 'missing job result vectors')
                 count += len(page['vectors'])
-            require(count == len(request.get('texts', [request['inputs']['text']])), 'wrong job result count')
+            require(count == len(items), 'wrong job result count')
         if path == 'inline':
-            require(len(result['vectors']) == len(request.get('texts', [request['inputs']['text']])), 'wrong inline vector count')
+            require(len(result['vectors']) == len(items), 'wrong inline vector count')
         require(path == request.get('request_path', 'inline'), 'wrong observed embed request path')
     else:
+        start = time.perf_counter_ns()
         candidates = request.get('candidates', request['inputs']['candidates'][:1])
         for begin, end in request.get('call_split', [[0, len(candidates)]]):
             result = rpc('rerank.score', dict(common, query=request['inputs']['query'], candidates=candidates[begin:end]))
@@ -71,7 +76,9 @@ def bridge(config, request):
         return provenance
     if action == 'sample':
         elapsed, path = invoke(config, request)
-        return {'elapsed_ms': elapsed, 'request_path': path, 'memory': control('memory')}
+        memory = control('memory')
+        return {'elapsed_ms': elapsed, 'request_path': path, 'memory': memory,
+                'machine_load': memory.get('machine_load')}
     if action == 'prepare_transition':
         return control(action)
     require(action in ('cold_load', 'parity'), 'unknown adapter action')

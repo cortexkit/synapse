@@ -162,10 +162,10 @@ pub(crate) struct FamilyTokenizerPolicy {
 
 struct FamilyRegistration {
     detect: fn(&serde_json::Value) -> bool,
-    load: fn(&Path, Precision) -> Result<Box<dyn ModelFamily>>,
+    load: fn(&Path) -> Result<Box<dyn ModelFamily>>,
 }
 
-pub(crate) fn load_model_family(path: &Path, precision: Precision) -> Result<Box<dyn ModelFamily>> {
+pub(crate) fn load_model_family(path: &Path) -> Result<Box<dyn ModelFamily>> {
     let root = resolve_model_root(path)?;
     let config_path = root.join("config.json");
     let config: serde_json::Value = serde_json::from_str(
@@ -176,26 +176,18 @@ pub(crate) fn load_model_family(path: &Path, precision: Precision) -> Result<Box
     let registry = [
         FamilyRegistration {
             detect: modernbert::detect_config,
-            load: |path, _| modernbert::load_family(path),
+            load: modernbert::load_family,
         },
         FamilyRegistration {
             detect: qwen3::detect_config,
-            load: |path, _| qwen3::load_family(path),
-        },
-        FamilyRegistration {
-            detect: detect_minilm_config,
-            load: |path, precision| Ok(Box::new(BertModel::load(path, precision)?)),
+            load: qwen3::load_family,
         },
     ];
     let registration = registry
         .iter()
         .find(|registration| (registration.detect)(&config))
         .context("config.json does not describe a supported embedding model family")?;
-    (registration.load)(path, precision)
-}
-
-fn detect_minilm_config(config: &serde_json::Value) -> bool {
-    config.get("model_type").and_then(serde_json::Value::as_str) == Some("bert")
+    (registration.load)(path)
 }
 
 /// The graph shapes of an engine, one per sequence length. Only the lengths are
@@ -348,47 +340,6 @@ pub(crate) trait KernelProvider {
     fn eager_shape_preload(&self) -> bool {
         false
     }
-
-    fn take_pooled_output(&mut self) -> Option<Vec<Vec<f32>>> {
-        None
-    }
-
-    fn layer_norm(
-        &mut self,
-        rows: usize,
-        hidden: usize,
-        data: &mut [f32],
-        weight: &[f32],
-        bias: &[f32],
-        eps: f32,
-    ) -> Result<()> {
-        ensure!(
-            data.len() == rows * hidden,
-            "layer_norm data shape mismatch"
-        );
-        ensure!(
-            weight.len() == hidden && bias.len() == hidden,
-            "layer_norm parameter shape mismatch"
-        );
-        for row in 0..rows {
-            let start = row * hidden;
-            let row_data = &mut data[start..start + hidden];
-            let mean = row_data.iter().copied().sum::<f32>() / hidden as f32;
-            let var = row_data
-                .iter()
-                .map(|value| {
-                    let centered = *value - mean;
-                    centered * centered
-                })
-                .sum::<f32>()
-                / hidden as f32;
-            let inv = 1.0 / (var + eps).sqrt();
-            for i in 0..hidden {
-                row_data[i] = (row_data[i] - mean) * inv * weight[i] + bias[i];
-            }
-        }
-        Ok(())
-    }
 }
 
 #[derive(Copy, Clone)]
@@ -463,7 +414,7 @@ impl MetalProvider {
         execution: MetalExecutionConfig,
     ) -> Result<Self> {
         Ok(Self {
-            context: metal_backend::MpsGraphContext::new_with_config(execution.clone())?,
+            context: metal_backend::MpsGraphContext::new()?,
             block_contexts: HashMap::new(),
             dtype,
             execution,
@@ -530,35 +481,12 @@ impl KernelProvider for MetalProvider {
 
 #[cfg(target_os = "macos")]
 mod metal_backend {
-    use std::ffi::{c_char, c_void, CStr, CString};
+    use std::ffi::{c_char, c_void, CStr};
     use std::ptr::NonNull;
 
-    use anyhow::{bail, ensure, Result};
+    use anyhow::{bail, Result};
 
-    use super::{
-        decode_f16_bits, encode_f16_bits, BLayout, EncoderLayer, Execution, MetalExecutionConfig,
-        Precision,
-    };
-
-    #[repr(C)]
-    struct SynapseMpsEncoderLayerParams {
-        query_weight: *const c_void,
-        query_bias: *const c_void,
-        key_weight: *const c_void,
-        key_bias: *const c_void,
-        value_weight: *const c_void,
-        value_bias: *const c_void,
-        attention_output_weight: *const c_void,
-        attention_output_bias: *const c_void,
-        attention_ln_weight: *const c_void,
-        attention_ln_bias: *const c_void,
-        intermediate_weight: *const c_void,
-        intermediate_bias: *const c_void,
-        output_weight: *const c_void,
-        output_bias: *const c_void,
-        output_ln_weight: *const c_void,
-        output_ln_bias: *const c_void,
-    }
+    use super::{decode_f16_bits, encode_f16_bits, BLayout, Precision};
 
     #[repr(i32)]
     #[derive(Copy, Clone)]
@@ -578,17 +506,16 @@ mod metal_backend {
 
     pub struct MpsGraphContext {
         raw: NonNull<c_void>,
-        execution: MetalExecutionConfig,
     }
 
     // MPSGraph contexts are used serially behind the engine's model mutex.
     unsafe impl Send for MpsGraphContext {}
 
     impl MpsGraphContext {
-        pub fn new_with_config(execution: MetalExecutionConfig) -> Result<Self> {
+        pub fn new() -> Result<Self> {
             let raw = unsafe { synapse_mps_context_new() };
             let raw = NonNull::new(raw).ok_or_else(last_error)?;
-            Ok(Self { raw, execution })
+            Ok(Self { raw })
         }
 
         #[allow(clippy::too_many_arguments)]
@@ -656,263 +583,6 @@ mod metal_backend {
             }
             Ok(())
         }
-
-        #[allow(clippy::too_many_arguments)]
-        pub fn encoder_forward(
-            &mut self,
-            hidden_states: &mut [f32],
-            attention_mask: &[u8],
-            batch: usize,
-            seq: usize,
-            hidden: usize,
-            heads: usize,
-            intermediate: usize,
-            layer_norm_eps: f32,
-            layers: &[EncoderLayer],
-            dtype: Precision,
-        ) -> Result<()> {
-            ensure!(
-                batch > 0 && seq > 0 && hidden > 0 && heads > 0 && intermediate > 0,
-                "encoder dimensions must be non-zero"
-            );
-            ensure!(
-                hidden.is_multiple_of(heads),
-                "hidden size must divide heads"
-            );
-            ensure!(
-                hidden_states.len() == batch * seq * hidden,
-                "encoder hidden shape mismatch"
-            );
-            ensure!(
-                attention_mask.len() == batch * seq,
-                "encoder mask shape mismatch"
-            );
-            ensure!(!layers.is_empty(), "encoder requires at least one layer");
-
-            let hidden_hidden = hidden * hidden;
-            let intermediate_hidden = intermediate * hidden;
-            let hidden_intermediate = hidden * intermediate;
-            for (index, layer) in layers.iter().enumerate() {
-                ensure!(
-                    layer.query.weight.data.len() == hidden_hidden
-                        && layer.key.weight.data.len() == hidden_hidden
-                        && layer.value.weight.data.len() == hidden_hidden
-                        && layer.attention_output.weight.data.len() == hidden_hidden,
-                    "encoder layer {index} attention weight shape mismatch"
-                );
-                ensure!(
-                    layer.query.bias.len() == hidden
-                        && layer.key.bias.len() == hidden
-                        && layer.value.bias.len() == hidden
-                        && layer.attention_output.bias.len() == hidden
-                        && layer.attention_ln_weight.len() == hidden
-                        && layer.attention_ln_bias.len() == hidden
-                        && layer.output_ln_weight.len() == hidden
-                        && layer.output_ln_bias.len() == hidden,
-                    "encoder layer {index} hidden vector shape mismatch"
-                );
-                ensure!(
-                    layer.intermediate.weight.data.len() == intermediate_hidden
-                        && layer.intermediate.bias.len() == intermediate,
-                    "encoder layer {index} intermediate shape mismatch"
-                );
-                ensure!(
-                    layer.output.weight.data.len() == hidden_intermediate
-                        && layer.output.bias.len() == hidden,
-                    "encoder layer {index} output shape mismatch"
-                );
-            }
-
-            let additive_mask: Vec<f32> = attention_mask
-                .iter()
-                .map(|&mask| if mask == 0 { -10_000.0 } else { 0.0 })
-                .collect();
-            let params: Vec<SynapseMpsEncoderLayerParams> = match dtype {
-                Precision::F32 => layers
-                    .iter()
-                    .map(|layer| SynapseMpsEncoderLayerParams {
-                        query_weight: layer.query.weight.data.as_ptr().cast(),
-                        query_bias: layer.query.bias.as_slice().as_ptr().cast(),
-                        key_weight: layer.key.weight.data.as_ptr().cast(),
-                        key_bias: layer.key.bias.as_slice().as_ptr().cast(),
-                        value_weight: layer.value.weight.data.as_ptr().cast(),
-                        value_bias: layer.value.bias.as_slice().as_ptr().cast(),
-                        attention_output_weight: layer.attention_output.weight.data.as_ptr().cast(),
-                        attention_output_bias: layer
-                            .attention_output
-                            .bias
-                            .as_slice()
-                            .as_ptr()
-                            .cast(),
-                        attention_ln_weight: layer.attention_ln_weight.as_slice().as_ptr().cast(),
-                        attention_ln_bias: layer.attention_ln_bias.as_slice().as_ptr().cast(),
-                        intermediate_weight: layer.intermediate.weight.data.as_ptr().cast(),
-                        intermediate_bias: layer.intermediate.bias.as_slice().as_ptr().cast(),
-                        output_weight: layer.output.weight.data.as_ptr().cast(),
-                        output_bias: layer.output.bias.as_slice().as_ptr().cast(),
-                        output_ln_weight: layer.output_ln_weight.as_slice().as_ptr().cast(),
-                        output_ln_bias: layer.output_ln_bias.as_slice().as_ptr().cast(),
-                    })
-                    .collect(),
-                Precision::F16 => layers
-                    .iter()
-                    .map(|layer| {
-                        Ok(SynapseMpsEncoderLayerParams {
-                            query_weight: layer.query.weight.metal_f16_bits()?.as_ptr().cast(),
-                            query_bias: layer.query.bias.metal_f16_bits()?.as_ptr().cast(),
-                            key_weight: layer.key.weight.metal_f16_bits()?.as_ptr().cast(),
-                            key_bias: layer.key.bias.metal_f16_bits()?.as_ptr().cast(),
-                            value_weight: layer.value.weight.metal_f16_bits()?.as_ptr().cast(),
-                            value_bias: layer.value.bias.metal_f16_bits()?.as_ptr().cast(),
-                            attention_output_weight: layer
-                                .attention_output
-                                .weight
-                                .metal_f16_bits()?
-                                .as_ptr()
-                                .cast(),
-                            attention_output_bias: layer
-                                .attention_output
-                                .bias
-                                .metal_f16_bits()?
-                                .as_ptr()
-                                .cast(),
-                            attention_ln_weight: layer
-                                .attention_ln_weight
-                                .metal_f16_bits()?
-                                .as_ptr()
-                                .cast(),
-                            attention_ln_bias: layer
-                                .attention_ln_bias
-                                .metal_f16_bits()?
-                                .as_ptr()
-                                .cast(),
-                            intermediate_weight: layer
-                                .intermediate
-                                .weight
-                                .metal_f16_bits()?
-                                .as_ptr()
-                                .cast(),
-                            intermediate_bias: layer
-                                .intermediate
-                                .bias
-                                .metal_f16_bits()?
-                                .as_ptr()
-                                .cast(),
-                            output_weight: layer.output.weight.metal_f16_bits()?.as_ptr().cast(),
-                            output_bias: layer.output.bias.metal_f16_bits()?.as_ptr().cast(),
-                            output_ln_weight: layer
-                                .output_ln_weight
-                                .metal_f16_bits()?
-                                .as_ptr()
-                                .cast(),
-                            output_ln_bias: layer.output_ln_bias.metal_f16_bits()?.as_ptr().cast(),
-                        })
-                    })
-                    .collect::<Result<_>>()?,
-            };
-            let ffi_dtype = SynapseMpsDType::from(dtype) as i32;
-            if matches!(self.execution.execution, Execution::Explicit) {
-                let package = self.execution.package_path(batch, seq);
-                let load_package = package.as_ref().is_some_and(|path| path.exists());
-                let package_c = package
-                    .as_ref()
-                    .map(|path| CString::new(path.to_string_lossy().as_bytes()))
-                    .transpose()?;
-                let mut prepare_wall_s = 0.0;
-                let mut specialize_wall_s = 0.0;
-                let mut serialize_wall_s = 0.0;
-                let prepare_status = unsafe {
-                    synapse_mps_prepare_encoder(
-                        self.raw.as_ptr(),
-                        batch as u64,
-                        seq as u64,
-                        hidden as u64,
-                        heads as u64,
-                        intermediate as u64,
-                        layers.len() as u64,
-                        layer_norm_eps,
-                        ffi_dtype,
-                        0,
-                        package_c
-                            .as_ref()
-                            .map_or(std::ptr::null(), |path| path.as_ptr()),
-                        i32::from(load_package),
-                        0,
-                        &mut prepare_wall_s,
-                        &mut specialize_wall_s,
-                        &mut serialize_wall_s,
-                    )
-                };
-                if prepare_status != 0 {
-                    bail!(
-                        "MPSGraph encoder preparation failed with status {prepare_status}: {}",
-                        last_error()
-                    );
-                }
-                eprintln!(
-                    "Metal executable {} {}x{}: prepare={prepare_wall_s:.6}s specialize={specialize_wall_s:.6}s serialize={serialize_wall_s:.6}s",
-                    if load_package { "loaded" } else { "compiled" }, batch, seq
-                );
-            }
-            let status = match dtype {
-                Precision::F32 => {
-                    let mut output = vec![0.0f32; hidden_states.len()];
-                    let status = unsafe {
-                        synapse_mps_encoder_forward(
-                            self.raw.as_ptr(),
-                            batch as u64,
-                            seq as u64,
-                            hidden as u64,
-                            heads as u64,
-                            intermediate as u64,
-                            layers.len() as u64,
-                            layer_norm_eps,
-                            ffi_dtype,
-                            hidden_states.as_ptr().cast(),
-                            additive_mask.as_ptr(),
-                            output.as_mut_ptr().cast(),
-                            params.as_ptr(),
-                        )
-                    };
-                    if status == 0 {
-                        hidden_states.copy_from_slice(&output);
-                    }
-                    status
-                }
-                Precision::F16 => {
-                    let input_half = encode_f16_bits(hidden_states);
-                    let mut output_half = vec![0u16; hidden_states.len()];
-                    let status = unsafe {
-                        synapse_mps_encoder_forward(
-                            self.raw.as_ptr(),
-                            batch as u64,
-                            seq as u64,
-                            hidden as u64,
-                            heads as u64,
-                            intermediate as u64,
-                            layers.len() as u64,
-                            layer_norm_eps,
-                            ffi_dtype,
-                            input_half.as_ptr().cast(),
-                            additive_mask.as_ptr(),
-                            output_half.as_mut_ptr().cast(),
-                            params.as_ptr(),
-                        )
-                    };
-                    if status == 0 {
-                        hidden_states.copy_from_slice(&decode_f16_bits(&output_half));
-                    }
-                    status
-                }
-            };
-            if status != 0 {
-                bail!(
-                    "MPSGraph encoder forward failed with status {status}: {}",
-                    last_error()
-                );
-            }
-            Ok(())
-        }
     }
 
     impl Drop for MpsGraphContext {
@@ -951,39 +621,6 @@ mod metal_backend {
             c: *mut c_void,
             cache_rhs: i32,
         ) -> i32;
-        fn synapse_mps_prepare_encoder(
-            context: *mut c_void,
-            batch: u64,
-            seq: u64,
-            hidden: u64,
-            heads: u64,
-            intermediate: u64,
-            layer_count: u64,
-            layer_norm_eps: f32,
-            dtype: i32,
-            optimization_level: i32,
-            package_path: *const c_char,
-            load_package: i32,
-            append_package: i32,
-            prepare_wall_s: *mut f64,
-            specialize_wall_s: *mut f64,
-            serialize_wall_s: *mut f64,
-        ) -> i32;
-        fn synapse_mps_encoder_forward(
-            context: *mut c_void,
-            batch: u64,
-            seq: u64,
-            hidden: u64,
-            heads: u64,
-            intermediate: u64,
-            layer_count: u64,
-            layer_norm_eps: f32,
-            dtype: i32,
-            input: *const c_void,
-            additive_mask: *const f32,
-            output: *mut c_void,
-            layers: *const SynapseMpsEncoderLayerParams,
-        ) -> i32;
         fn synapse_mps_last_error() -> *const c_char;
     }
 }
@@ -992,12 +629,12 @@ mod metal_backend {
 mod metal_backend {
     use anyhow::{bail, Result};
 
-    use super::{BLayout, EncoderLayer, Precision};
+    use super::{BLayout, Precision};
 
     pub struct MpsGraphContext;
 
     impl MpsGraphContext {
-        pub fn new_with_config(_execution: super::MetalExecutionConfig) -> Result<Self> {
+        pub fn new() -> Result<Self> {
             bail!("Metal MPSGraph provider is only available on macOS")
         }
 
@@ -1012,23 +649,6 @@ mod metal_backend {
             _b_layout: BLayout,
             _c: &mut [f32],
             _cache_rhs: bool,
-            _dtype: Precision,
-        ) -> Result<()> {
-            bail!("Metal MPSGraph provider is only available on macOS")
-        }
-
-        #[allow(clippy::too_many_arguments)]
-        pub fn encoder_forward(
-            &mut self,
-            _hidden_states: &mut [f32],
-            _attention_mask: &[u8],
-            _batch: usize,
-            _seq: usize,
-            _hidden: usize,
-            _heads: usize,
-            _intermediate: usize,
-            _layer_norm_eps: f32,
-            _layers: &[EncoderLayer],
             _dtype: Precision,
         ) -> Result<()> {
             bail!("Metal MPSGraph provider is only available on macOS")
@@ -1140,42 +760,6 @@ pub(crate) struct Tensor {
 #[derive(Copy, Clone, Debug)]
 pub(crate) enum TensorDType {
     F32,
-}
-
-#[derive(Clone, Debug)]
-struct ParamVector {
-    values: Vec<f32>,
-    metal_f16_bits: Option<Vec<u16>>,
-}
-
-impl ParamVector {
-    fn load(source: &MappedTensor, precision: Precision) -> Result<Self> {
-        ensure!(
-            source.shape().len() == 1,
-            "expected vector tensor, got {:?}",
-            source.shape()
-        );
-        let values = source.values().into_vec();
-        Ok(Self {
-            metal_f16_bits: matches!(precision, Precision::F16).then(|| encode_f16_bits(&values)),
-            values,
-        })
-    }
-
-    fn len(&self) -> usize {
-        self.values.len()
-    }
-
-    fn as_slice(&self) -> &[f32] {
-        &self.values
-    }
-
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    fn metal_f16_bits(&self) -> Result<&[u16]> {
-        self.metal_f16_bits
-            .as_deref()
-            .context("f16 mirror missing for Metal parameter")
-    }
 }
 
 impl Tensor {
@@ -1306,613 +890,6 @@ pub(crate) fn decode_f16_bits(values: &[u16]) -> Vec<f32> {
         .iter()
         .map(|&value| half::f16::from_bits(value).to_f32())
         .collect()
-}
-
-#[derive(Deserialize)]
-struct BertConfig {
-    hidden_size: usize,
-    intermediate_size: usize,
-    num_hidden_layers: usize,
-    num_attention_heads: usize,
-    vocab_size: usize,
-    max_position_embeddings: usize,
-    #[serde(default = "default_type_vocab_size")]
-    type_vocab_size: usize,
-    #[serde(default = "default_layer_norm_eps")]
-    layer_norm_eps: f32,
-    #[serde(default = "default_hidden_act")]
-    hidden_act: String,
-    #[serde(default)]
-    pad_token_id: u32,
-}
-
-fn default_type_vocab_size() -> usize {
-    2
-}
-
-fn default_layer_norm_eps() -> f32 {
-    1e-12
-}
-
-fn default_hidden_act() -> String {
-    "gelu".to_string()
-}
-
-struct BertModel {
-    config: BertConfig,
-    embeddings: Embeddings,
-    layers: Vec<EncoderLayer>,
-}
-
-struct Embeddings {
-    /// Read row by row from the mapped file.
-    word: MappedTensor,
-    position: Tensor,
-    token_type: Tensor,
-    layer_norm_weight: ParamVector,
-    layer_norm_bias: ParamVector,
-}
-
-struct EncoderLayer {
-    query: Linear,
-    key: Linear,
-    value: Linear,
-    attention_output: Linear,
-    attention_ln_weight: ParamVector,
-    attention_ln_bias: ParamVector,
-    intermediate: Linear,
-    output: Linear,
-    output_ln_weight: ParamVector,
-    output_ln_bias: ParamVector,
-}
-
-struct Linear {
-    weight: Tensor,
-    bias: ParamVector,
-}
-
-impl BertModel {
-    fn load(path: &Path, precision: Precision) -> Result<Self> {
-        let model_root = resolve_model_root(path)?;
-        let config_path = model_root.join("config.json");
-        let config: BertConfig = serde_json::from_str(
-            &fs::read_to_string(&config_path)
-                .with_context(|| format!("read config {}", config_path.display()))?,
-        )
-        .with_context(|| format!("parse config {}", config_path.display()))?;
-        ensure!(
-            config.hidden_act == "gelu" || config.hidden_act == "gelu_new",
-            "unsupported hidden_act {}",
-            config.hidden_act
-        );
-        ensure!(
-            config
-                .hidden_size
-                .is_multiple_of(config.num_attention_heads),
-            "hidden size must divide heads"
-        );
-
-        let checkpoint = Checkpoint::open(&safetensor_files(&model_root, path)?)?;
-        let param = |name: &str| ParamVector::load(checkpoint.get(name)?, precision);
-        let linear = |prefix: &str| -> Result<Linear> {
-            let source = checkpoint.get(&format!("{prefix}.weight"))?;
-            let mut weight = Tensor::new(source.shape().to_vec(), source.values().into_vec())?;
-            if matches!(precision, Precision::F16) {
-                weight.metal_f16_bits = Some(source.f16_bits().into_vec());
-            }
-            let bias = param(&format!("{prefix}.bias"))?;
-            Ok(Linear { weight, bias })
-        };
-        let table = |name: &str| -> Result<Tensor> {
-            let source = checkpoint.get(name)?;
-            Tensor::new(source.shape().to_vec(), source.values().into_vec())
-        };
-        let embeddings = Embeddings {
-            word: checkpoint.get("embeddings.word_embeddings.weight")?.clone(),
-            position: table("embeddings.position_embeddings.weight")?,
-            token_type: table("embeddings.token_type_embeddings.weight")?,
-            layer_norm_weight: param("embeddings.LayerNorm.weight")?,
-            layer_norm_bias: param("embeddings.LayerNorm.bias")?,
-        };
-        ensure!(
-            embeddings.word.shape() == [config.vocab_size, config.hidden_size],
-            "word embedding shape {:?} does not match config",
-            embeddings.word.shape()
-        );
-        ensure!(
-            embeddings.position.dim(0) >= config.max_position_embeddings.min(512),
-            "position embedding table unexpectedly short"
-        );
-        ensure!(
-            embeddings.token_type.dim(0) >= config.type_vocab_size.min(1),
-            "token type embedding table unexpectedly short"
-        );
-
-        let mut layers = Vec::with_capacity(config.num_hidden_layers);
-        for layer_index in 0..config.num_hidden_layers {
-            let prefix = format!("encoder.layer.{layer_index}");
-            layers.push(EncoderLayer {
-                query: linear(&format!("{prefix}.attention.self.query"))?,
-                key: linear(&format!("{prefix}.attention.self.key"))?,
-                value: linear(&format!("{prefix}.attention.self.value"))?,
-                attention_output: linear(&format!("{prefix}.attention.output.dense"))?,
-                attention_ln_weight: param(&format!("{prefix}.attention.output.LayerNorm.weight"))?,
-                attention_ln_bias: param(&format!("{prefix}.attention.output.LayerNorm.bias"))?,
-                intermediate: linear(&format!("{prefix}.intermediate.dense"))?,
-                output: linear(&format!("{prefix}.output.dense"))?,
-                output_ln_weight: param(&format!("{prefix}.output.LayerNorm.weight"))?,
-                output_ln_bias: param(&format!("{prefix}.output.LayerNorm.bias"))?,
-            });
-        }
-
-        Ok(Self {
-            config,
-            embeddings,
-            layers,
-        })
-    }
-
-    fn embed_ids(
-        &self,
-        provider: &mut dyn KernelProvider,
-        sequences: &[Vec<u32>],
-        shape: Option<BatchShape>,
-    ) -> Result<Vec<Vec<f32>>> {
-        let real_batch = sequences.len();
-        ensure!(real_batch > 0, "MiniLM batch must not be empty");
-        ensure!(
-            sequences.iter().all(|ids| !ids.is_empty()),
-            "MiniLM token sequences must not be empty"
-        );
-        let real_seq = sequences.iter().map(Vec::len).max().unwrap_or(1).max(1);
-        let target = shape.unwrap_or(BatchShape {
-            batch: real_batch,
-            seq: real_seq,
-        });
-        ensure!(
-            target.batch >= real_batch && target.seq >= real_seq,
-            "MiniLM target shape {}x{} does not cover input {}x{}",
-            target.batch,
-            target.seq,
-            real_batch,
-            real_seq
-        );
-        let (batch, seq) = (target.batch, target.seq);
-        let mut input_ids = vec![self.config.pad_token_id; batch * seq];
-        let mut attention_mask = vec![0u8; batch * seq];
-        for (row, ids) in sequences.iter().enumerate() {
-            for (col, &id) in ids.iter().enumerate() {
-                input_ids[row * seq + col] = id;
-                attention_mask[row * seq + col] = 1;
-            }
-        }
-
-        let hidden = self.forward(provider, &input_ids, &attention_mask, batch, seq)?;
-        if let Some(mut pooled) = provider.take_pooled_output() {
-            ensure!(
-                pooled.len() == batch
-                    && pooled
-                        .iter()
-                        .all(|row| row.len() == self.config.hidden_size),
-                "provider returned pooled vectors with the wrong shape"
-            );
-            pooled.truncate(real_batch);
-            return Ok(pooled);
-        }
-        let mut pooled = mean_pool_l2(
-            &hidden,
-            &attention_mask,
-            batch,
-            seq,
-            self.config.hidden_size,
-        );
-        pooled.truncate(real_batch);
-        Ok(pooled)
-    }
-
-    fn forward(
-        &self,
-        provider: &mut dyn KernelProvider,
-        input_ids: &[u32],
-        attention_mask: &[u8],
-        batch: usize,
-        seq: usize,
-    ) -> Result<Tensor> {
-        let hidden = self.config.hidden_size;
-        let heads = self.config.num_attention_heads;
-        let rows = batch * seq;
-        let mut x = Tensor::zeros(vec![batch, seq, hidden]);
-
-        for b in 0..batch {
-            for s in 0..seq {
-                let token_id = input_ids[b * seq + s] as usize;
-                ensure!(
-                    token_id < self.config.vocab_size,
-                    "token id {token_id} outside vocab"
-                );
-                ensure!(
-                    s < self.embeddings.position.dim(0),
-                    "position {s} outside position embeddings"
-                );
-                let out = (b * seq + s) * hidden;
-                let row = &mut x.data[out..out + hidden];
-                self.embeddings.word.row(token_id, row);
-                for (h, value) in row.iter_mut().enumerate() {
-                    *value += self.embeddings.position.data[s * hidden + h];
-                    *value += self.embeddings.token_type.data[h];
-                }
-            }
-        }
-        provider.layer_norm(
-            rows,
-            hidden,
-            &mut x.data,
-            self.embeddings.layer_norm_weight.as_slice(),
-            self.embeddings.layer_norm_bias.as_slice(),
-            self.config.layer_norm_eps,
-        )?;
-
-        let mut run = |context: &mut dyn Any| {
-            let context = context
-                .downcast_mut::<MiniLmBlockContext>()
-                .context("MiniLM provider returned the wrong block context type")?;
-            context.last_pooled = context.graph.encoder_forward(
-                &mut x.data,
-                attention_mask,
-                batch,
-                seq,
-                hidden,
-                heads,
-                self.config.intermediate_size,
-                self.config.layer_norm_eps,
-                &self.layers,
-                context.precision,
-            )?;
-            Ok(())
-        };
-        if provider.block_forward(BlockForwardRequest {
-            family: self.family_name(),
-            create_context: new_minilm_block_context,
-            run: &mut run,
-        })? {
-            return Ok(x);
-        }
-
-        encoder_layers_scalar_forward(
-            provider,
-            &mut x.data,
-            attention_mask,
-            batch,
-            seq,
-            hidden,
-            heads,
-            self.config.intermediate_size,
-            self.config.layer_norm_eps,
-            &self.layers,
-        )?;
-        Ok(x)
-    }
-}
-
-impl ModelFamily for BertModel {
-    fn family_name(&self) -> &'static str {
-        "minilm"
-    }
-
-    fn output_dim(&self) -> usize {
-        self.config.hidden_size
-    }
-
-    fn tokenizer_policy(&self) -> FamilyTokenizerPolicy {
-        FamilyTokenizerPolicy {
-            pad_token_id: self.config.pad_token_id,
-            terminal_token_id: None,
-        }
-    }
-
-    fn embed_batch(
-        &self,
-        provider: &mut dyn KernelProvider,
-        sequences: &[Vec<u32>],
-        shape: Option<BatchShape>,
-    ) -> Result<Vec<Vec<f32>>> {
-        self.embed_ids(provider, sequences, shape)
-    }
-}
-
-fn new_minilm_block_context(
-    precision: Precision,
-    execution: MetalExecutionConfig,
-    backend: BlockBackend,
-) -> Result<Box<dyn Any + Send>> {
-    let graph = match backend {
-        BlockBackend::Metal => {
-            MiniLmBlockGraph::Metal(metal_backend::MpsGraphContext::new_with_config(execution)?)
-        }
-    };
-    Ok(Box::new(MiniLmBlockContext {
-        graph,
-        precision,
-        last_pooled: None,
-    }))
-}
-
-enum MiniLmBlockGraph {
-    Metal(metal_backend::MpsGraphContext),
-}
-
-impl MiniLmBlockGraph {
-    #[allow(clippy::too_many_arguments)]
-    fn encoder_forward(
-        &mut self,
-        hidden_states: &mut [f32],
-        attention_mask: &[u8],
-        batch: usize,
-        seq: usize,
-        hidden: usize,
-        heads: usize,
-        intermediate: usize,
-        layer_norm_eps: f32,
-        layers: &[EncoderLayer],
-        precision: Precision,
-    ) -> Result<Option<Vec<Vec<f32>>>> {
-        match self {
-            Self::Metal(graph) => graph
-                .encoder_forward(
-                    hidden_states,
-                    attention_mask,
-                    batch,
-                    seq,
-                    hidden,
-                    heads,
-                    intermediate,
-                    layer_norm_eps,
-                    layers,
-                    precision,
-                )
-                .map(|()| None),
-        }
-    }
-}
-
-struct MiniLmBlockContext {
-    graph: MiniLmBlockGraph,
-    precision: Precision,
-    last_pooled: Option<Vec<Vec<f32>>>,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn encoder_layers_scalar_forward(
-    provider: &mut dyn KernelProvider,
-    hidden_states: &mut [f32],
-    attention_mask: &[u8],
-    batch: usize,
-    seq: usize,
-    hidden: usize,
-    heads: usize,
-    intermediate_size: usize,
-    layer_norm_eps: f32,
-    layers: &[EncoderLayer],
-) -> Result<()> {
-    let rows = batch * seq;
-    let head_dim = hidden / heads;
-    let mut current = hidden_states.to_vec();
-    for layer in layers {
-        let residual = current.clone();
-        let q = layer.query.forward(provider, rows, hidden, &current)?;
-        let k = layer.key.forward(provider, rows, hidden, &current)?;
-        let v = layer.value.forward(provider, rows, hidden, &current)?;
-        let context = self_attention(
-            provider,
-            &q,
-            &k,
-            &v,
-            attention_mask,
-            batch,
-            seq,
-            heads,
-            head_dim,
-        )?;
-        let mut attention_out = layer
-            .attention_output
-            .forward(provider, rows, hidden, &context)?;
-        for (value, residual_value) in attention_out.iter_mut().zip(residual) {
-            *value += residual_value;
-        }
-        provider.layer_norm(
-            rows,
-            hidden,
-            &mut attention_out,
-            layer.attention_ln_weight.as_slice(),
-            layer.attention_ln_bias.as_slice(),
-            layer_norm_eps,
-        )?;
-
-        let residual = attention_out.clone();
-        let mut intermediate =
-            layer
-                .intermediate
-                .forward(provider, rows, hidden, &attention_out)?;
-        for value in &mut intermediate {
-            *value = gelu(*value);
-        }
-        let mut output = layer
-            .output
-            .forward(provider, rows, intermediate_size, &intermediate)?;
-        for (value, residual_value) in output.iter_mut().zip(residual) {
-            *value += residual_value;
-        }
-        provider.layer_norm(
-            rows,
-            hidden,
-            &mut output,
-            layer.output_ln_weight.as_slice(),
-            layer.output_ln_bias.as_slice(),
-            layer_norm_eps,
-        )?;
-        current = output;
-    }
-    hidden_states.copy_from_slice(&current);
-    Ok(())
-}
-
-impl Linear {
-    fn forward(
-        &self,
-        provider: &mut dyn KernelProvider,
-        rows: usize,
-        input: usize,
-        values: &[f32],
-    ) -> Result<Vec<f32>> {
-        let (output, weight_input) = self.weight.matrix_shape()?;
-        ensure!(
-            weight_input == input,
-            "linear input mismatch: weight expects {weight_input}, got {input}"
-        );
-        ensure!(self.bias.len() == output, "linear bias shape mismatch");
-        let bias = self.bias.as_slice();
-        ensure!(values.len() == rows * input, "linear values shape mismatch");
-        let mut out = vec![0.0f32; rows * output];
-        provider.matmul_static_rhs(
-            rows,
-            output,
-            input,
-            values,
-            &self.weight.data,
-            BLayout::RowMajorNkTransposed,
-            &mut out,
-        )?;
-        for row in 0..rows {
-            let start = row * output;
-            for col in 0..output {
-                out[start + col] += bias[col];
-            }
-        }
-        Ok(out)
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn self_attention(
-    provider: &mut dyn KernelProvider,
-    q: &[f32],
-    k: &[f32],
-    v: &[f32],
-    attention_mask: &[u8],
-    batch: usize,
-    seq: usize,
-    heads: usize,
-    head_dim: usize,
-) -> Result<Vec<f32>> {
-    let hidden = heads * head_dim;
-    let mut context = vec![0.0f32; batch * seq * hidden];
-    let scale = 1.0f32 / (head_dim as f32).sqrt();
-
-    let mut q_head = vec![0.0f32; seq * head_dim];
-    let mut k_head = vec![0.0f32; seq * head_dim];
-    let mut v_head = vec![0.0f32; seq * head_dim];
-    let mut scores = vec![0.0f32; seq * seq];
-    let mut ctx_head = vec![0.0f32; seq * head_dim];
-
-    for b in 0..batch {
-        for head in 0..heads {
-            for s in 0..seq {
-                let source = (b * seq + s) * hidden + head * head_dim;
-                let dest = s * head_dim;
-                q_head[dest..dest + head_dim].copy_from_slice(&q[source..source + head_dim]);
-                k_head[dest..dest + head_dim].copy_from_slice(&k[source..source + head_dim]);
-                v_head[dest..dest + head_dim].copy_from_slice(&v[source..source + head_dim]);
-            }
-
-            provider.matmul(
-                seq,
-                seq,
-                head_dim,
-                &q_head,
-                &k_head,
-                BLayout::RowMajorNkTransposed,
-                &mut scores,
-            )?;
-            for query_pos in 0..seq {
-                let row_start = query_pos * seq;
-                let row = &mut scores[row_start..row_start + seq];
-                for key_pos in 0..seq {
-                    row[key_pos] *= scale;
-                    if attention_mask[b * seq + key_pos] == 0 {
-                        row[key_pos] = -10_000.0;
-                    }
-                }
-                softmax(row);
-            }
-
-            provider.matmul(
-                seq,
-                head_dim,
-                seq,
-                &scores,
-                &v_head,
-                BLayout::RowMajorKn,
-                &mut ctx_head,
-            )?;
-            for s in 0..seq {
-                let source = s * head_dim;
-                let dest = (b * seq + s) * hidden + head * head_dim;
-                context[dest..dest + head_dim]
-                    .copy_from_slice(&ctx_head[source..source + head_dim]);
-            }
-        }
-    }
-    Ok(context)
-}
-
-fn softmax(row: &mut [f32]) {
-    let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let mut sum = 0.0f32;
-    for value in row.iter_mut() {
-        *value = (*value - max).exp();
-        sum += *value;
-    }
-    let inv_sum = 1.0 / sum.max(1e-20);
-    for value in row {
-        *value *= inv_sum;
-    }
-}
-
-fn gelu(value: f32) -> f32 {
-    0.5 * value * (1.0 + libm::erff(value * std::f32::consts::FRAC_1_SQRT_2))
-}
-
-fn mean_pool_l2(
-    hidden: &Tensor,
-    attention_mask: &[u8],
-    batch: usize,
-    seq: usize,
-    hidden_size: usize,
-) -> Vec<Vec<f32>> {
-    let mut vectors = Vec::with_capacity(batch);
-    for b in 0..batch {
-        let mut vector = vec![0.0f32; hidden_size];
-        let mut count = 0.0f32;
-        for s in 0..seq {
-            if attention_mask[b * seq + s] == 1 {
-                count += 1.0;
-                let start = (b * seq + s) * hidden_size;
-                for (value, hidden_value) in vector
-                    .iter_mut()
-                    .zip(&hidden.data[start..start + hidden_size])
-                {
-                    *value += *hidden_value;
-                }
-            }
-        }
-        let denom = count.max(1.0);
-        for value in &mut vector {
-            *value /= denom;
-        }
-        normalize_l2(&mut vector);
-        vectors.push(vector);
-    }
-    vectors
 }
 
 pub(crate) fn normalize_l2(vector: &mut [f32]) {

@@ -96,11 +96,37 @@ def test_score_task_matches_pytrec_eval_and_hand_computed_ndcg(tmp_path: Path) -
     assert report["task"] == "toy"
     assert report["n_corpus"] == 3
     assert report["n_queries"] == 3
-    ndcg = cast(float, report["ndcg_at_10"])
-    recall = cast(float, report["recall_at_10"])
-    mrr = cast(float, report["mrr_at_10"])
+    ndcg = cast(float, report["ndcg_at_2"])
+    recall = cast(float, report["recall_at_2"])
+    mrr = cast(float, report["mrr_at_2"])
 
     assert math.isclose(ndcg, expected_ndcg, rel_tol=0, abs_tol=1e-9)
     assert math.isclose(ndcg, hand_ndcg, rel_tol=0, abs_tol=1e-9)
     assert math.isclose(recall, expected_recall, rel_tol=0, abs_tol=1e-9)
     assert math.isclose(mrr, expected_mrr, rel_tol=0, abs_tol=1e-9)
+
+
+def test_score_task_labels_metrics_at_the_requested_cutoff(tmp_path: Path) -> None:
+    corpus = tmp_path / "corpus.jsonl"
+    queries = tmp_path / "queries.jsonl"
+    qrels = tmp_path / "qrels.tsv"
+    write_jsonl(
+        corpus,
+        [
+            {"id": "first", "vec": [1.0, 0.0]},
+            {"id": "second", "vec": [0.6, 0.8]},
+            {"id": "relevant", "vec": [0.0, 1.0]},
+        ],
+    )
+    write_jsonl(queries, [{"id": "q", "vec": [1.0, 0.0]}])
+    write_qrels(qrels, [("q", "relevant", 1)])
+
+    at_two = score_task(corpus_vectors_path=corpus, query_vectors_path=queries, qrels_path=qrels, k=2)
+    at_ten = score_task(corpus_vectors_path=corpus, query_vectors_path=queries, qrels_path=qrels, k=10)
+    metadata = {"task", "n_queries", "n_corpus"}
+    assert set(at_two) - metadata == {"ndcg_at_2", "recall_at_2", "mrr_at_2"}
+    assert set(at_ten) - metadata == {"ndcg_at_10", "recall_at_10", "mrr_at_10"}
+    assert at_two["ndcg_at_2"] == at_two["recall_at_2"] == at_two["mrr_at_2"] == 0.0
+    assert at_ten["ndcg_at_10"] == 0.5
+    assert at_ten["recall_at_10"] == 1.0
+    assert at_ten["mrr_at_10"] == 1.0 / 3.0

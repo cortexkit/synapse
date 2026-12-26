@@ -145,8 +145,10 @@ addressed to module `synapse`) and return its JSON body
 repository's `subc_call --module synapse --method {method} --params {params}` with
 an explicit connection file. The adapter issues `embed.batch`, waits for durable
 jobs through `embed.result`, fetches every result page, and issues `rerank.score`
-for each split. It pins `required_fingerprint`, verifies actual inline/job routing
-and scores/vector counts, and includes job completion/delivery in elapsed time.
+for each split. Each embedding sample uses a fresh `request_key` and fresh item
+ids so that repeats measure inference rather than reusing checkpointed results.
+The adapter pins `required_fingerprint`, verifies actual inline/job routing and
+scores/vector counts, and includes job completion/delivery in elapsed time.
 The controller handles load/cache/parity/telemetry as above. Its `load` response
 uses the same binding fields; owned profiles need not have competitor cap fields.
 

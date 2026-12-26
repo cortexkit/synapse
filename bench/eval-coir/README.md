@@ -98,6 +98,7 @@ uv run score.py \
 ```
 
 `score.py` performs exact brute-force cosine retrieval with NumPy and scores the top results offline with `pytrec_eval`. No network access is needed at score time.
+The metric names use the cutoff passed via `--k` (default: 10).
 
 Example report:
 

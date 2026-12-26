@@ -4,7 +4,6 @@
 
 ```
 bench/                      benchmarks and reference data
-  campaign/                 sandboxed campaign controllers, their fixtures and tests
   data/                     prompt sets and corpus inputs for bench runs
   eval-coir/                CoIR retrieval and rerank quality scoring (Python)
   fixtures/                 shared bench fixtures
@@ -85,10 +84,6 @@ it, add a subcommand in `crates/synapse-opctl/src/lib.rs`.
 or runs under `bench/rig`; Python or JS lanes carry their own manifest. Emit the
 `LaneResult` schema from `bench/harness/src/results.rs` and add the run to
 `bench/run-matrix.sh` (and `bench/run-night.sh` if it belongs in the nightly set).
-
-**New campaign harness.** Add a controller script `bench/campaign/<name>-harness.sh`
-with its pinned fixtures beside it, following the existing controllers and
-`bench/campaign/README.md`. Tests for controllers go in `bench/campaign/tests/`.
 
 **Tests.** Unit tests go in `#[cfg(test)]` modules or a `*_tests.rs` file beside the
 source. Integration tests go in the crate's `tests/` directory (for the module,

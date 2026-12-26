@@ -719,7 +719,7 @@ fn models_list_rows_carry_all_contract_fields_matching_enforced_sources() {
             .to_string(),
     );
 
-    let mut metal_engine = OwnedMetalEmbedEngine::new(OwnedFamily::MiniLm, OwnedDType::F16);
+    let mut metal_engine = OwnedMetalEmbedEngine::new(OwnedFamily::GteModernBert, OwnedDType::F16);
     let metal_loaded = metal_engine.insert_test_model(
         "owned-metal:test:0".to_string(),
         384,

@@ -330,9 +330,7 @@ def score_task(
     metrics = evaluate_run(qrels=qrels, run=run, ranked_doc_ids=ranked_doc_ids, k=k)
     return {
         "task": infer_task_label(qrels_path),
-        "ndcg_at_10": metrics[f"ndcg_at_{k}"],
-        "recall_at_10": metrics[f"recall_at_{k}"],
-        "mrr_at_10": metrics[f"mrr_at_{k}"],
+        **metrics,
         "n_queries": len(query_vectors.ids),
         "n_corpus": len(corpus_vectors.ids),
     }

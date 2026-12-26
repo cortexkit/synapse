@@ -10,7 +10,7 @@ use anyhow::{bail, ensure, Context, Result};
 use safetensors::tensor::{Dtype as SafeDtype, SafeTensors};
 use serde::Deserialize;
 
-use crate::cuda::{MiniLmContext, ModernBertContext, Qwen3Context};
+use crate::cuda::{ModernBertContext, Qwen3Context};
 use crate::{encode_f16_bits, Precision};
 
 #[derive(Clone, Debug)]
@@ -37,37 +37,6 @@ impl Tensor {
         );
         Ok(self.data)
     }
-}
-
-#[derive(Clone)]
-pub(crate) struct Linear {
-    pub(crate) weight: Vec<f32>,
-    pub(crate) bias: Vec<f32>,
-}
-
-#[derive(Clone)]
-pub(crate) struct MiniLmLayer {
-    pub(crate) query: Linear,
-    pub(crate) key: Linear,
-    pub(crate) value: Linear,
-    pub(crate) attention_output: Linear,
-    pub(crate) attention_norm: Linear,
-    pub(crate) intermediate: Linear,
-    pub(crate) output: Linear,
-    pub(crate) output_norm: Linear,
-}
-
-pub(crate) struct MiniLmModel {
-    pub(crate) hidden: usize,
-    heads: usize,
-    intermediate: usize,
-    epsilon: f32,
-    pad_token_id: u32,
-    word_embeddings: Tensor,
-    position_embeddings: Tensor,
-    token_type_embeddings: Tensor,
-    embedding_norm: Linear,
-    layers: Vec<MiniLmLayer>,
 }
 
 #[derive(Clone)]
@@ -323,143 +292,6 @@ const QWEN3_FINAL_NORM: &str = "norm.weight";
 
 fn family_layer_tensor_name(index: usize, name: &str) -> String {
     format!("layers.{index}.{name}.weight")
-}
-
-#[derive(Deserialize)]
-struct BertConfig {
-    hidden_size: usize,
-    intermediate_size: usize,
-    num_hidden_layers: usize,
-    num_attention_heads: usize,
-    vocab_size: usize,
-    #[serde(default = "default_layer_norm_eps")]
-    layer_norm_eps: f32,
-    #[serde(default = "default_hidden_act")]
-    hidden_act: String,
-    #[serde(default)]
-    pad_token_id: u32,
-}
-
-fn default_layer_norm_eps() -> f32 {
-    1e-12
-}
-fn default_hidden_act() -> String {
-    "gelu".to_owned()
-}
-
-impl MiniLmModel {
-    pub(crate) fn load(path: &Path) -> Result<Self> {
-        let root = resolve_model_root(path)?;
-        let config: BertConfig =
-            serde_json::from_str(&fs::read_to_string(root.join("config.json"))?)?;
-        ensure!(config.hidden_act == "gelu" || config.hidden_act == "gelu_new");
-        ensure!(config.hidden_size % config.num_attention_heads == 0);
-        let tensors = load_safetensor_map(&root, path)?;
-        let word_embeddings = get_tensor(&tensors, "embeddings.word_embeddings.weight")?.load()?;
-        let position_embeddings =
-            get_tensor(&tensors, "embeddings.position_embeddings.weight")?.load()?;
-        let token_type_embeddings =
-            get_tensor(&tensors, "embeddings.token_type_embeddings.weight")?.load()?;
-        let embedding_norm = Linear {
-            weight: take_vector(&tensors, "embeddings.LayerNorm.weight")?,
-            bias: take_vector(&tensors, "embeddings.LayerNorm.bias")?,
-        };
-        ensure!(word_embeddings.shape == vec![config.vocab_size, config.hidden_size]);
-        let mut layers = Vec::with_capacity(config.num_hidden_layers);
-        for index in 0..config.num_hidden_layers {
-            let prefix = format!("encoder.layer.{index}");
-            let linear = |name: &str| -> Result<Linear> {
-                Ok(Linear {
-                    weight: take_matrix(&tensors, &format!("{prefix}.{name}.weight"))?,
-                    bias: take_vector(&tensors, &format!("{prefix}.{name}.bias"))?,
-                })
-            };
-            layers.push(MiniLmLayer {
-                query: linear("attention.self.query")?,
-                key: linear("attention.self.key")?,
-                value: linear("attention.self.value")?,
-                attention_output: linear("attention.output.dense")?,
-                attention_norm: Linear {
-                    weight: take_vector(
-                        &tensors,
-                        &format!("{prefix}.attention.output.LayerNorm.weight"),
-                    )?,
-                    bias: take_vector(
-                        &tensors,
-                        &format!("{prefix}.attention.output.LayerNorm.bias"),
-                    )?,
-                },
-                intermediate: linear("intermediate.dense")?,
-                output: linear("output.dense")?,
-                output_norm: Linear {
-                    weight: take_vector(&tensors, &format!("{prefix}.output.LayerNorm.weight"))?,
-                    bias: take_vector(&tensors, &format!("{prefix}.output.LayerNorm.bias"))?,
-                },
-            });
-        }
-        Ok(Self {
-            hidden: config.hidden_size,
-            heads: config.num_attention_heads,
-            intermediate: config.intermediate_size,
-            epsilon: config.layer_norm_eps,
-            pad_token_id: config.pad_token_id,
-            word_embeddings,
-            position_embeddings,
-            token_type_embeddings,
-            embedding_norm,
-            layers,
-        })
-    }
-
-    pub(crate) fn embed(
-        &self,
-        context: &mut MiniLmContext,
-        sequences: &[Vec<u32>],
-    ) -> Result<Vec<Vec<f32>>> {
-        let real_batch = sequences.len();
-        ensure!(real_batch > 0 && sequences.iter().all(|ids| !ids.is_empty()));
-        let seq = sequences.iter().map(Vec::len).max().unwrap_or(1);
-        ensure!(seq <= self.position_embeddings.shape[0]);
-        let mut hidden = vec![0.0; real_batch * seq * self.hidden];
-        let (_, mask, _) = pad_batch(sequences, self.pad_token_id)?;
-        for (row, ids) in sequences.iter().enumerate() {
-            for (position, &token) in ids.iter().enumerate() {
-                let token = token as usize;
-                ensure!(token < self.word_embeddings.shape[0]);
-                let destination = (row * seq + position) * self.hidden;
-                for feature in 0..self.hidden {
-                    hidden[destination + feature] = self.word_embeddings.data
-                        [token * self.hidden + feature]
-                        + self.position_embeddings.data[position * self.hidden + feature]
-                        + self.token_type_embeddings.data[feature];
-                }
-            }
-        }
-        layer_norm(
-            &mut hidden,
-            real_batch * seq,
-            self.hidden,
-            &self.embedding_norm.weight,
-            &self.embedding_norm.bias,
-            self.epsilon,
-        );
-        let output = context.forward(
-            &encode_f16_bits(&hidden),
-            &mask,
-            real_batch,
-            seq,
-            self.hidden,
-            self.heads,
-            self.intermediate,
-            self.epsilon,
-            &self.layers,
-        )?;
-        Ok(output)
-    }
-
-    pub(crate) fn pad_token_id(&self) -> u32 {
-        self.pad_token_id
-    }
 }
 
 #[derive(Deserialize)]

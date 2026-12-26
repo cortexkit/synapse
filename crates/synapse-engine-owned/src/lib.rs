@@ -65,7 +65,6 @@ pub(crate) fn embed_profile_enabled() -> bool {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ModelFamily {
-    MiniLm,
     GteModernBert,
     Qwen3,
 }
@@ -74,7 +73,6 @@ impl ModelFamily {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::MiniLm => "minilm",
             Self::GteModernBert => "gte-modernbert",
             Self::Qwen3 => "qwen3-0.6b",
         }
@@ -82,7 +80,6 @@ impl ModelFamily {
 
     pub fn parse(value: &str) -> Result<Self, OwnedEngineError> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "minilm" | "all-minilm-l6-v2" => Ok(Self::MiniLm),
             "gte-modernbert" | "modernbert" => Ok(Self::GteModernBert),
             "qwen3" | "qwen3-0.6b" | "qwen3-embedding-0.6b" => Ok(Self::Qwen3),
             other => Err(OwnedEngineError::UnsupportedFamily(other.to_string())),
@@ -92,7 +89,7 @@ impl ModelFamily {
     #[must_use]
     pub const fn recommended_dtype(self) -> OwnedDType {
         match self {
-            Self::MiniLm | Self::Qwen3 => OwnedDType::F16,
+            Self::Qwen3 => OwnedDType::F16,
             Self::GteModernBert => OwnedDType::F32,
         }
     }
@@ -148,9 +145,7 @@ pub fn detect_family(model_dir: impl AsRef<Path>) -> Result<ModelFamily, OwnedEn
         .get("model_type")
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
-    if model_type == "bert" {
-        Ok(ModelFamily::MiniLm)
-    } else if model_type == "modernbert" {
+    if model_type == "modernbert" {
         Ok(ModelFamily::GteModernBert)
     } else if model_type.starts_with("qwen3") {
         Ok(ModelFamily::Qwen3)
@@ -574,7 +569,7 @@ impl OwnedMetalEmbedEngine {
         let mut family = if let Some((_, _, model)) = &catalog_model {
             runtime::load_catalog_family(&model_path, model)
         } else {
-            runtime::load_model_family(&model_path, precision(self.dtype))
+            runtime::load_model_family(&model_path)
         }
         .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?;
         let policy = family.tokenizer_policy();
@@ -1438,20 +1433,16 @@ mod tests {
             assert_eq!(BUCKET_POLICY_VERSION, runtime::BUCKET_POLICY_VERSION);
             assert_eq!(GRAPH_REVISION, runtime::GRAPH_REVISION);
         }
-        let minilm_f16 = engine_identity(ModelFamily::MiniLm, OwnedDType::F16);
-        let minilm_f32 = engine_identity(ModelFamily::MiniLm, OwnedDType::F32);
+        let gte_f16 = engine_identity(ModelFamily::GteModernBert, OwnedDType::F16);
+        let gte_f32 = engine_identity(ModelFamily::GteModernBert, OwnedDType::F32);
         let qwen_f16 = engine_identity(ModelFamily::Qwen3, OwnedDType::F16);
-        assert_ne!(minilm_f16, minilm_f32);
-        assert_ne!(minilm_f16, qwen_f16);
+        assert_ne!(gte_f16, gte_f32);
+        assert_ne!(gte_f16, qwen_f16);
         assert_eq!(
-            minilm_f16.build_flags["graph_revision"],
+            gte_f16.build_flags["graph_revision"],
             GRAPH_REVISION.to_string()
         );
-        for family in [
-            ModelFamily::MiniLm,
-            ModelFamily::GteModernBert,
-            ModelFamily::Qwen3,
-        ] {
+        for family in [ModelFamily::GteModernBert, ModelFamily::Qwen3] {
             assert_eq!(
                 engine_identity(family, family.recommended_dtype()).build_flags["bucket_policy"],
                 "v2"
@@ -1476,7 +1467,6 @@ mod tests {
                 "gte-modernbert",
             ),
             (ModelFamily::Qwen3, OwnedDType::F16, "qwen3-0.6b"),
-            (ModelFamily::MiniLm, OwnedDType::F16, "minilm"),
         ] {
             let identity = engine_identity(family, dtype);
             assert_eq!(identity.engine, "owned-metal");
@@ -1548,7 +1538,6 @@ mod tests {
         for (family, dtype) in [
             (gte, OwnedDType::F32),
             (ModelFamily::Qwen3, OwnedDType::F16),
-            (ModelFamily::MiniLm, OwnedDType::F16),
         ] {
             assert!(ProjectionDtype::from_config(&config(Some("f16")), family, dtype).is_err());
         }
@@ -1557,7 +1546,6 @@ mod tests {
 
     #[test]
     fn recommendations_match_certified_serving_profiles() {
-        assert_eq!(ModelFamily::MiniLm.recommended_dtype(), OwnedDType::F16);
         assert_eq!(
             ModelFamily::GteModernBert.recommended_dtype(),
             OwnedDType::F32
@@ -1603,7 +1591,7 @@ mod tests {
         let newer_graph = key(current_graph + 1, current_policy, model, "f16", "26A428");
         let newer_policy = key(current_graph, current_policy + 1, model, "f16", "26A428");
         let other_family = cache_root.join(package_key_name(
-            "minilm",
+            ModelFamily::Qwen3.as_str(),
             current_graph,
             current_policy,
             model,

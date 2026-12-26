@@ -699,7 +699,7 @@ Nothing else changes: no new request, no HELLO field, no
 The worker needs one function from the vendored binding: whether aned holds a
 graph's program. The binding already has `compiled_model_exists` on the
 in-memory model, so the new function is a small wrapper next to
-`program_identifier`. `VENDORED.md` and the harness pin are updated to match.
+`program_identifier`. `VENDORED.md` and the binding checksum record the change.
 
 ### 7.3 A cached load that compiles after all
 
