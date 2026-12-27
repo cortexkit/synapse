@@ -547,8 +547,7 @@ async fn media_declaration_selection_and_five_states() {
         .unwrap()
         .to_string();
     assert_eq!(done(&state, &id).await["status"], "done");
-    drop(state);
-    fs::remove_dir_all(root).unwrap();
+    cleanup(root, state).await;
     let (root, mut state) = fixture("media-no-backend", false);
     let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
     runtime.backends.set_runnable([]);
@@ -560,8 +559,7 @@ async fn media_declaration_selection_and_five_states() {
             .0["code"],
         "unsupported"
     );
-    drop(state);
-    fs::remove_dir_all(root).unwrap();
+    cleanup(root, state).await;
 }
 
 #[tokio::test]
@@ -707,8 +705,7 @@ async fn media_replay_is_principal_scoped_and_checks_raw_members_before_validati
         "done"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-    drop(state);
-    fs::remove_dir_all(root).unwrap();
+    cleanup(root, state).await;
 }
 async fn done_as(state: &Arc<ModuleState>, owner: &str, id: &str) -> Value {
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -802,8 +799,7 @@ async fn media_queue_bound_cancel_drains_and_keeps_one_owner_per_lane() {
     );
     assert_eq!(started.load(Ordering::SeqCst), 1);
     drop(_drained);
-    drop(state);
-    fs::remove_dir_all(root).unwrap();
+    cleanup(root, state).await;
 }
 
 #[tokio::test]
@@ -953,8 +949,7 @@ async fn media_audio_options_upload_capacity_permissions_retention_and_restart()
             .count(),
         0
     );
-    drop(state);
-    fs::remove_dir_all(root).unwrap();
+    cleanup(root, state).await;
 }
 
 #[tokio::test]
@@ -1031,8 +1026,7 @@ async fn media_observation_pages_reassemble_and_unload_releases_cached_host() {
     );
     assert_eq!(result["state"], "unloaded");
     assert_eq!(dropped.load(Ordering::SeqCst), 1);
-    drop(state);
-    fs::remove_dir_all(root).unwrap();
+    cleanup(root, state).await;
 }
 
 #[tokio::test]
@@ -1140,8 +1134,7 @@ async fn media_restart_fails_only_nonterminal_work_and_retains_objects_for_one_h
             .count(),
         0
     );
-    drop(state);
-    fs::remove_dir_all(root).unwrap();
+    cleanup(root, state).await;
 }
 
 #[tokio::test]
@@ -1176,8 +1169,7 @@ async fn media_large_result_is_a_retained_checksummed_object() {
         all.extend(STANDARD.decode(part["data"].as_str().unwrap()).unwrap());
     }
     assert_eq!(all, expected);
-    drop(state);
-    fs::remove_dir_all(root).unwrap();
+    cleanup(root, state).await;
 }
 
 #[cfg(unix)]
@@ -1336,8 +1328,7 @@ async fn media_quarantine_never_falls_back_and_submit_does_not_store() {
         0
     );
     unload(&state.runtime, None, false, ()).await.unwrap();
-    drop(state);
-    fs::remove_dir_all(root).unwrap();
+    cleanup(root, state).await;
 }
 
 #[tokio::test]
@@ -1419,6 +1410,5 @@ async fn media_decoded_duration_overflow_fails_accepted_job_without_loading_engi
             .host
             .is_none()
     );
-    drop(state);
-    fs::remove_dir_all(root).unwrap();
+    cleanup(root, state).await;
 }
