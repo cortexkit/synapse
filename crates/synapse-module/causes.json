@@ -219,12 +219,11 @@
     {
       "code": "model_paused",
       "group": "wait",
-      "about": "The models on the Mac's Neural Engine are paused for a while, by the person or by a test. They go on by themselves at `until`, or when the person ends the pause.",
+      "about": "The models on the Mac's Neural Engine are paused for a while, by the person or by a test. They go on by themselves at `until`, or earlier when the person ends the pause.",
       "values": [
         {
           "name": "until",
-          "type": "time",
-          "optional": true
+          "type": "time"
         }
       ]
     },

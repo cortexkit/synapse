@@ -149,12 +149,8 @@ pub(crate) fn model_getting_ready(model: Option<Model>, left: Option<u64>) -> Ca
     )
 }
 
-pub(crate) fn model_paused(until: Option<u64>) -> Cause {
-    optional(
-        Cause::new("model_paused", "wait"),
-        "until",
-        until.filter(in_wire_range).map(Value::time),
-    )
+pub(crate) fn model_paused(until: u64) -> Cause {
+    Cause::new("model_paused", "wait").with_value("until", Value::time(until))
 }
 
 pub(crate) fn model_resting(model: Option<Model>, until: Option<u64>) -> Cause {

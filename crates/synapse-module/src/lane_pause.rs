@@ -122,7 +122,7 @@ fn refusal(runtime: &RuntimeState, lane: &str, pause: &Pause) -> WireOperationEr
         .with_details(serde_json::from_value(details).expect("details object")),
         "Neural Engine lane is paused; retry later",
     )
-    .because(causes::model_paused(Some(pause.until_ms)))
+    .because(causes::model_paused(pause.until_ms))
 }
 
 /// Refuse work on a paused lane without loading a model, and without choosing
