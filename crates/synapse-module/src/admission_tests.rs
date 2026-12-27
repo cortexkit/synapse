@@ -72,6 +72,7 @@ async fn failing_admitted_embed_and_rerank_log_closing_perf_lines() {
         .await;
         let result = response_result(outcome, method);
         assert_eq!(result["error"]["code"], "queue_full", "{method}: {result}");
+        crate::cause_baseline_tests::assert_reply(method, result.clone());
         let captured = String::from_utf8(bytes.lock().unwrap().clone()).unwrap();
         // A failed job must still close its log record: some line after
         // admission names the job and the lane it ran on.

@@ -1,0 +1,11 @@
+{
+  "name": "media-job-crashed",
+  "response": {
+    "failure": {
+      "class": "transient",
+      "code": "engine_crashed",
+      "message": "engine_crashed",
+      "retry_after_ms": 1000
+    }
+  }
+}

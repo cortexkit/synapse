@@ -229,6 +229,7 @@ async fn a_failed_download_continues_with_the_next_request() {
     assert_eq!(error["code"], "download_failed", "{error}");
     assert_eq!(error["details"]["http_status"], 403, "{error}");
     assert_eq!(error["details"]["file"], LAST, "{error}");
+    crate::cause_baseline_tests::assert_reply("download-refused", json!({"error": error}));
     assert_eq!(fs::read(fixture.partial(LAST)).unwrap().len(), 10);
 
     let again = fixture.download(GTE, "two").await;

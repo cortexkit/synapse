@@ -1,0 +1,21 @@
+{
+  "name": "remove-in-use",
+  "response": {
+    "error": {
+      "class": "permanent",
+      "code": "model_in_use",
+      "details": {
+        "catalog_id": "gte-modernbert-base",
+        "holders": [
+          {
+            "kind": "request",
+            "lease_id": "gte-modernbert-base-metal"
+          }
+        ]
+      },
+      "message": "gte-modernbert-base is still working; remove it again when that work has finished",
+      "safe_to_retry_same_request": false
+    },
+    "module_generation": 1
+  }
+}

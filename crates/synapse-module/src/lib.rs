@@ -19,6 +19,8 @@ mod catalog;
 mod catalog_default;
 mod catalog_migration;
 mod catalog_probe;
+#[cfg(test)]
+mod cause_baseline_tests;
 mod diagnostics_findings;
 mod doctor;
 pub use doctor::run as run_doctor;

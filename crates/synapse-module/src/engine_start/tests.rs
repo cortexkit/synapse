@@ -129,6 +129,10 @@ async fn refusals_follow_the_attempts_and_a_newer_store_is_never_retried() {
     let health = startup.health();
     assert_eq!(health.status, HealthStatus::Failing);
     assert_eq!(health.summary.as_deref(), Some(message.as_str()));
+    crate::cause_baseline_tests::assert_reply(
+        "start-disk-full",
+        json!({"code":code,"message":message,"detail":refusal,"health":health}),
+    );
 
     // Close to the next attempt and during it the caller may simply ask again,
     // while health keeps the reason until an attempt succeeds.

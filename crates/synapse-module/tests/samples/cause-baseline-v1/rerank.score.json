@@ -1,0 +1,13 @@
+{
+  "name": "rerank.score",
+  "response": {
+    "error": {
+      "class": "transient",
+      "code": "queue_full",
+      "message": "inline embedding executor is closed",
+      "retry_after_ms": 100,
+      "safe_to_retry_same_request": true
+    },
+    "module_generation": 1
+  }
+}

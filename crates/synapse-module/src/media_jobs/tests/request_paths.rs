@@ -472,6 +472,10 @@ async fn media_job_whose_engine_panics_ends_as_failed() {
     assert_eq!(status["status"], "failed");
     assert_eq!(status["failure"]["code"], "engine_crashed");
     assert_eq!(status["failure"]["class"], "transient");
+    crate::cause_baseline_tests::assert_reply(
+        "media-job-crashed",
+        json!({"failure": status["failure"]}),
+    );
     cleanup(root, state).await;
 }
 

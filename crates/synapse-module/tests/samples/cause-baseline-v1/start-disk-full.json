@@ -1,0 +1,16 @@
+{
+  "name": "start-disk-full",
+  "response": {
+    "code": "start_failed",
+    "detail": {
+      "class": "transient",
+      "retry_after_ms": 30000
+    },
+    "health": {
+      "detail": "start_failed",
+      "status": "failing",
+      "summary": "The Local AI Engine can't start because the disk is full. It tries again by itself."
+    },
+    "message": "The Local AI Engine can't start because the disk is full. It tries again by itself."
+  }
+}
