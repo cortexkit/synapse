@@ -32,6 +32,7 @@ fn omitted_embed_model_uses_installed_runnable_lanes() {
     let missing = resolve(None, None).unwrap_err();
     assert_eq!(missing.code, "model_not_installed");
     let details = missing.details.unwrap();
+    crate::cause_baseline_tests::assert_causes(&details, &["no_model_for_task"]);
     assert_eq!(details["catalog_id"], QWEN_EMBED);
     assert_eq!(details["download_op"], "models.download");
 

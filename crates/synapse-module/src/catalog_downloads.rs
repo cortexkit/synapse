@@ -120,7 +120,8 @@ pub(crate) async fn models_download(state: Arc<ModuleState>, params: Value) -> H
         let state = state.clone();
         catalog_download_blocking(move || {
             let admission =
-                admit_catalog_download(&state, &params.catalog_id, params.request_key.as_deref())?;
+                admit_catalog_download(&state, &params.catalog_id, params.request_key.as_deref())
+                    .map_err(WireOperationError::before_start)?;
             let response = download_status_payload(&state, admission.record(), false);
             start_admitted_catalog_download(state, admission);
             Ok(response)
@@ -284,29 +285,46 @@ pub(crate) fn catalog_backend_unavailable(
     entry: &catalog::CatalogEntry,
     selected: Option<&catalog::CatalogBackend>,
 ) -> WireOperationError {
-    let backends = entry
-        .backends
-        .iter()
-        .filter(|b| selected.is_none_or(|s| s.selector() == b.selector()))
-        .map(|b| {
-            let refusal = catalog_lane_backend_reason(
-                &state.runtime,
-                entry,
-                b,
-                synapse_core::Platform::current(),
-            );
-            let mut row = json!({"backend":b.backend,"reason":refusal.as_ref().map(|r| r.code)});
-            if let Some(refusal) = refusal.filter(|r| !r.details.is_empty()) {
-                row["reason_details"] = json!(refusal.details);
-            }
-            row
-        })
-        .collect::<Vec<_>>();
-    catalog_wire_error(
+    let mut best = None;
+    let mut any_runnable = false;
+    let mut no_usable_gpu = !entry.backends.is_empty();
+    let mut backends = Vec::new();
+    for b in &entry.backends {
+        let refusal = catalog_lane_backend_reason(
+            &state.runtime,
+            entry,
+            b,
+            synapse_core::Platform::current(),
+        );
+        any_runnable |= refusal.is_none();
+        no_usable_gpu &= refusal
+            .as_ref()
+            .is_some_and(CatalogLaneRefusal::proves_no_usable_gpu);
+        if let Some(fact) = refusal.as_ref().and_then(|refusal| refusal.fact) {
+            best = Some(best.map_or(fact, |old| std::cmp::min(old, fact)));
+        }
+        if selected.is_some_and(|s| s.selector() != b.selector()) {
+            continue;
+        }
+        let mut row = json!({"backend":b.backend,"reason":refusal.as_ref().map(|r| r.code)});
+        if let Some(refusal) = refusal.filter(|r| !r.details.is_empty()) {
+            row["reason_details"] = json!(refusal.details);
+        }
+        backends.push(row);
+    }
+    let error = catalog_wire_error(
         "backend_unavailable",
         json!({"catalog_id":entry.id,"lane_id":selected.map(|b| b.lane_id(&entry.id)),"backends":backends}),
         "no selected catalog backend is runnable here",
-    )
+    );
+    match best
+        .filter(|_| !any_runnable)
+        .and_then(|fact| fact.cause(Some(entry.into())))
+    {
+        Some(cause) => error.because(cause),
+        None if no_usable_gpu => error.because(causes::no_usable_gpu()),
+        None => error,
+    }
 }
 pub(crate) fn catalog_artifact_error(
     file: &catalog::CatalogFile,

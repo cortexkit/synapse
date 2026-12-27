@@ -39,8 +39,9 @@ fn a_full_disk_is_never_reported_as_a_loading_or_damaged_or_crashed_model() {
 #[test]
 fn a_download_that_cannot_fit_is_refused_with_both_numbers() {
     let folder = tempfile::tempdir().unwrap();
-    ensure_space(folder.path(), 1).unwrap();
-    let error = ensure_space(folder.path(), 4_200_000_000_000_000).unwrap_err();
+    let model = || causes::Model::preload("test-model");
+    ensure_space(folder.path(), 1, model()).unwrap();
+    let error = ensure_space(folder.path(), 4_200_000_000_000_000, model()).unwrap_err();
     assert_storage_full(&error);
     assert!(error.message.contains("needs 4200000.0 GB"), "{error:?}");
     assert!(error.message.contains(" free"), "{error:?}");

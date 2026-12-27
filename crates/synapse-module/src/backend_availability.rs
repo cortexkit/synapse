@@ -322,6 +322,7 @@ mod tests {
     fn refused(reason: &'static str) -> BackendRefusal {
         BackendRefusal {
             reason,
+            worker_code: None,
             details: String::new(),
         }
     }

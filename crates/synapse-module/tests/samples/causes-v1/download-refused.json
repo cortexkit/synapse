@@ -1,0 +1,41 @@
+{
+  "name": "download-refused",
+  "request": {
+    "method": "model.status",
+    "params": {
+      "job_id": "<job>"
+    }
+  },
+  "response": {
+    "result": {
+      "error": {
+        "class": "transient",
+        "code": "download_failed",
+        "details": {
+          "causes": [
+            {
+              "code": "download_refused",
+              "group": "provider",
+              "values": {
+                "model": {
+                  "id": "gte-modernbert-base",
+                  "name": "GTE ModernBERT Base"
+                },
+                "status": "403"
+              }
+            }
+          ],
+          "file": "config.json",
+          "http_status": 403,
+          "reason": "http_status"
+        },
+        "message": "127.0.0.1 answered with HTTP status 403 instead of sending config.json; download the model again later, the part that arrived is kept",
+        "retry_after_ms": 1000,
+        "safe_to_retry_same_request": true
+      },
+      "job_id": "<job>",
+      "kind": "models.download",
+      "state": "failed"
+    }
+  }
+}

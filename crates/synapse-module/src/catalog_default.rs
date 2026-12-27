@@ -133,14 +133,15 @@ fn select<'a>(
 fn missing_default(state: &ModuleState, task: ModelTask) -> WireOperationError {
     let entries = task_entries(state, task);
     let Some(default) = entries.clone().find(|entry| entry.default_for_task) else {
-        return catalog_unknown(task.as_str());
+        return crate::catalog_runtime::catalog_unknown_error(task.as_str())
+            .because(causes::no_model_for_task(task));
     };
     for entry in std::iter::once(default).chain(entries.filter(|e| !e.default_for_task)) {
         if let Some(backend) = entry
             .backends_in_preference_order()
             .find(|b| runnable(state, entry, b))
         {
-            return missing_install(state, entry, Some(backend));
+            return missing_install_for_request(state, entry, Some(backend), Some(task));
         }
     }
     catalog_backend_unavailable(state, default, None)
@@ -212,6 +213,15 @@ pub(super) fn missing_install(
     entry: &catalog::CatalogEntry,
     backend: Option<&catalog::CatalogBackend>,
 ) -> WireOperationError {
+    missing_install_for_request(state, entry, backend, None)
+}
+
+fn missing_install_for_request(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: Option<&catalog::CatalogBackend>,
+    default_task: Option<ModelTask>,
+) -> WireOperationError {
     let job = match state
         .store
         .active_download_job(&catalog_request_digest(entry))
@@ -219,11 +229,17 @@ pub(super) fn missing_install(
         Ok(job) => job,
         Err(error) => return catalog_store_error(error),
     };
+    let cause = match default_task {
+        Some(task) => causes::no_model_for_task(task),
+        None if job.is_some() => causes::model_downloading(entry.into()),
+        None => causes::model_not_downloaded(entry.into()),
+    };
     catalog_wire_error(
         "model_not_installed",
         json!({"catalog_id":entry.id,"lane_id":backend.map(|b| b.lane_id(&entry.id)),"download_op":"models.download","download_job_id":job.map(|j| j.job_id)}),
         "install this model with models.download",
     )
+    .because(cause)
 }
 
 pub(super) fn mark_list_defaults(

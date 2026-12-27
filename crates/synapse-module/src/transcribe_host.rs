@@ -82,7 +82,12 @@ pub(crate) fn in_process_memory_refusal(
         TranscribeHostError::Engine(error)
             if error.stage == synapse_core::EngineErrorStage::DeviceMemoryExhausted =>
         {
-            Some(crate::engine_error_to_wire(error.clone()))
+            Some(
+                crate::engine_error_to_wire(error.clone()).because(crate::causes::memory_full(
+                    None,
+                    crate::causes::Memory::Computer,
+                )),
+            )
         }
         _ => None,
     }

@@ -7,6 +7,7 @@ use synapse_core::worker_engine_names::{
 
 use super::{code, finding};
 use crate::backend_check::{sibling_backend_statuses, sibling_worker_name, BackendStatus};
+use crate::{catalog_runtime::BackendFact, causes};
 
 const MISSING_WORKER_SUMMARY: &str =
     "The Local AI Engine's {worker} program is missing. Run `ck setup synapse` to put back its current release.";
@@ -50,6 +51,8 @@ pub(super) fn check_workers(directory: &Path, nvidia_driver: bool) -> Vec<Findin
                     summary,
                     vec![code("worker", &name)],
                 )
+                .with_causes(vec![causes::engine_part_missing()])
+                .expect("valid built-in cause")
             })
         })
         .collect()
@@ -65,6 +68,19 @@ pub(super) fn backend_findings(rows: &[BackendStatus]) -> Vec<Finding> {
     // computer without cuBLAS can still run models through Vulkan.
     let any_runnable = rows.iter().any(|row| row.runnable);
     for row in rows {
+        let add_cause = |finding: Finding| {
+            let cause = row
+                .reason
+                .and_then(|reason| BackendFact::for_refusal(reason, row.worker_code.as_deref()))
+                .filter(|fact| !any_runnable || *fact != BackendFact::DriverTooOld)
+                .and_then(|fact| fact.cause(None));
+            match cause {
+                Some(cause) => finding
+                    .with_causes(vec![cause])
+                    .expect("valid built-in cause"),
+                None => finding,
+            }
+        };
         let evidence = |reason| vec![code("backend", row.backend), code("reason", reason)];
         match row.reason {
             Some("runtime_missing") if !any_runnable => {
@@ -73,25 +89,29 @@ pub(super) fn backend_findings(rows: &[BackendStatus]) -> Vec<Finding> {
                     "vulkan" => "The Local AI Engine can't use the GPU through Vulkan because the Vulkan loader is missing. Install the graphics driver's Vulkan support to run models on it.",
                     _ => "The Local AI Engine can't use this computer's GPU because a runtime library is missing.",
                 };
-                findings.push(finding(
+                findings.push(add_cause(finding(
                     &format!("backend.runtime_missing.{}", row.backend),
                     Severity::Warning,
                     summary,
                     evidence("runtime_missing"),
-                ));
+                )));
             }
-            Some("probe_failed") => findings.push(probe_failed(Some(row.backend), &row.details)),
+            Some("probe_failed") => {
+                findings.push(add_cause(probe_failed(Some(row.backend), &row.details)))
+            }
             // An older driver has a sentence that says what helps, an older GPU hasn't.
-            Some("device_below_floor") if !row.details.is_empty() => findings.push(finding(
-                &format!("backend.driver_too_old.{}", row.backend),
-                if any_runnable {
-                    Severity::Info
-                } else {
-                    Severity::Warning
-                },
-                &row.details,
-                evidence("device_below_floor"),
-            )),
+            Some("device_below_floor") if !row.details.is_empty() => {
+                findings.push(add_cause(finding(
+                    &format!("backend.driver_too_old.{}", row.backend),
+                    if any_runnable {
+                        Severity::Info
+                    } else {
+                        Severity::Warning
+                    },
+                    &row.details,
+                    evidence("device_below_floor"),
+                )))
+            }
             _ => {}
         }
     }
@@ -112,14 +132,21 @@ pub(super) fn backend_findings(rows: &[BackendStatus]) -> Vec<Finding> {
                 && row.reason == Some("worker_missing")))
     });
     if no_gpu && findings.is_empty() {
-        findings.push(finding(
+        let finding = finding(
             "backend.no_supported_gpu",
             Severity::Info,
             "This computer has no supported GPU, so the Local AI Engine serves no models here.",
             rows.iter()
                 .filter_map(|row| Some(code(row.backend, row.reason?)))
                 .collect(),
-        ));
+        );
+        findings.push(if rows.is_empty() {
+            finding
+        } else {
+            finding
+                .with_causes(vec![causes::no_usable_gpu()])
+                .expect("valid built-in cause")
+        });
     }
     findings
 }

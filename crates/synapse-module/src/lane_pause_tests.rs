@@ -138,6 +138,11 @@ async fn paused_lane_refuses_before_load_or_self_check_with_the_served_fingerpri
         paused["paused_until_ms"]
     );
     assert_eq!(error["details"]["reason"], "exclusive measurement");
+    crate::cause_baseline_tests::assert_causes(&error["details"], &["model_paused"]);
+    assert_eq!(
+        error["details"]["causes"][0]["values"]["until"],
+        paused["paused_until_ms"]
+    );
     assert_eq!(fixture.control.loads(), loads);
     assert_eq!(
         state

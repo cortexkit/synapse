@@ -836,7 +836,8 @@ pub(super) fn sweep(state: &ModuleState, now: u64) -> Answer<()> {
 pub(super) fn recover(state: &ModuleState) -> Answer<()> {
     let root = directory(state)?;
     let now = clock_ms(state);
-    let error = failure(fault("module_restarted", None)).to_string();
+    let error =
+        failure(fault("module_restarted", None).because(causes::work_interrupted())).to_string();
     mutate(state, |t| {
         t.execute("UPDATE media_objects SET retained_ms=max(retained_ms,?1) WHERE id IN (SELECT object_id FROM media_jobs WHERE state IN ('queued','running'))",[sql_i64(now.saturating_add(RETENTION_MS))?])?;
         t.execute("UPDATE media_jobs SET state='failed',failure=?1,retained_ms=?2 WHERE state IN ('queued','running')",params![error,sql_i64(now.saturating_add(RETENTION_MS))?])?;

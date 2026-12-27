@@ -55,6 +55,8 @@ pub(crate) struct BackendRefusal {
     pub(crate) reason: &'static str,
     /// One sentence for a person that says more than the code, or empty.
     pub(crate) details: String,
+    /// The worker's refusal token before the wire groups several tokens together.
+    pub(crate) worker_code: Option<String>,
 }
 
 impl From<&'static str> for BackendRefusal {
@@ -62,6 +64,7 @@ impl From<&'static str> for BackendRefusal {
         Self {
             reason,
             details: String::new(),
+            worker_code: None,
         }
     }
 }
@@ -353,6 +356,7 @@ pub(crate) fn refusal(code: &str) -> BackendRefusal {
     BackendRefusal {
         reason: refusal_reason(kind),
         details,
+        worker_code: Some(kind.to_owned()),
     }
 }
 

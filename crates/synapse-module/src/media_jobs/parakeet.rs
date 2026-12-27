@@ -163,7 +163,7 @@ impl Pass<'_> {
                 return wire(refusal);
             }
             if let Some(retry) = state.runtime.lane_crashes(id).rest_ms() {
-                return quarantined(id, retry);
+                return quarantined(&state.runtime, id, retry);
             }
             if let Some(refusal) = transcribe_host::in_process_memory_refusal(&error) {
                 return wire(refusal);
@@ -174,7 +174,12 @@ impl Pass<'_> {
                     if !enrich {
                         tracing::warn!(target: "media", lane_id = %id, audio_duration_ms = audio.duration_ms(), %error, "speech engine failed");
                     }
-                    fault("engine_crashed", None)
+                    let fault = fault("engine_crashed", None);
+                    if matches!(&error, TranscribeHostError::Worker(worker_host::WorkerHostError::EngineCrashed { stage, .. }) if matches!(stage.as_str(), "transcribe" | "inference")) {
+                        fault.because(causes::work_crashed())
+                    } else {
+                        fault
+                    }
                 }
             }
         })?;

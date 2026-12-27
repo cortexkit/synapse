@@ -64,7 +64,10 @@ impl Timing {
 pub(crate) trait Source: Sync {
     type Body: Body;
     /// Asks for the file from `offset` on. The error names the cause.
-    fn open(&self, offset: u64) -> impl Future<Output = Result<Reply<Self::Body>, String>> + Send;
+    fn open(
+        &self,
+        offset: u64,
+    ) -> impl Future<Output = Result<Reply<Self::Body>, FetchError>> + Send;
 }
 
 pub(crate) trait Body: Send {
@@ -87,13 +90,25 @@ pub(crate) struct HttpSource<'a> {
 impl Source for HttpSource<'_> {
     type Body = reqwest::Response;
 
-    async fn open(&self, offset: u64) -> Result<Reply<Self::Body>, String> {
+    async fn open(&self, offset: u64) -> Result<Reply<Self::Body>, FetchError> {
         use reqwest::header::{CONTENT_RANGE, RANGE, RETRY_AFTER};
         let mut request = self.client.get(self.url);
         if offset > 0 {
             request = request.header(RANGE, format!("bytes={offset}-"));
         }
-        let response = request.send().await.map_err(|error| innermost(&error))?;
+        let response = request.send().await.map_err(|error| {
+            let root = root_error(&error);
+            let message = innermost(root);
+            match cortexkit_tls::fault(&error) {
+                cortexkit_tls::Fault::Untrusted if has_unknown_issuer(&error) => {
+                    FetchError::Certificate(message)
+                }
+                cortexkit_tls::Fault::Other if error.is_connect() || error.is_timeout() => {
+                    FetchError::Network(message)
+                }
+                _ => FetchError::OtherTransport(message),
+            }
+        })?;
         let header = |name| {
             response
                 .headers()
@@ -137,10 +152,7 @@ fn content_range_start(value: &str) -> Option<u64> {
 /// the innermost says why: a name that can't be resolved, a refused
 /// connection, a certificate that isn't trusted.
 pub(crate) fn innermost(error: &(dyn Error + 'static)) -> String {
-    let mut error = error;
-    while let Some(source) = error.source() {
-        error = source;
-    }
+    let error = root_error(error);
     if is_unknown_issuer(error) {
         return "this computer doesn't trust the certificate that the connection came with. \
                 If a company network or an antivirus program inspects connections here, its \
@@ -148,6 +160,13 @@ pub(crate) fn innermost(error: &(dyn Error + 'static)) -> String {
             .into();
     }
     error.to_string()
+}
+
+fn root_error<'a>(mut error: &'a (dyn Error + 'static)) -> &'a (dyn Error + 'static) {
+    while let Some(source) = error.source() {
+        error = source;
+    }
+    error
 }
 
 /// A TLS error reaches us inside an I/O error, which isn't a step in the chain.
@@ -159,6 +178,30 @@ fn is_unknown_issuer(error: &(dyn Error + 'static)) -> bool {
         == Some(&rustls::Error::InvalidCertificate(
             rustls::CertificateError::UnknownIssuer,
         ))
+}
+
+/// Only an unknown issuer calls for adding a trusted certificate. Other
+/// certificate failures have different remedies, even if TLS calls them untrusted.
+fn has_unknown_issuer(mut error: &(dyn Error + 'static)) -> bool {
+    loop {
+        if error.downcast_ref::<rustls::Error>()
+            == Some(&rustls::Error::InvalidCertificate(
+                rustls::CertificateError::UnknownIssuer,
+            ))
+        {
+            return true;
+        }
+        // An I/O error's `source` skips the error it wraps. Reqwest can
+        // nest two I/O errors around the Rustls certificate error.
+        let next = match error.downcast_ref::<std::io::Error>() {
+            Some(io) => io.get_ref().map(|inner| inner as &(dyn Error + 'static)),
+            None => error.source(),
+        };
+        let Some(source) = next else {
+            return false;
+        };
+        error = source;
+    }
 }
 
 /// The partial file, open for writing at its end, with the hash of its content.
@@ -263,6 +306,12 @@ pub(crate) enum FetchError {
     Status(u16),
     /// No connection, or none that brought the rest of the file.
     Network(String),
+    /// The peer's certificate was not signed by a trusted authority.
+    Certificate(String),
+    /// The client couldn't get a reply, but the error does not prove a lost connection.
+    OtherTransport(String),
+    /// The connection worked, but the reply did not contain the requested range.
+    UnexpectedReply(String),
     /// The server sent more than the file may have, `received` bytes so far.
     TooLong { received: u64 },
     /// The partial file could not be read or written.
@@ -308,7 +357,7 @@ pub(crate) async fn fetch<S: Source>(
                 partial = on_disk(partial, PartialFile::restart).await?;
                 if fruitless >= FRUITLESS_TRIES {
                     partial.leave();
-                    return Err(FetchError::Network(
+                    return Err(FetchError::UnexpectedReply(
                         "the server does not send the requested part of the file".into(),
                     ));
                 }
@@ -347,7 +396,7 @@ async fn read_once<S: Source>(
     let retry = |cause| Interruption::Retry(FetchError::Network(cause), None);
     let mut reply = match tokio::time::timeout(timing.idle, source.open(offset)).await {
         Ok(Ok(reply)) => reply,
-        Ok(Err(cause)) => return Ok((partial, Some(retry(cause)))),
+        Ok(Err(error)) => return Ok((partial, Some(Interruption::Retry(error, None)))),
         Err(_) => return Ok((partial, Some(retry(idle())))),
     };
     match reply.status {
@@ -355,7 +404,13 @@ async fn read_once<S: Source>(
         206 | 416 if offset > 0 => return Ok((partial, Some(Interruption::StartOver))),
         206 => {
             let cause = "the server sent another part of the file than requested";
-            return Ok((partial, Some(retry(cause.into()))));
+            return Ok((
+                partial,
+                Some(Interruption::Retry(
+                    FetchError::UnexpectedReply(cause.into()),
+                    None,
+                )),
+            ));
         }
         // The whole file, whatever part was requested.
         200 => partial = on_disk(partial, PartialFile::restart).await?,

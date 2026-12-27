@@ -13,6 +13,7 @@ ROW_BACKENDS = {'vulkan-windows-amd': 'vulkan', 'vulkan-linux-amd': 'vulkan',
                 'cuda-linux-nvidia': 'cuda', 'cuda-windows-nvidia': 'cuda',
                 'metal-m5': 'metal', 'ane-m5': 'ane'}
 QWEN_ASR = 'qwen3-asr-1.7b'
+CAUSES = 'causes-synapse.json'
 NOTICES = 'THIRD-PARTY-NOTICES.md'
 MACOS_ENGINE_APP = 'Local AI Engine.app'
 MACOS_ENGINE_BINARY = f'{MACOS_ENGINE_APP}/Contents/MacOS/ck-synapse'
@@ -192,6 +193,11 @@ def inventory(entries, assets):
                     not {'nvcuda.dll', 'libcuda.so.1'} & set(libraries), 'library manifest differs from zip')
 
 
+def require_causes(root, downloads):
+    source = (root / 'crates/synapse-module/causes.json').read_bytes()
+    require((downloads / CAUSES).read_bytes() == source, 'candidate causes differ from the engine list')
+
+
 def benchmark(report, expected_cells):
     cells = report['cells']
     require({(c['row_id'], c['model']) for c in cells} == set(expected_cells), 'benchmark differs from catalog cells')
@@ -310,6 +316,8 @@ def main():
     if args.os_arch:
         entries = [e for e in entries if e['os_arch'] == args.os_arch]
     extract(args.downloads, args.assets, entries)
+    if args.os_arch in (None, 'linux-x64'):
+        require_causes(root, args.downloads)
     if args.mode == 'validate':
         inventory(entries, args.assets)
         evidence(root, s)

@@ -20,7 +20,11 @@ pub(crate) fn storage_full_error(
 
 /// Refuses a download that can't fit. `needed` is what is still missing. A
 /// drive that doesn't tell its free space is no reason to refuse.
-pub(crate) fn ensure_space(folder: &Path, needed: u64) -> Result<(), WireOperationError> {
+pub(crate) fn ensure_space(
+    folder: &Path,
+    needed: u64,
+    model: causes::Model,
+) -> Result<(), WireOperationError> {
     if needed == 0 || fs::create_dir_all(folder).is_err() {
         return Ok(());
     }
@@ -40,7 +44,11 @@ pub(crate) fn ensure_space(folder: &Path, needed: u64) -> Result<(), WireOperati
                 details["needed_bytes"] = json!(needed);
                 details["free_bytes"] = json!(free);
             }
-            Err(error)
+            Err(error.because(causes::not_started(causes::no_room_for_model(
+                model,
+                Some(free),
+                Some(needed),
+            ))))
         }
         _ => Ok(()),
     }
@@ -158,6 +166,18 @@ pub(crate) fn conversion_write_error(error: &std::io::Error) -> WireOperationErr
         "the model could not be prepared for this computer because writing or reading its files \
          failed ({error}); try again"
     ))
+}
+
+pub(crate) fn conversion_write_error_for_model(
+    error: &std::io::Error,
+    model: causes::Model,
+) -> WireOperationError {
+    let wire = conversion_write_error(error);
+    if is_storage_full(error) {
+        wire.because(causes::no_room_for_model(model, None, None))
+    } else {
+        wire
+    }
 }
 
 #[cfg(test)]

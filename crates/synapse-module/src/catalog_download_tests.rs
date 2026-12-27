@@ -229,7 +229,20 @@ async fn a_failed_download_continues_with_the_next_request() {
     assert_eq!(error["code"], "download_failed", "{error}");
     assert_eq!(error["details"]["http_status"], 403, "{error}");
     assert_eq!(error["details"]["file"], LAST, "{error}");
+    crate::cause_baseline_tests::assert_causes(&error["details"], &["download_refused"]);
+    assert_eq!(error["details"]["causes"][0]["values"]["status"], "403");
     crate::cause_baseline_tests::assert_reply("download-refused", json!({"error": error}));
+    let mut status = response_result(
+        model_status(fixture.state.clone(), json!({"job_id":first})).await,
+        "model.status",
+    );
+    status["job_id"] = json!("<job>");
+    crate::cause_baseline_tests::assert_sample(
+        "download-refused",
+        "model.status",
+        json!({"job_id":"<job>"}),
+        json!({"result":status}),
+    );
     assert_eq!(fs::read(fixture.partial(LAST)).unwrap().len(), 10);
 
     let again = fixture.download(GTE, "two").await;
@@ -421,6 +434,7 @@ async fn a_model_larger_than_the_free_space_is_refused_before_anything_is_fetche
     let error = failed.error_json.unwrap();
     assert_eq!(error["code"], "download_failed", "{error}");
     assert_eq!(error["details"]["reason"], "storage_full", "{error}");
+    crate::cause_baseline_tests::assert_causes(&error["details"], &["no_room_for_model"]);
     assert!(error["message"].as_str().unwrap().contains(" GB"));
     assert!(fixture.requests.lock().unwrap().is_empty());
     assert_eq!(fixture.on_disk().1, 0);
@@ -440,12 +454,94 @@ async fn a_network_error_names_the_file_the_server_and_the_cause() {
     let job = fixture.download(GTE, "one").await;
     let error = fixture.end(&job).await.error_json.unwrap();
     assert_eq!(error["details"]["reason"], "network", "{error}");
+    crate::cause_baseline_tests::assert_causes(&error["details"], &["download_lost_connection"]);
     let file = error["details"]["file"].as_str().unwrap();
     let message = error["message"].as_str().unwrap();
     for part in [file, "127.0.0.1", "refused"] {
         assert!(message.contains(part), "{part} missing in: {message}");
     }
     assert_eq!(fixture.on_disk().1, 0, "no empty partial file");
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn download_reports_an_untrusted_server_certificate() {
+    use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+    let cert = CertificateDer::from(
+        include_bytes!("../tests/fixtures/causes-tls/untrusted-cert.der").as_slice(),
+    );
+    let key = PrivatePkcs8KeyDer::from(
+        include_bytes!("../tests/fixtures/causes-tls/fixture-key.der").as_slice(),
+    );
+    crate::tls::install_default_crypto_provider();
+    let config = Arc::new(
+        rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key.into())
+            .unwrap(),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut fixture = Fixture::start("untrusted-certificate", |_, _, _| Serve::All).await;
+    let runtime = Arc::get_mut(&mut Arc::get_mut(&mut fixture.state).unwrap().runtime).unwrap();
+    runtime.hf_endpoint = format!("https://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let config = config.clone();
+            tokio::task::spawn_blocking(move || {
+                let mut stream = stream.into_std().unwrap();
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut server = rustls::ServerConnection::new(config).unwrap();
+                // The client must end the handshake before it makes an HTTP request.
+                server.complete_io(&mut stream).unwrap_err();
+            })
+            .await
+            .unwrap();
+        }
+    });
+    // Print the original error chain when investigating changes to the HTTP
+    // client's TLS errors.
+    if std::env::var_os("SYNAPSE_TRACE_TEST_TLS").is_some() {
+        let client = crate::catalog::download_client::build().unwrap();
+        let url = &fixture.state.runtime.hf_endpoint;
+        let error = client.get(url).send().await.unwrap_err();
+        eprintln!(
+            "cortexkit-tls: {:?}; connect: {}",
+            cortexkit_tls::fault(&error),
+            error.is_connect()
+        );
+        let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&error);
+        while let Some(error) = source {
+            eprintln!("TLS source: {error:?}; display: {error}");
+            if let Some(io) = error.downcast_ref::<std::io::Error>() {
+                eprintln!("TLS I/O inner: {:?}", io.get_ref());
+            }
+            source = error.source();
+        }
+    }
+    let job = fixture.download(GTE, "untrusted").await;
+    fixture.end(&job).await;
+    let status = response_result(
+        model_status(fixture.state.clone(), json!({"job_id":job})).await,
+        "model.status",
+    );
+    assert_eq!(status["state"], "failed");
+    let error = &status["error"];
+    assert_eq!(error["details"]["reason"], "network");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("UnknownIssuer") || message.contains("doesn't trust the certificate"),
+        "{error}"
+    );
+    crate::cause_baseline_tests::assert_causes(
+        &error["details"],
+        &["download_certificate_refused"],
+    );
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
     fixture.close().await;
 }
 

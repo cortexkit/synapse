@@ -335,11 +335,40 @@ pub(crate) fn catalog_self_check_failed(
     check_id: &str,
     reason: &Value,
 ) -> WireOperationError {
-    catalog_wire_error(
+    let error = catalog_wire_error(
         "self_check_failed",
         json!({"model_id":backend.lane_id(&entry.id),"backend":backend.backend,"check_id":check_id,"reason":reason}),
         "catalog numerical self-check failed",
-    )
+    );
+    if output_mismatch(reason) {
+        error.because(causes::model_check_failed(entry.into()))
+    } else {
+        error
+    }
+}
+
+/// Distinguishes a checked but wrong output from a failed reference fixture.
+/// The stored reasons predate causes and are also part of the existing wire.
+pub(crate) fn output_mismatch(reason: &Value) -> bool {
+    reason.as_str().is_some_and(|reason| {
+        reason == "numerical_mismatch"
+            || reason.starts_with("certification_refused: speech self-check mismatch: ")
+            || serde_json::from_str::<Value>(reason).is_ok_and(|report| {
+                let gates = &report["evaluation"]["gates"];
+                gates["complete"] == true
+                    && [
+                        "dimension",
+                        "finite",
+                        "unit_norm",
+                        "cosine",
+                        "score",
+                        "ranking",
+                        "semantics",
+                    ]
+                    .iter()
+                    .any(|gate| gates[*gate] == false)
+            })
+    })
 }
 pub(crate) fn catalog_check_generation(
     state: &ModuleState,
@@ -667,7 +696,14 @@ pub(crate) fn complete_profile_preload_check(
     if passed {
         Ok(())
     } else {
-        Err(profile_preload_check_error(profile, &report))
+        let error = profile_preload_check_error(profile, &report);
+        let catalog = &state.runtime.release_catalog;
+        let model = catalog.entry(&evaluation.evaluation.model);
+        if let (true, Some(entry)) = (output_mismatch(&json!(report)), model) {
+            Err(error.because(causes::model_check_failed(entry.into())))
+        } else {
+            Err(error)
+        }
     }
 }
 
@@ -1520,16 +1556,25 @@ fn unready_lane_error(
             StableError::deadline_exceeded(),
             "catalog admission deadline expired",
         )
+        .because(causes::took_too_long())
     } else if checking {
         WireOperationError::from_stable(
             StableError::model_loading(Some(250)),
             format!("model '{lane}' is running its numerical self-check"),
         )
+        .because(causes::model_getting_ready(
+            Some(causes::Model::for_lane(runtime, lane)),
+            None,
+        ))
     } else {
         WireOperationError::from_stable(
             StableError::model_loading(Some(250)),
             format!("catalog lane '{lane}' is loading"),
         )
+        .because(causes::model_getting_ready(
+            Some(causes::Model::for_lane(runtime, lane)),
+            None,
+        ))
     };
     tracing::debug!(model_id = %lane, stage = "resolver_expired", ready, checking,
         code = %error.code, "catalog resolver");

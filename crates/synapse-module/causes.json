@@ -1,0 +1,356 @@
+{
+  "schema": "cortexkit.causes/v1",
+  "owner": "synapse",
+  "causes": [
+    {
+      "code": "busy",
+      "group": "wait",
+      "about": "So much work is waiting that the engine took no more, and nothing of this request was started. It ends by itself; the person tries again in a moment."
+    },
+    {
+      "code": "could_not_start",
+      "group": "defect",
+      "about": "The engine can't start and doesn't know a more exact cause. It tries again by itself every 30 seconds; nothing uses its models until then. If it stays, the log has the details."
+    },
+    {
+      "code": "data_from_newer_version",
+      "group": "update",
+      "about": "The engine can't start because a newer version of it has already changed its data. The person updates CortexKit."
+    },
+    {
+      "code": "data_in_use",
+      "group": "other",
+      "about": "The engine can't start because another copy of it, or another program, is using its data. It tries again by itself every 30 seconds."
+    },
+    {
+      "code": "data_replaced",
+      "group": "other",
+      "about": "The engine's own database was damaged, so it was set aside and a new one started. Downloaded models were found again; unfinished work is gone. Nothing to do. If it happens again, the disk should be checked."
+    },
+    {
+      "code": "data_unusable",
+      "group": "disk",
+      "about": "The engine can't start because its database can't be opened, changed or replaced. It tries again by itself every 30 seconds. The person checks that their account may change CortexKit's data folder and that the disk works."
+    },
+    {
+      "code": "disk_full",
+      "group": "disk",
+      "about": "The engine can't start because the disk with CortexKit's data is full. It starts by itself soon after the person has freed some space."
+    },
+    {
+      "code": "download_certificate_refused",
+      "group": "connection",
+      "about": "A model couldn't be downloaded because this computer doesn't trust the certificate that came back for the download site. Company networks that look into connections do that. The network's owner has to make its certificate known to this computer.",
+      "values": [
+        {
+          "name": "model",
+          "type": "thing",
+          "of": "model"
+        }
+      ]
+    },
+    {
+      "code": "download_damaged",
+      "group": "connection",
+      "about": "A file of a model arrived with other contents than its publisher offers, so it was deleted. The person starts the download again; files that arrived whole are kept.",
+      "values": [
+        {
+          "name": "model",
+          "type": "thing",
+          "of": "model"
+        }
+      ]
+    },
+    {
+      "code": "download_interrupted",
+      "group": "wait",
+      "about": "The engine was restarted while a model was being downloaded. The person starts the download again, and it goes on where it stopped.",
+      "values": [
+        {
+          "name": "model",
+          "type": "thing",
+          "of": "model"
+        }
+      ]
+    },
+    {
+      "code": "download_lost_connection",
+      "group": "connection",
+      "about": "A model's download ended because the internet connection failed again and again. The person starts it again later, and it goes on where it stopped.",
+      "values": [
+        {
+          "name": "model",
+          "type": "thing",
+          "of": "model"
+        }
+      ]
+    },
+    {
+      "code": "download_refused",
+      "group": "provider",
+      "about": "The site that offers the model's files answered the download with an error. The person tries again later; it goes on where it stopped.",
+      "values": [
+        {
+          "name": "model",
+          "type": "thing",
+          "of": "model"
+        },
+        {
+          "name": "status",
+          "type": "name",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "engine_part_missing",
+      "group": "update",
+      "about": "A program that belongs to the Local AI Engine, or a file it needs, isn't on this computer, so some or all models can't run. Setup adds it."
+    },
+    {
+      "code": "gpu_check_failed",
+      "group": "defect",
+      "about": "The graphics driver didn't answer properly when the engine checked the graphics card, so the engine can't use it. The person restarts the computer, and updates the driver if it happens again."
+    },
+    {
+      "code": "gpu_driver_old",
+      "group": "update",
+      "about": "The driver of the NVIDIA card is too old for the engine, and no other way to use the card is there. The person updates the driver; `needed` is the oldest version that works.",
+      "values": [
+        {
+          "name": "needed",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "gpu_restart_needed",
+      "group": "update",
+      "about": "The NVIDIA driver was updated, and the computer hasn't been restarted since then. The person restarts the computer."
+    },
+    {
+      "code": "memory_full",
+      "group": "limit",
+      "about": "There's no room for the model at the moment, because other programs use the memory: the graphics card's own (`graphics`), or the computer's where both share it, as on a Mac (`computer`). The person closes a program that uses much of it, such as a game, and tries again. Without `memory`, it isn't known which of the two.",
+      "values": [
+        {
+          "name": "memory",
+          "type": "choice",
+          "options": [
+            "computer",
+            "graphics"
+          ],
+          "optional": true
+        },
+        {
+          "name": "model",
+          "type": "thing",
+          "of": "model",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "model_check_failed",
+      "group": "defect",
+      "about": "The model's answers on this computer weren't right when the engine tested it, so it isn't used here. The person removes the model and downloads it again, or chooses another one.",
+      "values": [
+        {
+          "name": "model",
+          "type": "thing",
+          "of": "model"
+        }
+      ]
+    },
+    {
+      "code": "model_downloading",
+      "group": "wait",
+      "about": "The model that is needed is still being downloaded. It ends by itself.",
+      "values": [
+        {
+          "name": "model",
+          "type": "thing",
+          "of": "model"
+        }
+      ]
+    },
+    {
+      "code": "model_getting_ready",
+      "group": "wait",
+      "about": "The model is being loaded, tested or prepared for this length of text, and wasn't ready in time. It goes on by itself; trying again a little later works.",
+      "values": [
+        {
+          "name": "left",
+          "type": "duration",
+          "optional": true
+        },
+        {
+          "name": "model",
+          "type": "thing",
+          "of": "model",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "model_in_use",
+      "group": "wait",
+      "about": "The model can't be removed or unloaded now, because something is still using it, for example a recording that is being written down. The person tries again when that is done.",
+      "values": [
+        {
+          "name": "model",
+          "type": "thing",
+          "of": "model"
+        }
+      ]
+    },
+    {
+      "code": "model_not_downloaded",
+      "group": "not_found",
+      "about": "The model that is needed isn't on this computer. The person downloads it.",
+      "values": [
+        {
+          "name": "model",
+          "type": "thing",
+          "of": "model"
+        }
+      ]
+    },
+    {
+      "code": "model_paused",
+      "group": "wait",
+      "about": "The models on the Mac's Neural Engine are paused for a while, by the person or by a test. They go on by themselves at `until`, or when the person ends the pause.",
+      "values": [
+        {
+          "name": "until",
+          "type": "time",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "model_resting",
+      "group": "wait",
+      "about": "The program that runs the model crashed twice in a row, so the model rests for ten minutes and then goes on by itself at `until`.",
+      "values": [
+        {
+          "name": "model",
+          "type": "thing",
+          "of": "model",
+          "optional": true
+        },
+        {
+          "name": "until",
+          "type": "time",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "model_too_big",
+      "group": "limit",
+      "about": "The model needs more memory than this computer has: `memory` says whether the graphics card's or the computer's own. The person chooses a smaller model. Without `memory`, it isn't known which of the two.",
+      "values": [
+        {
+          "name": "memory",
+          "type": "choice",
+          "options": [
+            "computer",
+            "graphics"
+          ],
+          "optional": true
+        },
+        {
+          "name": "model",
+          "type": "thing",
+          "of": "model"
+        }
+      ]
+    },
+    {
+      "code": "model_unknown",
+      "group": "not_found",
+      "about": "A setting or a program asks for a model that this version of the engine doesn't have, for example after an update that replaced it. The person chooses another one.",
+      "values": [
+        {
+          "name": "asked_for",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "models_folder_unusable",
+      "group": "disk",
+      "about": "The engine can't start because the folder for its models can't be read or changed. It tries again by itself every 30 seconds. The person checks that the drive is connected and that their account may change the folder."
+    },
+    {
+      "code": "no_model_for_task",
+      "group": "not_found",
+      "about": "No model for this work is on this computer: finding texts by meaning (`search`), putting search results in order (`ranking`), writing recordings down (`transcription`) or writing text (`text`). The person downloads one.",
+      "values": [
+        {
+          "name": "task",
+          "type": "choice",
+          "options": [
+            "ranking",
+            "search",
+            "text",
+            "transcription"
+          ]
+        }
+      ]
+    },
+    {
+      "code": "no_room_for_model",
+      "group": "disk",
+      "about": "The disk has too little free space for the model's files, in a download or when the model is prepared for its first use. The person frees some space and tries again.",
+      "values": [
+        {
+          "name": "free",
+          "type": "size",
+          "optional": true
+        },
+        {
+          "name": "model",
+          "type": "thing",
+          "of": "model"
+        },
+        {
+          "name": "needed",
+          "type": "size",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "no_usable_gpu",
+      "group": "other",
+      "about": "The engine runs models only on a graphics card, and this computer has none that it can use. Sometimes a missing graphics driver is the reason. Otherwise the person uses an online model instead."
+    },
+    {
+      "code": "recordings_folder_unusable",
+      "group": "disk",
+      "about": "The engine can't start because the folder where it keeps recordings for a short time can't be read or changed. It tries again by itself every 30 seconds. The person checks that their account may change CortexKit's data folder and that the disk works."
+    },
+    {
+      "code": "text_too_long",
+      "group": "input",
+      "about": "The text is longer than the model can read at once. The person uses a shorter one."
+    },
+    {
+      "code": "took_too_long",
+      "group": "wait",
+      "about": "The answer wasn't ready in the time that the asking program gives, mostly because the computer has a lot to do. The person tries again."
+    },
+    {
+      "code": "work_crashed",
+      "group": "defect",
+      "about": "The program that runs the model stopped in the middle of this work. It starts again by itself, so the person can try again. If the same thing fails each time, that text or recording is the reason."
+    },
+    {
+      "code": "work_interrupted",
+      "group": "wait",
+      "about": "The engine was restarted before this work was finished, for example by an update. The person starts it again."
+    }
+  ]
+}

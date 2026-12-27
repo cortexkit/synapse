@@ -281,7 +281,19 @@ impl RuntimeState {
                 })
             }
             AdmissionDecision::Reject(rejection) => {
+                let code = rejection.error.code;
                 let error = WireOperationError::from_stable(rejection.error, rejection.reason);
+                let error = match code {
+                    synapse_core::StableErrorCode::QueueFull
+                        if request_bytes <= lane.byte_budget =>
+                    {
+                        error.because(causes::busy())
+                    }
+                    synapse_core::StableErrorCode::DeadlineExceeded => {
+                        error.because(causes::took_too_long())
+                    }
+                    _ => error,
+                };
                 record_admission_refusal(self, model_id, job_id, &error.code);
                 Err(error)
             }

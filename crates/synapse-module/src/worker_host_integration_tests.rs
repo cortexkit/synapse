@@ -183,7 +183,9 @@ async fn quarantined_preload_lane_answers_transiently_and_recovers_after_cooldow
     assert_eq!(wire.code, "engine_crashed");
     assert!(matches!(wire.class, crate::ErrorClass::Transient));
     assert_eq!(wire.retry_after_ms, Some(600_000));
-    assert_eq!(wire.details, Some(serde_json::json!({"quarantined": true})));
+    let detail = wire.details.unwrap();
+    assert_eq!(detail["quarantined"], true);
+    crate::cause_baseline_tests::assert_causes(&detail, &["model_resting"]);
     host.advance_clock_for_test(QUARANTINE_COOLDOWN);
     assert_eq!(host.health_snapshot().quarantined_models, 1);
     let after = host.embed_batch(&model, batch()).await;

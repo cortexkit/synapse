@@ -611,23 +611,43 @@ impl SynapseStore {
         cache: &dyn CatalogBlobCache,
         now_ms: u64,
     ) -> Result<Vec<String>, SynapseStoreError> {
-        let error_bytes = serde_json::to_vec(error_json)?;
+        self.fail_interrupted_download_jobs_with(
+            current_generation,
+            |_| error_json.clone(),
+            cache,
+            now_ms,
+        )
+    }
+
+    /// Records a restart failure for each unfinished job, letting the caller name
+    /// the job's catalog model in its error.
+    pub fn fail_interrupted_download_jobs_with(
+        &self,
+        current_generation: u64,
+        error_for_model: impl Fn(Option<&str>) -> Value,
+        cache: &dyn CatalogBlobCache,
+        now_ms: u64,
+    ) -> Result<Vec<String>, SynapseStoreError> {
         let failed = self.store.with_conn_fenced(|tx| {
             let mut stmt = tx.prepare(&format!(
-                "SELECT job_id FROM jobs
+                "SELECT job_id, CASE WHEN json_valid(params_json) THEN
+                     CASE WHEN json_type(params_json, '$.catalog_id') = 'text'
+                          THEN params_json ->> '$.catalog_id' END
+                 END FROM jobs
                  WHERE kind = ?1 AND module_generation < ?2
                    AND state IN {DOWNLOAD_NON_TERMINAL_SQL}
                  ORDER BY created_ms, job_id"
             ))?;
-            let job_ids = stmt
+            let jobs = stmt
                 .query_map(
                     params![DOWNLOAD_JOB_KIND, sql_i64(current_generation)?],
-                    |row| row.get::<_, String>(0),
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
                 )?
                 .collect::<Result<Vec<_>, _>>()?;
             drop(stmt);
             let mut failed = Vec::new();
-            for job_id in job_ids {
+            for (job_id, model) in jobs {
+                let error_bytes = error_for_model(model.as_deref()).to_string().into_bytes();
                 if end_download_job_tx(
                     tx,
                     &job_id,

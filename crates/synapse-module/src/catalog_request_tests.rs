@@ -273,11 +273,14 @@ fn assert_catalog_boundary_refusal(
         result["error"]["code"], "sequence_too_long",
         "catalog pre-admission ceiling: {result}"
     );
+    crate::cause_baseline_tests::assert_causes(&result["error"]["details"], &["text_too_long"]);
     assert_eq!(result["error"]["class"], "permanent");
     assert_eq!(result["error"]["safe_to_retry_same_request"], false);
     assert!(result["error"].get("retry_after_ms").is_none());
+    let mut details = result["error"]["details"].clone();
+    crate::cause_baseline_tests::strip_causes(&mut details);
     assert_eq!(
-        result["error"]["details"],
+        details,
         json!({"tokens":8193,"max_tokens":8192,"item_id":item})
     );
     assert!(result.get("job_id").is_none());

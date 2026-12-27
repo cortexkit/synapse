@@ -64,6 +64,19 @@ async fn the_replacement_finding_and_folder_go_after_seven_days() {
         .unwrap()
         .clone();
     assert_eq!(finding["severity"], "warn");
+    crate::cause_baseline_tests::assert_causes(&finding, &["data_replaced"]);
+    let mut sample = findings();
+    sample["generated_at_ms"] = json!(1_700_000_000_000_u64);
+    for row in sample["findings"].as_array_mut().unwrap() {
+        row["first_seen_ms"] = json!(1_699_999_900_000_u64);
+        row["last_seen_ms"] = json!(1_700_000_000_000_u64);
+    }
+    crate::cause_baseline_tests::assert_sample(
+        "data-replaced",
+        "diagnostics.findings",
+        json!({"window_ms":1}),
+        json!({"result":sample}),
+    );
     assert_eq!(
         finding["first_seen_ms"],
         time.duration_since(std::time::UNIX_EPOCH)

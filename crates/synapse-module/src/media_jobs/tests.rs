@@ -467,6 +467,15 @@ async fn media_declaration_selection_and_five_states() {
         .unwrap_err();
     assert_eq!(err.0["code"], "model_not_installed");
     assert_eq!(err.0["detail"]["download_op"], "models.download");
+    crate::cause_baseline_tests::assert_causes(&err.0["detail"], &["model_not_downloaded"]);
+    let mut sample_request = request("absent");
+    sample_request["input"]["audio"]["data"] = json!("<base64 WAV>");
+    crate::cause_baseline_tests::assert_sample(
+        "media-model-not-downloaded",
+        "media.submit",
+        sample_request,
+        err.0,
+    );
     let entry = state.runtime.release_catalog.entry(MODEL).unwrap();
     let backend = entry.backend(&selected).unwrap();
     state
@@ -1075,6 +1084,16 @@ async fn media_restart_fails_only_nonterminal_work_and_retains_objects_for_one_h
         assert_eq!(v["status"], "failed");
         assert_eq!(v["failure"]["code"], "module_restarted");
         assert_eq!(v["failure"]["class"], "transient");
+        crate::cause_baseline_tests::assert_causes(&v["failure"]["detail"], &["work_interrupted"]);
+        if id == &ids[0] {
+            let body = cortexkit_role_media::wire::reply_body(&v).unwrap();
+            crate::cause_baseline_tests::assert_sample(
+                "media-work-interrupted",
+                "media.status",
+                json!({"job_id":"<job>"}),
+                serde_json::from_slice(&body).unwrap(),
+            );
+        }
     }
     assert_eq!(
         call(&state, "alice", "media.status", json!({"job_id":ids[2]}))
@@ -1255,6 +1274,7 @@ async fn a_resting_speech_worker_is_a_finding_until_its_lane_retires() {
     let running = lane_cache(&state.runtime, &lane).lock_owned().await;
     let reported = findings();
     assert_eq!(reported[0]["check"], "worker_quarantined", "{reported}");
+    crate::cause_baseline_tests::assert_causes(&reported[0], &["model_resting"]);
     assert_eq!(
         reported[0]["samples"],
         json!([{"lane_id":lane,"cached":false}])

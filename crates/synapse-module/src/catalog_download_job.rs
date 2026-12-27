@@ -96,6 +96,7 @@ struct PlannedFile {
 }
 
 struct Plan {
+    model: causes::Model,
     installs: Vec<store::CatalogInstallRecord>,
     files: Vec<PlannedFile>,
 }
@@ -124,6 +125,7 @@ async fn run_catalog_download(
         state,
         job_id: &record.job_id,
         client: &client,
+        model: &plan.model,
     };
     let all_files = async {
         let mut done = 0u64;
@@ -217,7 +219,11 @@ fn plan_files(state: &ModuleState, entry: &catalog::CatalogEntry) -> Plan {
         // Legacy downloads have always fetched files in manifest order.
         files.sort_by_key(|planned| entry.files.iter().position(|f| f.path == planned.file.path));
     }
-    Plan { installs, files }
+    Plan {
+        installs,
+        files,
+        model: entry.into(),
+    }
 }
 
 /// Checks sizes only. The download job checks the contents before installing.
@@ -246,7 +252,17 @@ fn plan_download(
     record: &JobRecord,
 ) -> Result<Option<Plan>, WireOperationError> {
     use store::CatalogBlobCache;
-    let entry = job_entry(state, record).ok_or_else(|| catalog_unknown("download entry"))?;
+    let entry = job_entry(state, record).ok_or_else(|| {
+        let error = crate::catalog_runtime::catalog_unknown_error("download entry");
+        match record
+            .params_json
+            .as_ref()
+            .and_then(|params| params["catalog_id"].as_str())
+        {
+            Some(id) => error.because(causes::not_started(causes::model_unknown(id))),
+            None => error,
+        }
+    })?;
     let _disk = state
         .runtime
         .catalog_disk
@@ -278,7 +294,7 @@ fn plan_download(
         .lock()
         .expect("download counters")
         .insert(record.job_id.clone(), (0, total));
-    ensure_space(state.model_cache.root(), missing)?;
+    ensure_space(state.model_cache.root(), missing, plan.model.clone())?;
     Ok(Some(plan))
 }
 
@@ -295,6 +311,7 @@ struct FileJob<'a> {
     state: &'a Arc<ModuleState>,
     job_id: &'a str,
     client: &'a reqwest::Client,
+    model: &'a causes::Model,
 }
 
 impl FileJob<'_> {
@@ -310,9 +327,11 @@ impl FileJob<'_> {
         let state = self.state.clone();
         let job_id = self.job_id.to_owned();
         let look_file = file.clone();
-        let held =
-            catalog_download_blocking(move || look_for_file(&state, &job_id, &look_file, claim))
-                .await?;
+        let model = self.model.clone();
+        let held = catalog_download_blocking(move || {
+            look_for_file(&state, &job_id, &look_file, claim, &model)
+        })
+        .await?;
         let partial = match held {
             Held::Ended => return Ok(false),
             Held::Verified => {
@@ -354,12 +373,13 @@ impl FileJob<'_> {
             |len| self.report(before.saturating_add(len)),
         )
         .await
-        .map_err(|error| fetch_error(file, &url, error))?;
+        .map_err(|error| fetch_error(file, &url, error, self.model))?;
         let state = self.state.clone();
         let job_id = self.job_id.to_owned();
         let publish_file = file.clone();
+        let model = self.model.clone();
         let published = catalog_download_blocking(move || {
-            publish(&state, &job_id, &publish_file, partial, url)
+            publish(&state, &job_id, &publish_file, partial, url, &model)
         })
         .await?;
         *done += file.size_bytes;
@@ -375,11 +395,12 @@ impl FileJob<'_> {
         loop {
             let state = self.state.clone();
             let claim_file = file.clone();
+            let model = self.model.clone();
             let claim = catalog_download_blocking(move || {
                 state
                     .model_cache
                     .claim_partial(&claim_file.sha256)
-                    .map_err(|error| cache_write_error(&claim_file, error))
+                    .map_err(|error| cache_write_error(&claim_file, error, &model))
             })
             .await?;
             if let Some(claim) = claim {
@@ -411,6 +432,7 @@ fn look_for_file(
     job_id: &str,
     file: &catalog::CatalogFile,
     claim: PartialDownload,
+    model: &causes::Model,
 ) -> Result<Held, WireOperationError> {
     let path = state.model_cache.blob_path(&file.sha256);
     // Hash outside the shared locks: other models load meanwhile.
@@ -462,12 +484,12 @@ fn look_for_file(
         {
             return Ok(Held::Ended);
         }
-        PartialFile::open(claim).map_err(|error| write_error(file, &error))?
+        PartialFile::open(claim).map_err(|error| write_error(file, &error, model))?
     };
     partial
         .resume(file.size_bytes)
         .map(Held::Partial)
-        .map_err(|error| write_error(file, &error))
+        .map_err(|error| write_error(file, &error, model))
 }
 
 /// Checks the finished file and moves it into the cache. False when the job
@@ -478,11 +500,12 @@ fn publish(
     file: &catalog::CatalogFile,
     partial: PartialFile,
     source_url: String,
+    model: &causes::Model,
 ) -> Result<bool, WireOperationError> {
     let size = partial.len();
     let (claim, digest) = partial
         .finish()
-        .map_err(|error| write_error(file, &error))?;
+        .map_err(|error| write_error(file, &error, model))?;
     if !state
         .store
         .advance_download_job(job_id, "verifying", now_ms())
@@ -492,7 +515,8 @@ fn publish(
     }
     if digest != file.sha256 || size != file.size_bytes {
         discard_partial(claim);
-        return Err(catalog_artifact_error(file, Some(digest), Some(size)));
+        return Err(catalog_artifact_error(file, Some(digest), Some(size))
+            .because(causes::download_damaged(model.clone())));
     }
     catalog_test_barrier("pre-publish", job_id);
     let lock = download_publish_lock(&state.runtime, job_id);
@@ -523,7 +547,7 @@ fn publish(
             source_url,
             format: format.into(),
         })
-        .map_err(|error| cache_write_error(file, error))?;
+        .map_err(|error| cache_write_error(file, error, model))?;
     Ok(true)
 }
 
@@ -535,20 +559,36 @@ fn network_error(file: &str, message: String) -> WireOperationError {
     )
 }
 
-fn fetch_error(file: &catalog::CatalogFile, url: &str, error: FetchError) -> WireOperationError {
+fn fetch_error(
+    file: &catalog::CatalogFile,
+    url: &str,
+    error: FetchError,
+    model: &causes::Model,
+) -> WireOperationError {
     let name = &file.path;
     let host = Url::parse(url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
         .unwrap_or_else(|| "the server".into());
-    match error {
-        FetchError::Network(cause) => network_error(
+    let network = |cause: String| {
+        network_error(
             name,
             format!(
                 "{name} could not be downloaded from {host} ({cause}); check the network \
                  connection and download the model again, the part that arrived is kept"
             ),
-        ),
+        )
+    };
+    match error {
+        FetchError::Network(message) => {
+            network(message).because(causes::download_lost_connection(model.clone()))
+        }
+        FetchError::Certificate(message) => {
+            network(message).because(causes::download_certificate_refused(model.clone()))
+        }
+        FetchError::UnexpectedReply(message) | FetchError::OtherTransport(message) => {
+            network(message)
+        }
         FetchError::Status(status) => catalog_wire_error(
             "download_failed",
             json!({"file":name,"reason":"http_status","http_status":status}),
@@ -556,13 +596,19 @@ fn fetch_error(file: &catalog::CatalogFile, url: &str, error: FetchError) -> Wir
                 "{host} answered with HTTP status {status} instead of sending {name}; \
                  download the model again later, the part that arrived is kept"
             ),
-        ),
-        FetchError::TooLong { received } => catalog_artifact_error(file, None, Some(received)),
-        FetchError::Disk(error) => write_error(file, &error),
+        )
+        .because(causes::download_refused(model.clone(), Some(status))),
+        FetchError::TooLong { received } => catalog_artifact_error(file, None, Some(received))
+            .because(causes::download_damaged(model.clone())),
+        FetchError::Disk(error) => write_error(file, &error, model),
     }
 }
 
-fn write_error(file: &catalog::CatalogFile, error: &std::io::Error) -> WireOperationError {
+fn write_error(
+    file: &catalog::CatalogFile,
+    error: &std::io::Error,
+    model: &causes::Model,
+) -> WireOperationError {
     let name = &file.path;
     if is_storage_full(error) {
         return storage_full_error(
@@ -571,7 +617,8 @@ fn write_error(file: &catalog::CatalogFile, error: &std::io::Error) -> WireOpera
                 "the disk is full, so {name} could not be saved; free some space and download \
                  the model again, the part that arrived is kept"
             ),
-        );
+        )
+        .because(causes::no_room_for_model(model.clone(), None, None));
     }
     catalog_store_error(format!(
         "{name} could not be saved in the models folder ({error}); check the folder and download \
@@ -579,10 +626,14 @@ fn write_error(file: &catalog::CatalogFile, error: &std::io::Error) -> WireOpera
     ))
 }
 
-fn cache_write_error(file: &catalog::CatalogFile, error: ModelCacheError) -> WireOperationError {
+fn cache_write_error(
+    file: &catalog::CatalogFile,
+    error: ModelCacheError,
+    model: &causes::Model,
+) -> WireOperationError {
     match error {
-        ModelCacheError::Io { source, .. } => write_error(file, &source),
-        error => write_error(file, &std::io::Error::other(error)),
+        ModelCacheError::Io { source, .. } => write_error(file, &source, model),
+        error => write_error(file, &std::io::Error::other(error), model),
     }
 }
 

@@ -276,6 +276,52 @@ pub(crate) fn runtime_release_catalog() -> Result<catalog::Catalog, ModuleError>
 pub(crate) struct CatalogLaneRefusal {
     pub(crate) code: &'static str,
     pub(crate) details: String,
+    pub(crate) fact: Option<BackendFact>,
+}
+
+impl CatalogLaneRefusal {
+    pub(crate) fn proves_no_usable_gpu(&self) -> bool {
+        matches!(
+            self.code,
+            "driver_missing" | "device_missing" | "software_device" | "device_unsupported"
+        )
+    }
+}
+
+/// If several backends fail, the first applicable fact is the most useful one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum BackendFact {
+    DriverRestart,
+    DriverTooOld,
+    PartMissing,
+    DriverCheckFailed,
+    SharedMemoryTooSmall,
+    DeviceHeapTooSmall,
+}
+
+impl BackendFact {
+    pub(crate) fn for_refusal(reason: &str, worker_code: Option<&str>) -> Option<Self> {
+        match (reason, worker_code) {
+            (_, Some("cuda_driver_mismatch")) => Some(Self::DriverRestart),
+            (_, Some("cuda_driver_too_old")) => Some(Self::DriverTooOld),
+            ("worker_missing" | "backend_not_built", _) | (_, Some("cuda_runtime_missing")) => {
+                Some(Self::PartMissing)
+            }
+            (_, Some("cuda_probe_failed" | "vulkan_probe_failed")) => Some(Self::DriverCheckFailed),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn cause(self, model: Option<causes::Model>) -> Option<cortexkit_causes::Cause> {
+        Some(match self {
+            Self::DriverRestart => causes::gpu_restart_needed(),
+            Self::DriverTooOld => causes::gpu_driver_old("580"),
+            Self::PartMissing => causes::engine_part_missing(),
+            Self::DriverCheckFailed => causes::gpu_check_failed(),
+            Self::SharedMemoryTooSmall => causes::model_too_big(model?, causes::Memory::Computer),
+            Self::DeviceHeapTooSmall => causes::model_too_big(model?, causes::Memory::Unspecified),
+        })
+    }
 }
 
 /// Why the GPU that a backend's probe described can't serve this profile.
@@ -299,6 +345,7 @@ pub(crate) fn profile_floor_reason(
         if profile[*field].as_u64().is_none() {
             return Some(CatalogLaneRefusal {
                 code: "probe_failed",
+                fact: None,
                 details: format!("missing manifest floor {field}"),
             });
         }
@@ -326,6 +373,7 @@ pub(crate) fn profile_floor_reason(
                 if reading.as_u64().is_none() {
                     return Some(CatalogLaneRefusal {
                         code: "probe_failed",
+                        fact: None,
                         details: format!("missing {label} reading for {floor}"),
                     });
                 }
@@ -335,7 +383,7 @@ pub(crate) fn profile_floor_reason(
             let actual_major = observed["compute_capability"]["major"].as_u64()?;
             let actual_minor = observed["compute_capability"]["minor"].as_u64()?;
             if (actual_major, actual_minor) < (major, minor) {
-                return Some(CatalogLaneRefusal { code: "device_below_floor", details: format!("CUDA compute capability {actual_major}.{actual_minor} below this lane's {major}.{minor} floor") });
+                return Some(CatalogLaneRefusal { code: "device_below_floor", fact: None, details: format!("CUDA compute capability {actual_major}.{actual_minor} below this lane's {major}.{minor} floor") });
             }
             readings.push((
                 "CUDA driver API",
@@ -368,12 +416,18 @@ pub(crate) fn profile_floor_reason(
         let Some(actual) = actual else {
             return Some(CatalogLaneRefusal {
                 code: "probe_failed",
+                fact: None,
                 details: format!("missing {label} reading for this lane's {floor} floor"),
             });
         };
         if actual < floor {
             return Some(CatalogLaneRefusal {
                 code: "device_below_floor",
+                fact: match label {
+                    "CUDA driver API" if floor == 13000 => Some(BackendFact::DriverTooOld),
+                    "device-local memory bytes" => Some(BackendFact::DeviceHeapTooSmall),
+                    _ => None,
+                },
                 details: format!("{label} {actual} below this lane's {floor} floor"),
             });
         }
@@ -401,6 +455,7 @@ fn model_refusal(reading: &Value) -> Option<CatalogLaneRefusal> {
         let refusal = catalog_probe::refusal(code);
         CatalogLaneRefusal {
             code: refusal.reason,
+            fact: BackendFact::for_refusal(refusal.reason, refusal.worker_code.as_deref()),
             details: refusal.details,
         }
     }))
@@ -413,8 +468,12 @@ pub(crate) fn catalog_lane_backend_reason(
     platform: synapse_core::Platform,
 ) -> Option<CatalogLaneRefusal> {
     if let Some(refusal) = runtime.backends.refusal(&backend.backend, platform) {
+        // The Windows Arm64 release has no CUDA program to install.
+        let expected = !(cfg!(all(windows, target_arch = "aarch64")) && backend.backend == "cuda");
         return Some(CatalogLaneRefusal {
             code: refusal.reason,
+            fact: BackendFact::for_refusal(refusal.reason, refusal.worker_code.as_deref())
+                .filter(|fact| expected || *fact != BackendFact::PartMissing),
             details: refusal.details,
         });
     }
@@ -427,6 +486,7 @@ pub(crate) fn catalog_lane_backend_reason(
             if actual < floor {
                 return Some(CatalogLaneRefusal {
                     code: "device_below_floor",
+                    fact: Some(BackendFact::SharedMemoryTooSmall),
                     details: format!(
                         "physical memory bytes {actual} below this lane's {floor} floor"
                     ),
@@ -435,6 +495,7 @@ pub(crate) fn catalog_lane_backend_reason(
         } else if platform == synapse_core::Platform::MacOs {
             return Some(CatalogLaneRefusal {
                 code: "probe_failed",
+                fact: None,
                 details: "missing physical memory reading".into(),
             });
         }
@@ -463,6 +524,7 @@ pub(crate) fn catalog_lane_backend_reason(
         Err(error) => {
             return Some(CatalogLaneRefusal {
                 code: "probe_failed",
+                fact: None,
                 details: error.to_string(),
             })
         }
@@ -562,6 +624,10 @@ pub(crate) fn catalog_store_error(error: impl std::fmt::Display) -> WireOperatio
     }
 }
 pub(crate) fn catalog_unknown(id: &str) -> WireOperationError {
+    catalog_unknown_error(id).because(causes::model_unknown(id))
+}
+
+pub(crate) fn catalog_unknown_error(id: &str) -> WireOperationError {
     catalog_wire_error(
         "unknown_model",
         json!({"model_id":id}),
@@ -697,6 +763,8 @@ fn models_catalog_for(
                 "not_installed"
             };
             let mut backends = Vec::new();
+            let mut facts = Vec::new();
+            let mut no_usable_gpu = !entry.backends.is_empty();
             let default = (entry.task == "transcribe")
                 .then(|| speech_backend_for(&state.runtime, entry, platform))
                 .flatten();
@@ -709,13 +777,28 @@ fn models_catalog_for(
                     Value::Null
                 };
                 let refusal = catalog_lane_backend_reason(&state.runtime, entry, b, platform);
+                no_usable_gpu &= refusal
+                    .as_ref()
+                    .is_some_and(CatalogLaneRefusal::proves_no_usable_gpu);
                 let mut row = json!({"backend":b.backend,"lane_id":b.lane_id(&entry.id),"fingerprint":b.fingerprint,"runnable":refusal.is_none(),"reason":refusal.as_ref().map(|r| r.code),"installed":installed,"self_check":check});
                 b.project_variant(&mut row);
                 if refusal.is_none() {
                     state.runtime.certified_lanes.project(&b.engine, &mut row);
                 }
-                if let Some(refusal) = refusal.filter(|r| !r.details.is_empty()) {
-                    row["reason_details"] = json!(refusal.details);
+                if let Some(refusal) = refusal {
+                    if let Some(fact) = refusal.fact {
+                        facts.push(fact);
+                        if let Some(cause) = (runnable.is_empty()
+                            || fact != BackendFact::DriverTooOld)
+                            .then(|| fact.cause(Some(entry.into())))
+                            .flatten()
+                        {
+                            row["causes"] = json!([cause]);
+                        }
+                    }
+                    if !refusal.details.is_empty() {
+                        row["reason_details"] = json!(refusal.details);
+                    }
                 }
                 if let Some(duration) =
                     media_jobs::longest_recording_ms(b, state.runtime.certify_observation)
@@ -735,6 +818,17 @@ fn models_catalog_for(
             }
             let download_bytes = entry.download_bytes(&runnable);
             let mut row = json!({"id":entry.id,"task":entry.task,"name":entry.name,"publisher":entry.publisher,"description":entry.description,"default_for_task":entry.default_for_task,"upstream":entry.upstream,"manifest_digest":entry.manifest_digest(),"download_bytes":download_bytes,"install_state":install_state,"backends":backends});
+            if runnable.is_empty() {
+                if let Some(cause) = facts
+                    .into_iter()
+                    .min()
+                    .and_then(|fact| fact.cause(Some(entry.into())))
+                {
+                    row["causes"] = json!([cause]);
+                } else if no_usable_gpu {
+                    row["causes"] = json!([causes::no_usable_gpu()]);
+                }
+            }
             if let Some(languages) = &entry.languages {
                 row["languages"] = json!(languages);
             }
@@ -934,9 +1028,15 @@ pub(crate) fn startup_catalog_runtime(state: &ModuleState) -> Result<(), ModuleE
         Ok(())
     }).map_err(|e| ModuleError::Config(e.to_string()))?;
     let error = json!({"code":"module_restarted","class":"transient","retry_after_ms":250,"safe_to_retry_same_request":true,"message":"the Local AI Engine restarted during the download; download the model again, and it continues where it stopped"});
-    let failed = state.store.fail_interrupted_download_jobs(
+    let failed = state.store.fail_interrupted_download_jobs_with(
         state.module_generation,
-        &error,
+        |model| {
+            let mut error = error.clone();
+            if let Some(entry) = model.and_then(|id| state.runtime.release_catalog.entry(id)) {
+                error["details"] = json!({"causes": [causes::download_interrupted(entry.into())]});
+            }
+            error
+        },
         &CatalogCache(&state.model_cache),
         now_ms(),
     )?;

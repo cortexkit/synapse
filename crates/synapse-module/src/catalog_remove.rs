@@ -35,7 +35,7 @@ pub(crate) async fn models_remove(state: Arc<ModuleState>, params: Value) -> Han
     };
     let entry = match catalog_entry_for_management(&state.runtime, &params.catalog_id) {
         Ok(entry) => entry.clone(),
-        Err(error) => return result_outcome(error_payload(&state, error)),
+        Err(error) => return result_outcome(error_payload(&state, error.before_start())),
     };
     match remove(&state, Arc::new(entry)).await {
         Ok(removed) => result_outcome(removed),
@@ -172,6 +172,7 @@ fn in_use(
         json!({"catalog_id":entry.id,"holders":holders}),
         message,
     )
+    .because(causes::not_started(causes::model_in_use(entry.into())))
 }
 
 /// A running download must finish or be cancelled before removal.

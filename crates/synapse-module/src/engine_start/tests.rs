@@ -44,11 +44,13 @@ fn a_failed_start_gives_its_reason_in_one_plain_sentence() {
             "singleton lease io: There is not enough space on the disk. (os error 112)".into(),
         ),
     ] {
-        assert_eq!(describe(&error, None), (FULL.into(), true), "{error}");
+        let (sentence, retries, cause) = describe(&error, None);
+        assert_eq!((sentence, retries), (FULL.into(), true), "{error}");
+        crate::cause_baseline_tests::assert_causes(&json!({"causes":[cause]}), &["disk_full"]);
     }
     assert_plain_sentence(FULL);
 
-    let (sentence, curable) = describe(
+    let (sentence, curable, cause) = describe(
         &ModuleError::Store(SynapseStoreError::SchemaAheadOfBinary {
             recorded: 99,
             chain_max: 1,
@@ -58,9 +60,13 @@ fn a_failed_start_gives_its_reason_in_one_plain_sentence() {
     assert_plain_sentence(&sentence);
     assert!(sentence.ends_with("Run `ck upgrade`."), "{sentence}");
     assert!(!curable, "waiting can't make this program newer");
+    crate::cause_baseline_tests::assert_causes(
+        &json!({"causes":[cause]}),
+        &["data_from_newer_version"],
+    );
 
     let mut others = BTreeSet::new();
-    for error in [
+    let errors = [
         ModuleError::Engine("panicked at {\"a\":[1]}\n`x`".into()),
         ModuleError::SingletonHeld("held".into()),
         ModuleError::Store(SynapseStoreError::Decode("{bad}".into())),
@@ -73,13 +79,48 @@ fn a_failed_start_gives_its_reason_in_one_plain_sentence() {
             reason: "the operating system didn't say in time what kind of computer this is",
             error: "machine identity probe `sw_vers` timed out".into(),
         },
-    ] {
-        let (sentence, curable) = describe(&error, None);
+    ];
+    for (error, code) in errors.into_iter().zip([
+        "could_not_start",
+        "data_in_use",
+        "data_unusable",
+        "data_in_use",
+        "could_not_start",
+    ]) {
+        let (sentence, curable, cause) = describe(&error, None);
         assert_plain_sentence(&sentence);
         assert!(curable, "{error}");
+        crate::cause_baseline_tests::assert_causes(&json!({"causes":[cause]}), &[code]);
         others.insert(sentence);
     }
     assert_eq!(others.len(), 5, "each cause has its own words: {others:?}");
+}
+
+#[test]
+fn start_reports_the_folder_that_cannot_be_used() {
+    let errors = [
+        (
+            ModuleError::Cache(ModelCacheError::Io {
+                action: "open cache",
+                path: "test-model-folder".into(),
+                source: std::io::ErrorKind::PermissionDenied.into(),
+            }),
+            "models_folder_unusable",
+        ),
+        (
+            ModuleError::StartStep {
+                reason: RECORDINGS_FOLDER_REASON,
+                error: "permission denied".into(),
+            },
+            "recordings_folder_unusable",
+        ),
+    ];
+    for (error, code) in errors {
+        let startup = managed_startup();
+        startup.failed(&error, None).unwrap();
+        let refusal = startup.refusal();
+        crate::cause_baseline_tests::assert_causes(refusal.detail.as_ref().unwrap(), &[code]);
+    }
 }
 
 #[test]
@@ -96,10 +137,11 @@ fn unreplaced_damage_has_its_own_start_sentences() {
             "its database is damaged",
         ),
     ] {
-        let (sentence, retries) = describe(&ModuleError::Store(error), None);
+        let (sentence, retries, cause) = describe(&ModuleError::Store(error), None);
         assert_eq!(sentence, format!("The Local AI Engine can't start because {reason}. It tries again by itself; its log has the details."));
         assert_plain_sentence(&sentence);
         assert!(retries);
+        crate::cause_baseline_tests::assert_causes(&json!({"causes":[cause]}), &["data_unusable"]);
     }
 }
 
@@ -122,13 +164,16 @@ async fn refusals_follow_the_attempts_and_a_newer_store_is_never_retried() {
     assert!(startup.failed(&full, None).is_some());
     let (code, message, refusal) = detail(&startup);
     assert_eq!(code, START_FAILED);
-    assert_eq!(
-        refusal,
-        json!({"class":"transient","retry_after_ms":30_000})
-    );
+    crate::cause_baseline_tests::assert_causes(&refusal, &["disk_full"]);
     let health = startup.health();
     assert_eq!(health.status, HealthStatus::Failing);
     assert_eq!(health.summary.as_deref(), Some(message.as_str()));
+    crate::cause_baseline_tests::assert_sample(
+        "start-disk-full",
+        "embed.query",
+        json!({"text":"hello"}),
+        json!({"code":code,"message":message,"detail":refusal}),
+    );
     crate::cause_baseline_tests::assert_reply(
         "start-disk-full",
         json!({"code":code,"message":message,"detail":refusal,"health":health}),
@@ -147,7 +192,10 @@ async fn refusals_follow_the_attempts_and_a_newer_store_is_never_retried() {
         chain_max: 1,
     });
     assert!(startup.failed(&newer, None).is_none());
-    assert_eq!(detail(&startup).2, json!({"class":"permanent"}));
+    let permanent = detail(&startup).2;
+    assert_eq!(permanent["class"], "permanent");
+    assert!(permanent.get("retry_after_ms").is_none());
+    crate::cause_baseline_tests::assert_causes(&permanent, &["data_from_newer_version"]);
     startup.ready();
     assert_eq!(startup.health().status, HealthStatus::Ok);
 }

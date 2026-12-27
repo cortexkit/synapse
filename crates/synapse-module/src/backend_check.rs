@@ -42,6 +42,8 @@ pub(super) struct BackendStatus {
     pub(super) backend: &'static str,
     pub(super) runnable: bool,
     pub(super) reason: Option<&'static str>,
+    #[serde(skip)]
+    pub(super) worker_code: Option<String>,
     #[serde(rename = "reason_details", skip_serializing_if = "String::is_empty")]
     pub(super) details: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -105,6 +107,9 @@ fn backend_statuses(
             backend,
             runnable,
             reason: refusal.as_ref().map(|refusal| refusal.reason),
+            worker_code: refusal
+                .as_ref()
+                .and_then(|refusal| refusal.worker_code.clone()),
             details: refusal.map_or_else(String::new, |refusal| refusal.details),
             experimental: runnable && !lane_certification::is_certified(engine, os_arch),
         }

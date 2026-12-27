@@ -644,6 +644,14 @@ async fn media_asr_worker_that_fails_is_reported_as_crashed_and_not_as_loading()
         );
         assert_eq!(status["failure"]["class"], "transient", "{id}");
         assert_eq!(status["failure"]["detail"]["quarantined"], quarantined);
+        crate::cause_baseline_tests::assert_causes(
+            &status["failure"]["detail"],
+            &[if id == "nonsense" {
+                "work_crashed"
+            } else {
+                "model_resting"
+            }],
+        );
     }
     unload(&state.runtime, None, false, ()).await.unwrap();
     cleanup(root, state).await;
@@ -730,7 +738,12 @@ async fn media_asr_without_gpu_memory_for_both_models_unloads_a_resting_companio
         move |_, _| {
             attempts.fetch_add(1, Ordering::SeqCst);
             if unloads.load(Ordering::SeqCst) == 0 {
-                return Err(crate::engine_error_to_wire(metal_memory_refusal()));
+                return Err(crate::catalog::qwen_asr::host::metal_error(
+                    synapse_core::AsrEngineError::DeviceMemoryExhausted {
+                        needed_bytes: 4096,
+                        free_bytes: 1024,
+                    },
+                ));
             }
             Ok(generated("the and", false))
         }
@@ -742,6 +755,7 @@ async fn media_asr_without_gpu_memory_for_both_models_unloads_a_resting_companio
         .unwrap();
     let (_, status) = submit_and_wait(&state, asr_request("busy")).await;
     assert_eq!(status["failure"]["code"], "engine_crashed", "{status}");
+    crate::cause_baseline_tests::assert_causes(&status["failure"]["detail"], &["memory_full"]);
     assert_eq!(
         status["failure"]["detail"]["reason"],
         "device_memory_exhausted"

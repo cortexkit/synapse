@@ -321,6 +321,17 @@ async fn models_remove_wakes_the_findings_recompute() {
         Some("numerical_mismatch")
     )
     .unwrap());
+    let findings = response_result(
+        diagnostics_findings::handle(&state, Value::Null),
+        "diagnostics.findings",
+    );
+    let finding = findings["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["check"] == "catalog_self_check_failed")
+        .unwrap();
+    crate::cause_baseline_tests::assert_causes(finding, &["model_check_failed"]);
     // Consume the wake-up from the failed check itself.
     tokio::time::timeout(
         Duration::from_millis(1),

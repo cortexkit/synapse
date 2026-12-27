@@ -230,6 +230,10 @@ fn each_missing_program_is_reported_and_the_nvidia_one_only_beside_its_driver() 
             Severity::Error
         };
         assert_finding(item, &format!("workers.missing.{worker}"), severity);
+        crate::cause_baseline_tests::assert_causes(
+            &serde_json::json!({"causes":item.causes()}),
+            &["engine_part_missing"],
+        );
         let mut path = dir.path().join(format!("ck-synapse-worker-{worker}"));
         if cfg!(windows) {
             path.set_extension("exe");
@@ -252,6 +256,7 @@ fn an_old_driver_is_worth_an_update_whether_or_not_vulkan_runs() {
         backend,
         runnable: reason.is_none(),
         reason,
+        worker_code: None,
         details: details.into(),
         experimental: false,
     };
@@ -275,6 +280,10 @@ fn an_old_driver_is_worth_an_update_whether_or_not_vulkan_runs() {
     ]);
     assert_eq!(findings.len(), 1);
     assert_finding(&findings[0], "backend.no_supported_gpu", Severity::Info);
+    crate::cause_baseline_tests::assert_causes(
+        &serde_json::json!({"causes":findings[0].causes()}),
+        &["no_usable_gpu"],
+    );
 }
 
 struct ModelFixture {

@@ -160,7 +160,8 @@ fn admit_embed_job(
             let error = WireOperationError::from_stable(
                 StableError::queue_full(Some(JOB_ROOM_RETRY_MS)),
                 "the embedding jobs that are queued or running hold as much text as they may",
-            );
+            )
+            .because(causes::busy());
             record_admission_refusal(&state.runtime, model_id, None, &error.code);
             Err(result_outcome(error_payload(state, error)))
         }

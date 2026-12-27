@@ -272,6 +272,8 @@ class ReleaseChecks(unittest.TestCase):
                         z.writestr(runtime, b'runtime')
                         z.writestr('manifest.json', json.dumps({'worker_sha256': check.digest(data), 'runtime_files': [{'file': runtime, 'sha256': check.digest(b'runtime')}]}))
                         z.writestr('licenses/x-cuda_cudart/LICENSE', b'runtime terms')
+            elif p.name == check.CAUSES:
+                p.write_bytes((REPO / 'crates/synapse-module/causes.json').read_bytes())
             else:
                 p.write_text('{}')
             (download / (p.name + '.sha256')).write_text(check.digest(p.read_bytes()) + '  ' + p.name + '\n')
@@ -285,6 +287,19 @@ class ReleaseChecks(unittest.TestCase):
         self.assertEqual((cuda / 'licenses/x-cuda_cudart/LICENSE').read_bytes(), b'runtime terms')
         self.assertTrue((cuda / 'manifest.json').is_file())
         self.assertFalse((cuda / check.NOTICES).exists())
+
+    def test_candidate_causes_require_the_engine_list_bytes(self):
+        entries, _, download = self.fixture_inventory()
+        check.require_causes(REPO, download)
+        asset = download / check.CAUSES
+        asset.unlink()
+        with self.assertRaisesRegex(ValueError, 'candidate inventory differs'):
+            check.extract(download, self.root / 'missing', entries)
+        asset.write_bytes(b'{}\n')
+        (download / (check.CAUSES + '.sha256')).write_text(
+            check.digest(asset.read_bytes()) + '  ' + check.CAUSES + '\n')
+        with self.assertRaisesRegex(ValueError, 'candidate causes differ'):
+            check.require_causes(REPO, download)
 
     def test_macos_engine_app_extracts_with_executable_program_and_relative_link(self):
         _, assets, _ = self.fixture_inventory()

@@ -67,7 +67,7 @@ struct ScriptBody {
 impl Source for Script {
     type Body = ScriptBody;
 
-    async fn open(&self, offset: u64) -> Result<Reply<ScriptBody>, String> {
+    async fn open(&self, offset: u64) -> Result<Reply<ScriptBody>, FetchError> {
         self.requests.lock().unwrap().push((offset, Instant::now()));
         let step = self.steps.lock().unwrap().pop_front();
         let reply = |status, range_start, retry_after, body: &[u8], stall| {
@@ -90,7 +90,7 @@ impl Source for Script {
             Step::Status(status, wait) => {
                 reply(status, None, wait.map(Duration::from_secs), b"", false)
             }
-            Step::NoConnection => Err("connection refused".into()),
+            Step::NoConnection => Err(FetchError::Network("connection refused".into())),
         }
     }
 }

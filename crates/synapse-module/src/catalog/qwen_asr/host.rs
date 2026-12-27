@@ -241,7 +241,10 @@ impl Host {
                     fs::write(&staging, &bytes).and_then(|_| fs::rename(&staging, &manifest));
                 if let Err(error) = published {
                     let _ = fs::remove_file(staging);
-                    return Err(conversion_write_error(&error));
+                    return Err(crate::conversion_write_error_for_model(
+                        &error,
+                        entry.into(),
+                    ));
                 }
             }
             drop(preparing);
@@ -249,7 +252,10 @@ impl Host {
             let binary = std::env::var_os(worker_binary_env_var(&backend.engine))
                 .map(Into::into)
                 .or_else(|| resolve_worker_binary_sibling(&backend.engine))
-                .ok_or_else(|| crashed("Qwen3-ASR worker binary unavailable"))?;
+                .ok_or_else(|| {
+                    crashed("Qwen3-ASR worker binary unavailable")
+                        .because(crate::causes::engine_part_missing())
+                })?;
             let runtime_dir = std::env::var_os(worker_runtime_dir_env_var(&backend.engine))
                 .map(Into::into)
                 .unwrap_or_else(synapse_core::default_worker_runtime_dir);
@@ -522,7 +528,10 @@ pub(crate) fn metal_error(error: synapse_core::AsrEngineError) -> WireOperationE
             wire.details = Some(
                 serde_json::json!({"reason": "device_memory_exhausted", "needed_bytes": needed_bytes, "free_bytes": free_bytes}),
             );
-            wire
+            wire.because(crate::causes::memory_full(
+                None,
+                crate::causes::Memory::Computer,
+            ))
         }
         _ => crashed(error.to_string()),
     }
@@ -532,7 +541,19 @@ fn worker_error(error: WorkerHostError) -> WireOperationError {
     match &error {
         WorkerHostError::DeviceMemoryExhausted { .. } => crate::worker_error::engine_error_to_wire(
             error.to_engine_error(synapse_core::EngineErrorStage::Inference),
-        ),
+        )
+        .because(crate::causes::memory_full(
+            None,
+            crate::causes::Memory::Unspecified,
+        )),
+        WorkerHostError::EngineCrashed { stage, .. }
+            if matches!(
+                stage.as_str(),
+                "transcribe" | "asr_transcribe" | "inference"
+            ) =>
+        {
+            crashed(error.to_string()).because(crate::causes::work_crashed())
+        }
         WorkerHostError::WorkerErr { code, .. } if code == "decode_limit_reached" => decode_limit(),
         _ => crashed(error.to_string()),
     }

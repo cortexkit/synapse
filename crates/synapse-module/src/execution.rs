@@ -161,7 +161,8 @@ async fn acquire_execution_permit_from(
         Err(_) => Err(WireOperationError::from_stable(
             StableError::deadline_exceeded(),
             "deadline exceeded waiting for inline execution permit",
-        )),
+        )
+        .because(causes::took_too_long())),
         Ok(Err(_)) => Err(WireOperationError::from_stable(
             StableError::queue_full(Some(100)),
             "inline embedding executor is closed",
@@ -281,6 +282,7 @@ pub(crate) async fn await_worker_completion<T>(
             StableError::deadline_exceeded(),
             "caller deadline expired; started engine work continues draining",
         )
+        .because(causes::took_too_long())
     };
     let joined = match deadline {
         Some(deadline) => tokio::time::timeout_at(deadline, handle)

@@ -419,6 +419,10 @@ async fn catalog_download_progress_single_flight_cancel_and_remove_holder() {
         .await;
     assert_eq!(serving["error"]["code"], "model_not_installed");
     assert_eq!(serving["error"]["details"]["download_job_id"], job);
+    assert_causes(
+        &serving["error"]["details"]["causes"],
+        &["model_downloading"],
+    );
     let remove = h
         .call(
             "models.remove",
@@ -507,6 +511,15 @@ async fn catalog_failed_downloads_keep_typed_details_and_the_bytes_that_arrived(
         assert_eq!(failed["error"]["code"], code);
         assert!(failed["error"]["message"].is_string());
         assert!(failed["error"]["details"]["file"].is_string());
+        assert_causes(
+            &failed["error"]["details"]["causes"],
+            &[match mode {
+                "bad_hash" => "download_damaged",
+                "http_error" => "download_refused",
+                "drop" => "download_lost_connection",
+                _ => unreachable!(),
+            }],
+        );
         if mode == "http_error" {
             assert_eq!(failed["error"]["details"]["http_status"], 500);
         }
@@ -534,6 +547,21 @@ async fn catalog_failed_downloads_keep_typed_details_and_the_bytes_that_arrived(
         }
         h.assert_clean();
         h.server.assert_pinned_requests();
+    }
+}
+
+fn assert_causes(value: &Value, expected: &[&str]) {
+    let causes: Vec<cortexkit_causes::Cause> = serde_json::from_value(value.clone()).unwrap();
+    let list = cortexkit_causes::CauseList::parse(synapse_module::causes_json()).unwrap();
+    assert_eq!(
+        causes
+            .iter()
+            .map(|cause| cause.code.as_str())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    for cause in causes {
+        list.allows(&cause).unwrap();
     }
 }
 
@@ -569,12 +597,18 @@ async fn catalog_semantic_refusals_match_golden_and_never_fetch() {
     let mut h = CatalogHarness::start("ok", None).await;
     let golden: Value =
         serde_json::from_str(include_str!("../fixtures/catalog_wire_v1.json")).unwrap();
-    let unknown = h
+    let mut unknown = h
         .call(
             "models.download",
             serde_json::json!({"catalog_id":"no-such-model"}),
         )
         .await;
+    let causes = unknown["error"]["details"]
+        .as_object_mut()
+        .unwrap()
+        .remove("causes")
+        .unwrap();
+    assert_causes(&causes, &["model_unknown"]);
     assert_eq!(unknown, golden["unknown_download"]);
     for method in ["models.download", "models.remove"] {
         let derived = h
@@ -1159,6 +1193,10 @@ async fn catalog_restart_at_commit_barrier_fails_job_and_a_new_request_reuses_it
     h.restart().await;
     let failed = h.wait_state(&job, &["failed"]).await;
     assert_eq!(failed["error"]["code"], "module_restarted");
+    assert_causes(
+        &failed["error"]["details"]["causes"],
+        &["download_interrupted"],
+    );
     let again = h.download("gte-modernbert-base", "restart").await;
     let again = again["job_id"].as_str().unwrap().to_owned();
     assert_ne!(again, job);

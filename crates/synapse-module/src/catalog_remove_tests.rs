@@ -107,7 +107,14 @@ async fn removal_gives_running_work_ten_seconds_and_then_leaves_the_model_loaded
     let started = tokio::time::Instant::now();
     let refused = remove(&state, GTE).await;
     assert_eq!(refused["error"]["code"], "model_in_use", "{refused}");
+    crate::cause_baseline_tests::assert_causes(&refused["error"]["details"], &["model_in_use"]);
     crate::cause_baseline_tests::assert_reply("remove-in-use", refused.clone());
+    crate::cause_baseline_tests::assert_sample(
+        "model-in-use",
+        "models.remove",
+        json!({"catalog_id":GTE}),
+        json!({"result":refused}),
+    );
     assert_eq!(
         refused["error"]["details"]["holders"],
         json!([{"kind":"request","lease_id":lane}])
@@ -576,6 +583,10 @@ async fn a_model_that_fails_its_self_check_is_unloaded() {
         panic!("the mock worker cannot match the reference outputs");
     };
     assert_eq!(error.code, "self_check_failed", "{error:?}");
+    crate::cause_baseline_tests::assert_causes(
+        error.details.as_ref().unwrap(),
+        &["model_check_failed"],
+    );
     let slot = model_slot_snapshot(&fixture.state.runtime, PACKING_TEST_LANE).unwrap();
     assert!(
         matches!(slot.state, ModelRuntimeState::Unloaded),

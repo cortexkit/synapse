@@ -262,6 +262,7 @@ async fn execution_permit_timeout_fires_when_all_permits_are_held() {
         .expect("a saturated execution semaphore must time out");
     let elapsed = start.elapsed();
     assert_eq!(error.code, "deadline_exceeded");
+    crate::cause_baseline_tests::assert_causes(error.details.as_ref().unwrap(), &["took_too_long"]);
     assert_eq!(error.class, ErrorClass::Transient);
     assert!(
         (Duration::from_millis(10)..=Duration::from_millis(500)).contains(&elapsed),

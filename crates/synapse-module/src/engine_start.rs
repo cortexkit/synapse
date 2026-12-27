@@ -9,6 +9,7 @@
 
 use super::*;
 use crate::startup::resolve_storage_descriptor;
+use cortexkit_causes::Cause;
 use subc_client_rs::{
     config::{ConfigState, CONFIG_GATE_CAPABILITY},
     HealthStatus,
@@ -26,6 +27,7 @@ const NEARLY_DUE: Duration = Duration::from_secs(3);
 
 const WARMING: &str = "module_warming";
 const START_FAILED: &str = "start_failed";
+pub(super) const RECORDINGS_FOLDER_REASON: &str = "its folder for recordings can't be used";
 
 #[derive(Clone)]
 enum Phase {
@@ -39,6 +41,7 @@ enum Phase {
 struct Failure {
     /// The one plain sentence for people: health and refusals both show it.
     sentence: String,
+    causes: Vec<Cause>,
     /// The technical error, for the log and for a daemon without settings.
     error: String,
     next: Next,
@@ -155,7 +158,7 @@ impl Startup {
         let Phase::Failed(failure) = &*self.phase.borrow() else {
             return warming();
         };
-        let detail = match failure.next {
+        let mut detail = match failure.next {
             Next::Running => return warming(),
             Next::At(at) => {
                 let left = at.saturating_duration_since(tokio::time::Instant::now());
@@ -166,6 +169,7 @@ impl Startup {
             }
             Next::Never => json!({"class": "permanent"}),
         };
+        detail["causes"] = json!(failure.causes);
         Refusal {
             code: START_FAILED,
             message: failure.sentence.clone(),
@@ -178,18 +182,14 @@ impl Startup {
     pub(super) fn health(&self) -> HealthReport {
         match &*self.phase.borrow() {
             Phase::Starting | Phase::Ready => HealthReport::ok(),
-            Phase::Failed(failure) => HealthReport {
-                status: HealthStatus::Failing,
-                detail: Some(START_FAILED.into()),
-                metrics: None,
-                summary: Some(failure.sentence.clone()),
-            },
+            Phase::Failed(failure) => failed_health(failure),
         }
     }
 
     /// Records a failed attempt and returns when to try again, if at all.
     fn failed(&self, error: &ModuleError, store: Option<&Path>) -> Option<tokio::time::Instant> {
-        let (sentence, curable) = describe(error, store);
+        let (sentence, curable, cause) = describe(error, store);
+        let causes = start_failure_causes(error, cause);
         let error = error.to_string();
         // The same failure repeats every 30 seconds for as long as it lasts, so
         // only a new one goes to the log.
@@ -201,6 +201,7 @@ impl Startup {
         let at = (curable && self.managed()).then(|| tokio::time::Instant::now() + RETRY_EVERY);
         self.phase.send_replace(Phase::Failed(Failure {
             sentence,
+            causes,
             error,
             next: at.map_or(Next::Never, Next::At),
         }));
@@ -222,18 +223,34 @@ impl Startup {
     }
 }
 
-/// The sentence for a failed start, and whether trying again can help.
+fn failed_health(failure: &Failure) -> HealthReport {
+    // Send failure.causes beside summary when HealthReport gains that member.
+    HealthReport {
+        status: HealthStatus::Failing,
+        detail: Some(START_FAILED.into()),
+        metrics: None,
+        summary: Some(failure.sentence.clone()),
+    }
+}
+
+fn start_failure_causes(_error: &ModuleError, cause: Cause) -> Vec<Cause> {
+    // Append the store's own cause after Synapse's when cortexkit-store exposes it.
+    vec![cause]
+}
+
+/// The sentence and cause for a failed start, and whether trying again can help.
 ///
 /// Health summaries hold at most 200 characters, no brackets or line breaks,
 /// and only one command, in backticks at the end. So no sentence quotes the
 /// technical error; the log has it.
-fn describe(error: &ModuleError, store: Option<&Path>) -> (String, bool) {
+fn describe(error: &ModuleError, store: Option<&Path>) -> (String, bool, Cause) {
     if let ModuleError::Store(SynapseStoreError::SchemaAheadOfBinary { .. }) = error {
         return (
             "The Local AI Engine can't start because a newer version of it has already changed \
              its data. Run `ck upgrade`."
                 .into(),
             false,
+            causes::data_from_newer_version(),
         );
     }
     if !matches!(
@@ -245,23 +262,41 @@ fn describe(error: &ModuleError, store: Option<&Path>) -> (String, bool) {
             "The Local AI Engine can't start because the disk is full. It tries again by itself."
                 .into(),
             true,
+            causes::disk_full(),
         );
     }
-    let reason = match error {
-        ModuleError::StartStep { reason, .. } => *reason,
-        ModuleError::SingletonHeld(_) => "another copy of it is already running",
+    let (reason, cause) = match error {
+        ModuleError::StartStep { reason, .. } => (
+            *reason,
+            if *reason == RECORDINGS_FOLDER_REASON {
+                causes::recordings_folder_unusable()
+            } else {
+                causes::could_not_start()
+            },
+        ),
+        ModuleError::SingletonHeld(_) => (
+            "another copy of it is already running",
+            causes::data_in_use(),
+        ),
         ModuleError::Store(SynapseStoreError::Store(cortexkit_store::StoreError::Lease(
             cortexkit_lease::LeaseError::Held { .. },
-        ))) => "another program is using its data",
-        ModuleError::Store(SynapseStoreError::ReplaceDamaged(_)) => {
-            "its database is damaged and can't be replaced"
-        }
+        ))) => ("another program is using its data", causes::data_in_use()),
+        ModuleError::Store(SynapseStoreError::ReplaceDamaged(_)) => (
+            "its database is damaged and can't be replaced",
+            causes::data_unusable(),
+        ),
         ModuleError::Store(SynapseStoreError::Store(error)) if error.is_damaged() => {
-            "its database is damaged"
+            ("its database is damaged", causes::data_unusable())
         }
-        ModuleError::Store(_) => "its database can't be opened or changed",
-        ModuleError::Cache(_) => "its models folder can't be used",
-        _ => "of an unexpected problem",
+        ModuleError::Store(_) => (
+            "its database can't be opened or changed",
+            causes::data_unusable(),
+        ),
+        ModuleError::Cache(_) => (
+            "its models folder can't be used",
+            causes::models_folder_unusable(),
+        ),
+        _ => ("of an unexpected problem", causes::could_not_start()),
     };
     (
         format!(
@@ -269,6 +304,7 @@ fn describe(error: &ModuleError, store: Option<&Path>) -> (String, bool) {
              its log has the details."
         ),
         true,
+        cause,
     )
 }
 

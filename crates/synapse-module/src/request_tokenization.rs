@@ -89,7 +89,8 @@ fn catalog_sequence_ceiling(
         return Err(WireOperationError::from_stable(
             StableError::sequence_too_long(ids.len(), 8192, Some(&index.to_string())),
             "composed input exceeds the catalog lane's context limit",
-        ));
+        )
+        .because(causes::text_too_long()));
     }
     Ok(())
 }

@@ -3,18 +3,62 @@
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf};
 
-pub(crate) fn assert_reply(name: &str, observed: Value) {
+pub(crate) fn assert_causes(container: &Value, expected: &[&str]) {
+    let causes: Vec<cortexkit_causes::Cause> = serde_json::from_value(container["causes"].clone())
+        .unwrap_or_else(|error| panic!("expected a causes list: {error}: {container}"));
+    assert_eq!(
+        causes
+            .iter()
+            .map(|cause| cause.code.as_str())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert!((1..=cortexkit_causes::MAX_CAUSES).contains(&causes.len()));
+    let list = cortexkit_causes::CauseList::parse(crate::causes_json()).unwrap();
+    for cause in causes {
+        list.allows(&cause).unwrap();
+    }
+}
+
+pub(crate) fn assert_reply(name: &str, mut observed: Value) {
+    strip_causes(&mut observed);
     let bytes =
         serde_json::to_string_pretty(&json!({"name": name, "response": observed})).unwrap() + "\n";
     let file = format!("{name}.json");
-    if let Some(folder) = std::env::var_os("SYNAPSE_CAPTURE_CAUSE_BASELINE") {
-        let folder = PathBuf::from(folder);
-        fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join(file), bytes).unwrap();
-        return;
-    }
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/samples/cause-baseline-v1")
         .join(file);
     assert_eq!(fs::read_to_string(path).unwrap(), bytes, "{name}");
+}
+
+pub(crate) fn assert_sample(name: &str, method: &str, params: Value, response: Value) {
+    let bytes = serde_json::to_string_pretty(&json!({"name": name, "request": {"method": method, "params": params}, "response": response})).unwrap() + "\n";
+    let file = format!("{name}.json");
+    if let Some(output) = std::env::var_os("SYNAPSE_REGENERATE_CAUSE_SAMPLES") {
+        let output = PathBuf::from(output);
+        fs::create_dir_all(&output).unwrap();
+        fs::write(output.join(file), bytes).unwrap();
+    } else {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/samples/causes-v1")
+            .join(file);
+        assert_eq!(fs::read_to_string(path).unwrap(), bytes, "{name}");
+    }
+}
+
+/// If the cause was the only member, the old reply did not need a detail object.
+pub(crate) fn strip_causes(value: &mut Value) {
+    match value {
+        Value::Array(values) => values.iter_mut().for_each(strip_causes),
+        Value::Object(object) => {
+            object.remove("causes");
+            object.retain(|key, child| {
+                let cause_container =
+                    matches!(key.as_str(), "detail" | "details") && child.get("causes").is_some();
+                strip_causes(child);
+                !cause_container || child.as_object().is_none_or(|fields| !fields.is_empty())
+            });
+        }
+        _ => {}
+    }
 }

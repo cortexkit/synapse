@@ -95,6 +95,8 @@ async fn waiting_jobs_hold_a_bounded_amount_of_text() {
     let refused = submit("one-too-many").await;
     let error = &refused["result"]["error"];
     assert_eq!(error["code"], "queue_full", "{refused}");
+    crate::cause_baseline_tests::assert_causes(&error["details"], &["busy"]);
+    assert!(error["details"]["causes"][0].get("started").is_none());
     assert_eq!(error["class"], "transient");
     assert!(error["retry_after_ms"].as_u64().unwrap() >= 1_000);
     let minted = || state.runtime.admission_telemetry.snapshot().jobs_minted;

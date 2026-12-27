@@ -346,6 +346,9 @@ fn model_in_use(runtime: &RuntimeState, model_id: &str) -> WireOperationError {
         json!({"catalog_id": entry.map(|(entry, _)| &entry.id), "holders": [holder]}),
         "a request or a self-check still uses the model",
     )
+    .because(causes::not_started(causes::model_in_use(
+        causes::Model::for_lane(runtime, model_id),
+    )))
 }
 
 /// Empties a model's slot for an unload and hands out its engine, if it has one.
@@ -513,7 +516,8 @@ async fn resolve_model_for_request_inner(
                 "task '{}' has no default model; specify a model id",
                 task.as_str()
             ),
-        ));
+        )
+        .because(causes::no_model_for_task(task)));
     };
     let Some(snapshot) = model_slot_snapshot(&state.runtime, model_id) else {
         return Err(WireOperationError::from_stable(
@@ -527,7 +531,8 @@ async fn resolve_model_for_request_inner(
                 serde_json::from_value(json!({"model_id":model_id})).expect("details object"),
             ),
             format!("model '{model_id}' is not registered"),
-        ));
+        )
+        .because(causes::model_unknown(model_id)));
     };
     match (&snapshot.state, snapshot.loaded) {
         (ModelRuntimeState::Ready, Some(model)) => Ok(model),
@@ -536,7 +541,11 @@ async fn resolve_model_for_request_inner(
             Err(WireOperationError::from_stable(
                 StableError::model_loading(Some(250)),
                 format!("model '{model_id}' is loading"),
-            ))
+            )
+            .because(causes::model_getting_ready(
+                Some(causes::Model::for_lane(&state.runtime, model_id)),
+                None,
+            )))
         }
     }
 }
@@ -646,7 +655,12 @@ pub(crate) async fn wait_for_model_loaded(
             Ok(settled) => return settled,
             Err(slot_wait::SlotWait::Recheck) => {}
             Err(slot_wait::SlotWait::TimedOut) => {
-                return Err(model_load_timeout_error(model_id, timeout_ms))
+                return Err(model_load_timeout_error(model_id, timeout_ms).because(
+                    causes::model_getting_ready(
+                        Some(causes::Model::for_lane(runtime, model_id)),
+                        None,
+                    ),
+                ))
             }
         }
     }

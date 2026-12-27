@@ -78,6 +78,8 @@ struct Inputs {
     failed_checks: Vec<(u64, Value)>,
     quarantined: Vec<(u64, Value)>,
     replaced_at_ms: Option<u64>,
+    check_causes: Vec<cortexkit_causes::Cause>,
+    quarantine_causes: Vec<cortexkit_causes::Cause>,
 }
 
 fn inputs(state: &ModuleState, generated_at_ms: u64) -> Result<Inputs, ()> {
@@ -85,6 +87,9 @@ fn inputs(state: &ModuleState, generated_at_ms: u64) -> Result<Inputs, ()> {
     state.store.storage_health_inputs().map_err(|_| ())?;
     let mut failed_checks = Vec::new();
     let mut quarantined = Vec::new();
+    let mut check_causes = Vec::new();
+    let mut models_with_wrong_outputs = BTreeSet::new();
+    let mut quarantine_causes = Vec::new();
     let mut models = Installed::read(state)
         .and_then(|installed| inventory(state, &installed))
         .map_err(|_| ())?;
@@ -99,6 +104,12 @@ fn inputs(state: &ModuleState, generated_at_ms: u64) -> Result<Inputs, ()> {
                     checked_at_ms.unwrap_or(generated_at_ms),
                     json!({"lane_id": lane_id, "checked_at_ms": checked_at_ms}),
                 ));
+                if check_causes.len() < cortexkit_causes::MAX_CAUSES
+                    && catalog_readiness::output_mismatch(&check["reason"])
+                    && models_with_wrong_outputs.insert(&entry.id)
+                {
+                    check_causes.push(causes::model_check_failed(entry.into()));
+                }
             }
         }
         // A lane whose worker died in two loads in a row rests without a model.
@@ -121,11 +132,27 @@ fn inputs(state: &ModuleState, generated_at_ms: u64) -> Result<Inputs, ()> {
                 generated_at_ms,
                 json!({"lane_id": lane_id, "cached": !active}),
             ));
+            if active && quarantine_causes.len() < cortexkit_causes::MAX_CAUSES {
+                let until = state
+                    .runtime
+                    .lane_crashes(&lane_id)
+                    .rest_ms()
+                    .map(|left| generated_at_ms.saturating_add(left));
+                let cause = causes::model_resting(
+                    Some(causes::Model::for_lane(&state.runtime, &lane_id)),
+                    until,
+                );
+                if cause.check().is_ok() {
+                    quarantine_causes.push(cause);
+                }
+            }
         }
     }
     Ok(Inputs {
         failed_checks,
         quarantined,
+        check_causes,
+        quarantine_causes,
         replaced_at_ms: state.store.replacement_time().map_err(|_| ())?.map(|time| {
             u64::try_from(
                 time.duration_since(std::time::UNIX_EPOCH)
@@ -142,24 +169,34 @@ fn reply(state: &ModuleState, window_ms: u64, generated_at_ms: u64) -> Result<Va
         failed_checks,
         quarantined,
         replaced_at_ms,
+        check_causes,
+        quarantine_causes,
     } = inputs(state, generated_at_ms)?;
     let mut findings = Vec::new();
-    findings.extend(finding(
+    let mut append = |finding: Option<Value>, causes: Vec<cortexkit_causes::Cause>| {
+        if let Some(mut finding) = finding {
+            if !causes.is_empty() {
+                finding["causes"] = json!(causes);
+            }
+            findings.push(finding);
+        }
+    };
+    append(finding(
         "catalog_self_check_failed",
         "warn",
         failed_checks,
         generated_at_ms,
         "catalog lanes have a failed on-device self-check.",
         "Another check needs a new download: `ck synapse models remove <catalog-id>`, then `ck synapse models download <catalog-id>`. If it fails again, use another backend of the model.",
-    ));
-    findings.extend(finding(
+    ), check_causes);
+    append(finding(
         "worker_quarantined",
         "warn",
         quarantined,
         generated_at_ms,
         "lanes have worker-crash quarantine evidence (cached samples may outlive the fence).",
         "The rest ends by itself after 10 minutes. If it comes back, check the graphics driver and the engine's log.",
-    ));
+    ), quarantine_causes);
     if let Some(first_seen_ms) = replaced_at_ms {
         findings.push(json!({
             "check": STORE_REPLACED,
@@ -169,6 +206,7 @@ fn reply(state: &ModuleState, window_ms: u64, generated_at_ms: u64) -> Result<Va
             "first_seen_ms": first_seen_ms,
             "last_seen_ms": generated_at_ms,
             "summary": "The engine's database was damaged and has been replaced. Downloaded models were found again; unfinished jobs are gone.",
+            "causes": [causes::data_replaced()],
             "samples": [],
             "hint": "You don't need to do anything. If this happens again, check your disk.",
         }));
@@ -177,6 +215,18 @@ fn reply(state: &ModuleState, window_ms: u64, generated_at_ms: u64) -> Result<Va
     // Keep aggregate counts when large identifiers force evidence trimming.
     while serde_json::to_vec(&body).map_err(|_| ())?.len() >= MAX_REPLY_BYTES {
         let findings = body["result"]["findings"].as_array_mut().ok_or(())?;
+        if let Some(finding) = findings
+            .iter_mut()
+            .rev()
+            .find(|f| f.get("causes").is_some())
+        {
+            let causes = finding["causes"].as_array_mut().ok_or(())?;
+            causes.pop();
+            if causes.is_empty() {
+                finding.as_object_mut().ok_or(())?.remove("causes");
+            }
+            continue;
+        }
         if let Some(samples) = findings.iter_mut().find_map(|finding| {
             finding["samples"]
                 .as_array_mut()
@@ -203,6 +253,7 @@ pub(super) fn refresh(state: &ModuleState) {
             failed_checks,
             quarantined,
             replaced_at_ms,
+            ..
         } = inputs(state, now_ms())?;
         let worst =
             if !failed_checks.is_empty() || !quarantined.is_empty() || replaced_at_ms.is_some() {

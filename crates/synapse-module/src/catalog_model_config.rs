@@ -1593,7 +1593,9 @@ pub(crate) fn catalog_profile_lane_spec(
             convert_profile_file(profile.typed, profile_id, &source, output)
                 .map(|package| package.sha256)
                 .map_err(|error| match error {
-                    ConvertError::Write(error) => conversion_write_error(&error),
+                    ConvertError::Write(error) => {
+                        conversion_write_error_for_model(&error, entry.into())
+                    }
                     ConvertError::Checkpoint(error) => artifact_invalid_error(error.to_string()),
                 })
         })?;

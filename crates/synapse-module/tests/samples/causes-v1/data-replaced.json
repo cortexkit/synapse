@@ -1,0 +1,34 @@
+{
+  "name": "data-replaced",
+  "request": {
+    "method": "diagnostics.findings",
+    "params": {
+      "window_ms": 1
+    }
+  },
+  "response": {
+    "result": {
+      "findings": [
+        {
+          "causes": [
+            {
+              "code": "data_replaced",
+              "group": "other"
+            }
+          ],
+          "check": "store_replaced",
+          "count": 1,
+          "first_seen_ms": 1699999900000,
+          "hint": "You don't need to do anything. If this happens again, check your disk.",
+          "key": "store_replaced",
+          "last_seen_ms": 1700000000000,
+          "samples": [],
+          "severity": "warn",
+          "summary": "The engine's database was damaged and has been replaced. Downloaded models were found again; unfinished jobs are gone."
+        }
+      ],
+      "generated_at_ms": 1700000000000,
+      "window_ms": 1
+    }
+  }
+}

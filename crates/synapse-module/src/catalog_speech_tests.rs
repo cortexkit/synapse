@@ -103,6 +103,17 @@ fn models_catalog_speech_samples_v1_are_current() {
         assert!(result["free_bytes"].as_u64().unwrap() > 0);
         result["free_bytes"] = json!(250_000_000_000_u64);
         assert_eq!(result["models"].as_array().unwrap().len(), 2);
+        if memory == 8 * GIB {
+            let qwen = &result["models"][1];
+            crate::cause_baseline_tests::assert_causes(qwen, &["model_too_big"]);
+            assert_eq!(qwen["causes"][0]["values"]["memory"], "computer");
+            crate::cause_baseline_tests::assert_sample(
+                "small-mac",
+                "models.catalog",
+                params.clone(),
+                json!({"result":result}),
+            );
+        }
         if speeds {
             assert_eq!(result["models"][0]["seconds_per_minute"], json!(0.5));
             assert_eq!(
@@ -113,6 +124,7 @@ fn models_catalog_speech_samples_v1_are_current() {
         } else {
             assert!(result["models"][0].get("seconds_per_minute").is_none());
         }
+        crate::cause_baseline_tests::strip_causes(&mut result);
         let sample = json!({"name":name,"request":{"method":"models.catalog","params":params},"response":{"result":result}});
         let bytes = serde_json::to_string_pretty(&sample).unwrap() + "\n";
         let path = dir.join(format!("{name}.json"));

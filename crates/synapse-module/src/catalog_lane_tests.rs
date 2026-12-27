@@ -26,6 +26,81 @@ fn vulkan_lane(state: &ModuleState) -> (&catalog::CatalogEntry, &catalog::Catalo
     (entry, entry.backend("vulkan").unwrap())
 }
 
+#[cfg(all(not(target_os = "macos"), not(target_arch = "aarch64")))]
+#[tokio::test]
+async fn backend_causes_rank_exact_worker_refusals_without_changing_wire_reasons() {
+    let (root, state) = isolated_catalog_state("backend-cause-order", false);
+    state.runtime.backends.set_runnable([]);
+    for (cuda, vulkan, code, old_reason) in [
+        (
+            "cuda_driver_mismatch",
+            "vulkan_probe_failed:ERROR_UNKNOWN",
+            "gpu_restart_needed",
+            "probe_failed",
+        ),
+        (
+            "cuda_driver_too_old",
+            "vulkan_probe_failed:ERROR_UNKNOWN",
+            "gpu_driver_old",
+            "device_below_floor",
+        ),
+        (
+            "cuda_runtime_missing",
+            "vulkan_probe_failed:ERROR_UNKNOWN",
+            "engine_part_missing",
+            "runtime_missing",
+        ),
+        (
+            "cuda_compute_capability_too_low",
+            "vulkan_probe_failed:ERROR_UNKNOWN",
+            "gpu_check_failed",
+            "device_below_floor",
+        ),
+    ] {
+        state.runtime.backends.set_refusals(BTreeMap::from([
+            ("cuda".into(), catalog_probe::refusal(cuda)),
+            ("vulkan".into(), catalog_probe::refusal(vulkan)),
+        ]));
+        let result = response_result(
+            models_download(state.clone(), json!({"catalog_id":SPEECH})).await,
+            "models.download",
+        );
+        assert_eq!(result["error"]["code"], "backend_unavailable");
+        let details = &result["error"]["details"];
+        crate::cause_baseline_tests::assert_causes(details, &[code]);
+        let row = details["backends"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["backend"] == "cuda")
+            .unwrap();
+        assert_eq!(row["reason"], old_reason);
+        let list = response_result(
+            models_catalog(state.clone(), json!({"query":SPEECH})).await,
+            "models.catalog",
+        );
+        crate::cause_baseline_tests::assert_causes(&list["models"][0], &[code]);
+    }
+    state.runtime.backends.add_runnable("vulkan");
+    state.runtime.backends.set_observed(
+        "vulkan",
+        json!({"device_local_heaps":[u64::MAX],"max_storage_buffer_range":u64::MAX}),
+    );
+    let list = response_result(
+        models_catalog(state.clone(), json!({"query":SPEECH})).await,
+        "models.catalog",
+    );
+    let model = &list["models"][0];
+    assert!(model["backends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["runnable"] == true));
+    assert!(model.get("causes").is_none());
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn verified_vulkan_spec(state: &ModuleState) -> Result<StoredModelConfig, WireOperationError> {
     let (entry, backend) = vulkan_lane(state);
     let profile = backend.profile.as_deref().unwrap();

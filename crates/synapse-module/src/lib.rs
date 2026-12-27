@@ -21,6 +21,7 @@ mod catalog_migration;
 mod catalog_probe;
 #[cfg(test)]
 mod cause_baseline_tests;
+mod causes;
 mod diagnostics_findings;
 mod doctor;
 pub use doctor::run as run_doctor;
@@ -224,6 +225,16 @@ struct WireOperationError {
 }
 
 impl WireOperationError {
+    fn because(mut self, cause: cortexkit_causes::Cause) -> Self {
+        causes::attach_to_detail(&mut self.details, cause);
+        self
+    }
+
+    fn before_start(mut self) -> Self {
+        causes::mark_not_started(&mut self.details);
+        self
+    }
+
     fn from_stable(error: StableError, message: impl Into<String>) -> Self {
         let retry_after_ms = match error.class {
             ErrorClass::Transient => Some(
@@ -246,6 +257,11 @@ impl WireOperationError {
             details: error.details.map(Value::Object),
         }
     }
+}
+
+/// Bytes published by `ck-synapse --causes` and in the release assets.
+pub fn causes_json() -> &'static [u8] {
+    include_bytes!("../causes.json")
 }
 
 struct RuntimeState {

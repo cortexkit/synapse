@@ -699,6 +699,13 @@ jobs:
           # docs.cortexkit.io takes each module's page from its newest release.
           cp docs/module/synapse.md dist/module-synapse.md
           (cd dist && sha256sum module-synapse.md > module-synapse.md.sha256)
+      - name: Emit the engine's causes list
+        if: matrix.os_arch == 'linux-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RELEASE_DIR/ck-synapse" --causes > dist/causes-synapse.json
+          (cd dist && sha256sum causes-synapse.json > causes-synapse.json.sha256)
       - name: Smoke-test packaged Linux and Arm binaries outside the asset directory
         if: runner.os == 'Linux' || matrix.os_arch == 'windows-arm64'
         shell: bash

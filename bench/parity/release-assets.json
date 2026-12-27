@@ -163,6 +163,12 @@
       "binding": "exempt",
       "os_arch": "linux-x64",
       "reason": "release metadata written by the linux job; not an executable"
+    },
+    {
+      "asset": "causes-synapse.json",
+      "binding": "exempt",
+      "os_arch": "linux-x64",
+      "reason": "published cause definitions printed by ck-synapse; not an executable"
     }
   ],
   "schema": "synapse-parity-release-assets-v1",

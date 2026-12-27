@@ -436,13 +436,15 @@ pub(crate) fn ane_residency_error_to_wire(
         return WireOperationError::from_stable(
             StableError::deadline_exceeded(),
             error.to_string(),
-        );
+        )
+        .because(causes::took_too_long());
     }
     if let AneResidencyError::SequenceTooLong { n_tokens, max } = &error {
         return WireOperationError::from_stable(
             StableError::sequence_too_long(*n_tokens, *max, None),
             error.to_string(),
-        );
+        )
+        .because(causes::text_too_long());
     }
     if let AneResidencyError::PermitUnavailable(message) = &error {
         return WireOperationError::from_stable(StableError::queue_full(Some(100)), message);
@@ -452,6 +454,11 @@ pub(crate) fn ane_residency_error_to_wire(
         retry_after_ms,
     } = &error
     {
+        // The retry delay has a minimum even with no prediction. A longer
+        // value is the scheduler's predicted remaining compile time.
+        let left = (*retry_after_ms
+            > worker_host::ane_residency::ANE_SHAPE_COMPILING_RETRY_AFTER_MS)
+            .then_some(*retry_after_ms);
         return WireOperationError {
             code: worker_host::ane_residency::ERR_ANE_SHAPE_COMPILING.to_owned(),
             class: ErrorClass::Transient,
@@ -459,7 +466,8 @@ pub(crate) fn ane_residency_error_to_wire(
             safe_to_retry_same_request: true,
             message: error.to_string(),
             details: Some(json!({ "shape": shape })),
-        };
+        }
+        .because(causes::model_getting_ready(None, left));
     }
     let engine_error = error.to_engine_error(EngineErrorStage::Inference);
     let safe_to_retry = engine_error.safe_to_retry_same_request;
@@ -498,7 +506,10 @@ pub(crate) fn ane_lane_error_to_wire(
             error.to_string(),
         );
         wire.details = Some(json!({"lane_id": lane, "quarantined": true}));
-        return wire;
+        return wire.because(causes::model_resting(
+            None,
+            Some(now_ms().saturating_add(*retry_after_ms)),
+        ));
     }
     if matches!(
         error,
@@ -647,6 +658,7 @@ pub(crate) fn load_worker_backend_blocking(
                 spec.model_id,
                 worker_binary_env_var(&spec.engine)
             ))
+            .because(causes::engine_part_missing())
         })?;
     let mut config = WorkerHostConfig::new(worker_bin, media_jobs::worker_runtime_dir(spec));
     config.worker_id = format!("synapse-{}-{}", spec.engine, spec.model_id);

@@ -2013,10 +2013,11 @@ async fn concurrent_requests_for_one_uncompiled_shape_compile_once_and_waiters_k
     assert_eq!(error.class, ErrorClass::Transient);
     assert_eq!(error.retry_after_ms, Some(1000));
     assert!(error.safe_to_retry_same_request);
-    assert_eq!(
-        error.details,
-        Some(json!({"lane_id": ANE_TEST_LANE, "shape": 1024}))
-    );
+    let mut detail = error.details.unwrap();
+    crate::cause_baseline_tests::assert_causes(&detail, &["model_getting_ready"]);
+    assert!(detail["causes"][0].get("values").is_none());
+    crate::cause_baseline_tests::strip_causes(&mut detail);
+    assert_eq!(detail, json!({"lane_id": ANE_TEST_LANE, "shape": 1024}));
     assert!(first.is_ok(), "{first:?}");
     assert!(later.is_ok(), "{later:?}");
     assert_eq!(

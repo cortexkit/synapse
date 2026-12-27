@@ -446,7 +446,8 @@ pub(crate) fn reconcile_startup_orphans(
     let restart_error = WireOperationError::from_stable(
         StableError::module_restarted(),
         "module restarted before the durable job reached a terminal result",
-    );
+    )
+    .because(causes::work_interrupted());
     let count = store.fail_prior_generation_incomplete_jobs(
         module_generation,
         &serde_json::to_value(&restart_error).expect("restart error serializes"),

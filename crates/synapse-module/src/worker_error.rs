@@ -1,5 +1,6 @@
 use super::{
-    artifact_invalid_error, transcribe_host::TranscribeHostError, worker_host, WireOperationError,
+    artifact_invalid_error, causes, now_ms, transcribe_host::TranscribeHostError, worker_host,
+    WireOperationError,
 };
 use serde_json::json;
 use synapse_core::{EngineError, EngineErrorStage, StableError};
@@ -11,6 +12,9 @@ pub(super) fn worker_error_to_wire(
     catalog_lane: Option<&str>,
 ) -> WireOperationError {
     if error.stage == EngineErrorStage::WorkerCrash {
+        let until = error
+            .retry_after_ms
+            .map(|left| now_ms().saturating_add(left));
         let retry_after_ms = error
             .retry_after_ms
             .unwrap_or(worker_host::QUARANTINE_COOLDOWN.as_millis() as u64);
@@ -22,7 +26,7 @@ pub(super) fn worker_error_to_wire(
             Some(lane_id) => json!({ "lane_id": lane_id, "quarantined": true }),
             None => json!({ "quarantined": true }),
         });
-        return wire;
+        return wire.because(causes::model_resting(None, until));
     }
     engine_error_to_wire(error)
 }
@@ -57,9 +61,10 @@ pub(crate) fn transcribe_worker_memory_error(
         worker @ worker_host::WorkerHostError::DeviceMemoryExhausted { .. },
     ) = error
     {
-        return Some(engine_error_to_wire(
-            worker.to_engine_error(EngineErrorStage::Load),
-        ));
+        return Some(
+            engine_error_to_wire(worker.to_engine_error(EngineErrorStage::Load))
+                .because(causes::memory_full(None, causes::Memory::Unspecified)),
+        );
     }
     None
 }

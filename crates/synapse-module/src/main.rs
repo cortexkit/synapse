@@ -2,13 +2,14 @@
 
 use std::{
     ffi::{OsStr, OsString},
+    io::Write,
     process::ExitCode,
 };
 
 use clap::{CommandFactory, FromArgMatches};
 use synapse_opctl::{print_line, Cli};
 
-const SERVE_USAGE: &str = "usage: ck-synapse --subc <connection-file> | --version | --manifest | --check-backend [--json] | doctor ... | certify ...";
+const SERVE_USAGE: &str = "usage: ck-synapse --subc <connection-file> | --version | --manifest | --causes | --check-backend [--json] | doctor ... | certify ...";
 const CK_DOMAIN: &str = "Local AI Engine: models, Neural Engine pause and status";
 
 fn main() -> ExitCode {
@@ -28,6 +29,16 @@ fn main() -> ExitCode {
 fn run(arguments: Vec<OsString>) {
     if matches!(arguments.as_slice(), [flag] if flag == "--ck-domain") {
         println!("{CK_DOMAIN}");
+        return;
+    }
+    if matches!(arguments.as_slice(), [flag] if flag == "--causes") {
+        if let Err(error) = std::io::stdout()
+            .lock()
+            .write_all(synapse_module::causes_json())
+        {
+            eprintln!("could not write causes: {error}");
+            std::process::exit(1);
+        }
         return;
     }
 
@@ -56,10 +67,9 @@ fn run(arguments: Vec<OsString>) {
 
     // Answering these beside other arguments would leave the rest undone and
     // still report success.
-    if let Some(mode) = arguments
-        .iter()
-        .find(|argument| *argument == "--version" || *argument == "--manifest")
-    {
+    if let Some(mode) = arguments.iter().find(|argument| {
+        *argument == "--version" || *argument == "--manifest" || *argument == "--causes"
+    }) {
         if arguments.len() > 1 {
             eprintln!(
                 "error: {} can't be combined with other arguments; run it by itself",

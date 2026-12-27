@@ -1,0 +1,39 @@
+{
+  "name": "media-model-not-downloaded",
+  "request": {
+    "method": "media.submit",
+    "params": {
+      "client_job_id": "absent",
+      "input": {
+        "audio": {
+          "bytes": 32044,
+          "data": "<base64 WAV>",
+          "mime": "audio/wav",
+          "sha256": "e6287b712a9f10d70704de610377c7e49ddfaf9d49d45979dd075f23ffa2ef08"
+        }
+      },
+      "kind": "transcribe",
+      "model": "parakeet-tdt-0.6b-v3"
+    }
+  },
+  "response": {
+    "code": "model_not_installed",
+    "detail": {
+      "causes": [
+        {
+          "code": "model_not_downloaded",
+          "group": "not_found",
+          "values": {
+            "model": {
+              "id": "parakeet-tdt-0.6b-v3",
+              "name": "Parakeet TDT 0.6B v3"
+            }
+          }
+        }
+      ],
+      "class": "permanent",
+      "download_op": "models.download"
+    },
+    "message": "model_not_installed"
+  }
+}

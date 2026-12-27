@@ -219,7 +219,10 @@ async fn a_worker_that_dies_in_two_loads_in_a_row_gets_a_rest() {
     }
     let resting = load().await;
     assert_eq!(resting.code, "engine_crashed");
-    assert_eq!(resting.details, Some(json!({"quarantined": true})));
+    let mut detail = resting.details.clone().unwrap();
+    crate::cause_baseline_tests::assert_causes(&detail, &["model_resting"]);
+    crate::cause_baseline_tests::strip_causes(&mut detail);
+    assert_eq!(detail, json!({"quarantined": true}));
     assert!(resting.retry_after_ms.unwrap() > 500_000, "{resting:?}");
     assert_eq!(worker.starts(), 2, "a resting lane starts no worker");
 

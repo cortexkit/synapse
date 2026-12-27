@@ -152,6 +152,14 @@ struct Lane {
 }
 #[derive(Clone, Debug)]
 struct Fault(Value);
+impl Fault {
+    fn because(mut self, cause: cortexkit_causes::Cause) -> Self {
+        let mut detail = Some(self.0["detail"].take());
+        causes::attach_to_detail(&mut detail, cause);
+        self.0["detail"] = detail.expect("media faults have detail");
+        self
+    }
+}
 type Answer<T> = Result<T, Fault>;
 fn fault(code: &str, field: Option<&str>) -> Fault {
     let transient = matches!(
@@ -369,7 +377,7 @@ fn clean_store_daily(state: &ModuleState) {
 
 pub(super) fn startup(state: &ModuleState) -> Result<(), ModuleError> {
     persistence::recover(state).map_err(|e| ModuleError::StartStep {
-        reason: "its folder for recordings can't be used",
+        reason: crate::engine_start::RECORDINGS_FOLDER_REASON,
         error: e.0.to_string(),
     })
 }
@@ -453,7 +461,7 @@ fn select(
         .runtime
         .release_catalog
         .resolve_reserved(model)
-        .ok_or_else(|| unsupported("model"))?;
+        .ok_or_else(|| unsupported("model").because(causes::model_unknown(model)))?;
     if entry.task != "transcribe" {
         return Err(unsupported("model"));
     }
@@ -640,6 +648,16 @@ fn guard_installed(
     if !catalog_installed(state, entry, &backend.backend).map_err(wire)? {
         let mut error = fault("model_not_installed", None);
         error.0["detail"]["download_op"] = json!("models.download");
+        if let Ok(job) = state
+            .store
+            .active_download_job(&catalog_request_digest(entry))
+        {
+            error = error.because(if job.is_some() {
+                causes::model_downloading(entry.into())
+            } else {
+                causes::model_not_downloaded(entry.into())
+            });
+        }
         return Err(error);
     }
     Ok(((pause, serving), AdmissionLease::new(&state.runtime, lane)))
@@ -675,7 +693,7 @@ impl Lane {
     /// would only cost it a long attempt.
     fn check_waited(&mut self, runtime: &RuntimeState, lane: &str) -> Answer<()> {
         if let Some(retry) = runtime.lane_crashes(lane).rest_ms() {
-            return Err(quarantined(lane, retry));
+            return Err(quarantined(runtime, lane, retry));
         }
         match &self.retry {
             Some((_, error)) if error.0["code"] == "download_failed" => self.check_retry(),
@@ -1419,19 +1437,22 @@ pub(super) async fn certify_counters(
     counters
 }
 
-fn quarantined(lane: &str, retry: u64) -> Fault {
+fn quarantined(runtime: &RuntimeState, lane: &str, retry: u64) -> Fault {
     let mut e = fault("engine_crashed", None);
     e.0["detail"]["lane_id"] = json!(lane);
     e.0["detail"]["quarantined"] = json!(true);
     e.0["detail"]["retry_after_ms"] = json!(retry);
-    e
+    e.because(causes::model_resting(
+        Some(causes::Model::for_lane(runtime, lane)),
+        Some(now_ms().saturating_add(retry)),
+    ))
 }
 
 /// A failure of the lane's engine as its caller gets it. If it was the crash that
 /// sent the worker to rest, the answer says so.
 fn engine_fault(runtime: &RuntimeState, lane: &str, error: WireOperationError) -> Fault {
     match runtime.lane_crashes(lane).rest_ms() {
-        Some(retry) => quarantined(lane, retry),
+        Some(retry) => quarantined(runtime, lane, retry),
         None => wire(error),
     }
 }

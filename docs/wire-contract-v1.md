@@ -55,6 +55,7 @@ one of two channel errors, whose fields live in singular `detail`:
   start every 30 seconds until it works. If the store was written by a newer
   release, `detail` is `{class: "permanent"}` and nothing is retried; the
   module must be upgraded.
+  The start refusal can also include the exact cause in `detail.causes`.
 
 A failed start never refuses the settings. They are refused only if they are
 wrong in themselves, whatever the machine's state. With a daemon that doesn't
@@ -256,6 +257,27 @@ message. A failed download carries `error` beside `state` in its flat status.
   together may take 256 MiB, and the new job doesn't fit yet. No job was stored.
   A request whose `request_key` already names a job with the same digest gets
   that job and is never refused for this reason.
+
+### Causes for display
+
+A cause tells a caller what went wrong so it can explain the failure in the
+person's language. It contains a `code`, a `group` for readers that don't know
+that code, and any `values` needed for the explanation. For example, a model
+value contains its id and, when available, its display name. An entry can also
+name its owner (`module`), or say whether work `started`.
+
+When present, `causes` contains one to eight entries, most important first.
+Result-envelope errors put it in `error.details.causes`. Channel errors and
+media refusals put it in `detail.causes`; failed media jobs put it in
+`failure.detail.causes`. A catalog or findings row puts `causes` directly on
+the row. The same information is kept when a failed job or download is read
+later. Some failures have no known cause to report and omit the list.
+
+Callers may ignore causes and any codes or values they don't know. Keep using
+the existing error code, class and retry fields for program decisions. The
+English `message`, catalog `reason` and finding `summary` are unchanged.
+`ck-synapse --causes` prints the list that defines Synapse's codes and values;
+the release carries the same bytes as `causes-synapse.json`.
 
 ## 3. Common request fields (acceptance constraints)
 
@@ -653,7 +675,8 @@ deleted with the job and remain private to its route principal.
   `findings: []` for healthy evidence. The module's Unix-epoch millisecond clock
   supplies `generated_at_ms`. Each finding contains `check`, `key`, `severity`,
   positive `count`, `first_seen_ms`, `last_seen_ms`, `summary`, `samples`, and
-  `hint`. Guidance appears only in `hint`; clients must not execute it automatically.
+  `hint`. A finding with a known cause also carries `causes` beside `summary`.
+  Clients must not execute guidance automatically.
   Findings are severity ordered (`error`, then `warn`); ties use the order below.
   Checks read existing runtime catalog, worker, self-check and store state: they never
   load a model, execute inference or repair state.
@@ -873,6 +896,8 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   name one, if that backend has been measured. Token limits are not part
   of these rows. On Mac, less than 8 GB of physical memory for Parakeet or 16 GB
   for Qwen3-ASR is `device_below_floor`.
+  A refused backend row can include `causes` beside `reason`. A model row can
+  also include `causes` when none of its backends run here.
 - **`models.download`** (mutate) `{catalog_id, request_key?}` → a flat download
   status, initially `queued` or `downloading`, before off-request-path fetching
   completes. No automatic downloads occur. Checks, in order: a derived lane id
@@ -914,6 +939,7 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   in the background. The measurement is not part of download success or required
   before a recording can run.
   `model.status {job_id}` accepts these jobs and adds `kind: "models.download"`.
+  Its failed `error` keeps any `details.causes` recorded by the download job.
   Failure codes include `download_failed {file, reason: network | http_status |
   storage_full, http_status | null}`, `artifact_invalid {file, expected_sha256,
   actual_sha256, expected_size, actual_size, recovery_op: "models.download"}`
