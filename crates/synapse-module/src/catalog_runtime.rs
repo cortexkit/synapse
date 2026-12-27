@@ -315,7 +315,7 @@ impl BackendFact {
     pub(crate) fn cause(self, model: Option<causes::Model>) -> Option<cortexkit_causes::Cause> {
         Some(match self {
             Self::DriverRestart => causes::gpu_restart_needed(),
-            Self::DriverTooOld => causes::gpu_driver_old("580"),
+            Self::DriverTooOld => causes::gpu_driver_old(catalog_probe::OLDEST_NVIDIA_DRIVER),
             Self::PartMissing => causes::engine_part_missing(),
             Self::DriverCheckFailed => causes::gpu_check_failed(),
             Self::SharedMemoryTooSmall => causes::model_too_big(model?, causes::Memory::Computer),

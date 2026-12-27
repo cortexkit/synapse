@@ -97,8 +97,7 @@ impl Source for HttpSource<'_> {
             request = request.header(RANGE, format!("bytes={offset}-"));
         }
         let response = request.send().await.map_err(|error| {
-            let root = root_error(&error);
-            let message = innermost(root);
+            let message = innermost(&error);
             match cortexkit_tls::fault(&error) {
                 cortexkit_tls::Fault::Untrusted if has_unknown_issuer(&error) => {
                     FetchError::Certificate(message)
@@ -152,14 +151,13 @@ fn content_range_start(value: &str) -> Option<u64> {
 /// the innermost says why: a name that can't be resolved, a refused
 /// connection, a certificate that isn't trusted.
 pub(crate) fn innermost(error: &(dyn Error + 'static)) -> String {
-    let error = root_error(error);
-    if is_unknown_issuer(error) {
+    if has_unknown_issuer(error) {
         return "this computer doesn't trust the certificate that the connection came with. \
                 If a company network or an antivirus program inspects connections here, its \
                 certificate must be on this computer's list of trusted certificates"
             .into();
     }
-    error.to_string()
+    root_error(error).to_string()
 }
 
 fn root_error<'a>(mut error: &'a (dyn Error + 'static)) -> &'a (dyn Error + 'static) {
@@ -167,17 +165,6 @@ fn root_error<'a>(mut error: &'a (dyn Error + 'static)) -> &'a (dyn Error + 'sta
         error = source;
     }
     error
-}
-
-/// A TLS error reaches us inside an I/O error, which isn't a step in the chain.
-fn is_unknown_issuer(error: &(dyn Error + 'static)) -> bool {
-    error
-        .downcast_ref::<std::io::Error>()
-        .and_then(std::io::Error::get_ref)
-        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
-        == Some(&rustls::Error::InvalidCertificate(
-            rustls::CertificateError::UnknownIssuer,
-        ))
 }
 
 /// Only an unknown issuer calls for adding a trusted certificate. Other

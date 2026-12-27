@@ -22,6 +22,41 @@ fn install(state: &ModuleState, model: &str, backend: &str) {
     install_record(state, entry, backend);
 }
 
+/// Right after setup the first search often comes before the model has arrived.
+#[test]
+fn a_request_without_a_model_says_that_the_default_is_being_downloaded() {
+    let (root, state) = fixture("omitted-model-downloading");
+    let entry = state.runtime.release_catalog.entry(QWEN_EMBED).unwrap();
+    state
+        .store
+        .admit_download_job(&store::DownloadJobRequest {
+            request_key: "running",
+            request_digest: &catalog_request_digest(entry),
+            module_generation: 1,
+            params_json: &json!({}),
+            now_ms: 1,
+            result_retention_ttl_ms: 60_000,
+            entry_complete: false,
+            committed_reuse_ms: None,
+        })
+        .unwrap();
+    let refused = |task| {
+        select_catalog_lane(&state, None, task, None, None)
+            .map(|(entry, _)| entry.id)
+            .unwrap_err()
+    };
+    let assert_causes = crate::cause_baseline_tests::assert_causes;
+    let mut error = refused(ModelTask::Embed);
+    assert_causes(error.details.as_ref().unwrap(), &["model_downloading"]);
+    error.details.as_mut().unwrap()["download_job_id"] = json!("<job>");
+    crate::cause_baseline_tests::assert_error_sample("search-downloading", "embed.query", &error);
+    let error = refused(ModelTask::Rerank);
+    assert_causes(error.details.as_ref().unwrap(), &["no_model_for_task"]);
+    crate::cause_baseline_tests::assert_error_sample("ranking-no-model", "rerank.score", &error);
+    drop(state);
+    let _ = fs::remove_dir_all(root);
+}
+
 #[test]
 fn omitted_embed_model_uses_installed_runnable_lanes() {
     let (root, state) = fixture("omitted-embed-model");

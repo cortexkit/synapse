@@ -1,0 +1,29 @@
+{
+  "name": "search-shape-compiling",
+  "request": {
+    "method": "embed.query",
+    "params": "<any>"
+  },
+  "response": {
+    "result": {
+      "error": {
+        "class": "transient",
+        "code": "shape_compiling",
+        "details": {
+          "causes": [
+            {
+              "code": "model_getting_ready",
+              "group": "wait"
+            }
+          ],
+          "lane_id": "gte-modernbert-base-ane",
+          "shape": 1024
+        },
+        "message": "lane 'gte-modernbert-base-ane' is compiling Neural Engine shape 1024",
+        "retry_after_ms": 1000,
+        "safe_to_retry_same_request": true
+      },
+      "module_generation": 1
+    }
+  }
+}

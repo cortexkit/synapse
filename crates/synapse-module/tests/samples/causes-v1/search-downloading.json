@@ -1,0 +1,36 @@
+{
+  "name": "search-downloading",
+  "request": {
+    "method": "embed.query",
+    "params": "<any>"
+  },
+  "response": {
+    "result": {
+      "error": {
+        "class": "permanent",
+        "code": "model_not_installed",
+        "details": {
+          "catalog_id": "qwen3-embedding-0.6b",
+          "causes": [
+            {
+              "code": "model_downloading",
+              "group": "wait",
+              "values": {
+                "model": {
+                  "id": "qwen3-embedding-0.6b",
+                  "name": "Qwen3 Embedding 0.6B"
+                }
+              }
+            }
+          ],
+          "download_job_id": "<job>",
+          "download_op": "models.download",
+          "lane_id": "qwen3-embedding-0.6b-metal"
+        },
+        "message": "install this model with models.download",
+        "safe_to_retry_same_request": false
+      },
+      "module_generation": 1
+    }
+  }
+}

@@ -159,9 +159,12 @@ async fn quarantined_catalog_lane_returns_transient_engine_crashed_with_remainin
     assert_eq!(wire.code, "engine_crashed");
     assert!(matches!(wire.class, crate::ErrorClass::Transient));
     assert_eq!(wire.retry_after_ms, Some(600_000));
+    let mut details = wire.details.unwrap();
+    crate::cause_baseline_tests::assert_causes(&details, &["model_resting"]);
+    crate::cause_baseline_tests::strip_causes(&mut details);
     assert_eq!(
-        wire.details,
-        Some(serde_json::json!({"lane_id":"catalog-test-vulkan","quarantined":true}))
+        details,
+        serde_json::json!({"lane_id":"catalog-test-vulkan","quarantined":true})
     );
     assert!(wire.safe_to_retry_same_request);
     assert_eq!(
@@ -183,6 +186,7 @@ async fn quarantined_preload_lane_answers_transiently_and_recovers_after_cooldow
     assert_eq!(wire.code, "engine_crashed");
     assert!(matches!(wire.class, crate::ErrorClass::Transient));
     assert_eq!(wire.retry_after_ms, Some(600_000));
+    crate::cause_baseline_tests::assert_error_sample("search-worker-rests", "embed.query", &wire);
     let detail = wire.details.unwrap();
     assert_eq!(detail["quarantined"], true);
     crate::cause_baseline_tests::assert_causes(&detail, &["model_resting"]);
@@ -273,8 +277,11 @@ async fn two_consecutive_ane_hangs_use_catalog_quarantine() {
     let wire = crate::ane_lane_error_to_wire(error, "catalog-ane-test");
     assert_eq!(wire.code, "engine_crashed");
     assert!(wire.retry_after_ms.unwrap() > 0);
+    let mut details = wire.details.unwrap();
+    crate::cause_baseline_tests::assert_causes(&details, &["model_resting"]);
+    crate::cause_baseline_tests::strip_causes(&mut details);
     assert_eq!(
-        wire.details,
-        Some(serde_json::json!({"lane_id":"catalog-ane-test","quarantined":true}))
+        details,
+        serde_json::json!({"lane_id":"catalog-ane-test","quarantined":true})
     );
 }

@@ -502,26 +502,6 @@ async fn download_reports_an_untrusted_server_certificate() {
             .unwrap();
         }
     });
-    // Print the original error chain when investigating changes to the HTTP
-    // client's TLS errors.
-    if std::env::var_os("SYNAPSE_TRACE_TEST_TLS").is_some() {
-        let client = crate::catalog::download_client::build().unwrap();
-        let url = &fixture.state.runtime.hf_endpoint;
-        let error = client.get(url).send().await.unwrap_err();
-        eprintln!(
-            "cortexkit-tls: {:?}; connect: {}",
-            cortexkit_tls::fault(&error),
-            error.is_connect()
-        );
-        let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&error);
-        while let Some(error) = source {
-            eprintln!("TLS source: {error:?}; display: {error}");
-            if let Some(io) = error.downcast_ref::<std::io::Error>() {
-                eprintln!("TLS I/O inner: {:?}", io.get_ref());
-            }
-            source = error.source();
-        }
-    }
     let job = fixture.download(GTE, "untrusted").await;
     fixture.end(&job).await;
     let status = response_result(
@@ -532,10 +512,7 @@ async fn download_reports_an_untrusted_server_certificate() {
     let error = &status["error"];
     assert_eq!(error["details"]["reason"], "network");
     let message = error["message"].as_str().unwrap();
-    assert!(
-        message.contains("UnknownIssuer") || message.contains("doesn't trust the certificate"),
-        "{error}"
-    );
+    assert!(message.contains("doesn't trust the certificate"), "{error}");
     crate::cause_baseline_tests::assert_causes(
         &error["details"],
         &["download_certificate_refused"],

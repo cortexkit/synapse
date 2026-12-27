@@ -286,16 +286,14 @@
     {
       "code": "no_model_for_task",
       "group": "not_found",
-      "about": "No model for this work is on this computer: finding texts by meaning (`search`), putting search results in order (`ranking`), writing recordings down (`transcription`) or writing text (`text`). The person downloads one.",
+      "about": "No model for this work is on this computer: finding texts by meaning (`search`) or putting search results in order (`ranking`). The person downloads one.",
       "values": [
         {
           "name": "task",
           "type": "choice",
           "options": [
             "ranking",
-            "search",
-            "text",
-            "transcription"
+            "search"
           ]
         }
       ]

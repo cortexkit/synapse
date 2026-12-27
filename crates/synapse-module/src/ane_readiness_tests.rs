@@ -2013,6 +2013,11 @@ async fn concurrent_requests_for_one_uncompiled_shape_compile_once_and_waiters_k
     assert_eq!(error.class, ErrorClass::Transient);
     assert_eq!(error.retry_after_ms, Some(1000));
     assert!(error.safe_to_retry_same_request);
+    crate::cause_baseline_tests::assert_error_sample(
+        "search-shape-compiling",
+        "embed.query",
+        &error,
+    );
     let mut detail = error.details.unwrap();
     crate::cause_baseline_tests::assert_causes(&detail, &["model_getting_ready"]);
     assert!(detail["causes"][0].get("values").is_none());

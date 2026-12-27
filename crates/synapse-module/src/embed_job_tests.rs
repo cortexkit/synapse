@@ -96,6 +96,7 @@ async fn waiting_jobs_hold_a_bounded_amount_of_text() {
     let error = &refused["result"]["error"];
     assert_eq!(error["code"], "queue_full", "{refused}");
     crate::cause_baseline_tests::assert_causes(&error["details"], &["busy"]);
+    crate::cause_baseline_tests::assert_error_sample("search-queue-full", "embed.batch", error);
     assert!(error["details"]["causes"][0].get("started").is_none());
     assert_eq!(error["class"], "transient");
     assert!(error["retry_after_ms"].as_u64().unwrap() >= 1_000);

@@ -514,8 +514,16 @@ async fn catalog_embed_ceiling_precedes_job_diversion_and_worker_call() {
     );
     assert_eq!(result["error"]["code"], "sequence_too_long", "{result}");
     assert_eq!(result["error"]["class"], "permanent");
+    crate::cause_baseline_tests::assert_error_sample(
+        "search-text-too-long",
+        "embed.batch",
+        &result["error"],
+    );
+    let mut details = result["error"]["details"].clone();
+    crate::cause_baseline_tests::assert_causes(&details, &["text_too_long"]);
+    crate::cause_baseline_tests::strip_causes(&mut details);
     assert_eq!(
-        result["error"]["details"],
+        details,
         json!({"tokens":8193,"max_tokens":8192,"item_id":"row-8193"})
     );
     assert!(result.get("job_id").is_none());

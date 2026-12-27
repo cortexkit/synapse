@@ -230,9 +230,9 @@ fn missing_install_for_request(
         Err(error) => return catalog_store_error(error),
     };
     let cause = match default_task {
+        _ if job.is_some() => Some(causes::model_downloading(entry.into())),
         Some(task) => causes::no_model_for_task(task),
-        None if job.is_some() => causes::model_downloading(entry.into()),
-        None => causes::model_not_downloaded(entry.into()),
+        None => Some(causes::model_not_downloaded(entry.into())),
     };
     catalog_wire_error(
         "model_not_installed",

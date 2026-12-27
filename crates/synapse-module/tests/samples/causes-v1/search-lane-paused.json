@@ -1,0 +1,34 @@
+{
+  "name": "search-lane-paused",
+  "request": {
+    "method": "embed.query",
+    "params": "<any>"
+  },
+  "response": {
+    "result": {
+      "error": {
+        "class": "transient",
+        "code": "lane_paused",
+        "details": {
+          "causes": [
+            {
+              "code": "model_paused",
+              "group": "wait",
+              "values": {
+                "until": 1700000000000
+              }
+            }
+          ],
+          "fingerprint": "fa07e22359bfdff6deb529b64db81adf54ca0c6e23f146a0bc48ee3eadd08c5a",
+          "lane_id": "gte-modernbert-base-ane",
+          "paused_until_ms": 1700000000000,
+          "reason": "exclusive measurement"
+        },
+        "message": "Neural Engine lane is paused; retry later",
+        "retry_after_ms": 60000,
+        "safe_to_retry_same_request": true
+      },
+      "module_generation": 1
+    }
+  }
+}

@@ -329,6 +329,9 @@ pub(crate) fn floor_result(output: ProbeOutput) -> Result<Value, BackendRefusal>
     }
 }
 
+/// The oldest NVIDIA driver that runs the CUDA programs.
+pub(crate) const OLDEST_NVIDIA_DRIVER: &str = "580";
+
 /// The reason and the sentence for a worker's refusal code.
 pub(crate) fn refusal(code: &str) -> BackendRefusal {
     let (kind, detail) = code.split_once(':').unwrap_or((code, ""));
@@ -338,11 +341,10 @@ pub(crate) fn refusal(code: &str) -> BackendRefusal {
              restart the computer."
                 .into()
         }
-        "cuda_driver_too_old" => {
+        "cuda_driver_too_old" => format!(
             "The NVIDIA driver is too old for CUDA, which runs the Local AI Engine's models \
-             fastest. Update the driver to version 580 or newer."
-                .into()
-        }
+             fastest. Update the driver to version {OLDEST_NVIDIA_DRIVER} or newer."
+        ),
         "cuda_probe_failed" if !detail.is_empty() => format!(
             "The NVIDIA driver answered {detail} when the GPU was checked; restart the \
              computer, and update the driver if this happens again."

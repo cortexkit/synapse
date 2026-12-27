@@ -183,15 +183,15 @@ pub(crate) fn model_unknown(asked_for: &str) -> Cause {
     Cause::new("model_unknown", "not_found").with_value("asked_for", Value::name(name))
 }
 
-pub(crate) fn no_model_for_task(task: ModelTask) -> Cause {
-    Cause::new("no_model_for_task", "not_found").with_value(
-        "task",
-        Value::choice(match task {
-            ModelTask::Embed => "search",
-            ModelTask::Rerank => "ranking",
-            ModelTask::Generate => "text",
-        }),
-    )
+/// None for writing text: the catalog has no model that a person could download
+/// for it.
+pub(crate) fn no_model_for_task(task: ModelTask) -> Option<Cause> {
+    let task = match task {
+        ModelTask::Embed => "search",
+        ModelTask::Rerank => "ranking",
+        ModelTask::Generate => return None,
+    };
+    Some(Cause::new("no_model_for_task", "not_found").with_value("task", Value::choice(task)))
 }
 
 pub(crate) fn no_room_for_model(model: Model, free: Option<u64>, needed: Option<u64>) -> Cause {

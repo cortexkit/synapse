@@ -679,11 +679,12 @@ mod tests {
         });
         assert_eq!(wire.code, "engine_crashed");
         assert_eq!(wire.retry_after_ms, Some(30_000));
+        let mut details = wire.details.unwrap();
+        crate::cause_baseline_tests::assert_causes(&details, &["memory_full"]);
+        crate::cause_baseline_tests::strip_causes(&mut details);
         assert_eq!(
-            wire.details,
-            Some(
-                serde_json::json!({"reason": "device_memory_exhausted", "needed_bytes": 42, "free_bytes": 41})
-            )
+            details,
+            serde_json::json!({"reason": "device_memory_exhausted", "needed_bytes": 42, "free_bytes": 41})
         );
     }
 

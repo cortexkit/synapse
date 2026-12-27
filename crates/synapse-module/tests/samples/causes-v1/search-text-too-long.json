@@ -1,0 +1,29 @@
+{
+  "name": "search-text-too-long",
+  "request": {
+    "method": "embed.batch",
+    "params": "<any>"
+  },
+  "response": {
+    "result": {
+      "error": {
+        "class": "permanent",
+        "code": "sequence_too_long",
+        "details": {
+          "causes": [
+            {
+              "code": "text_too_long",
+              "group": "input"
+            }
+          ],
+          "item_id": "row-8193",
+          "max_tokens": 8192,
+          "tokens": 8193
+        },
+        "message": "composed input exceeds the catalog lane's context limit",
+        "safe_to_retry_same_request": false
+      },
+      "module_generation": 1
+    }
+  }
+}

@@ -225,8 +225,10 @@ struct WireOperationError {
 }
 
 impl WireOperationError {
-    fn because(mut self, cause: cortexkit_causes::Cause) -> Self {
-        causes::attach_to_detail(&mut self.details, cause);
+    fn because(mut self, cause: impl Into<Option<cortexkit_causes::Cause>>) -> Self {
+        if let Some(cause) = cause.into() {
+            causes::attach_to_detail(&mut self.details, cause);
+        }
         self
     }
 

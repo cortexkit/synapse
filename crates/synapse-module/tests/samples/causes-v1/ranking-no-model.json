@@ -1,0 +1,33 @@
+{
+  "name": "ranking-no-model",
+  "request": {
+    "method": "rerank.score",
+    "params": "<any>"
+  },
+  "response": {
+    "result": {
+      "error": {
+        "class": "permanent",
+        "code": "model_not_installed",
+        "details": {
+          "catalog_id": "gte-reranker-modernbert-base",
+          "causes": [
+            {
+              "code": "no_model_for_task",
+              "group": "not_found",
+              "values": {
+                "task": "ranking"
+              }
+            }
+          ],
+          "download_job_id": null,
+          "download_op": "models.download",
+          "lane_id": "gte-reranker-modernbert-base-metal-f16"
+        },
+        "message": "install this model with models.download",
+        "safe_to_retry_same_request": false
+      },
+      "module_generation": 1
+    }
+  }
+}

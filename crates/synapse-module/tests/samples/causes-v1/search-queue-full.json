@@ -1,0 +1,27 @@
+{
+  "name": "search-queue-full",
+  "request": {
+    "method": "embed.batch",
+    "params": "<any>"
+  },
+  "response": {
+    "result": {
+      "error": {
+        "class": "transient",
+        "code": "queue_full",
+        "details": {
+          "causes": [
+            {
+              "code": "busy",
+              "group": "wait"
+            }
+          ]
+        },
+        "message": "the embedding jobs that are queued or running hold as much text as they may",
+        "retry_after_ms": 5000,
+        "safe_to_retry_same_request": true
+      },
+      "module_generation": 1
+    }
+  }
+}

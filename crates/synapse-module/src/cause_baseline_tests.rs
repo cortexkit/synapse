@@ -46,6 +46,26 @@ pub(crate) fn assert_sample(name: &str, method: &str, params: Value, response: V
     }
 }
 
+/// Records an error that programs decide by when they search with an engine.
+/// Times differ in each run, so the sample has a fixed one in their place.
+pub(crate) fn assert_error_sample(name: &str, method: &str, error: impl serde::Serialize) {
+    let mut error = json!(error);
+    let details = &mut error["details"];
+    if details.get("paused_until_ms").is_some() {
+        details["paused_until_ms"] = json!(1_700_000_000_000_u64);
+        error["retry_after_ms"] = json!(60_000);
+    }
+    if let Some(until) = error.pointer_mut("/details/causes/0/values/until") {
+        *until = json!(1_700_000_000_000_u64);
+    }
+    assert_sample(
+        name,
+        method,
+        json!("<any>"),
+        json!({"result": {"error": error, "module_generation": 1}}),
+    );
+}
+
 /// If the cause was the only member, the old reply did not need a detail object.
 pub(crate) fn strip_causes(value: &mut Value) {
     match value {

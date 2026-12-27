@@ -1,0 +1,31 @@
+{
+  "name": "search-worker-rests",
+  "request": {
+    "method": "embed.query",
+    "params": "<any>"
+  },
+  "response": {
+    "result": {
+      "error": {
+        "class": "transient",
+        "code": "engine_crashed",
+        "details": {
+          "causes": [
+            {
+              "code": "model_resting",
+              "group": "wait",
+              "values": {
+                "until": 1700000000000
+              }
+            }
+          ],
+          "quarantined": true
+        },
+        "message": "model/config is quarantined after repeated worker crashes: {\"artifact_path\":\"/tmp/quarantine-fixture\"}",
+        "retry_after_ms": 600000,
+        "safe_to_retry_same_request": true
+      },
+      "module_generation": 1
+    }
+  }
+}
