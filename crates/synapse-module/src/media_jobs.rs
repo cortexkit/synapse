@@ -534,6 +534,7 @@ async fn run_job(
     options: EngineOptions,
 ) {
     let lane = backend.lane_id(&entry.id);
+    let accepted = Instant::now();
     // Returning here drops the admission guards with the task.
     let Some(mut owner) = wait_for_lane(&state, &job_id, &lane).await else {
         return;
@@ -567,29 +568,44 @@ async fn run_job(
                     return;
                 }
             }
-            let result = audio.and_then(decode).and_then(|recording| match options {
-                EngineOptions::Qwen(options, duration_ms) => asr::Pass {
-                    state: &state,
-                    entry: &entry,
-                    backend: &backend,
-                    audio: &recording,
-                    job: &job_id,
-                }
-                .run(
-                    cached,
-                    options,
-                    duration_ms,
-                    permit.expect("Qwen3-ASR permit")?,
-                ),
-                EngineOptions::Parakeet(dropped_bias) => {
-                    let mut output =
-                        run(&state, &entry, &backend, &recording, cached, Some(&job_id))?;
-                    if let Some(applied) = dropped_bias {
-                        output["bias_applied"] = json!(applied);
+            let started = Instant::now();
+            let mut audio_ms = 0;
+            let result = audio.and_then(decode).and_then(|recording| {
+                audio_ms = recording.duration_ms();
+                match options {
+                    EngineOptions::Qwen(options, duration_ms) => asr::Pass {
+                        state: &state,
+                        entry: &entry,
+                        backend: &backend,
+                        audio: &recording,
+                        job: &job_id,
                     }
-                    Ok(output)
+                    .run(
+                        cached,
+                        options,
+                        duration_ms,
+                        permit.expect("Qwen3-ASR permit")?,
+                    ),
+                    EngineOptions::Parakeet(dropped_bias) => {
+                        let mut output =
+                            run(&state, &entry, &backend, &recording, cached, Some(&job_id))?;
+                        if let Some(applied) = dropped_bias {
+                            output["bias_applied"] = json!(applied);
+                        }
+                        Ok(output)
+                    }
                 }
             });
+            // `wall_ms` includes loading the model if it wasn't in memory.
+            let waited_ms = started.duration_since(accepted).as_millis() as u64;
+            let wall_ms = started.elapsed().as_millis() as u64;
+            match &result {
+                Ok(_) => tracing::info!(target: "perf", model_id = %lane, %job_id,
+                    audio_ms, waited_ms, wall_ms, "speech job done"),
+                Err(error) => tracing::info!(target: "perf", model_id = %lane, %job_id,
+                    code = %error.0["code"].as_str().unwrap_or_default(),
+                    audio_ms, waited_ms, wall_ms, "speech job failed"),
+            }
             // Before the job shows as done, so whoever sees it done also sees
             // its lane as just used.
             residency::finished(&state, lane);
