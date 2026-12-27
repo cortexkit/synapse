@@ -663,6 +663,31 @@ pub(super) fn failure(e: Fault) -> Value {
     }
     value
 }
+/// A stored failure as `media.status` answers it, and its causes, which stand
+/// beside it. The media contract allows only strings of up to 256 characters
+/// in a failure's detail; its reader refuses the whole answer otherwise.
+fn split_failure(mut failure: Value) -> (Value, Option<Value>) {
+    let Some(detail) = failure.get_mut("detail").and_then(Value::as_object_mut) else {
+        return (failure, None);
+    };
+    let causes = detail.remove("causes");
+    detail.retain(|_, value| !value.is_null());
+    for value in detail.values_mut() {
+        let text = match value.take() {
+            Value::String(text) => text,
+            other => other.to_string(),
+        };
+        *value = json!(text.chars().take(256).collect::<String>());
+    }
+    if detail.is_empty() {
+        failure
+            .as_object_mut()
+            .expect("it has a detail")
+            .remove("detail");
+    }
+    (failure, causes)
+}
+
 pub(super) fn start(state: &ModuleState, id: &str) -> Answer<bool> {
     let _gate = state.runtime.media.gate.lock().expect("media gate");
     check_deadline(state, id, clock_ms(state))?;
@@ -731,7 +756,11 @@ pub(super) fn job_answer(
     if method == "media.status" {
         let mut v = json!({"status":status});
         if let Some(error) = error {
-            v["failure"] = serde_json::from_str(&error).map_err(internal)?;
+            let (failure, causes) = split_failure(serde_json::from_str(&error).map_err(internal)?);
+            v["failure"] = failure;
+            if let Some(causes) = causes {
+                v["causes"] = causes;
+            }
         }
         return Ok(v);
     }

@@ -268,9 +268,9 @@ name its owner (`module`), or say whether work `started`.
 
 When present, `causes` contains one to eight entries, most important first.
 Result-envelope errors put it in `error.details.causes`. Channel errors and
-media refusals put it in `detail.causes`; failed media jobs put it in
-`failure.detail.causes`. A catalog or findings row puts `causes` directly on
-the row. The same information is kept when a failed job or download is read
+media refusals put it in `detail.causes`; `media.status` puts it beside
+`failure`, and `health.check` beside `summary`. A catalog or findings row puts
+`causes` directly on the row. The same information is kept when a failed job or download is read
 later. Some failures have no known cause to report and omit the list.
 
 Callers may ignore causes and any codes or values they don't know. Keep using
@@ -373,9 +373,11 @@ all of these operations with `flow_scope_refused`.
   A wrong JSON type for `bias` or `language` refuses permanent
   `invalid_params {field: "params"}`. Malformed audio (for example invalid
   base64 or undecodable WAV) also refuses `invalid_params`.
-- **media.status** {job_id} — query; returns `{status, failure?}` where status is
-  `queued`, `running`, `done`, `failed` or `cancelled`. Exactly failed jobs carry
-  `{code, class, message, retry_after_ms?, detail?}`. Deadlines include queue time.
+- **media.status** {job_id} — query; returns `{status, failure?, causes?}` where
+  status is `queued`, `running`, `done`, `failed` or `cancelled`. Exactly failed jobs
+  carry `{code, class, message, retry_after_ms?, detail?}`. All values in a failure's
+  `detail` are strings, also numbers such as `duration_ms: "600048"` (up to
+  0.1.0-alpha.4 they weren't). Deadlines include queue time.
 - **media.result** {job_id} — query; done jobs return `{text, words: [{text,
   start_ms, end_ms}], no_speech, language?, bias_applied?}`. Parakeet omits
   `language`. Answers exceeding 3 MiB are stored as JSON and

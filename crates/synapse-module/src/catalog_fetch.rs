@@ -99,13 +99,11 @@ impl Source for HttpSource<'_> {
         let response = request.send().await.map_err(|error| {
             let message = innermost(&error);
             match cortexkit_tls::fault(&error) {
-                cortexkit_tls::Fault::Untrusted if has_unknown_issuer(&error) => {
-                    FetchError::Certificate(message)
-                }
                 cortexkit_tls::Fault::Other if error.is_connect() || error.is_timeout() => {
                     FetchError::Network(message)
                 }
-                _ => FetchError::OtherTransport(message),
+                cortexkit_tls::Fault::Other => FetchError::OtherTransport(message),
+                fault => FetchError::Secure { message, fault },
             }
         })?;
         let header = |name| {
@@ -168,7 +166,7 @@ fn root_error<'a>(mut error: &'a (dyn Error + 'static)) -> &'a (dyn Error + 'sta
 }
 
 /// Only an unknown issuer calls for adding a trusted certificate. Other
-/// certificate failures have different remedies, even if TLS calls them untrusted.
+/// certificate failures have different remedies.
 fn has_unknown_issuer(mut error: &(dyn Error + 'static)) -> bool {
     loop {
         if error.downcast_ref::<rustls::Error>()
@@ -293,8 +291,11 @@ pub(crate) enum FetchError {
     Status(u16),
     /// No connection, or none that brought the rest of the file.
     Network(String),
-    /// The peer's certificate was not signed by a trusted authority.
-    Certificate(String),
+    /// The server's certificate or the proxy is at fault, as `fault` says.
+    Secure {
+        message: String,
+        fault: cortexkit_tls::Fault,
+    },
     /// The client couldn't get a reply, but the error does not prove a lost connection.
     OtherTransport(String),
     /// The connection worked, but the reply did not contain the requested range.

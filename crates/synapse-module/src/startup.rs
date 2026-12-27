@@ -661,18 +661,19 @@ impl ModuleHandler for SynapseHandler {
         }
     }
 
-    async fn health(&self) -> HealthReport {
+    async fn health_answer(&self) -> HealthAnswer {
         let Some(state) = self.state() else {
             return self.inner.startup.health();
         };
         run_background_maintenance(&state);
         let health = module_health(&state);
-        HealthReport {
+        subc_client_rs::HealthReport {
             status: subc_client_rs::HealthStatus::Ok,
             detail: Some("ok".to_string()),
             metrics: Some(serde_json::to_value(&health).expect("module health should serialize")),
             summary: None,
         }
+        .into()
     }
 
     async fn handle(&self, ctx: RequestCtx, body: Vec<u8>) -> HandlerOutcome {

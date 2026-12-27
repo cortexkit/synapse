@@ -158,14 +158,16 @@ async fn refusals_follow_the_attempts_and_a_newer_store_is_never_retried() {
     };
     let startup = managed_startup();
     assert_eq!(detail(&startup).0, WARMING);
-    assert_eq!(startup.health().status, HealthStatus::Ok);
+    assert_eq!(startup.health().report().status, HealthStatus::Ok);
 
     let full = ModuleError::Config("write (os error 28)".into());
     assert!(startup.failed(&full, None).is_some());
     let (code, message, refusal) = detail(&startup);
     assert_eq!(code, START_FAILED);
     crate::cause_baseline_tests::assert_causes(&refusal, &["disk_full"]);
-    let health = startup.health();
+    let (health, causes) = startup.health().into_parts();
+    let causes = json!({"causes": causes.unwrap()});
+    crate::cause_baseline_tests::assert_causes(&causes, &["disk_full"]);
     assert_eq!(health.status, HealthStatus::Failing);
     assert_eq!(health.summary.as_deref(), Some(message.as_str()));
     crate::cause_baseline_tests::assert_sample(
@@ -185,7 +187,18 @@ async fn refusals_follow_the_attempts_and_a_newer_store_is_never_retried() {
     assert_eq!(detail(&startup).0, WARMING);
     startup.trying_again();
     assert_eq!(detail(&startup).0, WARMING);
-    assert_eq!(startup.health().summary.as_deref(), Some(message.as_str()));
+    assert_eq!(
+        startup.health().report().summary.as_deref(),
+        Some(message.as_str())
+    );
+
+    let closed = cortexkit_store::StoreError::Backend("unable to open database file".into());
+    let closed = ModuleError::Store(SynapseStoreError::Store(closed));
+    assert!(startup.failed(&closed, None).is_some());
+    crate::cause_baseline_tests::assert_causes(
+        &detail(&startup).2,
+        &["data_unusable", "database_unavailable"],
+    );
 
     let newer = ModuleError::Store(SynapseStoreError::SchemaAheadOfBinary {
         recorded: 99,
@@ -197,7 +210,7 @@ async fn refusals_follow_the_attempts_and_a_newer_store_is_never_retried() {
     assert!(permanent.get("retry_after_ms").is_none());
     crate::cause_baseline_tests::assert_causes(&permanent, &["data_from_newer_version"]);
     startup.ready();
-    assert_eq!(startup.health().status, HealthStatus::Ok);
+    assert_eq!(startup.health().report().status, HealthStatus::Ok);
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -242,14 +255,20 @@ async fn self_curing_start_fixture() {
     );
     handler.config_apply(view.clone()).await.unwrap();
 
-    while handler.health().await.status == HealthStatus::Ok {
+    while handler.health_answer().await.report().status == HealthStatus::Ok {
         assert!(
             handler.state().is_none(),
             "the obstacle must fail the start"
         );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    let summary = handler.health().await.summary.unwrap();
+    let summary = handler
+        .health_answer()
+        .await
+        .report()
+        .summary
+        .clone()
+        .unwrap();
     assert!(
         summary.contains("its folder for recordings can't be used"),
         "{summary}"
@@ -268,7 +287,7 @@ async fn self_curing_start_fixture() {
     let state = handler.state().expect("the engine started");
     let attempts = handler.inner.initialize_count.load(Ordering::SeqCst);
     assert_eq!(state.module_generation, attempts as u64);
-    let health = handler.health().await;
+    let health = handler.health_answer().await.into_parts().0;
     assert_eq!(health.status, HealthStatus::Ok);
     assert!(health.metrics.is_some());
     tokio::time::sleep(RETRY_EVERY * 3).await;

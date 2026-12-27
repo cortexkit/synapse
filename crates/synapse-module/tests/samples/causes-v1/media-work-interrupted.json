@@ -8,17 +8,15 @@
   },
   "response": {
     "result": {
+      "causes": [
+        {
+          "code": "work_interrupted",
+          "group": "wait"
+        }
+      ],
       "failure": {
         "class": "transient",
         "code": "module_restarted",
-        "detail": {
-          "causes": [
-            {
-              "code": "work_interrupted",
-              "group": "wait"
-            }
-          ]
-        },
         "message": "module_restarted",
         "retry_after_ms": 1000
       },

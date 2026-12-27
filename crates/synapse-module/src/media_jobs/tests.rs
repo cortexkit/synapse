@@ -169,19 +169,7 @@ pub(super) async fn call(
     }
 }
 pub(super) async fn done(state: &Arc<ModuleState>, id: &str) -> Value {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let v = call(state, "alice", "media.status", json!({"job_id":id}))
-                .await
-                .unwrap();
-            if v["status"] != "queued" && v["status"] != "running" {
-                return v;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap()
+    done_as(state, "alice", id).await
 }
 fn first(state: &ModuleState) -> String {
     select(state, MODEL).unwrap().1.backend
@@ -309,10 +297,10 @@ async fn media_ane_certified_duration_refuses_before_host_or_shape_admission() {
     assert_eq!(status["failure"]["code"], "input_too_large");
     assert_eq!(status["failure"]["detail"]["field"], "input.audio");
     assert_eq!(status["failure"]["detail"]["limit"], "max_duration_ms");
-    assert_eq!(status["failure"]["detail"]["duration_ms"], 81_860);
-    assert_eq!(status["failure"]["detail"]["max_duration_ms"], 81_850);
+    assert_eq!(status["failure"]["detail"]["duration_ms"], "81860");
+    assert_eq!(status["failure"]["detail"]["max_duration_ms"], "81850");
     // The frame limit belongs to the same capped duration, not the profile's 600 s.
-    assert_eq!(status["failure"]["detail"]["max_encoder_frames"], 1024);
+    assert_eq!(status["failure"]["detail"]["max_encoder_frames"], "1024");
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(lane_cache(&state.runtime, &format!("{MODEL}-ane"))
         .lock()
@@ -713,6 +701,13 @@ async fn done_as(state: &Arc<ModuleState>, owner: &str, id: &str) -> Value {
             let v = call(state, owner, "media.status", json!({"job_id":id}))
                 .await
                 .unwrap();
+            // The contract's own type must read every answer. It refuses the whole
+            // answer if a failure's detail holds anything but strings.
+            let typed: cortexkit_role_media::jobs::StatusAnswer =
+                serde_json::from_value(v.clone()).unwrap_or_else(|error| panic!("{error}: {v}"));
+            if let Some(failure) = &typed.failure {
+                cortexkit_role_media::errors::check_failure(failure).unwrap();
+            }
             if !matches!(v["status"].as_str(), Some("queued" | "running")) {
                 return v;
             }
@@ -1078,7 +1073,7 @@ async fn media_restart_fails_only_nonterminal_work_and_retains_objects_for_one_h
         assert_eq!(v["status"], "failed");
         assert_eq!(v["failure"]["code"], "module_restarted");
         assert_eq!(v["failure"]["class"], "transient");
-        crate::cause_baseline_tests::assert_causes(&v["failure"]["detail"], &["work_interrupted"]);
+        crate::cause_baseline_tests::assert_causes(&v, &["work_interrupted"]);
         if id == &ids[0] {
             let body = cortexkit_role_media::wire::reply_body(&v).unwrap();
             crate::cause_baseline_tests::assert_sample(
@@ -1204,7 +1199,7 @@ async fn a_speech_worker_that_dies_in_two_loads_in_a_row_gets_a_rest() {
     }));
     let lane = catalog::lane_id(MODEL, &first(&state));
     let cache = lane_cache(&state.runtime, &lane);
-    for (name, quarantined) in [("first", Value::Null), ("second", json!(true))] {
+    for (name, quarantined) in [("first", Value::Null), ("second", json!("true"))] {
         let job = call(&state, "alice", "media.submit", request(name)).await;
         let status = done(&state, job.unwrap()["job_id"].as_str().unwrap()).await;
         assert_eq!(status["failure"]["code"], "engine_crashed", "{status}");

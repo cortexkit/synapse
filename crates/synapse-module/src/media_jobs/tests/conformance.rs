@@ -223,5 +223,5 @@ async fn run_transcribe_conformance(model: &'static str) {
         "MEDIA_CONFORMANCE totals: passed={}, not_applicable={}, failed={}",
         counts[0], counts[1], counts[2]
     );
-    assert_eq!(counts, [22, 42, 0], "pinned kit applicability changed");
+    assert_eq!(counts, [22, 43, 0], "pinned kit applicability changed");
 }

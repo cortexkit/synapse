@@ -583,9 +583,13 @@ fn fetch_error(
         FetchError::Network(message) => {
             network(message).because(causes::download_lost_connection(model.clone()))
         }
-        FetchError::Certificate(message) => {
-            network(message).because(causes::download_certificate_refused(model.clone()))
-        }
+        FetchError::Secure { message, fault } => network(message)
+            .because(
+                (fault == cortexkit_tls::Fault::Untrusted)
+                    .then(|| causes::download_certificate_refused(model.clone())),
+            )
+            // A redirect may have led to another server than `host`, so no name is given.
+            .because(fault.cause(None)),
         FetchError::UnexpectedReply(message) | FetchError::OtherTransport(message) => {
             network(message)
         }

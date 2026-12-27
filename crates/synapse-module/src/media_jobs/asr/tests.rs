@@ -567,8 +567,14 @@ async fn media_asr_duration_refusal_precedes_both_engines() {
     assert_eq!(status["failure"]["code"], "input_too_large");
     assert_eq!(status["failure"]["detail"]["field"], "input.audio");
     assert_eq!(status["failure"]["detail"]["limit"], "max_duration_ms");
-    assert_eq!(status["failure"]["detail"]["duration_ms"], cap + 1);
-    assert_eq!(status["failure"]["detail"]["max_duration_ms"], cap);
+    assert_eq!(
+        status["failure"]["detail"]["duration_ms"],
+        (cap + 1).to_string()
+    );
+    assert_eq!(
+        status["failure"]["detail"]["max_duration_ms"],
+        cap.to_string()
+    );
     cleanup(root, state).await;
 }
 
@@ -636,7 +642,7 @@ async fn media_asr_worker_that_fails_is_reported_as_crashed_and_not_as_loading()
         (synapse_core::WorkerResponse::Unloaded { req_id }, None)
     });
     lane_cache(&state.runtime, &lane).lock().await.asr = Some(engine.await);
-    for (id, quarantined) in [("nonsense", Value::Null), ("death", json!(true))] {
+    for (id, quarantined) in [("nonsense", Value::Null), ("death", json!("true"))] {
         let (_, status) = submit_and_wait(&state, asr_request(id)).await;
         assert_eq!(
             status["failure"]["code"], "engine_crashed",
@@ -645,7 +651,7 @@ async fn media_asr_worker_that_fails_is_reported_as_crashed_and_not_as_loading()
         assert_eq!(status["failure"]["class"], "transient", "{id}");
         assert_eq!(status["failure"]["detail"]["quarantined"], quarantined);
         crate::cause_baseline_tests::assert_causes(
-            &status["failure"]["detail"],
+            &status,
             &[if id == "nonsense" {
                 "work_crashed"
             } else {
@@ -699,7 +705,7 @@ async fn media_asr_worker_that_rests_refuses_new_and_waiting_recordings() {
     drop(busy);
     let status = done(&state, waiting["job_id"].as_str().unwrap()).await;
     assert_eq!(status["failure"]["code"], "engine_crashed", "{status}");
-    assert_eq!(status["failure"]["detail"]["quarantined"], true);
+    assert_eq!(status["failure"]["detail"]["quarantined"], "true");
     assert_eq!(status["failure"]["detail"]["lane_id"], lane);
 
     // Submits look at the rest only while no job holds the lane.
@@ -755,7 +761,7 @@ async fn media_asr_without_gpu_memory_for_both_models_unloads_a_resting_companio
         .unwrap();
     let (_, status) = submit_and_wait(&state, asr_request("busy")).await;
     assert_eq!(status["failure"]["code"], "engine_crashed", "{status}");
-    crate::cause_baseline_tests::assert_causes(&status["failure"]["detail"], &["memory_full"]);
+    crate::cause_baseline_tests::assert_causes(&status, &["memory_full"]);
     assert_eq!(
         status["failure"]["detail"]["reason"],
         "device_memory_exhausted"

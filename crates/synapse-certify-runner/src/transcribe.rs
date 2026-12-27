@@ -430,11 +430,18 @@ async fn refusal(
     };
     let after = counters(client, source, deadline).await?;
     let detail = &fault["detail"];
+    // A refusal has numbers here. A failed job's detail holds only strings.
+    let limit = |name| match detail[name].as_str() {
+        Some(text) => text
+            .parse()
+            .map_err(|_| refuse(format!("{name} is not a number: {text}"))),
+        None => number(detail, name),
+    };
     let details = [
-        number(detail, "duration_ms")?,
-        number(detail, "max_duration_ms")?,
-        number(detail, "valid_encoder_frames")?,
-        number(detail, "max_encoder_frames")?,
+        limit("duration_ms")?,
+        limit("max_duration_ms")?,
+        limit("valid_encoder_frames")?,
+        limit("max_encoder_frames")?,
     ];
     let code = text(fault, "code")?;
     let engine_calls = after.0.checked_sub(before.0).ok_or_else(|| match source {

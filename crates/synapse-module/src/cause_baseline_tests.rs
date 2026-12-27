@@ -15,8 +15,9 @@ pub(crate) fn assert_causes(container: &Value, expected: &[&str]) {
     );
     assert!((1..=cortexkit_causes::MAX_CAUSES).contains(&causes.len()));
     let list = cortexkit_causes::CauseList::parse(crate::causes_json()).unwrap();
-    for cause in causes {
-        list.allows(&cause).unwrap();
+    // A shared library's cause names the library, which has a list of its own.
+    for cause in causes.iter().filter(|cause| cause.module.is_none()) {
+        list.allows(cause).unwrap();
     }
 }
 

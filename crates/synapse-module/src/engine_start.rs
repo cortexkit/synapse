@@ -12,7 +12,7 @@ use crate::startup::resolve_storage_descriptor;
 use cortexkit_causes::Cause;
 use subc_client_rs::{
     config::{ConfigState, CONFIG_GATE_CAPABILITY},
-    HealthStatus,
+    Causes, HealthReport, HealthStatus,
 };
 use tokio::sync::watch;
 
@@ -179,9 +179,9 @@ impl Startup {
 
     /// Health while the engine isn't ready. A failure stays visible while the
     /// next attempt runs, because only success cures it.
-    pub(super) fn health(&self) -> HealthReport {
+    pub(super) fn health(&self) -> HealthAnswer {
         match &*self.phase.borrow() {
-            Phase::Starting | Phase::Ready => HealthReport::ok(),
+            Phase::Starting | Phase::Ready => HealthReport::ok().into(),
             Phase::Failed(failure) => failed_health(failure),
         }
     }
@@ -223,19 +223,27 @@ impl Startup {
     }
 }
 
-fn failed_health(failure: &Failure) -> HealthReport {
-    // Send failure.causes beside summary when HealthReport gains that member.
-    HealthReport {
+fn failed_health(failure: &Failure) -> HealthAnswer {
+    HealthAnswer::new(HealthReport {
         status: HealthStatus::Failing,
         detail: Some(START_FAILED.into()),
         metrics: None,
         summary: Some(failure.sentence.clone()),
-    }
+    })
+    .with_causes(Causes::new(failure.causes.clone()).ok())
 }
 
-fn start_failure_causes(_error: &ModuleError, cause: Cause) -> Vec<Cause> {
-    // Append the store's own cause after Synapse's when cortexkit-store exposes it.
-    vec![cause]
+/// What the failure means for the engine comes first, then the exact reason that
+/// the store library found. A damaged database gets no second one: it would advise
+/// restoring a backup, and backups leave the engine's database out.
+fn start_failure_causes(error: &ModuleError, cause: Cause) -> Vec<Cause> {
+    let mut causes = vec![cause];
+    if let ModuleError::Store(SynapseStoreError::Store(error)) = error {
+        if !error.is_damaged() {
+            causes.push(error.cause(DEFAULT_MODULE_ID));
+        }
+    }
+    causes
 }
 
 /// The sentence and cause for a failed start, and whether trying again can help.

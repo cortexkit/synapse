@@ -464,6 +464,27 @@ async fn a_network_error_names_the_file_the_server_and_the_cause() {
     fixture.close().await;
 }
 
+/// With a proxy or an expired certificate, the exact reason is all that helps.
+#[test]
+fn a_proxy_at_fault_is_named_as_the_reason() {
+    let (root, state) = isolated_catalog_state("proxy-fault", false);
+    let entry = state.runtime.release_catalog.entry(GTE).unwrap();
+    let fault = cortexkit_tls::Fault::ProxyWantsSignIn;
+    let message = "the proxy wants a sign-in".into();
+    let error = fetch_error(
+        &entry.files[0],
+        "https://huggingface.co/file",
+        FetchError::Secure { message, fault },
+        &entry.into(),
+    );
+    crate::cause_baseline_tests::assert_causes(
+        error.details.as_ref().unwrap(),
+        &["proxy_needs_sign_in"],
+    );
+    drop(state);
+    let _ = fs::remove_dir_all(root);
+}
+
 #[tokio::test]
 async fn download_reports_an_untrusted_server_certificate() {
     use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
@@ -515,7 +536,7 @@ async fn download_reports_an_untrusted_server_certificate() {
     assert!(message.contains("doesn't trust the certificate"), "{error}");
     crate::cause_baseline_tests::assert_causes(
         &error["details"],
-        &["download_certificate_refused"],
+        &["download_certificate_refused", "certificate_not_trusted"],
     );
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());

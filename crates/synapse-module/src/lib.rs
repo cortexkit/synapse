@@ -101,7 +101,7 @@ use subc_client_rs::{
     config::{
         ConfigDeclareRequest, ConfigReviewReply, ConfigReviewRequest, ConfigState, ConfigView,
     },
-    BindDecision, ConnectionEnd, HandlerOutcome, HealthReport, ModuleHandler, RequestCtx,
+    BindDecision, ConnectionEnd, HandlerOutcome, HealthAnswer, ModuleHandler, RequestCtx,
     RouteBindRequest, RouteHandle, SubcModuleError,
 };
 use subc_protocol::{
