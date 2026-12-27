@@ -96,6 +96,25 @@ fn every_declared_setting_has_a_title() {
 }
 
 #[test]
+fn every_setting_says_whether_its_change_asks_for_confirmation() {
+    let undecided = schema().settings_without_classification();
+    assert!(undecided.is_empty(), "undecided: {undecided:?}");
+    // These name an address, or programs to run. Certification observations
+    // disclose what the engine hears.
+    let mut guarded = vec![];
+    for (name, setting) in schema().normalized()["properties"].as_object().unwrap() {
+        if setting["x-ck-guards"] == true {
+            guarded.push(name.as_str());
+        }
+    }
+    guarded.sort_unstable();
+    assert_eq!(
+        guarded,
+        ["certify_observation", "hf_endpoint", "preload_models"]
+    );
+}
+
+#[test]
 fn settings_review_accepts_live_file_and_decodes_to_legacy_config() {
     // The live file sets exactly the default values. The daemon still needs
     // rows for both keys because their sources change from default to user.

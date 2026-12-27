@@ -109,6 +109,19 @@ fn preload_schema() -> Value {
     schema
 }
 
+/// A setting whose change can't let anything do more, reach more, spend more or
+/// send data elsewhere. A person saves it without confirming who they are.
+fn harmless(schema: Value) -> Value {
+    guards(schema, false)
+}
+
+/// Whether Settings protection asks before a change of this setting counts.
+/// Every setting says it, so that a new one can't be forgotten.
+fn guards(mut schema: Value, asks: bool) -> Value {
+    schema["x-ck-guards"] = json!(asks);
+    schema
+}
+
 fn hidden(mut schema: Value) -> Value {
     schema["x-ck-hidden"] = json!(true);
     schema
@@ -122,35 +135,36 @@ pub(super) fn schema() -> &'static Schema {
             "title": "Synapse",
             "type": "object", "unevaluatedProperties": false, "x-ck-layers": ["user"],
             "properties": {
-                "hf_endpoint": field("string", "Model download address", "Base URL for Hugging Face model downloads.", default_hf_endpoint()),
-                "cache_max_bytes": unsigned("Model cache size", "Model cache size budget in bytes.", DEFAULT_CACHE_MAX_BYTES),
-                "microllm_max_tokens": u32_field("Generation token limit", "Maximum tokens for MicroLLM generation.", DEFAULT_MICROLLM_MAX_TOKENS),
+                "hf_endpoint": guards(field("string", "Model download address", "Base URL for Hugging Face model downloads.", default_hf_endpoint()), true),
+                "cache_max_bytes": harmless(unsigned("Model cache size", "Model cache size budget in bytes.", DEFAULT_CACHE_MAX_BYTES)),
+                "microllm_max_tokens": harmless(u32_field("Generation token limit", "Maximum tokens for MicroLLM generation.", DEFAULT_MICROLLM_MAX_TOKENS)),
                 "inline": section("Direct requests", "Limits for synchronous model requests.", json!({
-                    "max_items": inline_max_items_field(),
-                    "max_tokens": unsigned("Tokens per request", "Maximum input tokens in one inline request.", DEFAULT_INLINE_MAX_TOKENS),
-                    "byte_budget": unsigned("In-flight byte budget", "Byte budget for in-flight inline requests.", DEFAULT_INLINE_BYTE_BUDGET),
-                    "max_queue_ms": unsigned("Queue wait limit (ms)", "Maximum time to queue an inline request, in milliseconds.", DEFAULT_MAX_QUEUE_MS),
-                    "deadline_ms": unsigned("Request deadline (ms)", "Inline request deadline in milliseconds.", DEFAULT_DEADLINE_MS),
-                    "estimated_execution_ms": unsigned("Estimated run time (ms)", "Estimated inline execution time for admission, in milliseconds.", DEFAULT_ESTIMATED_EXECUTION_MS),
-                    "max_concurrent_workers": unsigned("Concurrent workers", "Maximum concurrent inline workers.", DEFAULT_MAX_CONCURRENT_WORKERS)
+                    "max_items": harmless(inline_max_items_field()),
+                    "max_tokens": harmless(unsigned("Tokens per request", "Maximum input tokens in one inline request.", DEFAULT_INLINE_MAX_TOKENS)),
+                    "byte_budget": harmless(unsigned("In-flight byte budget", "Byte budget for in-flight inline requests.", DEFAULT_INLINE_BYTE_BUDGET)),
+                    "max_queue_ms": harmless(unsigned("Queue wait limit (ms)", "Maximum time to queue an inline request, in milliseconds.", DEFAULT_MAX_QUEUE_MS)),
+                    "deadline_ms": harmless(unsigned("Request deadline (ms)", "Inline request deadline in milliseconds.", DEFAULT_DEADLINE_MS)),
+                    "estimated_execution_ms": harmless(unsigned("Estimated run time (ms)", "Estimated inline execution time for admission, in milliseconds.", DEFAULT_ESTIMATED_EXECUTION_MS)),
+                    "max_concurrent_workers": harmless(unsigned("Concurrent workers", "Maximum concurrent inline workers.", DEFAULT_MAX_CONCURRENT_WORKERS))
                 })),
                 "jobs": section("Background jobs", "Limits and retention for background jobs.", json!({
-                    "execution_ttl_ms": unsigned("Run time limit (ms)", "Time allowed for job execution, in milliseconds.", DEFAULT_JOB_EXECUTION_TTL_MS),
-                    "result_retention_ttl_ms": unsigned("Result retention (ms)", "Time to retain completed job results, in milliseconds.", DEFAULT_JOB_RESULT_RETENTION_TTL_MS),
-                    "result_page_bytes": unsigned("Result page size", "Target size of a job result page, in bytes.", DEFAULT_JOB_RESULT_PAGE_BYTES),
-                    "bulk_quantum_tokens": unsigned("Bulk scheduling quantum", "Token quantum when scheduling bulk jobs.", DEFAULT_JOB_BULK_QUANTUM_TOKENS)
+                    "execution_ttl_ms": harmless(unsigned("Run time limit (ms)", "Time allowed for job execution, in milliseconds.", DEFAULT_JOB_EXECUTION_TTL_MS)),
+                    "result_retention_ttl_ms": harmless(unsigned("Result retention (ms)", "Time to retain completed job results, in milliseconds.", DEFAULT_JOB_RESULT_RETENTION_TTL_MS)),
+                    "result_page_bytes": harmless(unsigned("Result page size", "Target size of a job result page, in bytes.", DEFAULT_JOB_RESULT_PAGE_BYTES)),
+                    "bulk_quantum_tokens": harmless(unsigned("Bulk scheduling quantum", "Token quantum when scheduling bulk jobs.", DEFAULT_JOB_BULK_QUANTUM_TOKENS))
                 })),
                 "log": section("Logging", "Performance and worker logging settings.", json!({
-                    "perf_interval_secs": unsigned("Performance summary interval (s)", "Interval for performance summaries in seconds; zero disables them.", 0),
-                    "worker_forward_lines_per_sec": u32_field("Worker log lines per second", "Maximum forwarded log lines per second from a worker.", DEFAULT_WORKER_FORWARD_LINES_PER_SEC)
+                    "perf_interval_secs": harmless(unsigned("Performance summary interval (s)", "Interval for performance summaries in seconds; zero disables them.", 0)),
+                    "worker_forward_lines_per_sec": harmless(u32_field("Worker log lines per second", "Maximum forwarded log lines per second from a worker.", DEFAULT_WORKER_FORWARD_LINES_PER_SEC))
                 })),
                 "ane_direct": on_platforms(section("Apple Neural Engine", "Direct Apple Neural Engine serving settings.", json!({
-                    "tight_packing": field("boolean", "Tight packing", "Enable tight packing on the direct ANE lane.", false)
+                    "tight_packing": harmless(field("boolean", "Tight packing", "Enable tight packing on the direct ANE lane.", false))
                 })), &["macos"]),
                 // Only the release certification runner sets this, in its own
                 // isolated daemon, so the settings page never shows it.
-                "certify_observation": hidden(field("boolean", "Certification observations", "Disclose engine-bound observations for the release certification runner only.", false)),
-                "preload_models": preload_schema()
+                "certify_observation": guards(hidden(field("boolean", "Certification observations", "Disclose engine-bound observations for the release certification runner only.", false)), true),
+                // It names programs to run and files to read.
+                "preload_models": guards(preload_schema(), true)
             }
         });
         Schema::new(raw).expect("Synapse settings schema must be valid")
