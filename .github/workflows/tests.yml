@@ -8,15 +8,18 @@ on:
     branches: ["master", "train/**"]
   # The push gate asks whether a change is good. This run asks whether what
   # already landed is still good on the current runner images and toolchains.
+  # GitHub starts runs that are due on the full hour many hours late.
   schedule:
-    - cron: "0 6 * * *"
+    - cron: "23 1 * * *"
   pull_request:
   workflow_dispatch:
 
 # Per-ref group: a repush to the same train cancels its superseded run, while
 # a train push never cancels an in-flight master run (a shared group would).
+# The scheduled run has a group of its own: it's the only one with the e2e tests,
+# and a landing during it would end it.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'schedule' && 'scheduled-' || '' }}${{ github.ref }}
   cancel-in-progress: true
 
 env:
