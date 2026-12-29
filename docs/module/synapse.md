@@ -29,7 +29,7 @@ The engine serves a fixed catalog of six models:
 | `gte-reranker-modernbert-base` | Reranking | Built on ModernBERT. Default for reranking. | about 600 MB |
 | `qwen3-reranker-0.6b` | Reranking | Multilingual. | about 1.2 GB |
 | `parakeet-tdt-0.6b-v3` | Speech-to-text | 25 European languages, word timestamps. Default for speech. | about 2.5 GB |
-| `qwen3-asr-1.7b` | Speech-to-text | 22 languages, recognizes which one it hears. Spells names and terms the way you list them, up to 30 per recording. | about 4.7 GB |
+| `qwen3-asr-1.7b` | Speech-to-text | 22 languages, recognizes which one it hears. Spells names and terms the way you list them, up to 100 per recording. | about 4.7 GB |
 
 The download sizes are the sums of the file sizes the catalog pins for each model. The exact number depends on which backends your computer can run.
 
@@ -124,12 +124,13 @@ On macOS, `gte-reranker-modernbert-base` has two lanes on the GPU: `gte-reranker
 | Platform | Backends |
 | --- | --- |
 | macOS on Apple silicon | Metal (GPU) and the Apple Neural Engine |
+| macOS on Intel | Not supported |
 | Linux (x64) | NVIDIA CUDA and Vulkan |
 | Linux (Arm64) | Experimental: NVIDIA CUDA and Vulkan |
 | Windows (x64) | NVIDIA CUDA and Vulkan |
 | Windows (Arm64) | Experimental: Vulkan |
 
-On a Mac, the engine needs macOS 15 or newer.
+On a Mac, the engine needs Apple silicon and macOS 15 or newer. Macs with an Intel processor aren't supported: when we tried their GPUs, results were wrong or took too long. The other CortexKit modules work without the engine: search then finds words rather than meaning, and speech-to-text goes to a provider.
 
 Arm64 GPU backends on Linux and Windows ship as experimental: we haven't tested them on reference hardware yet. Each model still compares its results with known ones on your computer before it serves (see [Self-checks](#self-checks)).
 

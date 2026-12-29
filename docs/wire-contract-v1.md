@@ -488,7 +488,7 @@ The request's `model` names one of these engines, as advertised by `role.describ
 | --- | --- | --- |
 | `parakeet-tdt-0.6b-v3` | First runnable backend in catalog order: Metal, ANE, CUDA, Vulkan | macOS, Linux, Windows |
 | `parakeet-tdt-0.6b-v3-metal` | In-process owned Metal | macOS |
-| `parakeet-tdt-0.6b-v3-ane` | Direct Neural Engine worker | macOS |
+| `parakeet-tdt-0.6b-v3-ane` | Direct Neural Engine worker | macOS on Apple silicon |
 | `parakeet-tdt-0.6b-v3-cuda` | Owned CUDA worker | Linux, Windows |
 | `parakeet-tdt-0.6b-v3-vulkan` | Owned Vulkan worker | Linux, Windows |
 | `qwen3-asr-1.7b` | First runnable backend in catalog order: Metal, CUDA, Vulkan | macOS, Linux, Windows |
@@ -525,8 +525,9 @@ backend. Installs use `models.download`; no probe or approval is required.
 
 #### Qwen3-ASR bias, languages and word times
 
-Qwen3-ASR declares `bias_limit: {unit: "phrase", max: 30}`. It validates the
-entire `bias` object before keeping at most the first 30 terms in array order.
+Qwen3-ASR declares `bias_limit: {unit: "phrase", max: 100}`. It validates the
+entire `bias` object, then keeps the first terms in array order: at most 100, and
+no more than fit into 2,048 of the model's tokens. `terms_used` says how many.
 If the bias fails validation, submit refuses permanent
 `invalid_params {field: "input.bias"}`. The caller's optional bias prompt is not
 forwarded. A result for accepted bias includes
