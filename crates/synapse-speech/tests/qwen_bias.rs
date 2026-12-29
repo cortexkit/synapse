@@ -14,7 +14,7 @@ fn name_list_limit_matches_sealed_profile() {
 #[cfg(feature = "qwen")]
 mod trimming {
     use cortexkit_role_media::bias::{Bias, BiasTerm};
-    use synapse_speech::qwen::trim_name_list;
+    use synapse_speech::qwen::{trim_name_list, Tokenizer, NAME_LIST_TOKENS};
 
     fn names(count: usize) -> Bias {
         Bias::new(
@@ -27,7 +27,7 @@ mod trimming {
     #[test]
     fn keeps_ranked_prefix_and_returns_the_entire_suffix() {
         // Later terms have higher weights; weight must never override array rank.
-        for (submitted, kept) in [(0, 0), (12, 12), (30, 30), (31, 30), (300, 30)] {
+        for (submitted, kept) in [(0, 0), (12, 12), (100, 100), (101, 100), (300, 100)] {
             let bias = names(submitted).with_prompt("Not a name".into());
             let trimmed = trim_name_list(&bias).unwrap();
             assert_eq!(trimmed.kept, &bias.terms[..kept], "{submitted} submitted");
@@ -37,6 +37,24 @@ mod trimming {
                 "{submitted} submitted"
             );
         }
+    }
+
+    #[test]
+    fn long_names_are_cut_where_the_engines_stop_taking_the_prompt() {
+        let bias = Bias::new(
+            (0..100)
+                .map(|index| BiasTerm::new(format!("{index} {}", "長".repeat(200)), 1.0))
+                .collect(),
+        );
+        let tokens = |count: usize| {
+            let names: Vec<_> = bias.terms[..count].iter().map(|t| &t.text).collect();
+            Tokenizer::pinned().context_tokens(&names, None).unwrap()
+        };
+        let trimmed = trim_name_list(&bias).unwrap();
+        let used = trimmed.kept.len();
+        assert_eq!(used + trimmed.dropped.len(), 100);
+        assert!(used > 0 && tokens(used) <= NAME_LIST_TOKENS);
+        assert!(tokens(used + 1) > NAME_LIST_TOKENS);
     }
 
     #[test]
@@ -62,8 +80,8 @@ mod trimming {
             BiasTerm::new(valid.into(), -0.01),
             BiasTerm::new(valid.into(), 1.01),
         ] {
-            for index in [0, 30] {
-                let mut bias = names(31);
+            for index in [0, 100] {
+                let mut bias = names(101);
                 bias.terms[index] = malformed.clone();
                 let err = trim_name_list(&bias).unwrap_err();
                 assert_eq!(err.code, "invalid_params", "{malformed:?} at {index}");

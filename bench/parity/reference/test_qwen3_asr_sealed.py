@@ -23,7 +23,7 @@ class SealedTeacher(unittest.TestCase):
         self.assertEqual(self.reference["corpus_sha256"], sha256(self.corpus_path))
         self.assertEqual(self.profile["corpus_sha256"], self.reference["corpus_sha256"])
         self.assertEqual(self.profile["tau"], 0.1)
-        self.assertEqual(self.profile["bias_limit"], 30)
+        self.assertEqual(self.profile["bias_limit"], 100)
 
     def test_all_windowed_case_receipts_and_quant_coverage(self):
         cases = self.corpus["cases"]

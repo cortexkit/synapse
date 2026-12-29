@@ -51,6 +51,14 @@ impl CertificationRecord {
             Self::QuantizedTranscribe(r) => &r.fingerprint,
         }
     }
+    /// False for a Qwen3-ASR record that was measured with another sealed
+    /// profile than today's, for example with a smaller limit of names.
+    pub(crate) fn measured_with_current_profile(&self) -> bool {
+        match self {
+            Self::Legacy(_) | Self::Transcribe(_) => true,
+            Self::QuantizedTranscribe(r) => r.has_current_profile(),
+        }
+    }
     /// Checks what the record says about the engine. The digests of the
     /// programs it ran are checked once, by the runner, before it writes the
     /// record: a later package has other digests and the same engine.

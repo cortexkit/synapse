@@ -60,9 +60,9 @@ pub struct AsrArtifacts<'a> {
 impl AsrRequest<'_> {
     fn validate(&self) -> Result<(usize, usize)> {
         use anyhow::ensure;
-        use synapse_speech::qwen::{audio_tokens, MEL_BINS};
+        use synapse_speech::qwen::{audio_tokens, MEL_BINS, NAME_LIST_TOKENS};
         const MAX_MEL_FRAMES: usize = 60_000;
-        const MAX_CONTEXT_AND_TEMPLATE: usize = 2_048 + 128;
+        const MAX_CONTEXT_AND_TEMPLATE: usize = NAME_LIST_TOKENS + 128;
         const AUDIO_PAD: u32 = 151_676;
 
         if self.valid_mel_frames > MAX_MEL_FRAMES {

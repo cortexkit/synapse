@@ -156,6 +156,10 @@ impl Record {
         Ok(())
     }
 
+    pub(crate) fn has_current_profile(&self) -> bool {
+        self.quant_profile_sha256 == synapse_parity::canonical::sha256_hex(parity::PROFILE_BYTES)
+    }
+
     pub fn validate_claims(&self, catalog: &Catalog) -> Result<()> {
         let pin = pin(&self.row_id)?;
         let profile = parity::profile().map_err(|e| refuse(e.to_string()))?;
@@ -168,8 +172,7 @@ impl Record {
             || self.lane_id != pin.lane_id
             || self.fingerprint != pin.fingerprint
             || self.engine_revision != pin.engine_revision
-            || self.quant_profile_sha256
-                != synapse_parity::canonical::sha256_hex(parity::PROFILE_BYTES)
+            || !self.has_current_profile()
             || self.teacher_sha256 != profile["teacher_sha256"]
             || self.corpus_sha256 != parity::CORPUS_SHA256
             || catalog.tasks.get(&self.model).map(String::as_str) != Some("transcribe")

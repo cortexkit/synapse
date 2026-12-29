@@ -121,8 +121,8 @@ are inserted as ids.
 comma-space separators and the newline before a kept caller prompt. It drops
 the prompt first, then trailing terms until the context fits `bias_limit`, and
 returns the exact ids, placeholder span and `bias_applied` accounting. The limit
-is supplied by the caller; this crate does not select or certify a serving bias
-limit. `LANGUAGES`, `language_name` and `language_code` share all 30 pinned model
+is supplied by the caller. For serving, `trim_name_list` cuts a list first: to
+`NAME_LIST_LIMIT` names and `NAME_LIST_TOKENS` tokens. `LANGUAGES`, `language_name` and `language_code` share all 30 pinned model
 names between hint rendering and output parsing; the served catalog separately
 narrows its declared languages to the Parakeet word-timing companion's set.
 

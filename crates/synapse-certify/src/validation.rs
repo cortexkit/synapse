@@ -143,8 +143,9 @@ pub(crate) fn validate_record_claims(
 /// A result counts for as long as the engine code it tested ships: the
 /// catalog's fingerprint changes with that code, and only a record with the
 /// same fingerprint is evidence. The commit it was measured at doesn't matter,
-/// so a new package doesn't need the hardware again. Records of retired lanes
-/// and of earlier engine code are history and are passed over.
+/// so a new package doesn't need the hardware again. Records of retired lanes,
+/// of earlier engine code and of an earlier sealed Qwen3-ASR profile are history
+/// and are passed over.
 ///
 /// Returns each proven cell with the commit of its first accepted record.
 pub fn validate_records(
@@ -158,7 +159,7 @@ pub fn validate_records(
         let (row, model, commit) = record.key();
         let current = cells.iter().any(|cell| {
             cell.row_id == row && cell.key() == model && cell.fingerprint == record.fingerprint()
-        });
+        }) && record.measured_with_current_profile();
         if !current {
             continue;
         }

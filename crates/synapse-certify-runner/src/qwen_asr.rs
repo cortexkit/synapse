@@ -305,8 +305,28 @@ impl References {
     }
 }
 
-/// The public fixtures exercise no more than the supported 30 names.
-const MAX_SERVED_TERMS: usize = 30;
+/// As many names as a served list may have, for the measurement of the largest
+/// request. The reference cases have at most 30 each, so it joins their lists.
+fn full_name_list(cases: &[Value], limit: usize) -> Result<Vec<Value>> {
+    let mut seen = BTreeSet::new();
+    let names: Vec<Value> = cases
+        .iter()
+        .filter_map(|case| case["terms"].as_array())
+        .flatten()
+        .filter(|name| {
+            name.as_str()
+                .is_some_and(|name| seen.insert(name.to_owned()))
+        })
+        .take(limit)
+        .cloned()
+        .collect();
+    if names.len() != limit {
+        return Err(refuse(
+            "the ASR reference cases have too few names for a full list",
+        ));
+    }
+    Ok(names)
+}
 
 /// True only for a reference trace whose text is present and empty (the noise
 /// and near-silence probes). Over-limit refusal fixtures have no text at all.
@@ -328,9 +348,6 @@ async fn served(
     let terms = case["terms"]
         .as_array()
         .ok_or_else(|| refuse("missing case terms"))?;
-    if terms.len() > MAX_SERVED_TERMS {
-        return Err(refuse(format!("invalid reference name list: {id}")));
-    }
     // Grade Qwen3-ASR's own transcription. Word timings are optional and
     // aren't part of the text or no-speech comparison.
     let mut input = json!({"audio": audio});
@@ -459,13 +476,7 @@ pub(crate) async fn run(
     {
         return Err(refuse("ASR case inventory mismatch"));
     }
-    let full_list = cases
-        .iter()
-        .find(|c| c["id"] == "long-form-570-list")
-        .and_then(|c| c["terms"].as_array())
-        .filter(|terms| terms.len() == MAX_SERVED_TERMS)
-        .ok_or_else(|| refuse("missing maximum-duration bias terms"))?
-        .to_vec();
+    let full_list = full_name_list(&cases, number(&references.profile, "bias_limit")? as usize)?;
 
     // A rehearsal runs every stage on a few named cases (plus the refusal
     // fixtures) to find runner defects quickly. It never writes a record.

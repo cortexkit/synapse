@@ -80,18 +80,22 @@ class ReleaseChecks(unittest.TestCase):
         self.assertEqual(set(self.cells()) - set(check.benchmark_cells(self.root)), speech)
         self.assertTrue(speech <= set(self.cells()))
 
-    def test_only_qwen_asr_backends_with_outdated_pins_need_fresh_results(self):
+    def test_only_qwen_asr_backends_with_outdated_pins_or_profile_need_fresh_results(self):
         rows = {'metal': 'metal-m5', 'cuda': 'cuda-linux-nvidia', 'vulkan': 'vulkan-linux-amd'}
         self.catalog['models'].append({'id': check.QWEN_ASR, 'task': 'transcribe', 'backends': [
             {'backend': backend, 'fingerprint': f'{backend}-current', 'asr': {'revision': f'{backend}-v2'}}
             for backend in rows]})
         self.write_catalog()
         evidence = self.root / 'docs/evidence/certification'
+        profile = self.root / check.QWEN_ASR_PROFILE
+        profile.parent.mkdir(parents=True, exist_ok=True)
+        profile.write_bytes(b'{}')
         for backend, row in rows.items():
             path = evidence / RELEASE / row / f'{check.QWEN_ASR}.json'
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps({'model': check.QWEN_ASR, 'row_id': row,
                                         'fingerprint': f'{backend}-current',
+                                        'quant_profile_sha256': check.digest(b'{}'),
                                         'engine_revision': f'{backend}-v2' if backend == 'metal' else 'old'}))
         with self.assertRaisesRegex(ValueError, r'current Qwen3-ASR certification: cuda \(cuda-v2\), vulkan \(vulkan-v2\)$'):
             check.qwen_asr_boundaries(self.root, evidence)
@@ -101,6 +105,9 @@ class ReleaseChecks(unittest.TestCase):
             record['engine_revision'] = f'{backend}-v2'
             path.write_text(json.dumps(record))
         check.qwen_asr_boundaries(self.root, evidence)
+        profile.write_bytes(b'{"bias_limit": 100}')
+        with self.assertRaisesRegex(ValueError, r'cuda \(cuda-v2\), metal \(metal-v2\), vulkan \(vulkan-v2\)$'):
+            check.qwen_asr_boundaries(self.root, evidence)
 
     def test_variant_adds_a_certification_key_without_a_second_benchmark_model(self):
         legacy = self.cells()
@@ -335,9 +342,9 @@ class ReleaseChecks(unittest.TestCase):
             answers = {
                 ('ck-synapse', ('--ck-domain',)): (0, headline),
                 ('ck-synapse', ('certify', 'source')): (0, RELEASE + '\n'),
-                ('ck-synapse', ('--version',)): (0, 'ck-synapse 0.1.0-alpha.5\n'),
-                ('ck-synapse-worker-llama', ('--version',)): (0, 'ck-synapse-worker-llama 0.1.0-alpha.5\n'),
-                ('ck-synapse-worker-ane-direct', ('--version',)): (0, 'ck-synapse-worker-ane-direct 0.1.0-alpha.5\n'),
+                ('ck-synapse', ('--version',)): (0, 'ck-synapse 0.1.0-alpha.6\n'),
+                ('ck-synapse-worker-llama', ('--version',)): (0, 'ck-synapse-worker-llama 0.1.0-alpha.6\n'),
+                ('ck-synapse-worker-ane-direct', ('--version',)): (0, 'ck-synapse-worker-ane-direct 0.1.0-alpha.6\n'),
             }
             self.assertIn(key, answers)
             code, output = answers[key]

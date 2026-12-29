@@ -43,11 +43,13 @@ pub(crate) struct Output {
 }
 
 pub(crate) fn requirements(max_duration_ms: usize) -> Required {
+    use crate::asr::request::{kv_capacity, MAX_NON_AUDIO_PROMPT};
     let frames = max_duration_ms / 10;
     let rows = synapse_speech::qwen::audio_tokens(frames as u64) as u32;
-    let capacity =
-        crate::asr::request::kv_capacity(rows as usize + 2048 + 64, 64 + (frames + 1).div_ceil(4))
-            as u32;
+    let capacity = kv_capacity(
+        rows as usize + MAX_NON_AUDIO_PROMPT,
+        64 + (frames + 1).div_ceil(4),
+    ) as u32;
     let allocations = encoder::scratch(rows)
         .into_iter()
         .chain(decoder::scratch(capacity));

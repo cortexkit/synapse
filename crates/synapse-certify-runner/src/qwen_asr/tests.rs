@@ -94,6 +94,20 @@ async fn served_in_limit_refusal_names_the_error() {
     assert!(error.to_string().contains("unsupported"), "{error}");
 }
 
+#[test]
+fn full_name_list_joins_the_cases_without_repeating_a_name() {
+    let cases = [
+        json!({"id":"none","terms":[]}),
+        json!({"id":"a","terms":["Venice","Oslo"]}),
+        json!({"id":"b","terms":["Oslo","Lima","Quito"]}),
+    ];
+    assert_eq!(
+        full_name_list(&cases, 3).unwrap(),
+        [json!("Venice"), json!("Oslo"), json!("Lima")]
+    );
+    assert!(full_name_list(&cases, 5).is_err());
+}
+
 #[tokio::test]
 async fn served_bias_terms_carry_the_contract_weight() {
     let mut client = Stub {

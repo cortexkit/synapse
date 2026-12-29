@@ -26,6 +26,9 @@ pub const MEL_BINS: usize = 128;
 pub const HOP_LENGTH: usize = 160;
 
 /// Maximum Qwen3-ASR bias terms. The quantization profile calls the unit `names`;
-/// the media contract calls it `phrase` (one phrase per term). This is not a
-/// tokenizer budget.
-pub const NAME_LIST_LIMIT: usize = 30;
+/// the media contract calls it `phrase` (one phrase per term).
+pub const NAME_LIST_LIMIT: usize = 100;
+/// The most prompt tokens that the names may take, separators included. The CUDA
+/// and Vulkan engines refuse a longer prompt, and the memory they ask for covers
+/// this much, so [`trim_name_list`] keeps fewer names when they are long.
+pub const NAME_LIST_TOKENS: usize = 2_048;

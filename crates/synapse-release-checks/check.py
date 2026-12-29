@@ -13,6 +13,7 @@ ROW_BACKENDS = {'vulkan-windows-amd': 'vulkan', 'vulkan-linux-amd': 'vulkan',
                 'cuda-linux-nvidia': 'cuda', 'cuda-windows-nvidia': 'cuda',
                 'metal-m5': 'metal', 'ane-m5': 'ane'}
 QWEN_ASR = 'qwen3-asr-1.7b'
+QWEN_ASR_PROFILE = 'bench/parity/reference/qwen3-asr-quant-profile.json'
 CAUSES = 'causes-synapse.json'
 NOTICES = 'THIRD-PARTY-NOTICES.md'
 MACOS_ENGINE_APP = 'Local AI Engine.app'
@@ -262,18 +263,21 @@ def cuda_driver_boundary(root, records):
 
 
 def qwen_asr_boundaries(root, results):
-    """List Qwen3-ASR backends needing a fresh result after an engine revision."""
+    """List Qwen3-ASR backends needing a fresh result after a new engine revision
+    or a new sealed profile (it holds the name limit that the test measures)."""
     lanes = {row: lane for (row, model), (_, lane) in catalog_lanes(root).items()
              if model == QWEN_ASR}
     if not lanes:
         return
     pending = {lane['backend']: lane['asr']['revision'] for lane in lanes.values()}
+    profile = digest((root / QWEN_ASR_PROFILE).read_bytes())
     for path in sorted(results.glob(f'*/*/{QWEN_ASR}.json')):
         record = load(path)
         lane = lanes.get(path.parent.name)
         if (lane and record.get('model') == QWEN_ASR and record.get('row_id') == path.parent.name
                 and record.get('fingerprint') == lane['fingerprint']
-                and record.get('engine_revision') == lane['asr']['revision']):
+                and record.get('engine_revision') == lane['asr']['revision']
+                and record.get('quant_profile_sha256') == profile):
             pending.pop(lane['backend'], None)
     require(not pending, 'missing current Qwen3-ASR certification: ' + ', '.join(
         f'{backend} ({revision})' for backend, revision in sorted(pending.items())))

@@ -174,7 +174,7 @@ Parakeet splits recordings longer than 30 seconds at quiet points. It joins the 
 
 **Word times.** Parakeet includes word times. Qwen3-ASR returns text without word times by default. When the media declaration advertises `word_times`, callers can ask for `input.words: true`. Qwen3-ASR can then use Parakeet on the same backend to add those times. It still returns its own text if Parakeet cannot provide them.
 
-**Lists of names.** `qwen3-asr-1.7b` takes up to 30 names or terms with a recording. If the list is longer, it uses the first 30, and the answer says how many it left out. `parakeet-tdt-0.6b-v3` refuses a recording that comes with a list.
+**Lists of names.** `qwen3-asr-1.7b` takes up to 100 names or terms with a recording. If the list is longer, it uses the first 100, or fewer if they are very long, and the answer says how many it left out. Put the names that are most likely to be said first: a name near the end of a long list helps only about half as much. `parakeet-tdt-0.6b-v3` refuses a recording that comes with a list.
 
 **GPU memory.** The engine checks that the GPU has enough free memory to transcribe. Parakeet checks each piece rather than the whole recording. If the two models don't fit on the GPU at the same time, they can take turns: the one without work is unloaded first. A speech model that nobody used for 10 minutes is unloaded, and the next recording loads it again.
 

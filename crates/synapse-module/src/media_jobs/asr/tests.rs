@@ -142,7 +142,7 @@ async fn media_asr_declares_phrase_bias_and_entry_languages() {
     assert!(qwen_engines.iter().any(|e| e["model"] == ASR));
     for engine in qwen_engines {
         let (_, backend) = select(&state, engine["model"].as_str().unwrap()).unwrap();
-        assert_eq!(engine["bias_limit"], json!({"unit":"phrase","max":30}));
+        assert_eq!(engine["bias_limit"], json!({"unit":"phrase","max":100}));
         assert_eq!(
             engine["max_duration_ms"],
             backend.effective_max_duration_ms().unwrap()
@@ -164,7 +164,7 @@ async fn media_asr_declares_phrase_bias_and_entry_languages() {
 }
 
 fn ranked_terms() -> Vec<String> {
-    (0..32).map(|i| format!("Name {i}")).collect()
+    (0..102).map(|i| format!("Name {i}")).collect()
 }
 
 fn with_bias(params: &mut Value) {
@@ -202,7 +202,7 @@ async fn media_asr_silence_skips_word_timing_and_keeps_trim_receipt() {
         assert!(result.get("language").is_none());
         assert_eq!(
             result["bias_applied"],
-            json!({"terms_used":30,"terms_dropped":2,"prompt_used":false})
+            json!({"terms_used":100,"terms_dropped":2,"prompt_used":false})
         );
     }
     assert_eq!(asr_calls.load(Ordering::SeqCst), 2);
@@ -244,7 +244,7 @@ async fn media_asr_aligns_requested_words_after_qwen() {
     let execution = state.runtime.execution.clone();
     let features = qwen::Frontend::new().process_samples(&samples).unwrap();
     let ranked = ranked_terms();
-    let retained: Vec<_> = ranked[..30].iter().map(String::as_str).collect();
+    let retained: Vec<_> = ranked[..100].iter().map(String::as_str).collect();
     let expected = qwen::Tokenizer::pinned()
         .render(qwen::PromptRequest {
             terms: &retained,
@@ -284,7 +284,7 @@ async fn media_asr_aligns_requested_words_after_qwen() {
         json!({
             "text":"the Eira and", "language":"en", "no_speech":false,
             "words":[{"text":"the","start_ms":80,"end_ms":160}, {"text":"Eira","start_ms":160,"end_ms":320}, {"text":"and","start_ms":320,"end_ms":400}],
-            "bias_applied":{"terms_used":30,"terms_dropped":2,"prompt_used":false}
+            "bias_applied":{"terms_used":100,"terms_dropped":2,"prompt_used":false}
         })
     );
     assert_eq!(state.runtime.execution.available_permits(), 2);

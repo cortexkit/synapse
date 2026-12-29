@@ -94,7 +94,7 @@ fn qwen_asr_record() -> certification::Record {
             resident_host_bytes: pin.limits.resident_host_bytes,
             peak_device_bytes: pin.limits.peak_device_bytes,
             duration_ms: pin.limits.duration_ms,
-            bias_terms: 30,
+            bias_terms: 100,
         },
     }
 }
@@ -190,6 +190,8 @@ fn one_hardware_row_proves_qwen_asr_for_its_engine_only() {
         lanes: vec![lane("cuda")],
         tasks: BTreeMap::from([(parity::MODEL.into(), "transcribe".into())]),
     };
+    let mut older_profile = record.clone();
+    older_profile.quant_profile_sha256 = "0".repeat(64);
     let records = [synapse_certify::CertificationRecord::QuantizedTranscribe(
         record,
     )];
@@ -197,6 +199,17 @@ fn one_hardware_row_proves_qwen_asr_for_its_engine_only() {
     let proven = synapse_certify::validate_records(&records, &root, &catalog).unwrap();
     assert_eq!(proven.len(), 1);
     assert_eq!(proven[0].row_id, row);
+    // A result with an older sealed profile is history: neither proof nor an error.
+    let history = [synapse_certify::CertificationRecord::QuantizedTranscribe(
+        older_profile,
+    )];
+    let error = synapse_certify::validate_records(&history, &root, &catalog).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("missing_certification_cell: cuda-"),
+        "{error}"
+    );
     catalog.lanes.push(lane("vulkan"));
     let error = synapse_certify::validate_records(&records, &root, &catalog).unwrap_err();
     assert!(

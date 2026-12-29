@@ -11,7 +11,7 @@ pub(crate) const STOP_IDS: [u32; 2] = [151_643, 151_645];
 /// From this size on those reads no longer matter next to the arithmetic, while
 /// a slow GPU still finishes a chunk, and reports progress, within seconds.
 pub(crate) const PREFILL_CHUNK: usize = 256;
-const MAX_NON_AUDIO_PROMPT: usize = 2048 + 64;
+pub(crate) const MAX_NON_AUDIO_PROMPT: usize = synapse_speech::qwen::NAME_LIST_TOKENS + 64;
 const KV_ALIGNMENT: usize = 1024;
 const DECODE_PROGRESS_INTERVAL: usize = 16;
 
