@@ -1,0 +1,304 @@
+{
+  "schema": 5,
+  "row_id": "metal-m5",
+  "source_commit": "081ee0a603fed5c308c5430b571176711498cee1",
+  "machine": {
+    "driver": "Metal on macOS 27.3.1",
+    "model_identifier": "Mac17,6",
+    "os": "27.3.1",
+    "platform_uuid_sha256": "fc932e34f98410707ddbab6efd6442af9130a148bddc80485dacfc79b67e1ebb"
+  },
+  "executed_artifacts": [
+    {
+      "role": "ck-synapse",
+      "file": "darwin-arm64/ck-synapse",
+      "sha256": "19c84a9eab953cde60018821ef581228ae85c02b7dfa284826c442faffa8aac4"
+    }
+  ],
+  "model": "qwen3-asr-1.7b",
+  "lane_id": "qwen3-asr-1.7b-metal",
+  "operation": "transcribe",
+  "family": "qwen3-asr",
+  "precision_class": "quantized",
+  "fingerprint": "411ce5158d375128851517fe0460e6e4dab7a8ac8343341acf69c80356b0dfa5",
+  "engine_revision": "qwen3-asr-metal-v2",
+  "quant_profile_sha256": "be2b15d7e691d6ac2f1240f2e05b40dcb7582e0c6461a7550683d231bb18e295",
+  "teacher_sha256": "f41b88892c1d9cfbd29d794c2fb1c10f5cf493949e3635e1b6086bab219b6c6f",
+  "corpus_sha256": "7f65e651c178278e3effeec8e029685cd507c28df15da511857e1855ea1b6976",
+  "served": {
+    "completed": 184,
+    "total": 184,
+    "speech_no_speech": 0,
+    "listed_name_probes": 0,
+    "refusals": [
+      {
+        "id": "over-limit",
+        "code": "input_too_large",
+        "field": "input.audio",
+        "duration_ms": 600010
+      }
+    ],
+    "error_rates": {
+      "earnings-listed": {
+        "units": 339,
+        "fp32_edits": 61,
+        "engine_edits": 60,
+        "fp32": 0.17994100294985252,
+        "engine": 0.17699115044247787,
+        "delta": -0.002949852507374645
+      },
+      "earnings-unlisted": {
+        "units": 339,
+        "fp32_edits": 65,
+        "engine_edits": 65,
+        "fp32": 0.19174041297935104,
+        "engine": 0.19174041297935104,
+        "delta": 0.0
+      },
+      "fleurs": {
+        "units": 1955,
+        "fp32_edits": 138,
+        "engine_edits": 135,
+        "fp32": 0.07058823529411765,
+        "engine": 0.06905370843989769,
+        "delta": -0.001534526854219953
+      },
+      "librispeech": {
+        "units": 1155,
+        "fp32_edits": 13,
+        "engine_edits": 15,
+        "fp32": 0.011255411255411256,
+        "engine": 0.012987012987012988,
+        "delta": 0.0017316017316017316
+      },
+      "long-and-joined": {
+        "units": 7345,
+        "fp32_edits": 230,
+        "engine_edits": 230,
+        "fp32": 0.031313818924438394,
+        "engine": 0.031313818924438394,
+        "delta": 0.0
+      }
+    },
+    "errors_by_language": {
+      "ar": {
+        "units": 42,
+        "fp32_edits": 8,
+        "engine_edits": 7,
+        "fp32": 0.19047619047619047,
+        "engine": 0.16666666666666666,
+        "delta": -0.023809523809523808
+      },
+      "cs": {
+        "units": 44,
+        "fp32_edits": 5,
+        "engine_edits": 5,
+        "fp32": 0.11363636363636363,
+        "engine": 0.11363636363636363,
+        "delta": 0.0
+      },
+      "de": {
+        "units": 205,
+        "fp32_edits": 5,
+        "engine_edits": 5,
+        "fp32": 0.024390243902439025,
+        "engine": 0.024390243902439025,
+        "delta": 0.0
+      },
+      "en": {
+        "units": 9178,
+        "fp32_edits": 369,
+        "engine_edits": 370,
+        "fp32": 0.04020483765526259,
+        "engine": 0.04031379385487034,
+        "delta": 0.00010895619960775427
+      },
+      "es": {
+        "units": 175,
+        "fp32_edits": 2,
+        "engine_edits": 2,
+        "fp32": 0.011428571428571429,
+        "engine": 0.011428571428571429,
+        "delta": 0.0
+      },
+      "fr": {
+        "units": 205,
+        "fp32_edits": 8,
+        "engine_edits": 9,
+        "fp32": 0.03902439024390244,
+        "engine": 0.04390243902439024,
+        "delta": 0.004878048780487802
+      },
+      "hi": {
+        "units": 64,
+        "fp32_edits": 8,
+        "engine_edits": 8,
+        "fp32": 0.125,
+        "engine": 0.125,
+        "delta": 0.0
+      },
+      "id": {
+        "units": 23,
+        "fp32_edits": 0,
+        "engine_edits": 0,
+        "fp32": 0.0,
+        "engine": 0.0,
+        "delta": 0.0
+      },
+      "it": {
+        "units": 168,
+        "fp32_edits": 9,
+        "engine_edits": 5,
+        "fp32": 0.05357142857142857,
+        "engine": 0.02976190476190476,
+        "delta": -0.023809523809523808
+      },
+      "ja": {
+        "units": 91,
+        "fp32_edits": 3,
+        "engine_edits": 3,
+        "fp32": 0.03296703296703297,
+        "engine": 0.03296703296703297,
+        "delta": 0.0
+      },
+      "ko": {
+        "units": 29,
+        "fp32_edits": 10,
+        "engine_edits": 8,
+        "fp32": 0.3448275862068966,
+        "engine": 0.27586206896551724,
+        "delta": -0.06896551724137934
+      },
+      "ms": {
+        "units": 38,
+        "fp32_edits": 4,
+        "engine_edits": 4,
+        "fp32": 0.10526315789473684,
+        "engine": 0.10526315789473684,
+        "delta": 0.0
+      },
+      "nl": {
+        "units": 148,
+        "fp32_edits": 16,
+        "engine_edits": 19,
+        "fp32": 0.10810810810810811,
+        "engine": 0.12837837837837837,
+        "delta": 0.020270270270270258
+      },
+      "pl": {
+        "units": 116,
+        "fp32_edits": 19,
+        "engine_edits": 19,
+        "fp32": 0.16379310344827586,
+        "engine": 0.16379310344827586,
+        "delta": 0.0
+      },
+      "pt": {
+        "units": 59,
+        "fp32_edits": 3,
+        "engine_edits": 3,
+        "fp32": 0.05084745762711865,
+        "engine": 0.05084745762711865,
+        "delta": 0.0
+      },
+      "ro": {
+        "units": 40,
+        "fp32_edits": 6,
+        "engine_edits": 6,
+        "fp32": 0.15,
+        "engine": 0.15,
+        "delta": 0.0
+      },
+      "ru": {
+        "units": 110,
+        "fp32_edits": 4,
+        "engine_edits": 4,
+        "fp32": 0.03636363636363636,
+        "engine": 0.03636363636363636,
+        "delta": 0.0
+      },
+      "th": {
+        "units": 205,
+        "fp32_edits": 20,
+        "engine_edits": 20,
+        "fp32": 0.0975609756097561,
+        "engine": 0.0975609756097561,
+        "delta": 0.0
+      },
+      "tr": {
+        "units": 34,
+        "fp32_edits": 4,
+        "engine_edits": 4,
+        "fp32": 0.11764705882352941,
+        "engine": 0.11764705882352941,
+        "delta": 0.0
+      },
+      "vi": {
+        "units": 39,
+        "fp32_edits": 2,
+        "engine_edits": 2,
+        "fp32": 0.05128205128205128,
+        "engine": 0.05128205128205128,
+        "delta": 0.0
+      },
+      "yue": {
+        "units": 76,
+        "fp32_edits": 2,
+        "engine_edits": 2,
+        "fp32": 0.02631578947368421,
+        "engine": 0.02631578947368421,
+        "delta": 0.0
+      },
+      "zh": {
+        "units": 44,
+        "fp32_edits": 0,
+        "engine_edits": 0,
+        "fp32": 0.0,
+        "engine": 0.0,
+        "delta": 0.0
+      }
+    },
+    "names": {
+      "earnings-listed": {
+        "fp32": {
+          "hits": 15,
+          "occurrences": 16,
+          "false": 2
+        },
+        "engine": {
+          "hits": 15,
+          "occurrences": 16,
+          "false": 2
+        }
+      },
+      "earnings-unlisted": {
+        "fp32": {
+          "hits": 9,
+          "occurrences": 16,
+          "false": 0
+        },
+        "engine": {
+          "hits": 9,
+          "occurrences": 16,
+          "false": 0
+        }
+      }
+    }
+  },
+  "direct": {
+    "completed": 184,
+    "min_encoder_cosine": 0.9999996342568664,
+    "encoder_fixtures_under_minimum": 0,
+    "forced_positions": 15521,
+    "graded_positions": 15474,
+    "graded_disagreements": 0,
+    "forbidden_name_probes": 0
+  },
+  "memory": {
+    "resident_device_bytes": 3121938432,
+    "resident_host_bytes": 23347200,
+    "peak_device_bytes": 6366035968,
+    "duration_ms": 600000,
+    "bias_terms": 100
+  }
+}
