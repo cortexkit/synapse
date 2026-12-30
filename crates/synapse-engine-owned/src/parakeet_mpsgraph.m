@@ -36,6 +36,15 @@ uint64_t synapse_parakeet_peak_footprint_bytes(void) {
 @implementation PKPlan
 @end
 
+// The steps of one request that the GPU was given without waiting for the one before.
+@interface PKSteps : NSObject
+@property MPSCommandBuffer *commands;
+@property dispatch_semaphore_t room;
+@property NSError *error;
+@end
+@implementation PKSteps
+@end
+
 @interface PKContext : NSObject
 @property id<MTLDevice> device;
 @property id<MTLCommandQueue> queue;
@@ -50,6 +59,8 @@ uint64_t synapse_parakeet_peak_footprint_bytes(void) {
 @property NSUInteger positionsRung;
 @property NSUInteger rung;
 @property NSUInteger validMel;
+// Nil for a rung whose steps run one at a time.
+@property PKSteps *steps;
 @end
 @implementation PKContext
 @end
@@ -134,6 +145,45 @@ static PKPlan *plan(void) {
     p.graph.options = MPSGraphOptionsSynchronizeResults;
     p.inputs = [NSMutableDictionary new]; return p;
 }
+// How many steps may wait for the GPU. Enough that it always has the next one
+// while we prepare another, few enough that their buffers don't pile up.
+enum { PK_STEPS_AHEAD = 4 };
+
+static PKSteps *steps(PKContext *c) {
+    PKSteps *s = [PKSteps new];
+    s.commands = [MPSCommandBuffer commandBufferFromCommandQueue:c.queue];
+    // Counted up from zero: a semaphore may not be released below its first value.
+    s.room = dispatch_semaphore_create(0);
+    for (int i = 0; i < PK_STEPS_AHEAD; i++) dispatch_semaphore_signal(s.room);
+    return s;
+}
+static void check(PKSteps *s) {
+    NSError *error;
+    @synchronized(s) { error = s.error; }
+    if (error) [NSException raise:@"Parakeet" format:@"the GPU reported an error: %@", error.localizedDescription];
+}
+static MPSGraphTensorData *hand_over(PKSteps *s, PKPlan *p, NSArray<MPSGraphTensorData *> *inputs) {
+    dispatch_semaphore_wait(s.room, DISPATCH_TIME_FOREVER);
+    MPSGraphExecutableExecutionDescriptor *run = [MPSGraphExecutableExecutionDescriptor new];
+    run.completionHandler = ^(NSArray<MPSGraphTensorData *> *results, NSError *error) {
+        (void)results;
+        if (error) @synchronized(s) { if (!s.error) s.error = error; }
+        dispatch_semaphore_signal(s.room);
+    };
+    MPSGraphTensorData *result = [[p.executable encodeToCommandBuffer:s.commands inputsArray:inputs resultsArray:nil executionDescriptor:run] firstObject];
+    [s.commands commitAndContinue];
+    if (!result) [NSException raise:@"Parakeet" format:@"GPU returned no result"];
+    check(s);
+    return result;
+}
+static void finish(PKContext *c) {
+    PKSteps *s = c.steps;
+    if (!s) return;
+    c.steps = nil;
+    for (int i = 0; i < PK_STEPS_AHEAD; i++) dispatch_semaphore_wait(s.room, DISPATCH_TIME_FOREVER);
+    check(s);
+}
+
 static MPSGraphTensorData *run(PKContext *c, PKPlan *p, NSDictionary<NSString *, MPSGraphTensorData *> *dynamic, NSUInteger layer) {
     NSMutableDictionary *feeds = [NSMutableDictionary new];
     for (NSString *name in p.inputs) {
@@ -167,6 +217,7 @@ static MPSGraphTensorData *run(PKContext *c, PKPlan *p, NSDictionary<NSString *,
         if (!value) [NSException raise:@"Parakeet" format:@"missing executable feed"];
         [inputs addObject:value];
     }
+    if (c.steps) return hand_over(c.steps, p, inputs);
     __block NSError *gpuError = nil;
     MPSGraphExecutableExecutionDescriptor *run = [MPSGraphExecutableExecutionDescriptor new];
     run.waitUntilCompleted = YES;
@@ -200,6 +251,7 @@ int32_t synapse_parakeet_begin(void *raw, const float *mel, uint64_t rung, uint6
     @autoreleasepool { @try {
         PKContext *c = (__bridge PKContext *)raw;
         if (c.rung != rung) { [c.plans removeAllObjects]; c.rung = rung; }
+        c.steps = rung <= 1024 ? steps(c) : nil;
         c.validMel = valid;
         NSUInteger t = rung, m = rung * 8;
         NSMutableDictionary *dynamic = [NSMutableDictionary new];
@@ -428,6 +480,7 @@ int32_t synapse_parakeet_finish(void *raw, float *encoder, float *projected) {
             c.plans[@"project"] = p;
         }
         MPSGraphTensorData *result = run(c,p,@{@"hidden":c.hidden},0);
+        finish(c);
         [c.hidden.mpsndarray readBytes:encoder strideBytes:NULL];
         [result.mpsndarray readBytes:projected strideBytes:NULL];
         c.hidden = nil;
