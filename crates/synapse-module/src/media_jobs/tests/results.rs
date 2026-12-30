@@ -1,6 +1,6 @@
 use super::*;
 
-fn wav(samples: usize) -> Vec<u8> {
+pub(super) fn wav(samples: usize) -> Vec<u8> {
     let mut bytes = b"RIFF".to_vec();
     bytes.extend_from_slice(&(36 + samples as u32 * 2).to_le_bytes());
     bytes.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");

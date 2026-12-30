@@ -414,6 +414,54 @@ async fn media_ane_serves_pieces_past_the_single_pass_limit() {
 }
 
 #[tokio::test]
+async fn media_parakeet_hears_a_voice_without_words_again() {
+    for ane in [false, true] {
+        let (root, state) = if ane {
+            ane_fixture("media-ane-unwritten", false)
+        } else {
+            fixture("media-unwritten", true)
+        };
+        let lane = &format!("{MODEL}-{}", if ane { "ane".into() } else { first(&state) });
+        let (_, backend) = select(&state, lane).unwrap();
+        let profile =
+            transcribe_host::TranscribeProfile::pinned(backend.profile.as_deref().unwrap())
+                .unwrap();
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let lengths = heard.clone();
+        let host = transcribe_host::TranscribeHost::in_process_for_test(profile, move |request| {
+            lengths.lock().unwrap().push(request.valid_mel_frames);
+            asr::tests::heard_speech(request)
+        });
+        lane_cache(&state.runtime, lane).lock().await.host = Some(host);
+        *state.runtime.media.runner.lock().unwrap() = None;
+        // Eight seconds of voice, but the words end after 0.4 seconds.
+        let mut wav = results::wav(8 * 16_000);
+        for sample in wav[44..].as_chunks_mut().0 {
+            *sample = 8_000i16.to_le_bytes();
+        }
+        let mut params = request("unwritten");
+        params["model"] = json!(lane);
+        params["input"]["audio"] = media(&wav);
+        let job = call(&state, "alice", "media.submit", params).await.unwrap();
+        let id = job["job_id"].as_str().unwrap();
+        let status = done(&state, id).await;
+        assert_eq!(status["status"], "done", "{status}");
+        // Only the rest is heard again, with silence up to the first length on
+        // the Neural Engine, which would have to compile for a new one.
+        assert_eq!(*heard.lock().unwrap(), [800, if ane { 800 } else { 768 }]);
+        let result = call(&state, "alice", "media.result", json!({"job_id":id}))
+            .await
+            .unwrap();
+        assert_eq!(result["text"], "the and the and");
+        assert_eq!(
+            result["words"][2],
+            json!({"text":"the","start_ms":400,"end_ms":480})
+        );
+        cleanup(root, state).await;
+    }
+}
+
+#[tokio::test]
 async fn media_declaration_selection_and_five_states() {
     let (root, state) = fixture("media-states", false);
     let described = call(&state, "alice", "role.describe", json!({}))

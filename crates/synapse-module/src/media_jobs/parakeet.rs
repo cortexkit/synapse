@@ -1,7 +1,7 @@
 use super::*;
 use std::ops::Range;
 use synapse_engine_owned::transcribe::Progress;
-use synapse_speech::{Transcript, SAMPLE_RATE};
+use synapse_speech::{Transcript, Word, SAMPLE_RATE};
 use transcribe_host::{TranscribeHost, TranscribeHostError, TranscribeResult};
 
 const STEP: usize = SAMPLE_RATE as usize / 10;
@@ -33,6 +33,69 @@ fn pieces(samples: &[f32], split: bool) -> Vec<Range<usize>> {
     }
     pieces.push(start * STEP..samples.len());
     pieces
+}
+
+/// One step of [`unwritten`], in milliseconds and in samples.
+const FRAME_MS: f64 = 40.0;
+const FRAME: usize = SAMPLE_RATE as usize / 25;
+/// 1.4 seconds as loud as speech are more than a breath or a cough.
+const MISSED_FRAMES: usize = 35;
+/// Still speech: 20 dB quieter than the words that were written. A second voice
+/// is often further from the microphone than the first.
+const SPEECH_SHARE: f64 = 0.01;
+/// Heard before and after a gap, so that its first and last word stay whole.
+const MARGIN: usize = 2;
+
+/// Where somebody speaks and Parakeet wrote nothing. When another voice begins,
+/// it can skip whole sentences, but it writes them when it hears them alone.
+/// Returns the word that follows each gap, and the gap's samples.
+fn unwritten(samples: &[f32], words: &[Word]) -> Vec<(usize, Range<usize>)> {
+    let energy: Vec<f64> = samples
+        .as_chunks::<FRAME>()
+        .0
+        .iter()
+        .map(|frame| frame.iter().map(|&s| f64::from(s).powi(2)).sum())
+        .collect();
+    let frame = |ms: f64| ((ms / FRAME_MS) as usize).min(energy.len());
+    let mut written: Vec<f64> = words
+        .iter()
+        .filter_map(|word| energy.get(frame(word.start_ms)..frame(word.end_ms)))
+        .flatten()
+        .copied()
+        .collect();
+    if written.is_empty() {
+        return Vec::new();
+    }
+    let middle = written.len() / 2;
+    let speech = *written.select_nth_unstable_by(middle, f64::total_cmp).1 * SPEECH_SHARE;
+    let mut gaps = Vec::new();
+    let mut start = 0;
+    for next in 0..=words.len() {
+        let end = words
+            .get(next)
+            .map_or(energy.len(), |word| frame(word.start_ms));
+        let loud = energy
+            .get(start..end)
+            .map_or(0, |gap| gap.iter().filter(|&&e| e > speech).count());
+        if loud >= MISSED_FRAMES {
+            gaps.push((
+                next,
+                start.saturating_sub(MARGIN) * FRAME..((end + MARGIN) * FRAME).min(samples.len()),
+            ));
+        }
+        if let Some(word) = words.get(next) {
+            start = start.max(frame(word.end_ms));
+        }
+    }
+    gaps
+}
+
+fn shift(words: &mut [Word], samples: usize) {
+    let ms = samples as f64 * 1000.0 / f64::from(SAMPLE_RATE);
+    for word in words {
+        word.start_ms += ms;
+        word.end_ms += ms;
+    }
 }
 
 pub(super) fn measure(host: &TranscribeHost) -> Option<Duration> {
@@ -67,30 +130,53 @@ impl Pass<'_> {
             no_speech: true,
         };
         let samples = audio.samples_16khz();
-        let ranges = pieces(samples, !self.state.runtime.certify_observation);
+        let serving = !self.state.runtime.certify_observation;
+        let ranges = pieces(samples, serving);
         let whole = ranges.len() == 1;
         let enrich = text.is_some();
-        for range in ranges {
+        let mut hear = |piece: Option<&[f32]>| -> Answer<Transcript> {
             if persistence::active_deadline(self.state, job, "running")?.is_none() {
                 return Err(fault("cancelled", None));
             }
-            let offset_ms = range.start as f64 * 1000.0 / f64::from(SAMPLE_RATE);
-            let result = pair::with_room(
+            pair::with_room(
                 || {
-                    self.infer(cached, &lane, audio, enrich, |host, progress| {
-                        if whole {
-                            host.transcribe_self_check(audio, progress)
-                        } else {
-                            host.transcribe_piece(&samples[range.clone()], progress)
-                        }
+                    self.infer(cached, &lane, audio, enrich, |host, progress| match piece {
+                        Some(samples) => host.transcribe_piece(samples, progress),
+                        None => host.transcribe_self_check(audio, progress),
                     })
                 },
                 || match &mut text {
                     Some((text, id)) => text.make_room(&self.state.runtime, id),
                     None => self.make_room(),
                 },
-            )?;
-            let transcript = result.transcript;
+            )
+            .map(|result| result.transcript)
+        };
+        for range in ranges {
+            let piece = &samples[range.clone()];
+            let mut transcript = hear((!whole).then_some(piece))?;
+            let gaps = if serving {
+                unwritten(piece, &transcript.words)
+            } else {
+                Vec::new()
+            };
+            // From the last gap to the first, so that the earlier positions stay right.
+            for (next, gap) in gaps.into_iter().rev() {
+                let mut samples = piece[gap.clone()].to_vec();
+                if self.backend.backend == "ane" {
+                    // The Neural Engine has a program for the piece's length already.
+                    // One for the gap's length could take minutes to compile.
+                    samples.resize(piece.len(), 0.0);
+                }
+                let mut missed = hear(Some(&samples))?.words;
+                if missed.is_empty() {
+                    continue;
+                }
+                shift(&mut missed, gap.start);
+                transcript.words.splice(next..next, missed);
+                let words: Vec<&str> = transcript.words.iter().map(|w| w.word.as_str()).collect();
+                transcript.text = words.join(" ");
+            }
             joined.no_speech &= transcript.no_speech;
             if !transcript.text.is_empty() {
                 if !joined.text.is_empty() {
@@ -98,13 +184,8 @@ impl Pass<'_> {
                 }
                 joined.text.push_str(&transcript.text);
             }
-            joined
-                .words
-                .extend(transcript.words.into_iter().map(|mut word| {
-                    word.start_ms += offset_ms;
-                    word.end_ms += offset_ms;
-                    word
-                }));
+            shift(&mut transcript.words, range.start);
+            joined.words.append(&mut transcript.words);
         }
         Ok(joined)
     }
@@ -207,5 +288,31 @@ mod tests {
         let unsplit = pieces(&samples, false);
         assert_eq!(unsplit.len(), 1);
         assert_eq!(unsplit[0], 0..480 * STEP);
+    }
+
+    #[test]
+    fn a_gap_needs_a_voice_as_loud_as_the_words_that_were_written() {
+        let word = |start_ms: f64, end_ms: f64| Word {
+            word: "word".into(),
+            start_ms,
+            end_ms,
+        };
+        // Words from 0 to 1 s and from 6 to 7 s, then 3 s without any.
+        let words = [word(0.0, 480.0), word(480.0, 1000.0), word(6000.0, 7000.0)];
+        let gaps = |between: f32, after: f32| {
+            let mut samples = vec![0.5; 10 * SAMPLE_RATE as usize];
+            samples[25 * FRAME..150 * FRAME].fill(between);
+            samples[175 * FRAME..].fill(after);
+            unwritten(&samples, &words)
+        };
+        // 22 dB quieter is a room, 18 dB quieter is a voice further away.
+        assert_eq!(gaps(0.04, 0.0), []);
+        assert_eq!(gaps(0.0625, 0.0), [(2, 23 * FRAME..152 * FRAME)]);
+        assert_eq!(
+            gaps(0.5, 0.5),
+            [(2, 23 * FRAME..152 * FRAME), (3, 173 * FRAME..250 * FRAME)]
+        );
+        // Without a word there's nothing to compare the loudness with.
+        assert_eq!(unwritten(&vec![0.5; 10 * SAMPLE_RATE as usize], &[]), []);
     }
 }

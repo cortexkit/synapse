@@ -611,6 +611,8 @@ For ordinary jobs, every speech lane accepts up to 600,000 ms (10 minutes).
 Outside certification mode, Parakeet splits recordings longer than 30 seconds
 at quiet points. It joins any text with spaces and reports word times relative
 to the whole recording. `no_speech` is true only if every piece reports silence.
+Where at least 1.4 seconds are as loud as speech and have no words, Parakeet
+hears just that place once more and puts the words it finds in between.
 Parakeet checks memory per piece and checks cancellation and deadlines before
 starting another piece. Certification mode runs a single pass so the result
 can be compared with the reference. Its Neural Engine limit stays 81,850 ms.
