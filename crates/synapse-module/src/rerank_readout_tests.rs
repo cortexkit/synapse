@@ -316,7 +316,7 @@ fn native_catalog_pins_match_real_lane_construction() {
     ))
     .unwrap();
     let mut checked = 0;
-    for entry in &state.runtime.release_catalog.models {
+    for entry in state.runtime.release_catalog.released() {
         for backend in entry
             .backends
             .iter()

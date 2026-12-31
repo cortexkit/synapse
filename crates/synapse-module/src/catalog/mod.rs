@@ -435,6 +435,12 @@ pub(crate) fn runtime_catalog() -> Result<Catalog, CatalogError> {
 }
 
 impl Catalog {
+    /// The models that people can choose, without previews.
+    #[cfg(test)]
+    pub(crate) fn released(&self) -> impl Iterator<Item = &CatalogEntry> {
+        self.models.iter().filter(|entry| !entry.preview)
+    }
+
     pub(crate) fn entry(&self, id: &str) -> Option<&CatalogEntry> {
         self.models.iter().find(|entry| entry.id == id)
     }

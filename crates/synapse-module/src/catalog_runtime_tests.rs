@@ -96,7 +96,7 @@ fn every_serving_engine_logs_a_named_lane() {
 fn every_release_catalog_lane_meets_its_engine_and_client_contract() {
     let (root, state) = isolated_catalog_state("catalog-client-contract", true);
     let mut lanes = 0;
-    for entry in &state.runtime.release_catalog.models {
+    for entry in state.runtime.release_catalog.released() {
         for backend in &entry.backends {
             if let Some(asr) = &backend.asr {
                 let lane = catalog_transcribe_lane(entry, backend).unwrap();
@@ -136,7 +136,7 @@ fn catalog_cuda_lane_specs_rehydrate_a_supervised_worker_profile() {
     // supervised worker execution, so the stored spec must carry that.
     let (root, state) = isolated_catalog_state("cuda-specs", true);
     let mut lanes = 0;
-    for entry in &state.runtime.release_catalog.models {
+    for entry in state.runtime.release_catalog.released() {
         for backend in &entry.backends {
             if backend.engine != CUDA_WORKER_ENGINE || entry.task == "transcribe" {
                 continue;
@@ -418,7 +418,7 @@ fn mint_release_catalog_fingerprints() {
     let hub =
         PathBuf::from(env::var_os("SYNAPSE_PINNED_HF_CACHE").expect("SYNAPSE_PINNED_HF_CACHE"));
     let (root, state) = isolated_catalog_state("mint-catalog-fingerprints", false);
-    for entry in &state.runtime.release_catalog.models {
+    for entry in state.runtime.release_catalog.released() {
         let file = &entry.backend_files("cuda")["tokenizer"];
         let tokenizer_path = hub.join(format!(
             "models--{}/snapshots/{}/{}",

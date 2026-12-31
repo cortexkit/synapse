@@ -19,11 +19,11 @@ pub(crate) fn self_check_key(
     entry: &catalog::CatalogEntry,
     backend: &catalog::CatalogBackend,
 ) -> Result<(String, Value), WireOperationError> {
+    let expected = declaration(entry).self_check_text.as_bytes();
     let mut key = json!({
         "catalog_id":entry.id,"manifest_digest":entry.manifest_digest(),"backend":backend.backend,
         "fingerprint":backend.fingerprint,"engine_identity":page_engine_identity(&backend.backend),
-        "os_build":state.machine_profile.os_build,"fixture_revision":sha256_hex(FIXTURE),
-        "expected":declaration(entry).self_check_text,
+        "os_build":state.machine_profile.os_build,"fixture_revision":sha256_hex(&[FIXTURE, expected].concat()),
     });
     add_gpu_driver(state, &backend.backend, &entry.id, &mut key);
     Ok((self_check_key_id(&key).map_err(catalog_store_error)?, key))

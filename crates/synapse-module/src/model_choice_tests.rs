@@ -588,7 +588,7 @@ fn a_cold_lane_takes_the_tokenizer_of_its_first_request() {
     let loaded = shared_tokenizer(&path, loaded_tokenizer_config(&spec, owned.as_ref())).unwrap();
     assert!(Arc::ptr_eq(&sequences._tokenizer, &loaded));
 
-    for entry in &state.runtime.release_catalog.models {
+    for entry in state.runtime.release_catalog.released() {
         for backend in &entry.backends {
             if entry.task == "transcribe" {
                 continue;
