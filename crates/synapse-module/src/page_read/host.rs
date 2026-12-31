@@ -83,7 +83,7 @@ impl Host {
             digest: model_file.sha256.clone(),
             format: "gguf".into(),
         };
-        let config = RuntimeConfig {
+        let mut config = RuntimeConfig {
             values: BTreeMap::from([
                 (
                     "artifact_path".into(),
@@ -101,6 +101,7 @@ impl Host {
                 ),
             ]),
         };
+        tell_checked_files(state, entry, backend, &mut config);
         let loaded = worker.load_page_model(&artifact, &config).map_err(|error| {
             if matches!(&error, WorkerHostError::WorkerErr { code, msg } if code == "unsupported" && msg.contains("backend_unavailable")) {
                 return catalog_backend_unavailable(state, entry, Some(backend));

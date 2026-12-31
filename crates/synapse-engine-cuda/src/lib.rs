@@ -8,11 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use synapse_core::{
-    worker_engine_names::CUDA_WORKER_ENGINE, EmbedEngine, EngineError, EngineErrorStage,
-    EngineIdentity, EngineRiskClass, LoadedModel, RuntimeConfig, TokenBatch, TokenIds,
-    ValidatedArtifact, Vector, Vectors,
+    checked_files::CheckedFiles, worker_engine_names::CUDA_WORKER_ENGINE, EmbedEngine, EngineError,
+    EngineErrorStage, EngineIdentity, EngineRiskClass, LoadedModel, RuntimeConfig, TokenBatch,
+    TokenIds, ValidatedArtifact, Vector, Vectors,
 };
 
 mod cuda;
@@ -417,12 +416,16 @@ impl EmbedEngine for OwnedCudaEmbedEngine {
                 .validate_header(&path, &artifact.digest)
                 .map_err(|e| Self::error(EngineErrorStage::Load, e.to_string()))?;
             profile
-                .verify_package(&path)
+                .verify_package(&path, &CheckedFiles::from_load(&cfg.values))
                 .map_err(|e| Self::error(EngineErrorStage::Load, e.to_string()))?;
             return self.load_cuda(&path, cfg);
         }
         if !artifact.digest.trim().is_empty() && path.is_file() {
-            verify_digest(&path, &artifact.digest)?;
+            verify_digest(
+                &path,
+                &artifact.digest,
+                &CheckedFiles::from_load(&cfg.values),
+            )?;
         }
         self.load_cuda(&path, cfg)
     }
@@ -592,22 +595,16 @@ pub fn detect_family(model_path: impl AsRef<Path>) -> Result<ModelFamily, CudaEn
     }
 }
 
-fn verify_digest(path: &Path, expected: &str) -> Result<(), EngineError> {
-    let expected = expected.strip_prefix("sha256:").unwrap_or(expected);
-    // Hash the file through a streaming reader: reading it whole would hold a
-    // second full copy of the model in host RAM for the duration of the hash.
-    let mut file = std::fs::File::open(path)
+fn verify_digest(path: &Path, expected: &str, checked: &CheckedFiles) -> Result<(), EngineError> {
+    let right = std::fs::File::open(path)
+        .and_then(|mut file| checked.verify(&mut file, expected))
         .map_err(|error| OwnedCudaEmbedEngine::error(EngineErrorStage::Load, error.to_string()))?;
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher)
-        .map_err(|error| OwnedCudaEmbedEngine::error(EngineErrorStage::Load, error.to_string()))?;
-    let actual = format!("{:x}", hasher.finalize());
-    if actual == expected {
+    if right {
         Ok(())
     } else {
         Err(OwnedCudaEmbedEngine::error(
             EngineErrorStage::Load,
-            format!("artifact digest mismatch: expected {expected}, got {actual}"),
+            format!("artifact digest mismatch: expected {expected}"),
         ))
     }
 }

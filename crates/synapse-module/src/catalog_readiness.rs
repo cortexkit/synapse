@@ -1729,53 +1729,35 @@ pub(crate) fn same_catalog_file(one: &Path, other: &Path) -> bool {
     catalog_file_stamp(one).is_some_and(|stamp| catalog_file_stamp(other) == Some(stamp))
 }
 
-// Nanosecond ctime is essential: restoring mtime after an in-place write must
-// not make corrupted bytes eligible for the persisted verification fast path.
 pub(crate) fn catalog_file_stamp(path: &Path) -> Option<[String; 5]> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = std::fs::metadata(path).ok()?;
-        if !metadata.is_file() {
-            return None;
-        }
-        Some([
-            metadata.dev().to_string(),
-            metadata.ino().to_string(),
-            metadata.size().to_string(),
-            (i128::from(metadata.mtime()) * 1_000_000_000 + i128::from(metadata.mtime_nsec()))
-                .to_string(),
-            (i128::from(metadata.ctime()) * 1_000_000_000 + i128::from(metadata.ctime_nsec()))
-                .to_string(),
-        ])
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        let file = std::fs::File::open(path).ok()?;
-        let metadata = file.metadata().ok()?;
-        if !metadata.is_file() {
-            return None;
-        }
-        // The Windows counterparts of device, inode and ctime. A volume that
-        // reports no file id or change time gets no stamp, so its files are
-        // always hashed.
-        let identity = synapse_native_probe::windows::file_identity(&file).ok()?;
-        if identity.file_id == [0; 16] || identity.change_time == 0 {
-            return None;
-        }
-        Some([
-            identity.volume_serial.to_string(),
-            hex::encode(identity.file_id),
-            metadata.file_size().to_string(),
-            metadata.last_write_time().to_string(),
-            identity.change_time.to_string(),
-        ])
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = path;
-        None
+    synapse_core::checked_files::file_stamp(&std::fs::File::open(path).ok()?)
+}
+
+/// The load setting that tells a worker which files of the lane are known to be
+/// right, so that it doesn't hash them again. `None` when nothing is known.
+pub(crate) fn checked_files_setting(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: &catalog::CatalogBackend,
+) -> Option<String> {
+    // What the store can't say, the worker hashes.
+    let install = current_catalog_install(state, entry, &backend.backend).ok()??;
+    let files = state.store.catalog_checked_files(&install).ok()?;
+    synapse_core::checked_files::CheckedFiles::new(files).to_load()
+}
+
+/// Adds [`checked_files_setting`] to the settings of a load.
+pub(crate) fn tell_checked_files(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: &catalog::CatalogBackend,
+    load: &mut RuntimeConfig,
+) {
+    if let Some(files) = checked_files_setting(state, entry, backend) {
+        load.values.insert(
+            synapse_core::checked_files::LOAD_CHECKED_FILES.into(),
+            files,
+        );
     }
 }
 

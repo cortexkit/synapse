@@ -791,6 +791,37 @@ impl SynapseStore {
         })?)
     }
 
+    /// The files of an install, downloaded or built, that were hashed and found
+    /// right: each with its hash and the identity it had then.
+    pub fn catalog_checked_files(
+        &self,
+        install: &CatalogInstallRecord,
+    ) -> Result<Vec<(String, [String; 5])>, SynapseStoreError> {
+        Ok(self.store.with_conn(|conn| {
+            conn.prepare(
+                "SELECT expected_sha256, device, inode, size, mtime_ns, ctime_ns
+                 FROM catalog_file_verifications
+                 WHERE catalog_id=?1 AND manifest_digest=?2 AND backend=?3",
+            )?
+            .query_map(
+                params![install.catalog_id, install.manifest_digest, install.backend],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        [
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                        ],
+                    ))
+                },
+            )?
+            .collect()
+        })?)
+    }
+
     pub fn record_catalog_file_verification(
         &self,
         install: &CatalogInstallRecord,

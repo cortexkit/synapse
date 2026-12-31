@@ -724,6 +724,8 @@ pub(crate) async fn load_catalog_model_task(
     let worker_load_context = WorkerLoadContext {
         findings_changed: Some(state.runtime.findings_changed.clone()),
         lane_crashes: state.runtime.lane_crashes(&model_id),
+        checked_files: resolved_catalog_lane(&state.runtime, &model_id)
+            .and_then(|(entry, backend)| checked_files_setting(&state, entry, backend)),
         ..WorkerLoadContext::new(worker_forward_lines_per_sec)
     };
     let ane_supervisor = direct_ane_supervisor(&state.runtime, &spec.engine);

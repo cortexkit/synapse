@@ -1,14 +1,9 @@
-use std::{
-    collections::BTreeMap,
-    fs::File,
-    io::{Read, Seek},
-    path::Path,
-};
+use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use synapse_core::{AsrLoadArtifact, AsrLoadManifest};
+use synapse_core::{checked_files::CheckedFiles, AsrLoadArtifact, AsrLoadManifest};
 
 const CHECKPOINT: &str = "sha256:e015d5d8e894becc138716575bf026c2f38e23e17d5c49f78bffb7009502f7a0";
 const Q8: &str = "sha256:c7555f746972f0433121e05ed9accf2f69d8d15cbf32b5ca0b46e9727c1db1e9";
@@ -38,20 +33,21 @@ fn digest(bytes: &[u8]) -> String {
 
 // Keep the verified descriptors open for upload. Reopening by path would let
 // a replacement between verification and upload change the weights.
-fn verified_file(directory: &Path, artifact: &AsrLoadArtifact) -> Result<File> {
+fn verified_file(
+    directory: &Path,
+    artifact: &AsrLoadArtifact,
+    checked: &CheckedFiles,
+) -> Result<File> {
     let mut file = File::open(directory.join(&artifact.path))?;
     ensure!(
         file.metadata()?.is_file(),
         "ASR artifact must be a regular file"
     );
-    let mut digest = Sha256::new();
-    std::io::copy(&mut file, &mut digest)?;
     ensure!(
-        format!("sha256:{:x}", digest.finalize()) == artifact.digest,
+        checked.verify(&mut file, &artifact.digest)?,
         "ASR artifact {} differs from its profile pin",
         artifact.path
     );
-    file.rewind()?;
     Ok(file)
 }
 
@@ -71,14 +67,14 @@ pub(crate) struct Artifacts {
 }
 
 impl Artifacts {
-    pub(crate) fn verify(path: &Path, claimed: &str) -> Result<Self> {
+    pub(crate) fn verify(path: &Path, claimed: &str, checked: &CheckedFiles) -> Result<Self> {
         let expected = pinned_manifest();
         let bytes = metadata(&mut File::open(path)?)?;
         verify_manifest(&bytes, claimed, &expected)?;
         let dir = path.parent().context("missing ASR artifact directory")?;
-        let q8 = verified_file(dir, &expected.q8_0)?;
-        let half = verified_file(dir, &expected.f16)?;
-        let index = metadata(&mut verified_file(dir, &expected.tensor_index)?)?;
+        let q8 = verified_file(dir, &expected.q8_0, checked)?;
+        let half = verified_file(dir, &expected.f16, checked)?;
+        let index = metadata(&mut verified_file(dir, &expected.tensor_index, checked)?)?;
         Ok(Self {
             q8: Package::q8(q8, &index)?,
             half: Package::half(half)?,
@@ -241,7 +237,7 @@ mod tests {
         let bad = serde_json::to_vec(&substitution).unwrap();
         let path = dir.path().join("load.json");
         std::fs::write(&path, &bad).unwrap();
-        assert!(Artifacts::verify(&path, &digest(&bad)).is_err());
+        assert!(Artifacts::verify(&path, &digest(&bad), &CheckedFiles::default()).is_err());
     }
 
     #[test]
@@ -253,9 +249,9 @@ mod tests {
             digest: digest(b"ok"),
         };
         std::fs::write(&path, b"ok").unwrap();
-        assert!(verified_file(dir.path(), &artifact).is_ok());
+        assert!(verified_file(dir.path(), &artifact, &CheckedFiles::default()).is_ok());
         std::fs::write(&path, b"no").unwrap();
-        assert!(verified_file(dir.path(), &artifact).is_err());
+        assert!(verified_file(dir.path(), &artifact, &CheckedFiles::default()).is_err());
     }
 
     #[test]
@@ -288,7 +284,8 @@ mod tests {
         let path = dirs[0].path().join("load.json");
         let manifest = serde_json::to_vec(&pinned_manifest()).unwrap();
         std::fs::write(&path, &manifest).unwrap();
-        let verified = Artifacts::verify(&path, &digest(&manifest)).unwrap();
+        let verified =
+            Artifacts::verify(&path, &digest(&manifest), &CheckedFiles::default()).unwrap();
         crate::runtime::asr::validate_inventory(&verified).unwrap();
     }
 }

@@ -1157,7 +1157,8 @@ mod converted_package_tests {
             fs::write(&path, bytes).unwrap();
             assert!(!root.join("config.json").exists());
             p.validate_header(&root, &p.package_digest).unwrap();
-            p.verify_package(&path).unwrap();
+            p.verify_package(&path, &synapse_core::checked_files::CheckedFiles::default())
+                .unwrap();
             if modern {
                 let loaded = ModernBertModel::load(&root, Some(&p)).unwrap();
                 assert_eq!(loaded.hidden, 2);

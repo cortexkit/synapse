@@ -568,6 +568,7 @@ fn load(
     #[cfg(feature = "vulkan")]
     {
         use sha2::{Digest, Sha256};
+        use synapse_core::checked_files::CheckedFiles;
         let (model, profile, _adapter, _header) = preflight;
         // Mapped, not read: a buffer would hold a second copy of the whole
         // package next to the one on the GPU, on computers with little memory.
@@ -580,7 +581,9 @@ fn load(
         // into place, and it deletes one only when no lane is loading it.
         let bytes =
             unsafe { memmap2::Mmap::map(&file) }.map_err(|_| "artifact_invalid".to_owned())?;
-        if format!("{:x}", Sha256::digest(&bytes)) != digest(artifact_digest) {
+        if !CheckedFiles::from_load(config).knows(&file, artifact_digest)
+            && format!("{:x}", Sha256::digest(&bytes)) != digest(artifact_digest)
+        {
             return Err("package_digest_mismatch".into());
         }
         let profile_id = config.get("profile").unwrap();

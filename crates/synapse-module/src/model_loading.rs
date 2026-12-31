@@ -222,6 +222,8 @@ fn record_owned_package_roles(
 pub(crate) struct WorkerLoadContext {
     pub(crate) findings_changed: Option<Arc<Notify>>,
     pub(crate) lane_crashes: worker_host::LaneCrashes,
+    /// See [`checked_files_setting`].
+    pub(crate) checked_files: Option<String>,
     pub(crate) forward_lines_per_sec: u32,
 }
 
@@ -230,6 +232,7 @@ impl WorkerLoadContext {
         Self {
             findings_changed: None,
             lane_crashes: worker_host::LaneCrashes::default(),
+            checked_files: None,
             forward_lines_per_sec,
         }
     }
@@ -272,7 +275,7 @@ pub(crate) fn load_catalog_model_blocking(
         stored: spec,
         catalog_lane,
         copy_digest,
-        worker_load_context,
+        mut worker_load_context,
     } = spec;
     let task = parse_model_task(Some(&spec.task), &spec.engine, &spec.model_id)
         .map_err(|error| artifact_invalid_error(error.to_string()))?;
@@ -324,12 +327,18 @@ pub(crate) fn load_catalog_model_blocking(
             spec.model_id, spec.tokenizer_sanitized_digest, actual_tokenizer_digest
         )));
     }
-    let runtime_config = model_runtime_config(
+    let mut runtime_config = model_runtime_config(
         &spec,
         &effective_model_path,
         model_cache.root(),
         microllm_max_tokens,
     );
+    if let Some(files) = worker_load_context.checked_files.take() {
+        runtime_config.values.insert(
+            synapse_core::checked_files::LOAD_CHECKED_FILES.into(),
+            files,
+        );
+    }
     let artifact = ValidatedArtifact {
         digest: spec.artifact_digest.clone(),
         format: spec.artifact_format.clone(),

@@ -1,12 +1,12 @@
 //! Immutable model contracts shared by the worker's probe and loader.
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{
     io::Read,
     path::{Path, PathBuf},
     sync::LazyLock,
 };
+use synapse_core::checked_files::CheckedFiles;
 
 pub const MANIFEST_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/models.json"));
 pub static MANIFEST: LazyLock<Value> =
@@ -132,11 +132,8 @@ impl Profile {
         }
         Ok(path)
     }
-    pub fn verify_package(&self, path: &Path) -> Result<()> {
-        let mut file = std::fs::File::open(path)?;
-        let mut hash = Sha256::new();
-        std::io::copy(&mut file, &mut hash)?;
-        if format!("sha256:{:x}", hash.finalize()) != self.package_digest {
+    pub fn verify_package(&self, path: &Path, checked: &CheckedFiles) -> Result<()> {
+        if !checked.verify(&mut std::fs::File::open(path)?, &self.package_digest)? {
             bail!("package_digest_mismatch");
         }
         Ok(())

@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
-use synapse_core::{AsrLoadArtifact, AsrLoadManifest, ASR_ENCODER_WIDTH};
+use synapse_core::{
+    checked_files::CheckedFiles, AsrLoadArtifact, AsrLoadManifest, ASR_ENCODER_WIDTH,
+};
 use synapse_engine_cuda::qwen3_asr::AsrArtifacts;
 use synapse_speech::qwen::{audio_tokens, mel_frames};
 
@@ -63,6 +65,7 @@ pub(super) struct VerifiedArtifacts {
     q8_0: PathBuf,
     lineage: PathBuf,
     f16: PathBuf,
+    checked: CheckedFiles,
 }
 
 impl VerifiedArtifacts {
@@ -71,6 +74,7 @@ impl VerifiedArtifacts {
             q8_0: &self.q8_0,
             lineage: &self.lineage,
             f16: &self.f16,
+            checked: &self.checked,
         }
     }
 }
@@ -79,6 +83,7 @@ pub(super) fn verify_package(
     path: &Path,
     digest: &str,
     pinned: &AsrLoadManifest,
+    checked: CheckedFiles,
 ) -> Result<VerifiedArtifacts> {
     // Hash the canonical bytes of the embedded profile, never a caller's
     // proposed set of digests. Relative names make this pin cache-root independent.
@@ -96,9 +101,10 @@ pub(super) fn verify_package(
     let verify = |entry: &AsrLoadArtifact| -> Result<PathBuf> {
         let path = root.join(&entry.path);
         let mut file = File::open(&path).with_context(|| format!("open {}", entry.path))?;
-        let mut sha = Sha256::new();
-        io::copy(&mut file, &mut sha).with_context(|| format!("hash {}", entry.path))?;
-        if format!("sha256:{:x}", sha.finalize()) != entry.digest {
+        let right = checked
+            .verify(&mut file, &entry.digest)
+            .with_context(|| format!("hash {}", entry.path))?;
+        if !right {
             bail!(
                 "ASR artifact {} differs from the embedded profile",
                 entry.path
@@ -110,6 +116,7 @@ pub(super) fn verify_package(
         q8_0: verify(&pinned.q8_0)?,
         lineage: verify(&pinned.tensor_index)?,
         f16: verify(&pinned.f16)?,
+        checked,
     })
 }
 

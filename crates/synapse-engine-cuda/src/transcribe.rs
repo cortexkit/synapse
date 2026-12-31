@@ -87,9 +87,10 @@ mod enabled {
         sync::Mutex,
     };
     use synapse_core::{
-        DecodeTraceRecord, EngineError, EngineErrorStage, EngineIdentity, EngineRiskClass,
-        LoadedModel, RuntimeConfig, TranscribeEngine, TranscribeObservation, TranscribeOutput,
-        TranscriptRecord, ValidatedArtifact, CUDA_TRANSCRIBE_KERNEL_REVISION,
+        checked_files::CheckedFiles, DecodeTraceRecord, EngineError, EngineErrorStage,
+        EngineIdentity, EngineRiskClass, LoadedModel, RuntimeConfig, TranscribeEngine,
+        TranscribeObservation, TranscribeOutput, TranscriptRecord, ValidatedArtifact,
+        CUDA_TRANSCRIBE_KERNEL_REVISION,
     };
     use synapse_speech::{Joint, JointLogits};
 
@@ -396,7 +397,7 @@ mod enabled {
                 .or_else(|| cfg.values.get("artifact_path"))
                 .context("artifact_invalid")?;
             let path = profile.validate_header(Path::new(path), &artifact.digest)?;
-            profile.verify_package(&path)?;
+            profile.verify_package(&path, &CheckedFiles::from_load(&cfg.values))?;
             crate::cuda::ensure_available()?;
             let file = std::fs::File::open(path)?;
             // Mapping is read-only and lives through all tensor uploads.

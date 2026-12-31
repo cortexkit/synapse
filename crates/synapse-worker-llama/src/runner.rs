@@ -28,12 +28,12 @@ use llama_cpp_sys_2::{
     llama_flash_attn_type, LLAMA_FLASH_ATTN_TYPE_AUTO, LLAMA_FLASH_ATTN_TYPE_DISABLED,
     LLAMA_FLASH_ATTN_TYPE_ENABLED,
 };
-use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use synapse_core::WorkerHelloAck;
 use synapse_core::{
-    decode_i32_frame, worker_engine_names::LLAMA_WORKER_ENGINE, EngineIdentity, WorkerHello,
-    WorkerRequest, WorkerResponse, DEFAULT_MAX_FRAME_BYTES, WORKER_PROTOCOL_VERSION,
+    checked_files::CheckedFiles, decode_i32_frame, worker_engine_names::LLAMA_WORKER_ENGINE,
+    EngineIdentity, WorkerHello, WorkerRequest, WorkerResponse, DEFAULT_MAX_FRAME_BYTES,
+    WORKER_PROTOCOL_VERSION,
 };
 
 const ENGINE_VERSION: &str = synapse_core::worker_engine_names::LLAMA_WORKER_VERSION;
@@ -382,8 +382,9 @@ fn handle_load(
     let vulkan_devices = vulkan_devices::gpu_selection()?;
     let started = Instant::now();
     let path = Path::new(artifact_path);
-    verify_digest(path, artifact_digest)?;
-    let projector_path = page_reader::verify_projector(runtime_config)?;
+    let checked = CheckedFiles::from_load(runtime_config);
+    verify_digest(path, artifact_digest, &checked)?;
+    let projector_path = page_reader::verify_projector(runtime_config, &checked)?;
     let config = WorkerRuntimeConfig::from_map(runtime_config)?;
     ensure!(config.ctx_size > 0, "ctx_size must be > 0");
     ensure!(config.batch_size > 0, "batch_size must be > 0");
@@ -663,32 +664,19 @@ fn classify_load_error(error: &anyhow::Error) -> &str {
     }
 }
 
-fn verify_digest(path: &Path, digest: &str) -> Result<()> {
+fn verify_digest(path: &Path, digest: &str, checked: &CheckedFiles) -> Result<()> {
     if digest.trim().is_empty() {
         return Ok(());
     }
-    let expected = digest.strip_prefix("sha256:").unwrap_or(digest);
-    let actual = sha256_hex(path).with_context(|| format!("hash {}", path.display()))?;
+    let right = File::open(path)
+        .and_then(|mut file| checked.verify(&mut file, digest))
+        .with_context(|| format!("hash {}", path.display()))?;
     ensure!(
-        actual == expected,
-        "digest mismatch for {}: expected {expected}, got {actual}",
+        right,
+        "digest mismatch for {}: expected {digest}",
         path.display()
     );
     Ok(())
-}
-
-fn sha256_hex(path: &Path) -> io::Result<String> {
-    let mut file = File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hex::encode(hasher.finalize()))
 }
 
 #[cfg(test)]

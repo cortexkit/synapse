@@ -146,12 +146,14 @@ fn verify_lineage(lineage: &Lineage, matrices: &[Matrix]) -> Result<()> {
     Ok(())
 }
 
-fn verify_digest(bytes: &[u8], key: &'static str) -> Result<()> {
-    let model = &crate::manifest::MANIFEST["models"]["qwen3-asr-1.7b"];
-    let pin = model["derived_artifacts"][key]
+fn pinned_digest(key: &'static str) -> Result<&'static str> {
+    crate::manifest::MANIFEST["models"]["qwen3-asr-1.7b"]["derived_artifacts"][key]
         .as_str()
-        .context("missing embedded ASR pin")?;
-    if format!("{:x}", Sha256::digest(bytes)) != bare(pin) {
+        .context("missing embedded ASR pin")
+}
+
+fn verify_digest(bytes: &[u8], key: &'static str) -> Result<()> {
+    if format!("{:x}", Sha256::digest(bytes)) != bare(pinned_digest(key)?) {
         return Err(AsrError::PackageDigestMismatch(key).into());
     }
     Ok(())
@@ -167,13 +169,16 @@ pub(super) fn with_weights<T>(
     use safetensors::{Dtype, SafeTensors};
     use std::{fs::File, path::Path};
 
-    fn map_pinned(path: &Path, key: &'static str) -> Result<Mmap> {
-        // The artifacts must remain immutable while mapped. Hash and upload
-        // through the same mapping rather than reopening the verified file.
-        let map = unsafe { Mmap::map(&File::open(path)?)? };
-        verify_digest(&map, key)?;
+    let map_pinned = |path: &Path, key: &'static str| -> Result<Mmap> {
+        // The artifacts must remain immutable while mapped. Check and upload
+        // through the same open file rather than reopening the verified one.
+        let file = File::open(path)?;
+        let map = unsafe { Mmap::map(&file)? };
+        if !paths.checked.knows(&file, pinned_digest(key)?) {
+            verify_digest(&map, key)?;
+        }
         Ok(map)
-    }
+    };
 
     let file = File::open(paths.lineage)?;
     ensure!(

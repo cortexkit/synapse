@@ -54,6 +54,8 @@ pub struct AsrArtifacts<'a> {
     pub q8_0: &'a Path,
     pub lineage: &'a Path,
     pub f16: &'a Path,
+    /// A file that isn't among these is hashed before its upload.
+    pub checked: &'a synapse_core::checked_files::CheckedFiles,
 }
 
 #[cfg(any(test, all(feature = "cuda", not(target_os = "macos"))))]

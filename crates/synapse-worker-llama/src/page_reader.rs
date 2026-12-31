@@ -9,6 +9,7 @@ use llama_cpp_2::{
 };
 use minijinja::{context, Environment};
 use synapse_core::{
+    checked_files::CheckedFiles,
     worker_framing_sync::{write_json_frame, ProgressWriter},
     PageFinish, WorkerProgressPhase, WorkerRequest, WorkerResponse, ERR_PAGE_IMAGE_PIXELS,
     ERR_PAGE_IMAGE_UNREADABLE, LOAD_PROJECTOR_DIGEST, LOAD_PROJECTOR_PATH,
@@ -19,7 +20,10 @@ use super::{
     WorkerRuntimeConfig, WorkerState,
 };
 
-pub(super) fn verify_projector(values: &BTreeMap<String, String>) -> Result<Option<&str>> {
+pub(super) fn verify_projector<'a>(
+    values: &'a BTreeMap<String, String>,
+    checked: &CheckedFiles,
+) -> Result<Option<&'a str>> {
     match (
         values.get(LOAD_PROJECTOR_PATH),
         values.get(LOAD_PROJECTOR_DIGEST),
@@ -30,7 +34,7 @@ pub(super) fn verify_projector(values: &BTreeMap<String, String>) -> Result<Opti
                 !digest.trim().is_empty(),
                 "projector digest must be nonempty"
             );
-            verify_digest(Path::new(path), digest).context("verify projector digest")?;
+            verify_digest(Path::new(path), digest, checked).context("verify projector digest")?;
             Ok(Some(path))
         }
         _ => bail!("projector path and digest must be supplied together"),

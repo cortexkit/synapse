@@ -1336,9 +1336,10 @@ fn load_host(
         )
         .map_err(err)?
     };
-    let config =
+    let mut config =
         transcribe_runtime_config(&spec, &state.model_cache, state.runtime.microllm_max_tokens)
             .map_err(err)?;
+    tell_checked_files(state, entry, backend, &mut config.runtime);
     let artifact = ValidatedArtifact {
         digest: spec.artifact_digest.clone(),
         format: spec.artifact_format.clone(),

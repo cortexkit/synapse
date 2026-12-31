@@ -144,6 +144,7 @@ fn qwen3_asr_hardware_matches_every_selected_teacher_and_encoder_frame() {
         q8_0: &weights.join("weights.q8_0"),
         f16: &weights.join("remaining.f16.safetensors"),
         lineage: &weights.join("lineage.json"),
+        checked: &Default::default(),
     })
     .unwrap();
     println!(

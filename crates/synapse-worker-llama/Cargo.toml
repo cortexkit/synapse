@@ -26,8 +26,6 @@ synapse-llama-log = { path = "../synapse-llama-log" }
 synapse-native-probe = { path = "../synapse-native-probe" }
 anyhow = { workspace = true }
 clap = { workspace = true }
-sha2 = { workspace = true }
-hex = { workspace = true }
 image = { version = "0.25.9", default-features = false, features = ["png", "jpeg", "webp"] }
 minijinja = "2"
 

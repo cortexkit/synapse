@@ -256,7 +256,7 @@ impl Host {
             let mut config = media_jobs::worker_config(&state.runtime, &lane, binary, runtime_dir);
             config.worker_id = format!("synapse-{lane}-{}", NEXT.fetch_add(1, Ordering::Relaxed));
             let worker = WorkerEngine::new(config).map_err(worker_error)?;
-            let spec = RuntimeConfig {
+            let mut spec = RuntimeConfig {
                 values: BTreeMap::from([
                     (
                         "artifact_path".into(),
@@ -281,6 +281,7 @@ impl Host {
                     ),
                 ]),
             };
+            tell_checked_files(state, entry, backend, &mut spec);
             let artifact = ValidatedArtifact {
                 format: QWEN3_ASR_FORMAT.into(),
                 digest: format!("sha256:{digest}"),

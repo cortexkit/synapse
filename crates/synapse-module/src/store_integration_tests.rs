@@ -3,7 +3,9 @@ use crate::store::*;
 use cortexkit_store_types::{Isolation, StorageBackend, StorageDescriptor};
 use rusqlite::params;
 #[cfg(unix)]
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+#[cfg(unix)]
+use synapse_core::checked_files::{CheckedFiles, LOAD_CHECKED_FILES};
 
 static JOB_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -52,6 +54,23 @@ fn catalog_verification_unchanged_cold_load_skips_hash_and_removal_clears_row() 
     }
     assert_eq!(calls.get(), 1);
     assert_eq!(table_count(&store, "catalog_file_verifications"), 1);
+    // What the module tells a worker about the file spares the worker the hash.
+    let known = CheckedFiles::new(store.catalog_checked_files(&install).unwrap());
+    let settings = BTreeMap::from([(LOAD_CHECKED_FILES.into(), known.to_load().unwrap())]);
+    let file = std::fs::File::open(&path).unwrap();
+    assert!(CheckedFiles::from_load(&settings).knows(&file, &digest));
+    store
+        .forget_catalog_file_verifications("model", "manifest", "metal")
+        .unwrap();
+    assert_eq!(store.catalog_checked_files(&install).unwrap(), []);
+    store
+        .record_catalog_file_verification(
+            &install,
+            "weights",
+            &digest,
+            &crate::catalog_file_stamp(&path).unwrap(),
+        )
+        .unwrap();
     store
         .sqlite()
         .with_conn_fenced(|tx| {

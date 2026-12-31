@@ -83,7 +83,7 @@ fn asr_load_refuses_self_consistent_manifest_naming_foreign_file() {
 
     // Both the offered LOAD digest and every listed artifact digest are honest.
     // The refusal must come from comparing against the worker's own profile.
-    let Err(error) = verify_package(&path, &digest, &pinned) else {
+    let Err(error) = verify_package(&path, &digest, &pinned, Default::default()) else {
         panic!("a foreign artifact was accepted")
     };
     assert_eq!(
@@ -133,14 +133,14 @@ fn asr_load_hashes_each_listed_file_after_verifying_the_manifest() {
     let digest = hash(&manifest);
     let load_path = dir.0.join("load.json");
     fs::write(&load_path, &manifest).unwrap();
-    let verified = verify_package(&load_path, &digest, &pins).unwrap();
+    let verified = verify_package(&load_path, &digest, &pins, Default::default()).unwrap();
     assert_eq!(
         verified.paths().lineage,
         dir.0.join(&pins.tensor_index.path)
     );
     for path in [&pins.q8_0.path, &pins.tensor_index.path, &pins.f16.path] {
         fs::write(dir.0.join(path), "different bytes").unwrap();
-        let Err(error) = verify_package(&load_path, &digest, &pins) else {
+        let Err(error) = verify_package(&load_path, &digest, &pins, Default::default()) else {
             panic!("changed {path} was accepted")
         };
         assert_eq!(
@@ -150,7 +150,7 @@ fn asr_load_hashes_each_listed_file_after_verifying_the_manifest() {
         fs::write(dir.0.join(path), path).unwrap();
     }
     fs::write(&load_path, [manifest.as_slice(), b"\n"].concat()).unwrap();
-    assert!(verify_package(&load_path, &digest, &pins).is_err());
+    assert!(verify_package(&load_path, &digest, &pins, Default::default()).is_err());
 }
 
 fn request(observe: bool, forced_ids: Option<&[u32]>) -> AsrRequest<'_> {

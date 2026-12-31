@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, io::Write, path::Path, time::Instant};
 
 use synapse_core::{
+    checked_files::CheckedFiles,
     worker_framing_sync::{write_frame, write_json_frame, ProgressWriter},
     AsrTokenObservation, WorkerProgressPhase, WorkerRequest, WorkerResponse, ASR_ENCODER_WIDTH,
 };
@@ -32,10 +33,11 @@ pub(super) fn load(
     if resident_bound == Some(0) {
         return Err("asr_profile_invalid".into());
     }
-    let verified = Artifacts::verify(path, digest).map_err(|error| {
-        eprintln!("qwen3-asr-vulkan artifact verification: {error:#}");
-        RequestError::from(synapse_core::ERR_PACKAGE_DIGEST_MISMATCH)
-    })?;
+    let verified =
+        Artifacts::verify(path, digest, &CheckedFiles::from_load(config)).map_err(|error| {
+            eprintln!("qwen3-asr-vulkan artifact verification: {error:#}");
+            RequestError::from(synapse_core::ERR_PACKAGE_DIGEST_MISMATCH)
+        })?;
     let required = runtime::asr::requirements(duration);
     #[cfg(all(target_os = "macos", feature = "moltenvk-diagnostic"))]
     let prepared = match _diagnostic {

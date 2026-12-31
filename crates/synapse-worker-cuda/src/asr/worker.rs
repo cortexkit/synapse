@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use anyhow::Result;
-use synapse_core::{decode_f32_frame, WorkerRequest};
+use synapse_core::{checked_files::CheckedFiles, decode_f32_frame, WorkerRequest};
 use synapse_engine_cuda::{manifest, qwen3_asr::OwnedCudaQwen3AsrEngine, HardwareFloorProbe};
 
 use super::{
@@ -46,17 +46,21 @@ pub(crate) fn load(
             ))
         }
     };
-    let verified =
-        match profile::verify_package(Path::new(path), digest, &profile::pinned_manifest()) {
-            Ok(verified) => verified,
-            Err(error) => {
-                return Ok(error_response(
-                    Some(req_id),
-                    "package_digest_mismatch",
-                    &error.to_string(),
-                ))
-            }
-        };
+    let verified = match profile::verify_package(
+        Path::new(path),
+        digest,
+        &profile::pinned_manifest(),
+        CheckedFiles::from_load(config),
+    ) {
+        Ok(verified) => verified,
+        Err(error) => {
+            return Ok(error_response(
+                Some(req_id),
+                "package_digest_mismatch",
+                &error.to_string(),
+            ))
+        }
+    };
     let envelope = floor_envelope((environment.probe)());
     if envelope["status"] != "ok" {
         return Ok(error_response(
