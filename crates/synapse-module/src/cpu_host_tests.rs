@@ -409,7 +409,27 @@ async fn cpu_no_graphics_card_wire_samples_are_current() {
 #[ignore = "downloads the pinned model and measures real inference"]
 async fn cpu_real_model_samples_and_throughput() {
     tls::install_default_crypto_provider();
-    let (root, state) = isolated_catalog_state("cpu-actual-model", false);
+    let (root, mut state) = isolated_catalog_state("cpu-actual-model", false);
+    Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime)
+        .unwrap()
+        .jobs
+        .result_page_bytes = 16 * 1024;
+    if let Some(assets) = env::var_os("SYNAPSE_CPU_MEASURE_ASSETS") {
+        let assets = PathBuf::from(assets);
+        let entry = state.runtime.release_catalog.entry(MODEL).unwrap();
+        let files = entry.backend_files("cpu");
+        for (role, source) in [
+            ("model", "real-q8.gguf"),
+            ("tokenizer", "real-tokenizer.json"),
+        ] {
+            let path = state.model_cache.blob_path(&files[role].sha256);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let source = assets.join(source);
+            fs::copy(&source, path).unwrap_or_else(|error| panic!("{}: {error}", source.display()));
+        }
+        // The normal download operation still verifies both cached files and
+        // installs them; no fixture bypasses artifact checks or readiness.
+    }
     let report = backend_report();
     assert!(report["backends"]
         .as_array()
@@ -492,6 +512,47 @@ async fn cpu_real_model_samples_and_throughput() {
         .map(|count| count.as_u64().unwrap())
         .sum::<u64>();
     println!("processor through module: first question with load and self-check in {first_load_time:.2?}; a warm question in {question_time:.2?}; {tokens} bulk tokens in {elapsed:.2?} ({:.0} tokens/s on one thread)", tokens as f64 / elapsed.as_secs_f64());
+
+    let total = state.runtime.inline.max_items + 1;
+    let items = (0..total)
+        .map(|id| json!({"id":id.to_string(),"text":"The library opens on Sunday."}))
+        .collect::<Vec<_>>();
+    let accepted = call(
+        &state,
+        "embed.batch",
+        json!({"items":items,"request_key":"cpu-paged","deadline_ms":15000}),
+    )
+    .await;
+    let job_id = accepted["result"]["job_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{accepted}"));
+    let until = Instant::now() + Duration::from_secs(30);
+    let done = loop {
+        let payload = call(&state, "embed.result", json!({"job_id":job_id})).await;
+        match payload["result"]["state"].as_str() {
+            Some("done") => break payload,
+            Some("queued" | "running") if Instant::now() < until => {
+                tokio::time::sleep(Duration::from_millis(10)).await
+            }
+            _ => panic!("{payload}"),
+        }
+    };
+    let pages = done["result"]["page_count"].as_u64().unwrap();
+    assert!(
+        pages > 1,
+        "the large processor batch needs more than one result page"
+    );
+    let mut index = 0;
+    for page in 0..pages {
+        let result = call(&state, "embed.result", json!({"job_id":job_id,"page":page})).await;
+        for row in result["result"]["vectors"].as_array().unwrap() {
+            assert_eq!(row["id"], index.to_string());
+            assert_eq!(row["vector"].as_array().unwrap().len(), 384);
+            index += 1;
+        }
+    }
+    assert_eq!(index, total);
+    println!("processor job returned {total} vectors in {pages} pages");
     drop(state);
     fs::remove_dir_all(root).unwrap();
 }

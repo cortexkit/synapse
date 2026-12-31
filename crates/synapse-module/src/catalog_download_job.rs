@@ -231,6 +231,10 @@ fn plan_files(
     }
 }
 
+#[cfg(test)]
+#[path = "catalog_download_job_tests.rs"]
+mod processor_tests;
+
 /// Checks sizes only. The download job checks the contents before installing.
 pub(super) fn download_files_are_cached(
     state: &ModuleState,

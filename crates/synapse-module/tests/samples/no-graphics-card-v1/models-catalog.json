@@ -1,0 +1,101 @@
+{
+  "request": {
+    "method": "models.catalog",
+    "params": {
+      "runnable_here": true,
+      "task": "embed"
+    }
+  },
+  "response": {
+    "result": {
+      "catalog_revision": 2,
+      "models": [
+        {
+          "backends": [
+            {
+              "backend": "cpu",
+              "fingerprint": "721d12cee144da5944fd85db4a8613ec1fb3200b897f47f3a6a8e205e02b5c2c",
+              "installed": true,
+              "lane_id": "bekko-embedding-a25m-cpu",
+              "reason": null,
+              "runnable": true,
+              "self_check": {
+                "checked_at_ms": null,
+                "reason": null,
+                "state": "pending"
+              }
+            }
+          ],
+          "default_for_task": true,
+          "description": "Text embeddings in 50 languages, with an 8192-token context and 384-dimensional vectors.",
+          "download_bytes": 171363826,
+          "id": "bekko-embedding-a25m",
+          "install_state": "installed",
+          "languages": [
+            "af",
+            "ar",
+            "az",
+            "bg",
+            "bn",
+            "ca",
+            "cs",
+            "da",
+            "de",
+            "el",
+            "en",
+            "es",
+            "et",
+            "eu",
+            "fa",
+            "fi",
+            "fr",
+            "he",
+            "hi",
+            "hr",
+            "hu",
+            "id",
+            "it",
+            "ja",
+            "jv",
+            "ko",
+            "ky",
+            "lt",
+            "lv",
+            "mk",
+            "ms",
+            "nl",
+            "no",
+            "pl",
+            "pt",
+            "ro",
+            "ru",
+            "sk",
+            "sl",
+            "sq",
+            "sr",
+            "sv",
+            "sw",
+            "te",
+            "th",
+            "tl",
+            "tr",
+            "uk",
+            "vi",
+            "zh"
+          ],
+          "manifest_digest": "f5afe39efcad44d33de60b05677e30b95e9496fe1ba66937fc2252481a7c0a3a",
+          "name": "Bekko Embedding A25M",
+          "publisher": "hotchpotch",
+          "suited_for": [
+            "text"
+          ],
+          "task": "embed",
+          "upstream": {
+            "hf_repo": "hotchpotch/bekko-embedding-v1-a25m",
+            "revision": "44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c"
+          }
+        }
+      ]
+    }
+  }
+}
