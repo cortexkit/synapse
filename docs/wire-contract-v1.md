@@ -882,8 +882,9 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   (default 60,000) and `max_queue_ms` as for `rerank.score`. `finish` is `complete`
   at the end marker, `limit` at the output limit, or `repeated` when a repeated
   tail was stopped and reduced to one copy. `n_gen` counts all sampled output
-  pieces, including those removed from a repeated tail. `empty:true` means the
-  model reported no text, and `text` is then empty. Treat HTML and extracted text
+  pieces, including those removed from a repeated tail. `empty:true` means that
+  there is no text: the picture is only white or a shadow, which is found without
+  the model (`n_gen` is then 0), or the model reported none. `text` is then empty. Treat HTML and extracted text
   as untrusted content, and do not assume `complete` guarantees accurate OCR.
   Invalid images return `invalid_request` with `details.reason` `image_type` or
   `image_unreadable`. `request_too_large` reports `max_bytes` and `bytes` or

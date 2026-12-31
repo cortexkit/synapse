@@ -169,6 +169,15 @@ fn read(
         .as_ref()
         .context("page model has no projector")?;
     let (width, height) = rgb.dimensions();
+    if page_image::is_blank(&rgb) {
+        return Ok(Page {
+            text: String::new(),
+            finish: PageFinish::Complete,
+            width,
+            height,
+            n_gen: 0,
+        });
+    }
     let bitmap = MtmdBitmap::from_image_data(width, height, rgb.as_raw())?;
     drop(rgb);
     // The picture tokens and their positions exist only in the worker. Use

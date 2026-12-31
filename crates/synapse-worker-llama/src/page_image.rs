@@ -50,6 +50,45 @@ pub(super) fn decode(raw: &[u8]) -> Result<RgbImage, DecodeError> {
     Ok(decoded.into_rgb8())
 }
 
+/// Whether the picture shows only white, one shade or a soft shadow. The models
+/// need a second for such a picture, and some make up text for it. Stains and
+/// print that shines through are left to the model: print that this calls
+/// blank would be lost without a word.
+pub(super) fn is_blank(rgb: &RgbImage) -> bool {
+    // A shadow hardly changes within a tile. The faintest legible print
+    // changes several times as much as this.
+    const TILE: usize = 32;
+    const FAINTEST: u16 = 24;
+    let (width, height) = (rgb.width() as usize, rgb.height() as usize);
+    let light = rgb
+        .pixels()
+        .map(|p| ((u32::from(p[0]) * 77 + u32::from(p[1]) * 150 + u32::from(p[2]) * 29) >> 8) as u8)
+        .collect::<Vec<_>>();
+    // Two pixels in each direction are averaged, against the grain of a photo.
+    let smooth = |x: usize, y: usize| {
+        let (right, below) = ((x + 1).min(width - 1), (y + 1).min(height - 1) * width);
+        let sum = [y * width + x, y * width + right, below + x, below + right]
+            .iter()
+            .map(|&at| u16::from(light[at]))
+            .sum::<u16>();
+        sum / 4
+    };
+    (0..height).step_by(TILE).all(|top| {
+        (0..width).step_by(TILE).all(|left| {
+            let (mut darkest, mut lightest) = (u16::MAX, 0);
+            // One pixel more than the tile: an edge between two counts, too.
+            for y in top..(top + TILE + 1).min(height) {
+                for x in left..(left + TILE + 1).min(width) {
+                    let value = smooth(x, y);
+                    darkest = darkest.min(value);
+                    lightest = lightest.max(value);
+                }
+            }
+            lightest - darkest < FAINTEST
+        })
+    })
+}
+
 fn webp_chunks_fit(raw: &[u8]) -> bool {
     // The WebP decoder allocates EXIF metadata from its declared RIFF chunk
     // length, independently of the image pixel budget. Require these lengths
@@ -110,6 +149,25 @@ mod tests {
         assert_eq!(rotated.dimensions(), (32, 16));
         assert!(rotated.get_pixel(10, 4)[0] < 16);
         assert!(rotated.get_pixel(10, 12)[0] > 240);
+    }
+
+    #[test]
+    fn page_image_blank_is_white_or_shadow_but_never_faint_print() {
+        let white = RgbImage::from_pixel(100, 70, image::Rgb([255; 3]));
+        assert!(is_blank(&white));
+        let shadow = RgbImage::from_fn(400, 300, |x, y| {
+            image::Rgb([(240 - (x + y) / 5 - (x ^ y) % 4) as u8; 3])
+        });
+        assert!(is_blank(&shadow));
+        // A thin pale stroke in a corner, on the edge of a tile.
+        let mut faint = white;
+        for y in 40..52 {
+            for x in 95..97 {
+                faint.put_pixel(x, y, image::Rgb([205; 3]));
+            }
+        }
+        assert!(!is_blank(&faint));
+        assert!(is_blank(&RgbImage::from_pixel(1, 1, image::Rgb([9; 3]))));
     }
 
     #[test]
