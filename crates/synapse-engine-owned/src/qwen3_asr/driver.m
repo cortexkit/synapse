@@ -8,7 +8,9 @@
 // Match PREFILL_CHUNK, the matvec templates, and the Metal tile sizes.
 #define ASR_BATCH 512
 #define ASR_MATVEC_BATCH 16
-#define ASR_PROJECTION_COLS 16
+#define ASR_PROJECTION_ROWS 32
+#define ASR_PROJECTION_COLS 64
+#define ASR_PROJECTION_THREADS 128
 #define ASR_ATTENTION_KEYS 256
 #define ASR_ATTENTION_ROWS 64
 #define ASR_HEAD_DIM 128
@@ -320,8 +322,9 @@ static void prefill_project(id<MTLCommandBuffer> command, AsrRequest *r, id<MTLB
     [e setBuffer:r->prefill_gate offset:0 atIndex:4];
     uint32_t config[] = {input_width, output_width, batch, mode, r->model->d.head_dim, r->capacity, r->position};
     [e setBytes:config length:sizeof(config) atIndex:5];
-    uint32_t groups = (output_width + ASR_PROJECTION_COLS - 1) / ASR_PROJECTION_COLS;
-    [e dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    MTLSize groups = MTLSizeMake((output_width + ASR_PROJECTION_COLS - 1) / ASR_PROJECTION_COLS,
+                                 (batch + ASR_PROJECTION_ROWS - 1) / ASR_PROJECTION_ROWS, 1);
+    [e dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(ASR_PROJECTION_THREADS, 1, 1)];
     [e endEncoding];
 }
 
