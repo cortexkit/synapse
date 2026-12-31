@@ -68,10 +68,11 @@ impl MetalDecoder {
         let gpu = Handle::new(unsafe {
             synapse_qwen3_asr_load(&config.dims, LIBRARY.as_ptr(), LIBRARY.len())
         })?;
-        model::upload_decoder(&config, artifacts, |total, offset, bytes| {
-            check(unsafe {
-                synapse_qwen3_asr_upload(gpu.ptr(), total, offset, bytes.as_ptr(), bytes.len())
-            })
+        model::load_decoder(&config, artifacts, |size| {
+            let weight = unsafe { synapse_qwen3_asr_weight(gpu.ptr(), size) };
+            NonNull::new(weight)
+                .map(NonNull::as_ptr)
+                .ok_or_else(last_error)
         })?;
         let mut load_memory = LoadMemory {
             host_rss_before_bytes,
@@ -293,13 +294,7 @@ fn last_error() -> anyhow::Error {
 unsafe extern "C" {
     fn synapse_qwen3_asr_load(d: *const Dimensions, library: *const u8, size: usize)
         -> *mut c_void;
-    fn synapse_qwen3_asr_upload(
-        raw: *mut c_void,
-        total: usize,
-        offset: usize,
-        bytes: *const u8,
-        size: usize,
-    ) -> i32;
+    fn synapse_qwen3_asr_weight(raw: *mut c_void, size: usize) -> *mut c_void;
     fn synapse_qwen3_asr_create_request(
         raw: *mut c_void,
         dims: *const RequestDimensions,

@@ -7,6 +7,7 @@ fn main() {
         "src/mpsgraph_runtime.h",
         "src/qwen3_asr/driver.m",
         "src/qwen3_asr/encoder.m",
+        "src/qwen3_asr/weights.m",
         "src/qwen3_asr/decoder.metal",
         "src/qwen3_asr/attention.metal.h",
         "src/qwen3_asr/prefill.metal.h",
@@ -53,6 +54,7 @@ fn build_qwen3_asr() {
     cc::Build::new()
         .file("src/qwen3_asr/driver.m")
         .file("src/qwen3_asr/encoder.m")
+        .file("src/qwen3_asr/weights.m")
         .flag("-fobjc-arc")
         .flag("-fobjc-exceptions")
         .flag("-fobjc-arc-exceptions")

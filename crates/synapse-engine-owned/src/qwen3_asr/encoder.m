@@ -46,7 +46,6 @@ enum { MEL = 128, WINDOW = 100, AUDIO_ROWS = 13, CONV_BATCH = 16,
 static _Thread_local char audioError[1024];
 
 static id<MTLBuffer> buffer(AudioEncoder *model, NSUInteger size, MTLResourceOptions mode);
-static void complete(id<MTLCommandBuffer> command, id<MTLBlitCommandEncoder> blit);
 
 static int fail(NSException *exception) {
     snprintf(audioError, sizeof(audioError), "%s", exception.reason.UTF8String ?: "Qwen3-ASR audio graph failed");
@@ -84,27 +83,19 @@ void *synapse_asr_encoder_new(void) {
     } @catch (NSException *exception) { fail(exception); return NULL; } }
 }
 
-int synapse_asr_encoder_weight(void *raw, const char *name, const uint8_t *bytes,
-                               const uint32_t *dims, size_t rank) {
+// Adds the private buffer of a weight. The model keeps it alive.
+void *synapse_asr_encoder_weight(void *raw, const char *name, const uint32_t *dims, size_t rank) {
     @autoreleasepool { @try {
         AudioEncoder *model = (__bridge AudioEncoder *)raw;
         NSMutableArray *shape = [NSMutableArray arrayWithCapacity:rank];
         for (size_t i = 0; i < rank; ++i) [shape addObject:@(dims[i])];
         NSUInteger size = sizeof(uint16_t);
         for (size_t i = 0; i < rank; ++i) size *= dims[i];
-        // A shared buffer keeps its CPU mapping resident. Persist only the
-        // private Metal weight, releasing the CPU-visible staging copy here.
         id<MTLBuffer> weight = buffer(model, size, MTLResourceStorageModePrivate);
-        id<MTLBuffer> staging = [model.device newBufferWithBytes:bytes length:size options:MTLResourceStorageModeShared];
-        if (!staging) [NSException raise:@"Qwen3-ASR" format:@"failed to stage audio weight %s", name];
-        id<MTLCommandBuffer> command = [model.queue commandBuffer];
-        id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
-        [blit copyFromBuffer:staging sourceOffset:0 toBuffer:weight destinationOffset:0 size:size];
-        complete(command, blit);
         model.weights[@(name)] = [[MPSGraphTensorData alloc] initWithMTLBuffer:weight shape:shape dataType:MPSDataTypeFloat16];
         model.weightBytes += weight.allocatedSize;
-        return 0;
-    } @catch (NSException *exception) { return fail(exception); } }
+        return (__bridge void *)weight;
+    } @catch (NSException *exception) { fail(exception); return NULL; } }
 }
 
 uint64_t synapse_asr_encoder_weight_bytes(void *raw) {
@@ -440,15 +431,6 @@ static id<MTLBuffer> buffer(AudioEncoder *model, NSUInteger size, MTLResourceOpt
     id<MTLBuffer> result = [model.device newBufferWithLength:size options:mode];
     if (!result) [NSException raise:@"Qwen3-ASR" format:@"failed to allocate audio workspace"];
     return result;
-}
-
-static void complete(id<MTLCommandBuffer> command, id<MTLBlitCommandEncoder> blit) {
-    if (!blit) [NSException raise:@"Qwen3-ASR" format:@"failed to create audio blit encoder"];
-    [blit endEncoding];
-    [command commit];
-    [command waitUntilCompleted];
-    if (command.status != MTLCommandBufferStatusCompleted)
-        [NSException raise:@"Qwen3-ASR" format:@"audio blit failed: %@", command.error];
 }
 
 static NSUInteger audio_rows(NSUInteger frames) {

@@ -42,7 +42,6 @@ use crate::{
 pub(crate) use observation::Command as ObservationCommand;
 
 pub(crate) struct Host {
-    tokenizer: Tokenizer,
     backend: Backend,
     observation: observation::Buffers,
 }
@@ -85,7 +84,7 @@ pub(crate) fn ensure_host_with(
         let check =
             |host: &mut Host, cases: &[reference::Case], phase: &mut dyn FnMut(&'static str)| {
                 phase("self_check");
-                check_cases(&host.tokenizer, cases, |request| {
+                check_cases(Tokenizer::pinned(), cases, |request| {
                     host.backend.transcribe(request, None)
                 })
             };
@@ -188,12 +187,6 @@ impl Host {
         let preparation = catalog_disk::catalog_preparation_lock(&state.runtime, &entry.id);
         let preparing = catalog_disk::hold_preparation(&preparation);
         let source = &assemble_source_package(entry, backend, &state.model_cache, digests)?;
-        let read = |name| {
-            let path = source.join(name);
-            fs::read(&path).map_err(|error| io_to_load_error("read", &path, &error))
-        };
-        let tokenizer = Tokenizer::from_pinned_bytes(&read("vocab.json")?, &read("merges.txt")?)
-            .map_err(|error| artifact_invalid_error(error.to_string()))?;
         let cache = state.model_cache.root().join(QWEN_ASR_DERIVED);
         let backend = if backend.backend == "metal" {
             #[cfg(target_os = "macos")]
@@ -298,7 +291,6 @@ impl Host {
             Backend::Worker(worker, loaded)
         };
         Ok(Self {
-            tokenizer,
             backend,
             observation: observation::Buffers::default(),
         })
@@ -306,12 +298,7 @@ impl Host {
 
     #[cfg(all(test, unix))]
     pub(crate) fn worker_for_test(worker: WorkerEngine, loaded: LoadedModel) -> Self {
-        let tokenizer = Tokenizer::from_pinned_bytes(
-            include_bytes!("../../../../synapse-speech/assets/qwen3-asr/vocab.json"),
-            include_bytes!("../../../../synapse-speech/assets/qwen3-asr/merges.txt"),
-        );
         Self {
-            tokenizer: tokenizer.unwrap(),
             backend: Backend::Worker(worker, loaded),
             observation: observation::Buffers::default(),
         }
@@ -324,14 +311,19 @@ impl Host {
         language: Option<&str>,
         lane: &str,
     ) -> Result<qwen::ParsedTranscript, WireOperationError> {
-        transcribe_samples(samples_16khz, terms, language, &self.tokenizer, |request| {
-            self.backend.transcribe(request, Some(lane))
-        })
+        transcribe_samples(
+            samples_16khz,
+            terms,
+            language,
+            Tokenizer::pinned(),
+            |request| self.backend.transcribe(request, Some(lane)),
+        )
     }
 
     fn measure(&mut self) -> Option<Duration> {
         let samples = transcribe_self_check::measurement_pcm();
-        let token = *self.tokenizer.encode(" the").ok()?.first()?;
+        let tokenizer = Tokenizer::pinned();
+        let token = *tokenizer.encode(" the").ok()?.first()?;
         // Repeated audio can make free decoding loop. A minute of speech costs
         // about 200 generated tokens, so keep the decoder work reproducible.
         let ids = [token; 200];
@@ -339,8 +331,7 @@ impl Host {
             let features = Frontend::new()
                 .process_samples(&samples)
                 .map_err(|error| artifact_invalid_error(error.to_string()))?;
-            let prompt = self
-                .tokenizer
+            let prompt = tokenizer
                 .render(PromptRequest {
                     terms: &[],
                     prompt: None,

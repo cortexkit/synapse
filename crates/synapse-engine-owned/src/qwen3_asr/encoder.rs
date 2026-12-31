@@ -7,7 +7,12 @@ use std::{
 use anyhow::{ensure, Result};
 use synapse_core::{AsrEngineError, AsrProgress, ASR_ENCODER_WIDTH, ASR_MEL_BINS};
 
-use super::{encoder_group_complete, model::HalfPackage, ENCODER_LAYERS};
+use super::{
+    encoder_group_complete,
+    model::HalfPackage,
+    weights::{copy_weights, WeightCopy},
+    ENCODER_LAYERS,
+};
 
 /// The frames of one convolution window.
 const CONVOLUTION_FRAMES: usize = 100;
@@ -21,21 +26,24 @@ pub(super) struct MetalEncoder(Handle);
 impl MetalEncoder {
     pub(super) fn load(path: &Path) -> Result<Self> {
         let model = Handle::new(unsafe { synapse_asr_encoder_new() })?;
-        let mut package = HalfPackage::open(path)?;
-        let mut buffer = Vec::new();
+        let package = HalfPackage::open(path)?;
+        let mut copies = Vec::new();
         visit_weights(|name, dims| {
-            package.read(&format!("thinker.audio_tower.{name}"), dims, &mut buffer)?;
+            let (start, size) = package.range(&format!("thinker.audio_tower.{name}"), dims)?;
             let name = CString::new(name)?;
-            check(unsafe {
-                synapse_asr_encoder_weight(
-                    model.ptr(),
-                    name.as_ptr(),
-                    buffer.as_ptr(),
-                    dims.as_ptr(),
-                    dims.len(),
-                )
-            })
+            let target = unsafe {
+                synapse_asr_encoder_weight(model.ptr(), name.as_ptr(), dims.as_ptr(), dims.len())
+            };
+            ensure!(!target.is_null(), "{}", error());
+            copies.push(WeightCopy {
+                file: package.file(),
+                start,
+                size,
+                target,
+            });
+            Ok(())
         })?;
+        copy_weights(&copies)?;
         Ok(Self(model))
     }
 
@@ -180,10 +188,9 @@ unsafe extern "C" {
     fn synapse_asr_encoder_weight(
         raw: *mut c_void,
         name: *const c_char,
-        bytes: *const u8,
         dims: *const u32,
         rank: usize,
-    ) -> i32;
+    ) -> *mut c_void;
     fn synapse_asr_encoder_weight_bytes(raw: *mut c_void) -> u64;
     fn synapse_asr_encoder_device_bytes() -> u64;
     fn synapse_asr_encoder_begin(

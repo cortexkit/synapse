@@ -3,8 +3,11 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokenizers::{
-    decoders::byte_level::ByteLevel, models::bpe::BPE, normalizers::unicode::NFC,
-    pre_tokenizers::PreTokenizerWrapper, AddedToken,
+    decoders::byte_level::ByteLevel,
+    models::bpe::{Vocab, BPE},
+    normalizers::unicode::NFC,
+    pre_tokenizers::PreTokenizerWrapper,
+    AddedToken,
 };
 
 use crate::{Error, Result};
@@ -55,7 +58,7 @@ impl Tokenizer {
                 ));
             }
         }
-        let vocab: serde_json::Value =
+        let vocab: Vocab =
             serde_json::from_slice(vocab).map_err(|e| Error::InvalidTokenizer(e.to_string()))?;
         let merges = std::str::from_utf8(merges)
             .map_err(|e| Error::InvalidTokenizer(e.to_string()))?
@@ -69,11 +72,9 @@ impl Tokenizer {
                 Ok((a.to_owned(), b.to_owned()))
             })
             .collect::<Result<Vec<_>>>()?;
-        let model_json = serde_json::to_vec(&serde_json::json!({
-            "type": "BPE", "vocab": vocab, "merges": merges,
-        }))
-        .map_err(|e| Error::InvalidTokenizer(e.to_string()))?;
-        let model: BPE = serde_json::from_slice(&model_json)
+        let model = BPE::builder()
+            .vocab_and_merges(vocab, merges)
+            .build()
             .map_err(|e| Error::InvalidTokenizer(e.to_string()))?;
         // qwen-asr 0.0.6 loads AutoProcessor with fix_mistral_regex=True.
         // Its patched, case-aware split differs from plain Qwen2 (e.g. YouTube).

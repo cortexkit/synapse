@@ -22,7 +22,7 @@ typedef struct {
     uint32_t capacity, batch_capacity, prompt_length;
 } AsrRequestDimensions;
 
-// Match the upload order in model.rs. Each layer has seven Q8 projections
+// Match the order of the weights in model.rs. Each layer has seven Q8 projections
 // followed by four f16 norms; final norm, head and embedding follow all layers.
 enum {
     Q, K, V, O, GATE, UP, DOWN, INPUT_NORM, POST_NORM, Q_NORM, K_NORM, LAYER_WEIGHTS
@@ -128,26 +128,22 @@ static BOOL complete(id<MTLCommandBuffer> command) {
     return YES;
 }
 
-int synapse_qwen3_asr_upload(void *raw, size_t total, size_t offset, const uint8_t *bytes, size_t size) {
+// Adds the private buffer of the next weight. The model keeps it alive.
+void *synapse_qwen3_asr_weight(void *raw, size_t size) {
     @autoreleasepool {
         @try {
             AsrWeights *model = (__bridge AsrWeights *)raw;
-            if (offset == 0) {
-                id<MTLBuffer> weight = [model->device newBufferWithLength:total options:MTLResourceStorageModePrivate];
-                if (weight == nil) return fail(@"failed to allocate Qwen3-ASR Metal tensor");
-                [model->weights addObject:weight];
-                model->weight_bytes += weight.allocatedSize;
+            id<MTLBuffer> weight = [model->device newBufferWithLength:size options:MTLResourceStorageModePrivate];
+            if (weight == nil) {
+                fail(@"failed to allocate Qwen3-ASR Metal tensor");
+                return NULL;
             }
-            id<MTLBuffer> weight = model->weights.lastObject;
-            id<MTLBuffer> staging = [model->device newBufferWithBytes:bytes length:size options:MTLResourceStorageModeShared];
-            id<MTLCommandBuffer> command = [model->queue commandBuffer];
-            id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
-            if (staging == nil || blit == nil) return fail(@"failed to stage Qwen3-ASR Metal tensor");
-            [blit copyFromBuffer:staging sourceOffset:0 toBuffer:weight destinationOffset:offset size:size];
-            [blit endEncoding];
-            return complete(command) ? 0 : -1;
+            [model->weights addObject:weight];
+            model->weight_bytes += weight.allocatedSize;
+            return (__bridge void *)weight;
         } @catch (NSException *exception) {
-            return fail(exception.reason);
+            fail(exception.reason);
+            return NULL;
         }
     }
 }

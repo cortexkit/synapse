@@ -3,8 +3,9 @@
 
 use std::{
     collections::BTreeMap,
+    ffi::c_void,
     fs::{self, File},
-    io::{Read, Seek, SeekFrom},
+    io::Read,
     path::Path,
 };
 
@@ -13,11 +14,12 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use synapse_quant::q8asr::VerifiedAsrArtifacts;
 
+use super::weights::{copy_weights, WeightCopy};
+
 const HEAD: &str = "thinker.lm_head.weight";
 const EMBEDDINGS: &str = "thinker.model.embed_tokens.weight";
 const CONFIG: &str = "config.json";
 const GENERATION: &str = "generation_config.json";
-const TRANSFER_BYTES: usize = 8 * 1024 * 1024;
 
 #[repr(C)]
 #[derive(Deserialize)]
@@ -192,7 +194,8 @@ impl HalfPackage {
         })
     }
 
-    fn range(&self, name: &str, shape: &[u32]) -> Result<(u64, u64)> {
+    /// Where a tensor starts in the file, and its size in bytes.
+    pub(super) fn range(&self, name: &str, shape: &[u32]) -> Result<(u64, u64)> {
         let tensor = self
             .tensors
             .get(name)
@@ -209,34 +212,9 @@ impl HalfPackage {
         Ok((self.data_start + start, size))
     }
 
-    pub(super) fn read(&mut self, name: &str, shape: &[u32], bytes: &mut Vec<u8>) -> Result<()> {
-        let (start, size) = self.range(name, shape)?;
-        bytes.resize(usize::try_from(size)?, 0);
-        self.file.seek(SeekFrom::Start(start))?;
-        self.file.read_exact(bytes)?;
-        Ok(())
+    pub(super) fn file(&self) -> &File {
+        &self.file
     }
-}
-
-// The uploads are synchronous; neither the loader nor Metal keeps a reference
-// to this reusable transfer window after a call returns.
-fn stream(
-    file: &mut File,
-    start: u64,
-    size: u64,
-    scratch: &mut [u8],
-    upload: &mut impl FnMut(usize, usize, &[u8]) -> Result<()>,
-) -> Result<()> {
-    file.seek(SeekFrom::Start(start))?;
-    let size = usize::try_from(size)?;
-    let mut offset = 0;
-    while offset < size {
-        let bytes = &mut scratch[..(size - offset).min(TRANSFER_BYTES)];
-        file.read_exact(bytes)?;
-        upload(size, offset, bytes)?;
-        offset += bytes.len();
-    }
-    Ok(())
 }
 
 fn head_name(tied: bool, name: &str) -> Result<&'static str> {
@@ -264,13 +242,15 @@ fn q8_size(tensor: &Q8Tensor, name: &str, shape: [u32; 2], offset: u64) -> Resul
     Ok(size)
 }
 
-pub(super) fn upload_decoder(
+/// Fill the decoder's weights. `allocate` gives the private GPU buffer of the
+/// next one, in the order in which the native model numbers them.
+pub(super) fn load_decoder(
     config: &Config,
     artifacts: &VerifiedAsrArtifacts,
-    mut upload: impl FnMut(usize, usize, &[u8]) -> Result<()>,
+    mut allocate: impl FnMut(usize) -> Result<*mut c_void>,
 ) -> Result<()> {
-    let mut q8 = File::open(&artifacts.q8.object_path)?;
-    let mut half = HalfPackage::open(&artifacts.f16_path)?;
+    let q8 = File::open(&artifacts.q8.object_path)?;
+    let half = HalfPackage::open(&artifacts.f16_path)?;
     let lineage: Lineage = serde_json::from_reader(File::open(&artifacts.q8.metadata_path)?)?;
     let d = &config.dims;
     ensure!(
@@ -286,7 +266,16 @@ pub(super) fn upload_decoder(
     let kv_width = d.kv_heads * d.head_dim;
     let hidden = d.hidden;
     let mlp = d.intermediate;
-    let mut scratch = vec![0; TRANSFER_BYTES];
+    let mut copies = Vec::new();
+    let mut add = |file, start, size| -> Result<()> {
+        copies.push(WeightCopy {
+            file,
+            start,
+            size,
+            target: allocate(usize::try_from(size)?)?,
+        });
+        Ok(())
+    };
     for i in 0..d.layers {
         let prefix = format!("thinker.model.layers.{i}");
         // Validate the canonical serialized order as well as shapes and byte
@@ -307,7 +296,7 @@ pub(super) fn upload_decoder(
                 shape,
                 offset,
             )?;
-            stream(&mut q8, offset, size, &mut scratch, &mut upload)?;
+            add(&q8, offset, size)?;
             offset += size;
         }
         for (suffix, width) in [
@@ -317,7 +306,7 @@ pub(super) fn upload_decoder(
             ("self_attn.k_norm.weight", d.head_dim),
         ] {
             let (start, size) = half.range(&format!("{prefix}.{suffix}"), &[width])?;
-            stream(&mut half.file, start, size, &mut scratch, &mut upload)?;
+            add(half.file(), start, size)?;
         }
     }
     let head = inventory.next().context("missing ASR output head")?;
@@ -328,13 +317,13 @@ pub(super) fn upload_decoder(
         "invalid ASR Q8_0 object size"
     );
     let (start, size) = half.range("thinker.model.norm.weight", &[hidden])?;
-    stream(&mut half.file, start, size, &mut scratch, &mut upload)?;
-    stream(&mut q8, offset, head_size, &mut scratch, &mut upload)?;
+    add(half.file(), start, size)?;
+    add(&q8, offset, head_size)?;
     // Keep f16 embeddings only to look up inputs. For an untied model this
     // matrix is separate from the head; for a tied model, the head still uses Q8.
     let (start, size) = half.range(EMBEDDINGS, &[d.vocab, hidden])?;
-    stream(&mut half.file, start, size, &mut scratch, &mut upload)?;
-    Ok(())
+    add(half.file(), start, size)?;
+    copy_weights(&copies)
 }
 
 #[cfg(test)]

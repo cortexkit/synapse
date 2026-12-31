@@ -116,8 +116,7 @@ impl Host {
                     ));
                 }
                 let terms = terms.iter().map(String::as_str).collect::<Vec<_>>();
-                let prompt = self
-                    .tokenizer
+                let prompt = qwen::Tokenizer::pinned()
                     .render(qwen::PromptRequest {
                         terms: &terms,
                         prompt: None,
@@ -230,7 +229,7 @@ impl Host {
                         return Err(super::decode_limit());
                     }
                     Some(
-                        self.tokenizer
+                        synapse_speech::qwen::Tokenizer::pinned()
                             .parse(&tokens.ids, None)
                             .map_err(|_| fail("invalid direct ASR text"))?
                             .text,

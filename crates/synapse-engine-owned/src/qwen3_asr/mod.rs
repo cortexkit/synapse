@@ -14,6 +14,8 @@ mod engine;
 mod metal;
 #[cfg(target_os = "macos")]
 mod model;
+#[cfg(target_os = "macos")]
+mod weights;
 
 #[cfg(target_os = "macos")]
 pub use engine::{MetalAsrEngine, MetalAsrStageTiming};
