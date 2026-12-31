@@ -15,6 +15,9 @@ use super::{
 };
 
 static LIBRARY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/qwen3_asr.metallib"));
+/// Empty when it was built without a Metal 4 compiler.
+static TENSOR_LIBRARY: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/qwen3_asr_tensor.metallib"));
 
 /// Resident Metal decoder. The model keeps its private weights but no per-length
 /// buffers, host embeddings, or host copy of any projection matrix.
@@ -48,6 +51,7 @@ impl RequestDimensions {
     fn new(capacity: usize, prompt_length: usize) -> Result<Self> {
         Ok(Self {
             capacity: u32::try_from(capacity)?,
+            // prefill_tensor.metal relies on the power of two.
             batch_capacity: prompt_length.min(PREFILL_CHUNK).next_power_of_two() as u32,
             prompt_length: u32::try_from(prompt_length)?,
         })
@@ -66,7 +70,13 @@ impl MetalDecoder {
         let host_rss_before_bytes = rss()?;
         let config = Config::load(config_directory)?;
         let gpu = Handle::new(unsafe {
-            synapse_qwen3_asr_load(&config.dims, LIBRARY.as_ptr(), LIBRARY.len())
+            synapse_qwen3_asr_load(
+                &config.dims,
+                LIBRARY.as_ptr(),
+                LIBRARY.len(),
+                TENSOR_LIBRARY.as_ptr(),
+                TENSOR_LIBRARY.len(),
+            )
         })?;
         model::load_decoder(&config, artifacts, |size| {
             let weight = unsafe { synapse_qwen3_asr_weight(gpu.ptr(), size) };
@@ -292,8 +302,13 @@ fn last_error() -> anyhow::Error {
 }
 
 unsafe extern "C" {
-    fn synapse_qwen3_asr_load(d: *const Dimensions, library: *const u8, size: usize)
-        -> *mut c_void;
+    fn synapse_qwen3_asr_load(
+        d: *const Dimensions,
+        library: *const u8,
+        size: usize,
+        tensor_library: *const u8,
+        tensor_size: usize,
+    ) -> *mut c_void;
     fn synapse_qwen3_asr_weight(raw: *mut c_void, size: usize) -> *mut c_void;
     fn synapse_qwen3_asr_create_request(
         raw: *mut c_void,

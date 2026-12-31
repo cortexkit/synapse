@@ -9,6 +9,7 @@
 #define ASR_BATCH 512
 #define ASR_MATVEC_BATCH 16
 #define ASR_PROJECTION_ROWS 32
+#define ASR_TENSOR_ROWS 64
 #define ASR_PROJECTION_COLS 64
 #define ASR_PROJECTION_THREADS 128
 #define ASR_NORM_THREADS 256
@@ -39,6 +40,7 @@ enum {
     NSMutableArray<id<MTLBuffer>> *weights;
     id<MTLComputePipelineState> rms, qkv, qk, attention_partial, attention_combine;
     id<MTLComputePipelineState> projection, prefill, residual, mlp, head, gather;
+    uint32_t prefill_rows;
     uint64_t weight_bytes, device_bytes_before;
 }
 @end
@@ -75,7 +77,25 @@ uint64_t synapse_qwen3_asr_rss(void) {
     return info.resident_size;
 }
 
-void *synapse_qwen3_asr_load(const AsrDimensions *dimensions, const uint8_t *library_bytes, size_t length) {
+// From the M5 on, GPUs have matrix units of their own (family Apple10, which the
+// SDK of an older Xcode doesn't name). Everywhere else, and whenever Metal
+// refuses the library, the kernel from decoder.metal stays.
+static void use_matrix_units(AsrWeights *model, const uint8_t *library_bytes, size_t length) {
+    if (length == 0 || ![model->device supportsFamily:(MTLGPUFamily)1010]) return;
+    if (@available(macOS 26.0, *)) {
+        dispatch_data_t data = dispatch_data_create(library_bytes, length, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+        id<MTLLibrary> library = [model->device newLibraryWithData:data error:NULL];
+        id<MTLFunction> function = [library newFunctionWithName:@"asr_prefill_project"];
+        if (function == nil) return;
+        id<MTLComputePipelineState> kernel = [model->device newComputePipelineStateWithFunction:function error:NULL];
+        if (kernel == nil || kernel.maxTotalThreadsPerThreadgroup < ASR_PROJECTION_THREADS) return;
+        model->prefill = kernel;
+        model->prefill_rows = ASR_TENSOR_ROWS;
+    }
+}
+
+void *synapse_qwen3_asr_load(const AsrDimensions *dimensions, const uint8_t *library_bytes, size_t length,
+                           const uint8_t *tensor_bytes, size_t tensor_length) {
     @autoreleasepool {
         @try {
             AsrWeights *model = [AsrWeights new];
@@ -113,6 +133,8 @@ void *synapse_qwen3_asr_load(const AsrDimensions *dimensions, const uint8_t *lib
                     return NULL;
                 }
             }
+            model->prefill_rows = ASR_PROJECTION_ROWS;
+            use_matrix_units(model, tensor_bytes, tensor_length);
             return (__bridge_retained void *)model;
         } @catch (NSException *exception) {
             fail(exception.reason);
@@ -325,7 +347,7 @@ static void prefill_project(id<MTLCommandBuffer> command, AsrRequest *r, id<MTLB
     uint32_t config[] = {input_width, output_width, batch, mode, r->model->d.head_dim, r->capacity, r->position};
     [e setBytes:config length:sizeof(config) atIndex:5];
     MTLSize groups = MTLSizeMake((output_width + ASR_PROJECTION_COLS - 1) / ASR_PROJECTION_COLS,
-                                 (batch + ASR_PROJECTION_ROWS - 1) / ASR_PROJECTION_ROWS, 1);
+                                 (batch + r->model->prefill_rows - 1) / r->model->prefill_rows, 1);
     [e dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(ASR_PROJECTION_THREADS, 1, 1)];
     [e endEncoding];
 }

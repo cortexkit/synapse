@@ -11,6 +11,7 @@ fn main() {
         "src/qwen3_asr/decoder.metal",
         "src/qwen3_asr/attention.metal.h",
         "src/qwen3_asr/prefill.metal.h",
+        "src/qwen3_asr/prefill_tensor.metal",
     ] {
         println!("cargo:rerun-if-changed={source}");
     }
@@ -61,8 +62,8 @@ fn build_qwen3_asr() {
         .compile("synapse_qwen3_asr_metal");
 
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
+    let tensor_library = out.join("qwen3_asr_tensor.metallib");
     let library = out.join("qwen3_asr.metallib");
-    let air = out.join("qwen3_asr.air");
     let has_metal = Command::new("xcrun")
         .args(["--find", "metal"])
         .output()
@@ -72,34 +73,69 @@ fn build_qwen3_asr() {
         // An empty library makes only the explicit ASR decoder refuse loading.
         println!("cargo:warning=Metal compiler not found; Qwen3-ASR Metal decoder unavailable");
         std::fs::write(library, []).expect("write unavailable Qwen3-ASR metallib marker");
+        std::fs::write(tensor_library, []).expect("write unavailable tensor metallib marker");
         return;
     }
     assert!(
-        Command::new("xcrun")
-            .args([
-                "-sdk",
-                "macosx",
-                "metal",
-                "-fno-fast-math",
-                "-c",
-                "src/qwen3_asr/decoder.metal",
-                "-o"
-            ])
-            .arg(&air)
-            .status()
-            .expect("run Metal compiler")
-            .success(),
+        compile_metal("decoder.metal", &["-fno-fast-math"], None, &library),
         "compile Qwen3-ASR Metal kernels"
     );
-    assert!(
-        Command::new("xcrun")
-            .args(["-sdk", "macosx", "metallib"])
+
+    // Metal 4 needs Xcode 26, while the default one can be older. The variable
+    // names an Xcode that has it, and then a failure ends the build: without
+    // this library the engine works on every Mac, but slower on an M5.
+    println!("cargo:rerun-if-env-changed=SYNAPSE_METAL4_DEVELOPER_DIR");
+    let metal4 = std::env::var("SYNAPSE_METAL4_DEVELOPER_DIR").ok();
+    let flags = [
+        "-fno-fast-math",
+        "-std=metal4.0",
+        "-mmacosx-version-min=26.0",
+    ];
+    if !compile_metal(
+        "prefill_tensor.metal",
+        &flags,
+        metal4.as_deref(),
+        &tensor_library,
+    ) {
+        assert!(metal4.is_none(), "compile the Metal 4 kernel of Qwen3-ASR");
+        println!("cargo:warning=no Metal 4 compiler; Qwen3-ASR won't use an M5's matrix units");
+        std::fs::write(tensor_library, []).expect("write unavailable tensor metallib marker");
+    }
+}
+
+/// Compile one file of `src/qwen3_asr` into a Metal library of its own.
+fn compile_metal(
+    source: &str,
+    flags: &[&str],
+    developer_dir: Option<&str>,
+    library: &std::path::Path,
+) -> bool {
+    let xcrun = || {
+        let mut command = std::process::Command::new("xcrun");
+        if let Some(directory) = developer_dir {
+            command.env("DEVELOPER_DIR", directory);
+        }
+        command.args(["-sdk", "macosx"]);
+        command
+    };
+    let air = library.with_extension("air");
+    let compiled = xcrun()
+        .arg("metal")
+        .args(flags)
+        .arg("-c")
+        .arg(format!("src/qwen3_asr/{source}"))
+        .arg("-o")
+        .arg(&air)
+        .status()
+        .expect("run Metal compiler")
+        .success();
+    compiled
+        && xcrun()
+            .arg("metallib")
             .arg(air)
             .arg("-o")
             .arg(library)
             .status()
             .expect("run metallib linker")
-            .success(),
-        "link Qwen3-ASR metallib"
-    );
+            .success()
 }

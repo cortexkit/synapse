@@ -49,6 +49,9 @@ jobs:
   # hosted Mac has the full Xcode that the Metal compiler needs.
   macos-checks:
     runs-on: macos-15
+    env:
+      # One kernel needs Metal 4, which the image's default Xcode doesn't have.
+      SYNAPSE_METAL4_DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
         with:
