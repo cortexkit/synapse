@@ -32,7 +32,7 @@ mod tests {
 
     #[test]
     fn page_repeat_recorded_ocr_loops() {
-        // Distinct loop excerpts from the PaddleOCR-VL and GLM-OCR recordings.
+        // Distinct loop excerpts from the recordings of two page-reading models.
         let pieces = [
             r" \text{_____} \\",
             r" \text{草} \\",

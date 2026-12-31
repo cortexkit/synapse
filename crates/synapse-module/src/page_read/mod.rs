@@ -205,7 +205,7 @@ async fn read(
                 deadline,
             },
         )?;
-        let (text, empty) = dialect::project(task, entry.id == "paddleocr-vl-1.8", &output.text);
+        let (text, empty) = dialect::project(task, &output.text);
         call_state
             .runtime
             .activity_telemetry

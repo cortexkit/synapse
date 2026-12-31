@@ -2,16 +2,17 @@ use std::fmt::Write;
 
 use super::Task;
 
-pub(super) fn project(task: Task, paddle: bool, text: &str) -> (String, bool) {
+/// PaddleOCR-VL's answer as callers get it, and whether it says that there is
+/// nothing to read.
+pub(super) fn project(task: Task, text: &str) -> (String, bool) {
     let trimmed = text.trim();
-    if trimmed.is_empty() || trimmed == "[Non-Text]" {
+    if trimmed.is_empty() {
         return (String::new(), true);
     }
     let output = match task {
-        Task::Table if paddle => paddle_table(trimmed),
+        Task::Table => table(trimmed),
         Task::Formula => formula(trimmed).to_owned(),
-        // GLM-OCR begins every answer with a line break.
-        _ => trimmed.to_owned(),
+        Task::Text => trimmed.to_owned(),
     };
     let empty = output.trim().is_empty();
     (output, empty)
@@ -83,7 +84,7 @@ struct Cell<'a> {
     text: &'a str,
 }
 
-fn paddle_table(text: &str) -> String {
+fn table(text: &str) -> String {
     let rows = rows(text);
     let mut grid: Vec<Vec<usize>> = Vec::new();
     let mut cells: Vec<Cell<'_>> = Vec::new();

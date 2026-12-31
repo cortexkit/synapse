@@ -2,34 +2,24 @@ use super::*;
 
 #[test]
 fn page_read_dialects_preserve_text_and_table_spans() {
-    let table = |s: &str| dialect::project(Task::Table, true, s).0;
+    let table = |s: &str| dialect::project(Task::Table, s).0;
     assert_eq!(table("<fcel>Zählbar bis<lcel><nl><fcel>Pos.<fcel>Betrag<nl><fcel>1<fcel>888,00 €<nl>"),
         "<table><tr><td colspan=\"2\">Zählbar bis</td></tr><tr><td>Pos.</td><td>Betrag</td></tr><tr><td>1</td><td>888,00 €</td></tr></table>");
     assert_eq!(table("<fcel><3 & 4<lcel><ecel><nl><ucel><xcel><fcel>last"),
         "<table><tr><td colspan=\"2\" rowspan=\"2\">&lt;3 &amp; 4</td><td></td></tr><tr><td>last</td></tr></table>");
     assert_eq!(table("<fcel>left<lcel><nl><fcel>still here<ucel><nl><xcel>stray"),
         "<table><tr><td>left</td><td></td></tr><tr><td>still here</td><td></td></tr><tr><td>stray</td></tr></table>");
-    let html = "<table><tr><td colspan=\"2\">13.7</td></tr></table>";
-    assert_eq!(
-        dialect::project(Task::Table, false, html),
-        (html.into(), false)
-    );
     for wrapper in ["$x+1$", "$$x+1$$", r"\(x+1\)", r"\[x+1\]"] {
         assert_eq!(
-            dialect::project(Task::Formula, false, wrapper),
+            dialect::project(Task::Formula, wrapper),
             ("x+1".into(), false)
         );
     }
     assert_eq!(
-        dialect::project(Task::Text, false, "\nKasım 2025\n\n1.365,00\n"),
+        dialect::project(Task::Text, "\nKasım 2025\n\n1.365,00\n"),
         ("Kasım 2025\n\n1.365,00".into(), false)
     );
-    for text in ["  \n", " [Non-Text]\n"] {
-        assert_eq!(
-            dialect::project(Task::Text, true, text),
-            (String::new(), true)
-        );
-    }
+    assert_eq!(dialect::project(Task::Text, "  \n"), (String::new(), true));
 }
 
 #[test]
@@ -118,7 +108,7 @@ async fn page_read_preview_filter_hides_even_installed_models() {
             "models.catalog",
         );
         let rows = catalog["models"].as_array().unwrap();
-        assert_eq!(rows.len(), if include_preview { 2 } else { 0 });
+        assert_eq!(rows.len(), usize::from(include_preview));
         if include_preview {
             assert!(rows.iter().all(|row| row["preview"] == true));
         }
