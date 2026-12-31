@@ -1886,6 +1886,8 @@ async fn inference_granted_its_permit_after_its_deadline_is_never_written() {
     let frames_before = ledger.lock().unwrap().inference_frames;
     let (request, raw) = embed_request(&serving, 1);
     let (grant, granted) = tokio::sync::oneshot::channel::<()>();
+    // On a busy computer, 50 real milliseconds can pass before the first poll.
+    tokio::time::pause();
     let deadline = tokio::time::Instant::now() + Duration::from_millis(50);
     let exchange = serving.channel.exchange_inference(
         &request,
@@ -1903,7 +1905,7 @@ async fn inference_granted_its_permit_after_its_deadline_is_never_written() {
         .await
         .is_err());
     assert!(serving.channel.stream.try_lock().is_err());
-    tokio::time::sleep_until(deadline + Duration::from_millis(20)).await;
+    tokio::time::advance(Duration::from_millis(70)).await;
     grant.send(()).unwrap();
     let answered = exchange.await;
     assert!(
