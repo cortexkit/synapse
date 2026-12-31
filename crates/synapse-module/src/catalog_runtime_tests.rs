@@ -1271,8 +1271,7 @@ async fn open_checks_are_repeated_with_growing_pauses() {
     assert_eq!(minutes, [10, 30, 70, 150, 270, 390, 400, 420]);
 }
 
-/// Two Metal lanes of the reranker share one install, but each has a check of
-/// its own: one that passed says nothing about the other.
+/// Metal lanes of the reranker share one install, but each has its own check.
 #[test]
 fn a_passed_lane_does_not_revalidate_the_lane_that_shares_its_install() {
     let (root, state) = isolated_catalog_state("revalidate-shared-install", true);
@@ -1283,6 +1282,7 @@ fn a_passed_lane_does_not_revalidate_the_lane_that_shares_its_install() {
         .unwrap();
     crate::catalog_lane_tests::install_record(&state, entry, "metal");
     let f16 = entry.backend("metal-f16").unwrap();
+    let f16v2 = entry.backend("metal-f16v2").unwrap();
     let selected = || {
         catalog_lanes_needing_revalidation(&state)
             .unwrap()
@@ -1290,16 +1290,21 @@ fn a_passed_lane_does_not_revalidate_the_lane_that_shares_its_install() {
             .map(|(entry, backend)| backend.lane_id(&entry.id))
             .collect::<Vec<_>>()
     };
+    for lane in [f16, f16v2] {
+        let (id, mut old_key) = catalog_self_check_key(&state, entry, lane).unwrap();
+        old_key["os_build"] = json!("previous-os-build");
+        let old_id = format!("{id}-previous-os-build");
+        let generation = catalog_check_generation(&state, &old_id, &old_key).unwrap();
+        assert!(catalog_complete_check(&state, &old_id, generation, "passed", None).unwrap());
+    }
+    assert_eq!(
+        selected(),
+        [f16.lane_id(&entry.id), f16v2.lane_id(&entry.id)]
+    );
     let (id, key) = catalog_self_check_key(&state, entry, f16).unwrap();
-    let mut old_key = key.clone();
-    old_key["os_build"] = json!("previous-os-build");
-    let old_id = format!("{id}-previous-os-build");
-    let generation = catalog_check_generation(&state, &old_id, &old_key).unwrap();
-    assert!(catalog_complete_check(&state, &old_id, generation, "passed", None).unwrap());
-    assert_eq!(selected(), [f16.lane_id(&entry.id)]);
     let generation = catalog_check_generation(&state, &id, &key).unwrap();
     assert!(catalog_complete_check(&state, &id, generation, "passed", None).unwrap());
-    assert!(selected().is_empty());
+    assert_eq!(selected(), [f16v2.lane_id(&entry.id)]);
     drop(state);
     fs::remove_dir_all(root).unwrap();
 }

@@ -74,6 +74,7 @@ pub(crate) struct MetalExecutionConfig {
     // Multiply ModernBERT's f16 weight projections in f16 instead of widening them
     // to f32. Off unless the lane opted in; see `ProjectionDtype`.
     f16_projections: bool,
+    f16_attention: bool,
 }
 
 impl MetalExecutionConfig {
@@ -86,6 +87,7 @@ impl MetalExecutionConfig {
             execution,
             package_root,
             f16_projections: false,
+            f16_attention: false,
         })
     }
 
@@ -96,6 +98,15 @@ impl MetalExecutionConfig {
 
     pub(crate) fn f16_projections(&self) -> bool {
         self.f16_projections
+    }
+
+    pub(crate) fn with_f16_attention(mut self, f16_attention: bool) -> Self {
+        self.f16_attention = f16_attention;
+        self
+    }
+
+    pub(crate) fn f16_attention(&self) -> bool {
+        self.f16_attention
     }
 
     fn package_path(&self, batch: usize, seq: usize) -> Option<PathBuf> {

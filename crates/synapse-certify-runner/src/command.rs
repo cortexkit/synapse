@@ -306,11 +306,22 @@ mod tests {
 
     #[test]
     fn a_variant_lane_is_a_model_of_its_own_backend_only() {
-        let model = "gte-reranker-modernbert-base-metal-f16";
-        let command = parse(&args(&["run", "--row", "metal-m5", "--model", model])).unwrap();
-        assert_eq!(command.model, model);
+        for model in [
+            "gte-reranker-modernbert-base-metal-f16",
+            "gte-reranker-modernbert-base-metal-f16v2",
+        ] {
+            let command = parse(&args(&["run", "--row", "metal-m5", "--model", model])).unwrap();
+            assert_eq!(command.model, model);
+            assert!(parse(&args(&[
+                "run",
+                "--row",
+                "cuda-linux-nvidia",
+                "--model",
+                model
+            ]))
+            .is_err());
+        }
         for (row, model) in [
-            ("cuda-linux-nvidia", model),
             ("metal-m5", "no-such-model"),
             ("no-such-row", "gte-modernbert-base"),
         ] {

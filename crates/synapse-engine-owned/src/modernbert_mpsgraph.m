@@ -222,16 +222,19 @@ static MPSGraphTensor *modernbert_attention_rows(
     MPSGraphTensor *value,
     MPSGraphTensor *mask,
     double attention_scale,
-    MPSDataType data_type
+    MPSDataType data_type,
+    int32_t f16_attention
 ) {
     if (@available(macOS 15.0, *)) {
         // One operation of MPSGraph for scale, mask, softmax and the product with the
         // values, so the graph never holds the [B,H,S,S] score table as a tensor of its
-        // own. It runs in f32; the context goes back to the graph's type.
-        MPSGraphTensor *context = [graph scaledDotProductAttentionWithQueryTensor:modernbert_cast(graph, query, MPSDataTypeFloat32)
-                                                                        keyTensor:modernbert_cast(graph, key, MPSDataTypeFloat32)
-                                                                      valueTensor:modernbert_cast(graph, value, MPSDataTypeFloat32)
-                                                                       maskTensor:mask
+        // own. The mask must match the inputs' precision, and the context goes
+        // back to the graph's type.
+        MPSDataType attention_type = f16_attention ? data_type : MPSDataTypeFloat32;
+        MPSGraphTensor *context = [graph scaledDotProductAttentionWithQueryTensor:modernbert_cast(graph, query, attention_type)
+                                                                        keyTensor:modernbert_cast(graph, key, attention_type)
+                                                                      valueTensor:modernbert_cast(graph, value, attention_type)
+                                                                       maskTensor:modernbert_cast(graph, mask, attention_type)
                                                                             scale:(float)attention_scale
                                                                              name:nil];
         return modernbert_cast(graph, context, data_type);
@@ -325,9 +328,10 @@ static NSString *modernbert_plan_key(
     uint64_t pattern,
     int32_t dtype,
     int32_t rerank,
-    int32_t f16_projections
+    int32_t f16_projections,
+    int32_t f16_attention
 ) {
-    return [NSString stringWithFormat:@"modernbert:%llu:%llu:%llu:%llu:%llu:%llu:%.9g:%llu:%d:%d:%d",
+    return [NSString stringWithFormat:@"modernbert:%llu:%llu:%llu:%llu:%llu:%llu:%.9g:%llu:%d:%d:%d:%d",
                                       (unsigned long long)batch,
                                       (unsigned long long)seq,
                                       (unsigned long long)hidden,
@@ -338,7 +342,8 @@ static NSString *modernbert_plan_key(
                                       (unsigned long long)pattern,
                                       dtype,
                                       rerank,
-                                      f16_projections];
+                                      f16_projections,
+                                      f16_attention];
 }
 
 static ModernBertPlan *modernbert_plan_new(
@@ -352,7 +357,8 @@ static ModernBertPlan *modernbert_plan_new(
     const ModernBertLayerParams *params,
     int32_t dtype,
     int32_t rerank,
-    int32_t f16_projections
+    int32_t f16_projections,
+    int32_t f16_attention
 ) {
     ModernBertPlan *plan = (ModernBertPlan *)calloc(1, sizeof(ModernBertPlan));
     if (plan == NULL) {
@@ -442,14 +448,14 @@ static ModernBertPlan *modernbert_plan_new(
         MPSGraphTensor *mask = sliding ? plan->local_mask_tensor : plan->full_mask_tensor;
         MPSGraphTensor *context;
         if (rows_at_a_time == seq) {
-            context = modernbert_attention_rows(plan->graph, query, key, value, mask, attention_scale, data_type);
+            context = modernbert_attention_rows(plan->graph, query, key, value, mask, attention_scale, data_type, f16_attention);
         } else {
             NSMutableArray<MPSGraphTensor *> *row_parts = [NSMutableArray array];
             for (uint64_t start = 0; start < seq; start += rows_at_a_time) {
                 const NSInteger count = (NSInteger)MIN(rows_at_a_time, seq - start);
                 MPSGraphTensor *query_rows = [plan->graph sliceTensor:query dimension:2 start:(NSInteger)start length:count name:nil];
                 MPSGraphTensor *mask_rows = sliding ? [plan->graph sliceTensor:mask dimension:2 start:(NSInteger)start length:count name:nil] : mask;
-                [row_parts addObject:modernbert_attention_rows(plan->graph, query_rows, key, value, mask_rows, attention_scale, data_type)];
+                [row_parts addObject:modernbert_attention_rows(plan->graph, query_rows, key, value, mask_rows, attention_scale, data_type, f16_attention)];
             }
             context = [plan->graph concatTensors:row_parts dimension:2 name:nil];
         }
@@ -513,13 +519,14 @@ static ModernBertPlan *modernbert_get_plan(
     const ModernBertLayerParams *params,
     int32_t dtype,
     int32_t rerank,
-    int32_t f16_projections
+    int32_t f16_projections,
+    int32_t f16_attention
 ) {
     uint64_t pattern = modernbert_attention_pattern(params, layer_count);
-    NSString *key = modernbert_plan_key(batch, seq, hidden, heads, intermediate, layer_count, epsilon, pattern, dtype, rerank, f16_projections);
+    NSString *key = modernbert_plan_key(batch, seq, hidden, heads, intermediate, layer_count, epsilon, pattern, dtype, rerank, f16_projections, f16_attention);
     ModernBertPlan *cached = synapse_mps_cached_plan(&context->runtime, key);
     if (cached != NULL) return cached;
-    ModernBertPlan *plan = modernbert_plan_new(batch, seq, hidden, heads, intermediate, layer_count, epsilon, params, dtype, rerank, f16_projections);
+    ModernBertPlan *plan = modernbert_plan_new(batch, seq, hidden, heads, intermediate, layer_count, epsilon, params, dtype, rerank, f16_projections, f16_attention);
     if (plan != NULL) {
         synapse_mps_cache_plan(&context->runtime, key, plan);
     }
@@ -651,6 +658,7 @@ int32_t synapse_modernbert_mps_forward(
     float classifier_bias,
     int32_t rerank,
     int32_t f16_projections,
+    int32_t f16_attention,
     const ModernBertLayerParams *params,
     void *output
 ) {
@@ -672,7 +680,7 @@ int32_t synapse_modernbert_mps_forward(
             const BOOL profile = modernbert_profile_enabled();
             const double call_started = modernbert_profile_now();
             const double plan_started = modernbert_profile_now();
-            ModernBertPlan *plan = modernbert_get_plan(context, batch, seq, hidden, heads, intermediate, layer_count, epsilon, params, dtype, rerank, f16_projections);
+            ModernBertPlan *plan = modernbert_get_plan(context, batch, seq, hidden, heads, intermediate, layer_count, epsilon, params, dtype, rerank, f16_projections, f16_attention);
             if (plan == NULL) {
                 return -3;
             }

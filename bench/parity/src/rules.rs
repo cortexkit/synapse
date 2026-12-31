@@ -125,12 +125,14 @@ pub fn stage_tensors(model: &Model, stage: &str) -> Result<Vec<String>> {
 
 pub fn fp32_tensors(model_slug: &str, model: &Model, lane: Lane) -> Result<Fp32Tensors> {
     Ok(match lane {
-        Lane::OwnedCuda | Lane::OwnedVulkan | Lane::OwnedMetal | Lane::OwnedMetalF16 => {
-            match storage_dtype(model_slug, lane) {
-                DType::F32 => Fp32Tensors::All(AllMarker::All),
-                DType::F16 => Fp32Tensors::List(vec![]),
-            }
-        }
+        Lane::OwnedCuda
+        | Lane::OwnedVulkan
+        | Lane::OwnedMetal
+        | Lane::OwnedMetalF16
+        | Lane::OwnedMetalF16Attention => match storage_dtype(model_slug, lane) {
+            DType::F32 => Fp32Tensors::All(AllMarker::All),
+            DType::F16 => Fp32Tensors::List(vec![]),
+        },
         Lane::AneDirect => {
             let mut set = BTreeSet::new();
             for stage in ane_cpu_stages(model) {
@@ -160,6 +162,7 @@ pub fn derived_profile(model_slug: &str, model: &Model, lane: Lane) -> Result<Pr
         lane,
         storage_dtype: storage,
         compute_dtype: storage,
+        fused_attention_dtype: (lane == Lane::OwnedMetalF16Attention).then_some(DType::F16),
         rerank_tolerance_class: tolerance_class(storage, storage, &fp32),
         fp32_tensors: fp32,
         conversion_rule: if lane.is_worker() { "v1" } else { "none" }.to_string(),

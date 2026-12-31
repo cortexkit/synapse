@@ -690,10 +690,9 @@ fn check_profiles(manifest: &Manifest) -> Result<()> {
             expected_ids.insert(profile_id(slug, lane));
         }
     }
-    expected_ids.insert(profile_id(
-        "gte-reranker-modernbert-base",
-        Lane::OwnedMetalF16,
-    ));
+    for lane in [Lane::OwnedMetalF16, Lane::OwnedMetalF16Attention] {
+        expected_ids.insert(profile_id("gte-reranker-modernbert-base", lane));
+    }
     let ids: BTreeSet<String> = manifest.profiles.keys().cloned().collect();
     if ids != expected_ids {
         return Err(perr!(

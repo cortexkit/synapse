@@ -158,7 +158,6 @@
         {
           "backend": "metal",
           "variant": "f16",
-          "preferred": true,
           "engine": "owned-metal",
           "profile": "gte-reranker-modernbert-base.owned-metal-f16",
           "family": "gte-modernbert",
@@ -167,6 +166,19 @@
           "attention_units": 67108864,
           "max_tokens": 8192,
           "fingerprint": "73d1b58a381d32fe38875d824b947b5f93312354db66e0e9ec9e7ac4dd30877f"
+        },
+        {
+          "backend": "metal",
+          "variant": "f16v2",
+          "preferred": true,
+          "engine": "owned-metal",
+          "profile": "gte-reranker-modernbert-base.owned-metal-f16v2",
+          "family": "gte-modernbert",
+          "dtype": "f16",
+          "execution": "explicit",
+          "attention_units": 67108864,
+          "max_tokens": 8192,
+          "fingerprint": "7a1907e3488b3a5a616ad658ade91798c745de59363962d14dbc09e0c93e0d5a"
         },
         {
           "backend": "cuda",

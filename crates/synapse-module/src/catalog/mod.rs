@@ -1455,6 +1455,20 @@ const FROZEN_ENTRIES: [FrozenEntry; 6] = [
                 dims: None,
             },
             FrozenBackend {
+                backend: "metal",
+                engine: "owned-metal",
+                profile: Some("gte-reranker-modernbert-base.owned-metal-f16v2"),
+                family: "gte-modernbert",
+                dtype: "f16",
+                execution: "explicit",
+                attention_units: Some(FROZEN_ATTENTION_UNITS),
+                max_tokens: Some(FROZEN_MAX_TOKENS),
+                max_duration_ms: None,
+                pooling: None,
+                normalize: None,
+                dims: None,
+            },
+            FrozenBackend {
                 backend: "cuda",
                 engine: "owned-cuda",
                 profile: Some("gte-reranker-modernbert-base.owned-cuda"),
@@ -1762,7 +1776,7 @@ pub(crate) fn validate_release(catalog: &Catalog) -> Result<(), CatalogError> {
                     .strip_prefix('-')
             });
             let preferred =
-                frozen_row.profile == Some("gte-reranker-modernbert-base.owned-metal-f16");
+                frozen_row.profile == Some("gte-reranker-modernbert-base.owned-metal-f16v2");
             let literals: [(&str, String, String); 13] = [
                 ("variant", show(variant), show(row.variant.as_deref())),
                 (
@@ -1846,12 +1860,16 @@ mod tests {
     #[test]
     fn metal_variants_have_exact_ids_shared_files_and_one_preferred_row() {
         let mut catalog = (*compiled_catalog().unwrap()).clone();
-        let id = "gte-reranker-modernbert-base-metal-f16";
+        let id = "gte-reranker-modernbert-base-metal-f16v2";
         let (entry, selector) = catalog.resolve_reserved(id).unwrap();
-        assert_eq!(selector, Some("metal-f16"));
+        assert_eq!(selector, Some("metal-f16v2"));
         let preferred = entry.backend(selector.unwrap()).unwrap();
         let legacy = entry.backend("metal").unwrap();
         assert_eq!(preferred.lane_id(&entry.id), id);
+        assert_eq!(
+            entry.backend("metal-f16").unwrap().lane_id(&entry.id),
+            "gte-reranker-modernbert-base-metal-f16"
+        );
         assert_eq!(
             legacy.lane_id(&entry.id),
             "gte-reranker-modernbert-base-metal"
@@ -1860,12 +1878,13 @@ mod tests {
             entry.backend_files(&legacy.backend),
             entry.backend_files(&preferred.backend)
         );
-        assert!(
+        assert_eq!(
             entry
                 .backends_in_preference_order()
                 .next()
                 .unwrap()
-                .preferred
+                .lane_id(&entry.id),
+            id
         );
 
         let entry = catalog
@@ -2713,13 +2732,13 @@ mod tests {
                 "qwen3-asr-1.7b"
             ]
         );
-        for id in [
-            "gte-modernbert-base",
-            "gte-reranker-modernbert-base",
-            "qwen3-embedding-0.6b",
+        for (id, lanes) in [
+            ("gte-modernbert-base", 4),
+            ("gte-reranker-modernbert-base", 5),
+            ("qwen3-embedding-0.6b", 4),
         ] {
             let entry = catalog.entry(id).unwrap();
-            assert_eq!(entry.backends.len(), 4, "{id}");
+            assert_eq!(entry.backends.len(), lanes, "{id}");
             let metal = entry.backend("metal").unwrap();
             assert_eq!(metal.engine, "owned-metal");
             assert_eq!(metal.attention_units, Some(67_108_864));
@@ -2786,7 +2805,7 @@ mod tests {
                 .iter()
                 .map(|entry| entry.backends.len())
                 .sum::<usize>(),
-            22
+            23
         );
         for entry in &catalog.models {
             for backend in &entry.backends {
@@ -2890,6 +2909,11 @@ mod tests {
                 "gte-reranker-modernbert-base",
                 "metal-f16",
                 "73d1b58a381d32fe38875d824b947b5f93312354db66e0e9ec9e7ac4dd30877f",
+            ),
+            (
+                "gte-reranker-modernbert-base",
+                "metal-f16v2",
+                "7a1907e3488b3a5a616ad658ade91798c745de59363962d14dbc09e0c93e0d5a",
             ),
             (
                 "gte-reranker-modernbert-base",

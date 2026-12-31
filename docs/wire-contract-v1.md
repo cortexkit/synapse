@@ -1027,9 +1027,10 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
     currently installed, runnable lane. Preview rows and their defaults require
     `include_preview: true` (`ck synapse models list --preview`).
   - `variant` (string) — present only on a catalog lane variant. On Apple GPUs,
-    the GTE ModernBERT rerank default is `gte-reranker-modernbert-base-metal-f16`
-    when installed. Request `gte-reranker-modernbert-base-metal` explicitly for
-    the original f32 lane. CUDA and Vulkan use
+    the GTE ModernBERT rerank default is `gte-reranker-modernbert-base-metal-f16v2`
+    when installed. Request `gte-reranker-modernbert-base-metal-f16` to keep
+    32-bit attention, or `gte-reranker-modernbert-base-metal` for the original
+    32-bit lane. CUDA and Vulkan use
     `gte-reranker-modernbert-base-cuda` and `gte-reranker-modernbert-base-vulkan`.
   - `experimental` — `true` when the [hardware test registry](../bench/parity/machines.json)
     has no entry for the lane's engine on the module's OS and CPU architecture;

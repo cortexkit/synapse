@@ -130,7 +130,8 @@ use synapse_core::{
 use synapse_engine_owned::{
     engine_identity_with_projections, release_freed_memory, ModelFamily as OwnedFamily, OwnedDType,
     OwnedMetalEmbedEngine, ProjectionDtype, TokenizerPolicy as OwnedTokenizerPolicy,
-    DEFAULT_ATTENTION_UNITS as OWNED_DEFAULT_ATTENTION_UNITS, PROJECTION_DTYPE_CONFIG_KEY,
+    DEFAULT_ATTENTION_UNITS as OWNED_DEFAULT_ATTENTION_UNITS, FUSED_ATTENTION_DTYPE_CONFIG_KEY,
+    PROJECTION_DTYPE_CONFIG_KEY,
 };
 use thiserror::Error;
 use tokio::sync::{Notify, Semaphore};

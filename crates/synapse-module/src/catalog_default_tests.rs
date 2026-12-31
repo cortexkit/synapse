@@ -5,6 +5,7 @@ use crate::*;
 
 const GTE_EMBED: &str = "gte-modernbert-base";
 const GTE_RERANK: &str = "gte-reranker-modernbert-base";
+const GTE_RERANK_METAL_DEFAULT: &str = "gte-reranker-modernbert-base-metal-f16v2";
 const QWEN_EMBED: &str = "qwen3-embedding-0.6b";
 const QWEN_RERANK: &str = "qwen3-reranker-0.6b";
 
@@ -193,7 +194,7 @@ async fn models_list_marks_only_the_selected_lane_for_each_task() {
     }
     let reply: Value = serde_json::from_str(&list(state.clone()).await).unwrap();
     let rows = reply["result"]["models"].as_array().expect("model rows");
-    assert_eq!(rows.len(), 6);
+    assert_eq!(rows.len(), 7);
     assert_eq!(
         rows.iter()
             .filter(|row| row.get("default_for_task").is_some())
@@ -202,7 +203,7 @@ async fn models_list_marks_only_the_selected_lane_for_each_task() {
     );
     for (task, expected) in [
         (ModelTask::Embed, "qwen3-embedding-0.6b-metal"),
-        (ModelTask::Rerank, "gte-reranker-modernbert-base-metal-f16"),
+        (ModelTask::Rerank, GTE_RERANK_METAL_DEFAULT),
     ] {
         let (entry, backend) = select_catalog_lane(&state, None, task, None, None).unwrap();
         assert_eq!(backend.lane_id(&entry.id), expected);
@@ -237,7 +238,7 @@ async fn models_list_default_samples_v1_are_current() {
         let decoded: Value = serde_json::from_str(&response).unwrap();
         assert_eq!(
             decoded["result"]["models"].as_array().unwrap().len(),
-            installed.len() + usize::from(installed.contains(&GTE_RERANK))
+            installed.len() + 2 * usize::from(installed.contains(&GTE_RERANK))
         );
         let request = json!({"method":"models.list","params":{}});
         let bytes = format!(
@@ -262,19 +263,30 @@ fn metal_rerank_variant_reuses_install_but_has_exact_lane_and_fingerprint() {
     let (root, state) = fixture("metal-rerank-variant");
     install(&state, GTE_RERANK, "metal");
     let legacy_id = "gte-reranker-modernbert-base-metal";
-    let variant_id = "gte-reranker-modernbert-base-metal-f16";
+    let f16_id = "gte-reranker-modernbert-base-metal-f16";
     let select =
         |name, fingerprint| select_catalog_lane(&state, name, ModelTask::Rerank, fingerprint, None);
     let (_, legacy) = select(Some(legacy_id), None).unwrap();
+    let (_, f16) = select(Some(f16_id), None).unwrap();
     let (entry, preferred) = select(None, None).unwrap();
     assert_eq!(
         legacy.fingerprint,
         "f6c27197647b9d6302971dcda763d23391d5c7e7d45e78606e826bdf0bac4c4d"
     );
-    assert_eq!(preferred.lane_id(&entry.id), variant_id);
-    assert_ne!(preferred.fingerprint, legacy.fingerprint);
+    assert_eq!(preferred.lane_id(&entry.id), GTE_RERANK_METAL_DEFAULT);
     assert_eq!(
-        select(Some(variant_id), Some(&legacy.fingerprint))
+        select(Some(GTE_RERANK), None).unwrap().1.fingerprint,
+        preferred.fingerprint
+    );
+    assert_eq!(f16.lane_id(&entry.id), f16_id);
+    assert_eq!(
+        f16.fingerprint,
+        "73d1b58a381d32fe38875d824b947b5f93312354db66e0e9ec9e7ac4dd30877f"
+    );
+    assert_ne!(preferred.fingerprint, legacy.fingerprint);
+    assert_ne!(preferred.fingerprint, f16.fingerprint);
+    assert_eq!(
+        select(Some(GTE_RERANK_METAL_DEFAULT), Some(&f16.fingerprint))
             .unwrap_err()
             .code,
         "substitution_rejected"
@@ -296,13 +308,23 @@ fn metal_rerank_variant_reuses_install_but_has_exact_lane_and_fingerprint() {
     spec.tokenizer_sanitized_digest = digests[GTE_RERANK].as_str().unwrap().into();
     let spec =
         normalize_catalog_model(spec, &InlineConfig::default(), &JobConfig::default()).unwrap();
-    assert_eq!(spec.model_id, variant_id);
-    assert_eq!(spec.engine_identity.build_flags["graph_revision"], "5");
+    assert_eq!(spec.model_id, GTE_RERANK_METAL_DEFAULT);
+    assert_eq!(spec.engine_identity.build_flags["graph_revision"], "6");
+    assert_eq!(
+        spec.engine_identity.build_flags[PROJECTION_DTYPE_CONFIG_KEY],
+        "f16"
+    );
+    assert_eq!(
+        spec.engine_identity.build_flags[FUSED_ATTENTION_DTYPE_CONFIG_KEY],
+        "f16"
+    );
     assert_eq!(
         spec.engine_identity.build_flags["profile"],
-        format!("{GTE_RERANK}.owned-metal-f16")
+        format!("{GTE_RERANK}.owned-metal-f16v2")
     );
     assert_eq!(spec.fingerprint.0, preferred.fingerprint);
+    let runtime = model_runtime_config(&spec, Path::new("model"), Path::new("cache"), 0);
+    assert_eq!(runtime.values[FUSED_ATTENTION_DTYPE_CONFIG_KEY], "f16");
     drop(state);
     fs::remove_dir_all(root).unwrap();
 }

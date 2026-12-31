@@ -662,7 +662,12 @@ impl CatalogProfile {
             ProjectionDtype::F32
         };
         let mut identity = if lane == "owned-metal" {
-            engine_identity_with_projections(family, dtype, projections)
+            synapse_engine_owned::engine_identity_with_attention(
+                family,
+                dtype,
+                projections,
+                self.f16_attention(),
+            )
         } else if lane == "owned-cuda" {
             owned_cuda_engine_identity(
                 family.as_str(),
@@ -866,25 +871,31 @@ impl CatalogProfile {
         numeric.kernel_revision = Some(self.kernel_revision());
     }
 
+    fn f16_attention(&self) -> bool {
+        self.typed.profiles[&self.id].fused_attention_dtype
+            == Some(synapse_parity::manifest::DType::F16)
+    }
+
     /// The revision of the kernels that an embedding or reranking lane runs on.
     fn kernel_revision(&self) -> String {
         match self.typed.profiles[&self.id].lane.engine() {
-            // Catalog profile lanes record the graph revision of the projection
-            // precision they run, so only lanes that opt in to f16 projections
-            // get a new kernel revision (and with it a new fingerprint).
-            "owned-metal" => synapse_engine_owned::metal_kernel_revision(catalog_projection_dtype(
-                if self.model()["architecture"]["family"] == "qwen3" {
-                    OwnedFamily::Qwen3
-                } else {
-                    OwnedFamily::GteModernBert
-                },
-                OwnedDType::parse(
-                    self.profile()["storage_dtype"]
-                        .as_str()
-                        .expect("manifest storage dtype"),
-                )
-                .expect("manifest storage dtype"),
-            )),
+            // Precision overrides distinguish the graph without renumbering old lanes.
+            "owned-metal" => synapse_engine_owned::metal_kernel_revision_with_attention(
+                catalog_projection_dtype(
+                    if self.model()["architecture"]["family"] == "qwen3" {
+                        OwnedFamily::Qwen3
+                    } else {
+                        OwnedFamily::GteModernBert
+                    },
+                    OwnedDType::parse(
+                        self.profile()["storage_dtype"]
+                            .as_str()
+                            .expect("manifest storage dtype"),
+                    )
+                    .expect("manifest storage dtype"),
+                ),
+                self.f16_attention(),
+            ),
             "owned-cuda" => synapse_core::CUDA_KERNEL_REVISION.into(),
             "owned-vulkan" => synapse_core::VULKAN_KERNEL_REVISION.into(),
             "ane-direct-worker" => synapse_core::ANE_DIRECT_KERNEL_REVISION.into(),

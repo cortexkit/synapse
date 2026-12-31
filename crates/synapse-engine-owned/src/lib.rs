@@ -46,8 +46,11 @@ pub const GRAPH_REVISION: u32 = 4;
 // build it; every other lane keeps the revision-4 graph, which widens those
 // projections to f32.
 const F16_PROJECTION_GRAPH_REVISION: u32 = 5;
+const F16_ATTENTION_GRAPH_REVISION: u32 = 6;
 /// Runtime config key that selects the ModernBERT weight-projection precision.
 pub const PROJECTION_DTYPE_CONFIG_KEY: &str = "projection_dtype";
+/// Runtime config key that selects the precision of fused ModernBERT attention.
+pub const FUSED_ATTENTION_DTYPE_CONFIG_KEY: &str = "fused_attention_dtype";
 pub const BUCKET_POLICY_VERSION: u32 = 2;
 pub const DEFAULT_ATTENTION_UNITS: usize = 4_000_000;
 #[cfg(target_os = "macos")]
@@ -241,9 +244,21 @@ pub const fn graph_revision(projections: ProjectionDtype) -> u32 {
 /// owned-metal catalog profile lanes, so it is part of their fingerprints.
 #[must_use]
 pub fn metal_kernel_revision(projections: ProjectionDtype) -> String {
+    metal_kernel_revision_with_attention(projections, false)
+}
+
+#[must_use]
+pub fn metal_kernel_revision_with_attention(
+    projections: ProjectionDtype,
+    f16_attention: bool,
+) -> String {
     format!(
         "owned-metal-graph-{}-bucket-{}",
-        graph_revision(projections),
+        if f16_attention {
+            F16_ATTENTION_GRAPH_REVISION
+        } else {
+            graph_revision(projections)
+        },
         BUCKET_POLICY_VERSION
     )
 }
@@ -277,6 +292,17 @@ pub fn engine_identity_with_projections(
     dtype: OwnedDType,
     projections: ProjectionDtype,
 ) -> EngineIdentity {
+    engine_identity_with_attention(family, dtype, projections, false)
+}
+
+/// Only an opted-in lane records a fused attention precision and new revision.
+#[must_use]
+pub fn engine_identity_with_attention(
+    family: ModelFamily,
+    dtype: OwnedDType,
+    projections: ProjectionDtype,
+    f16_attention: bool,
+) -> EngineIdentity {
     let mut identity = engine_identity(family, dtype);
     if projections == ProjectionDtype::F16 {
         identity.build_flags.insert(
@@ -287,6 +313,15 @@ pub fn engine_identity_with_projections(
             PROJECTION_DTYPE_CONFIG_KEY.to_string(),
             projections.as_str().to_string(),
         );
+    }
+    if f16_attention {
+        identity.build_flags.insert(
+            "graph_revision".into(),
+            F16_ATTENTION_GRAPH_REVISION.to_string(),
+        );
+        identity
+            .build_flags
+            .insert(FUSED_ATTENTION_DTYPE_CONFIG_KEY.into(), "f16".into());
     }
     identity
 }
@@ -589,17 +624,31 @@ impl OwnedMetalEmbedEngine {
         };
         let projections = ProjectionDtype::from_config(cfg, self.family, self.dtype)
             .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?;
+        let f16_attention = match cfg
+            .values
+            .get(FUSED_ATTENTION_DTYPE_CONFIG_KEY)
+            .map(String::as_str)
+        {
+            None => false,
+            Some("f16") if projections == ProjectionDtype::F16 => true,
+            Some(_) => return Err(Self::error(
+                EngineErrorStage::Load,
+                "fused attention override requires f16 attention and f16 ModernBERT projections",
+            )),
+        };
         let package_root = package_root(
             &cache_root,
             &model_path,
             self.family,
             self.dtype,
             projections,
+            f16_attention,
         )
         .map_err(|error| Self::error(EngineErrorStage::Load, error))?;
         let config = runtime::MetalExecutionConfig::new(execution, Some(package_root))
             .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?
-            .with_f16_projections(projections == ProjectionDtype::F16);
+            .with_f16_projections(projections == ProjectionDtype::F16)
+            .with_f16_attention(f16_attention);
         let mut family = if let Some((_, _, model)) = &catalog_model {
             runtime::load_catalog_family(&model_path, model)
         } else {
@@ -1062,6 +1111,7 @@ fn package_root(
     family: ModelFamily,
     dtype: OwnedDType,
     projections: ProjectionDtype,
+    f16_attention: bool,
 ) -> Result<PathBuf, String> {
     let model_hash = canonical_model_hash(model_path);
     let os_build = synapse_core::without_launch_nonce(std::process::Command::new("sw_vers"))
@@ -1074,7 +1124,7 @@ fn package_root(
         .unwrap_or_else(|| UNKNOWN_OS_BUILD.to_string());
     resolve_package_root(
         cache_root,
-        &package_family(family, projections),
+        &package_family(family, projections, f16_attention),
         PACKAGE_REVISION,
         &model_hash,
         dtype.as_str(),
@@ -1086,20 +1136,25 @@ fn package_root(
 /// changes but its results don't: the graph revision in the engine identity is
 /// part of every stored vector's fingerprint and must then stay as it is, while
 /// the graphs compiled before the change have to go.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 const PACKAGE_REVISION: u32 = 6;
 
-/// Family component of a package directory name. The f16-projection graph gets a
-/// family name of its own, so its executables can never load for a lane on the
-/// f32-projection graph or the reverse, and stale-key pruning never treats one
-/// graph's directory as an older revision of the other: two lanes over the same
-/// weights can keep both sets cached side by side.
-#[cfg(target_os = "macos")]
-fn package_family(family: ModelFamily, projections: ProjectionDtype) -> String {
-    match projections {
+/// Give each precision variant its own package namespace, so neither loading
+/// nor stale-package pruning can mistake one graph for another.
+#[cfg(any(target_os = "macos", test))]
+fn package_family(
+    family: ModelFamily,
+    projections: ProjectionDtype,
+    f16_attention: bool,
+) -> String {
+    let mut name = match projections {
         ProjectionDtype::F32 => family.as_str().to_string(),
         ProjectionDtype::F16 => format!("{}-f16-projections", family.as_str()),
+    };
+    if f16_attention {
+        name.push_str("-f16-attention");
     }
+    name
 }
 
 /// OS build recorded when `sw_vers` cannot be read. Pruning is skipped under it,
@@ -1119,7 +1174,7 @@ struct PackageKey<'a> {
 
 /// Directory name of one compiled-package cache entry. Every component that
 /// can make a serialized MPSGraph package unusable is part of the name.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 fn package_key_name(
     family: &str,
     graph_revision: u32,
@@ -1691,6 +1746,34 @@ mod tests {
         std::fs::remove_dir_all(&cache_root).unwrap();
     }
 
+    #[test]
+    fn fused_attention_precision_separates_modernbert_package_paths() {
+        use std::path::PathBuf;
+
+        let package_path = |f16_attention| {
+            let family = package_family(
+                ModelFamily::GteModernBert,
+                ProjectionDtype::F16,
+                f16_attention,
+            );
+            PathBuf::from(package_key_name(
+                &family,
+                PACKAGE_REVISION,
+                BUCKET_POLICY_VERSION,
+                "0123456789abcdef",
+                "f16",
+                "26A428",
+            ))
+            .join("8x512.mpsgraphpackage")
+        };
+        assert_eq!(
+            package_path(false),
+            Path::new("gte-modernbert-f16-projections-graph-v6-bucket-policy-v2-0123456789abcdef-f16-26A428")
+                .join("8x512.mpsgraphpackage")
+        );
+        assert_ne!(package_path(false), package_path(true));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn f16_and_f32_projection_graphs_never_share_or_prune_package_keys() {
@@ -1707,7 +1790,7 @@ mod tests {
         let model = temp.join("model.safetensors");
         std::fs::write(&model, b"weights").unwrap();
         let name = |family, dtype, projections| {
-            package_root(&cache_root, &model, family, dtype, projections)
+            package_root(&cache_root, &model, family, dtype, projections, false)
                 .unwrap()
                 .file_name()
                 .unwrap()
@@ -1798,6 +1881,7 @@ mod tests {
             ModelFamily::GteModernBert,
             OwnedDType::F16,
             ProjectionDtype::F32,
+            false,
         )
         .unwrap();
         let root_a2 = package_root(
@@ -1806,6 +1890,7 @@ mod tests {
             ModelFamily::GteModernBert,
             OwnedDType::F32,
             ProjectionDtype::F32,
+            false,
         )
         .unwrap();
 
@@ -1827,6 +1912,7 @@ mod tests {
             ModelFamily::GteModernBert,
             OwnedDType::F16,
             ProjectionDtype::F32,
+            false,
         )
         .unwrap();
         let root_b2 = package_root(
@@ -1835,6 +1921,7 @@ mod tests {
             ModelFamily::Qwen3,
             OwnedDType::F16,
             ProjectionDtype::F32,
+            false,
         )
         .unwrap();
 

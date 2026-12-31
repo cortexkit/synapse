@@ -839,17 +839,17 @@ pub(crate) fn model_runtime_config(
         );
     }
     if spec.engine == "owned-metal" {
-        // The engine identity decides the graph: a lane whose identity records
-        // f16 projections asks the engine for them, and a lane without the flag
-        // gets the engine's default f32 projections.
-        if let Some(projections) = spec
-            .engine_identity
-            .build_flags
-            .get(PROJECTION_DTYPE_CONFIG_KEY)
-        {
-            runtime_config
-                .values
-                .insert(PROJECTION_DTYPE_CONFIG_KEY.to_string(), projections.clone());
+        // Persisted precision flags keep a lane on the same graph after a reload.
+        // Without an override, projections and fused attention use f32.
+        for key in [
+            PROJECTION_DTYPE_CONFIG_KEY,
+            FUSED_ATTENTION_DTYPE_CONFIG_KEY,
+        ] {
+            if let Some(precision) = spec.engine_identity.build_flags.get(key) {
+                runtime_config
+                    .values
+                    .insert(key.to_string(), precision.clone());
+            }
         }
         runtime_config
             .values

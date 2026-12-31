@@ -115,7 +115,7 @@ Each model can run on more than one backend, and each backend gives slightly dif
 
 A request that names only the catalog id uses the first backend in catalog order that can run on the computer: Metal, then Neural Engine, then CUDA, then Vulkan. The engine never switches a request to another backend on its own, even when the chosen one is loading, failed or not installed.
 
-On macOS, `gte-reranker-modernbert-base` has two lanes on the GPU: `gte-reranker-modernbert-base-metal-f16` is about twice as fast and is the default, and `gte-reranker-modernbert-base-metal` stays available. Both use the same download.
+On macOS, `gte-reranker-modernbert-base-metal-f16v2` is the GPU default for `gte-reranker-modernbert-base`. On macOS 15 and later it also uses 16-bit attention for faster scoring. To keep 32-bit attention, request `gte-reranker-modernbert-base-metal-f16`. The original 32-bit lane, `gte-reranker-modernbert-base-metal`, also stays available. All three use the same download.
 
 ## Features
 

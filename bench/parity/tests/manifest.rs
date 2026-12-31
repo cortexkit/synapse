@@ -22,18 +22,24 @@ fn manifest() -> Manifest {
 }
 
 #[test]
-fn metal_rerank_variant_uses_the_same_sealed_fixture_set() {
+fn metal_rerank_variants_use_the_same_sealed_fixture_set() {
     let m = validate_dir(&parity_dir()).unwrap();
     let slug = "gte-reranker-modernbert-base";
     let old = &m.profiles[&profile_id(slug, Lane::OwnedMetal)];
-    let new = &m.profiles[&profile_id(slug, Lane::OwnedMetalF16)];
-    assert_eq!(old.model, new.model);
-    assert_eq!(new.lane.engine(), "owned-metal");
-    assert!(!new.lane.is_worker());
     assert_eq!(old.rerank_tolerance_class, ToleranceClass::Fp32);
-    assert_eq!(new.rerank_tolerance_class, ToleranceClass::Fp16);
-    let fixtures =
-        synapse_parity::evaluator::FixtureSet::load(&parity_dir(), &m, &new.model).unwrap();
+    assert_eq!(old.fused_attention_dtype, None);
+    for (lane, attention) in [
+        (Lane::OwnedMetalF16, None),
+        (Lane::OwnedMetalF16Attention, Some(DType::F16)),
+    ] {
+        let variant = &m.profiles[&profile_id(slug, lane)];
+        assert_eq!(variant.model, old.model);
+        assert_eq!(variant.lane.engine(), "owned-metal");
+        assert!(!variant.lane.is_worker());
+        assert_eq!(variant.rerank_tolerance_class, ToleranceClass::Fp16);
+        assert_eq!(variant.fused_attention_dtype, attention);
+    }
+    let fixtures = synapse_parity::evaluator::FixtureSet::load(&parity_dir(), &m, slug).unwrap();
     assert_eq!(fixtures.cases().len(), 125);
 }
 
@@ -550,7 +556,7 @@ fn vulkan_floors_equal_the_sizing_function() {
 fn digests_cover_every_grammar_and_profile_entry() {
     let m = manifest();
     assert_eq!(m.digests.grammar.len(), 4);
-    assert_eq!(m.digests.profiles.len(), 21);
+    assert_eq!(m.digests.profiles.len(), 22);
     let mut all: Vec<&String> = m
         .digests
         .grammar
@@ -559,7 +565,7 @@ fn digests_cover_every_grammar_and_profile_entry() {
         .collect();
     all.sort();
     all.dedup();
-    assert_eq!(all.len(), 25, "every entry hashes differently");
+    assert_eq!(all.len(), 26, "every entry hashes differently");
     assert_eq!(m.computed_digests().unwrap(), m.digests);
 
     // Changing a per-profile key changes that profile's digest only.

@@ -1799,14 +1799,20 @@ async fn catalog_real_reranker_loaded_metadata_is_pinned() {
     let served = h.serve_when_ready("rerank.score", serde_json::json!({"model":"gte-reranker-modernbert-base","query":"What is Rust?","candidates":["Rust is a systems programming language."],"deadline_ms":30000})).await;
     assert!(served.get("error").is_none(), "{served}");
     let listed = h.call("models.list", serde_json::json!({})).await;
-    let row = &listed["models"][0];
-    assert_eq!(row["model_id"], "gte-reranker-modernbert-base-metal");
+    let row = listed["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["model_id"] == "gte-reranker-modernbert-base-metal-f16v2")
+        .unwrap();
+    assert_eq!(row["default_for_task"], "rerank");
+    assert_eq!(served["fingerprint"], row["fingerprints"][0]);
     assert_eq!(row["fingerprints"][0].as_str().unwrap().len(), 64);
     assert_eq!(row["dims"], 768);
     assert_eq!(row["max_tokens"], 8192);
-    assert_eq!(row["max_tokens_source"], "runtime_bucket");
+    assert_eq!(row["max_tokens_source"], "manifest");
     assert_eq!(row["device_class"], "metal");
-    assert_eq!(row["dtype"], "f32");
+    assert_eq!(row["dtype"], "f16");
     h.server.assert_pinned_requests();
 }
 

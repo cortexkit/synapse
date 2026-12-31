@@ -136,7 +136,7 @@ fn manifest_profiles_and_catalog_profile_fingerprints_match_their_pins() {
         );
         profiles += 1;
     }
-    assert_eq!(profiles, 17);
+    assert_eq!(profiles, 18);
     let mut lanes = 0;
     for entry in catalog["models"]
         .as_array()
@@ -150,11 +150,14 @@ fn manifest_profiles_and_catalog_profile_fingerprints_match_their_pins() {
             };
             let declared = &manifest.profiles[id];
             let model = manifest.model(&declared.model).unwrap();
+            let f16_attention =
+                declared.fused_attention_dtype == Some(synapse_parity::manifest::DType::F16);
             let mut engine = match declared.lane.engine() {
-                "owned-metal" => synapse_engine_owned::engine_identity_with_projections(
+                "owned-metal" => synapse_engine_owned::engine_identity_with_attention(
                     synapse_engine_owned::ModelFamily::GteModernBert,
                     synapse_engine_owned::OwnedDType::F16,
                     synapse_engine_owned::ProjectionDtype::F16,
+                    f16_attention,
                 ),
                 "owned-cuda" => synapse_core::owned_cuda_engine_identity(
                     backend["family"].as_str().unwrap(),
@@ -179,8 +182,9 @@ fn manifest_profiles_and_catalog_profile_fingerprints_match_their_pins() {
                 ),
             ]);
             let kernel = match declared.lane.engine() {
-                "owned-metal" => synapse_engine_owned::metal_kernel_revision(
+                "owned-metal" => synapse_engine_owned::metal_kernel_revision_with_attention(
                     synapse_engine_owned::ProjectionDtype::F16,
+                    f16_attention,
                 ),
                 "owned-cuda" => synapse_core::CUDA_KERNEL_REVISION.into(),
                 "owned-vulkan" => synapse_core::VULKAN_KERNEL_REVISION.into(),
@@ -207,5 +211,5 @@ fn manifest_profiles_and_catalog_profile_fingerprints_match_their_pins() {
             lanes += 1;
         }
     }
-    assert_eq!(lanes, 12);
+    assert_eq!(lanes, 13);
 }

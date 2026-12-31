@@ -1230,6 +1230,7 @@ impl MetalContext {
                 0.0,
                 0,
                 i32::from(self.execution.f16_projections()),
+                i32::from(self.execution.f16_attention()),
                 weights.layers.as_ptr(),
                 states.as_mut_ptr(),
             )
@@ -1326,6 +1327,7 @@ impl MetalContext {
                 head.classifier_bias,
                 1,
                 i32::from(self.execution.f16_projections()),
+                i32::from(self.execution.f16_attention()),
                 weights.layers.as_ptr(),
                 scores.as_mut_ptr().cast(),
             )
@@ -1404,6 +1406,7 @@ unsafe extern "C" {
         classifier_bias: f32,
         rerank: i32,
         f16_projections: i32,
+        f16_attention: i32,
         layer_params: *const ModernBertLayerParams,
         output: *mut std::ffi::c_void,
     ) -> i32;

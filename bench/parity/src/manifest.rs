@@ -144,6 +144,8 @@ pub enum Lane {
     OwnedMetal,
     #[serde(rename = "owned-metal-f16")]
     OwnedMetalF16,
+    #[serde(rename = "owned-metal-f16v2")]
+    OwnedMetalF16Attention,
     #[serde(rename = "owned-cuda")]
     OwnedCuda,
     #[serde(rename = "owned-vulkan")]
@@ -165,6 +167,7 @@ impl Lane {
         match self {
             Lane::OwnedMetal => "owned-metal",
             Lane::OwnedMetalF16 => "owned-metal-f16",
+            Lane::OwnedMetalF16Attention => "owned-metal-f16v2",
             Lane::OwnedCuda => "owned-cuda",
             Lane::OwnedVulkan => "owned-vulkan",
             Lane::AneDirect => "ane-direct-worker",
@@ -173,7 +176,7 @@ impl Lane {
 
     pub fn engine(self) -> &'static str {
         match self {
-            Lane::OwnedMetalF16 => "owned-metal",
+            Lane::OwnedMetalF16 | Lane::OwnedMetalF16Attention => "owned-metal",
             _ => self.as_str(),
         }
     }
@@ -181,7 +184,7 @@ impl Lane {
     /// Worker lanes load a converted package; in-process Metal loads the
     /// pinned checkpoint and has no package.
     pub fn is_worker(self) -> bool {
-        !matches!(self, Lane::OwnedMetal | Lane::OwnedMetalF16)
+        self.engine() != "owned-metal"
     }
 }
 
@@ -420,6 +423,9 @@ pub struct Profile {
     pub lane: Lane,
     pub storage_dtype: DType,
     pub compute_dtype: DType,
+    /// Input precision for the fused Metal attention operation, when overridden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fused_attention_dtype: Option<DType>,
     pub fp32_tensors: Fp32Tensors,
     pub rerank_tolerance_class: ToleranceClass,
     /// `v1` for worker profiles (see `convert`); `none` for in-process Metal,

@@ -22,7 +22,7 @@
           ],
           "download_job_id": null,
           "download_op": "models.download",
-          "lane_id": "gte-reranker-modernbert-base-metal-f16"
+          "lane_id": "gte-reranker-modernbert-base-metal-f16v2"
         },
         "message": "install this model with models.download",
         "safe_to_retry_same_request": false
