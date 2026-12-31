@@ -196,8 +196,11 @@ fn models_list(state: &ModuleState, include_preview: bool) -> Result<Value, Wire
         if preview {
             row["preview"] = json!(true);
         }
-        if let Some((_, backend)) = resolved_catalog_lane(&state.runtime, &model_id) {
+        if let Some((entry, backend)) = resolved_catalog_lane(&state.runtime, &model_id) {
             backend.project_variant(&mut row);
+            if let Some(suited_for) = &entry.suited_for {
+                row["suited_for"] = json!(suited_for);
+            }
         }
         if let Some(profile) = profile {
             row["profile"] = json!(profile);
@@ -858,6 +861,9 @@ fn models_catalog_for(
             }
             if let Some(languages) = &entry.languages {
                 row["languages"] = json!(languages);
+            }
+            if let Some(suited_for) = &entry.suited_for {
+                row["suited_for"] = json!(suited_for);
             }
             if let Some(note) = &entry.note {
                 row["note"] = json!(note);

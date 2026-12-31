@@ -181,6 +181,64 @@ async fn list(state: Arc<ModuleState>) -> String {
 }
 
 #[tokio::test]
+async fn multilingual_preview_models_require_a_name_even_when_installed() {
+    let (root, state) = fixture("multilingual-preview-defaults");
+    for (model, task, stable_default) in [
+        ("bekko-embedding-a25m", ModelTask::Embed, QWEN_EMBED),
+        ("mmbert-reranker-base", ModelTask::Rerank, GTE_RERANK),
+    ] {
+        install(&state, model, "metal");
+        let lane = chosen_lane(&state, Some(model), task, None, None).unwrap();
+        assert_eq!(lane, Some(format!("{model}-metal")));
+        let missing = chosen_lane(&state, None, task, None, None).unwrap_err();
+        assert_eq!(missing.code, "model_not_installed");
+        assert_eq!(missing.details.unwrap()["catalog_id"], stable_default);
+        let entry = state.runtime.release_catalog.entry(model).unwrap();
+        let fingerprint = &entry.backend("metal").unwrap().fingerprint;
+        let missing = chosen_lane(&state, None, task, Some(fingerprint), None).unwrap_err();
+        assert_eq!(missing.code, "substitution_rejected");
+    }
+    let ordinary: Value = serde_json::from_str(&list(state.clone()).await).unwrap();
+    assert!(ordinary["result"]["models"].as_array().unwrap().is_empty());
+    let preview = dispatch_request(
+        state.clone(),
+        MethodEnvelope {
+            method: "models.list".into(),
+            params: json!({"include_preview": true}),
+        },
+    )
+    .await;
+    let preview = crate::tests::response_result(preview, "models.list");
+    let rows = preview["models"].as_array().unwrap();
+    for id in ["bekko-embedding-a25m-metal", "mmbert-reranker-base-metal"] {
+        let row = rows.iter().find(|row| row["model_id"] == id).unwrap();
+        assert_eq!(row["preview"], true);
+        assert!(row.get("default_for_task").is_none());
+        assert_eq!(row["suited_for"], json!(["text"]));
+    }
+    let rows = dispatch_request(
+        state.clone(),
+        MethodEnvelope {
+            method: "models.catalog".into(),
+            params: json!({"include_preview": true}),
+        },
+    )
+    .await;
+    let catalog = crate::tests::response_result(rows, "models.catalog");
+    let rows = catalog["models"].as_array().unwrap();
+    for id in ["bekko-embedding-a25m", "mmbert-reranker-base", QWEN_EMBED] {
+        let row = rows.iter().find(|row| row["id"] == id).unwrap();
+        if id == QWEN_EMBED {
+            assert!(row.get("suited_for").is_none());
+        } else {
+            assert_eq!(row["suited_for"], json!(["text"]));
+        }
+    }
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn models_list_marks_only_the_selected_lane_for_each_task() {
     let (root, state) = fixture("models-list-defaults");
     for (model, backend) in [

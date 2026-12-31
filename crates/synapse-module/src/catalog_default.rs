@@ -15,7 +15,15 @@ fn task_entries(
         .release_catalog
         .models
         .iter()
-        .filter(move |entry| entry.task == task.as_str())
+        .filter(move |entry| {
+            // These models are opt-in even after they leave preview. Never
+            // change an unnamed request's vector space or ranking model.
+            entry.task == task.as_str()
+                && !matches!(
+                    entry.id.as_str(),
+                    "bekko-embedding-a25m" | "mmbert-reranker-base"
+                )
+        })
 }
 
 /// Whether this computer can serve the lane. A usable backend isn't enough: a

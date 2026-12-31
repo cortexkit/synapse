@@ -273,3 +273,65 @@ fn catalog_batch_matches_per_text_ids_counts_and_disclosures() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires checksum-pinned tokenizer files in SYNAPSE_TOKEN_IDENTITY_ASSETS"]
+fn multilingual_catalog_boundary_matches_upstream_token_ids_and_fingerprints() {
+    let (root, state) =
+        crate::catalog_runtime_tests::isolated_catalog_state("multilingual-token-ids", true);
+    let assets = PathBuf::from(env::var_os("SYNAPSE_TOKEN_IDENTITY_ASSETS").expect(
+        "fetch pinned assets with scripts/fetch-token-identity-assets.py --catalog crates/synapse-module/src/catalog/models-preview.json",
+    ));
+    let mint = env::var("SYNAPSE_MINT_MULTILINGUAL_PINS").as_deref() == Ok("1");
+    for (model, task) in [
+        ("bekko-embedding-a25m", ModelTask::Embed),
+        ("mmbert-reranker-base", ModelTask::Rerank),
+    ] {
+        let entry = state.runtime.release_catalog.entry(model).unwrap();
+        let metal = entry.backend("metal").unwrap();
+        let asset = entry.backend_files("metal")["tokenizer"];
+        let tokenizer_path = state.model_cache.blob_path(&asset.sha256);
+        fs::create_dir_all(tokenizer_path.parent().unwrap()).unwrap();
+        fs::copy(assets.join(&asset.sha256), &tokenizer_path).unwrap();
+        crate::catalog_lane_tests::install_record(&state, entry, "metal");
+
+        let metal_profile = metal.profile.as_deref().unwrap();
+        let refs = synapse_certify::self_check::load(metal_profile).unwrap();
+        // The ids were captured by the upstream Transformers tokenizer, not
+        // by the module whose catalog preparation is under test.
+        for case in refs
+            .cases
+            .iter()
+            .filter(|case| case["id"].as_str().unwrap().starts_with("language-"))
+        {
+            let (query, text) = if task == ModelTask::Embed {
+                (None, case["text"].as_str().unwrap())
+            } else {
+                (case["query"].as_str(), case["document"].as_str().unwrap())
+            };
+            let actual =
+                preflight_catalog_sequences(&state, Some(model), None, None, query, &[text])
+                    .unwrap();
+            let expected: Vec<u32> = serde_json::from_value(case["input_ids"].clone()).unwrap();
+            assert_eq!(actual.ids, [expected], "{model}: {}", case["id"]);
+        }
+
+        let tokenizer = pinned_tokenizer(CatalogProfile::load(metal_profile).unwrap(), usize::MAX);
+        for backend in &entry.backends {
+            let profile_id = backend.profile.as_deref().unwrap();
+            let mut spec =
+                catalog_profile_lane_spec(&state, entry, backend, profile_id, false).unwrap();
+            spec.tokenizer_sanitized_digest = format!("sha256:{}", tokenizer.sanitized_sha256());
+            let spec =
+                normalize_catalog_model(spec, &InlineConfig::default(), &JobConfig::default())
+                    .unwrap();
+            if mint {
+                println!("{} {}", spec.model_id, spec.fingerprint.0);
+            } else {
+                assert_eq!(spec.fingerprint.0, backend.fingerprint, "{profile_id}");
+            }
+        }
+    }
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}

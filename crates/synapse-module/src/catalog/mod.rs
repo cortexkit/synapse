@@ -79,6 +79,12 @@ pub(crate) struct CatalogEntry {
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub languages: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_suited_for"
+    )]
+    pub suited_for: Option<Vec<SuitedFor>>,
     pub default_for_task: bool,
     #[serde(skip)]
     pub preview: bool,
@@ -91,6 +97,20 @@ pub(crate) struct CatalogEntry {
     pub self_check: Option<SelfCheck>,
     #[serde(skip)]
     manifest_digest: ManifestDigest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SuitedFor {
+    Text,
+    Code,
+}
+
+fn deserialize_suited_for<'de, D>(deserializer: D) -> Result<Option<Vec<SuitedFor>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Vec::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -417,12 +437,13 @@ pub(crate) fn runtime_catalog() -> Result<Catalog, CatalogError> {
     let preview = parse_catalog(include_str!("models-preview.json"))?;
     // When a model ships publicly, move its entry to models.json.
     if preview.catalog_revision != catalog.catalog_revision
-        || preview.models.iter().any(|entry| entry.task != "read_page")
+        || preview
+            .models
+            .iter()
+            .any(|entry| !matches!(entry.task.as_str(), "read_page" | "embed" | "rerank"))
         || preview.models.is_empty()
     {
-        return Err(CatalogError::Malformed(
-            "invalid page preview catalog".into(),
-        ));
+        return Err(CatalogError::Malformed("invalid preview catalog".into()));
     }
     catalog
         .models
@@ -704,6 +725,12 @@ pub(crate) fn validate_schema(catalog: &Catalog) -> Result<(), CatalogError> {
 }
 
 fn validate_entry(entry: &CatalogEntry) -> Result<(), CatalogError> {
+    if entry.suited_for.as_ref().is_some_and(Vec::is_empty) {
+        return Err(CatalogError::Malformed(format!(
+            "{}: suited_for must not be empty",
+            entry.id
+        )));
+    }
     let id = entry.id.clone();
     let embed = match entry.task.as_str() {
         "embed" => true,
@@ -1072,7 +1099,13 @@ fn validate_backend(id: &str, task: &str, row: &CatalogBackend) -> Result<(), Ca
         }
     }
     let profile_backend = match row.engine.as_str() {
-        "owned-metal" if task == "transcribe" || row.variant.is_some() => Some("metal"),
+        "owned-metal"
+            if task == "transcribe"
+                || row.variant.is_some()
+                || synapse_parity::manifest::PREVIEW_MODEL_SLUGS.contains(&id) =>
+        {
+            Some("metal")
+        }
         "ane-direct-worker" => Some("ane"),
         "owned-cuda" => Some("cuda"),
         "owned-vulkan" => Some("vulkan"),
@@ -2585,6 +2618,26 @@ mod tests {
         assert!(
             matches!(upper, CatalogError::RerankWordInEmbedEntry { .. }),
             "{upper}"
+        );
+    }
+
+    #[test]
+    fn suited_for_accepts_only_nonempty_text_and_code_lists() {
+        for invalid in [json!([]), json!(["image"]), json!(null)] {
+            let error = schema_error(|doc| doc["models"][0]["suited_for"] = invalid);
+            assert!(matches!(error, CatalogError::Malformed(_)), "{error}");
+        }
+        let catalog = compiled_catalog().unwrap();
+        let mut document = serde_json::to_value(catalog).unwrap();
+        document["models"][0]["suited_for"] = json!(["text", "code"]);
+        let updated = parse_catalog(&document.to_string()).unwrap();
+        assert_eq!(
+            updated.models[0].suited_for,
+            Some(vec![SuitedFor::Text, SuitedFor::Code])
+        );
+        assert_eq!(
+            updated.models[0].manifest_digest(),
+            catalog.models[0].manifest_digest()
         );
     }
 

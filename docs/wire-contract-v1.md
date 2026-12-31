@@ -912,6 +912,8 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   download_bytes, install_state, backends[]}`. Install state is `not_installed`,
   `installed` or `stale`; `installed: false` includes both not-installed and stale.
   Preview rows are omitted unless `include_preview: true`; those rows carry `preview: true`.
+  In both `models.catalog` and `models.list`, `suited_for` lists what the model is
+  meant for (`text`, `code`, or both); if it is absent, the model is suited for both.
   A backend row is `{backend, lane_id, fingerprint, runnable, reason, installed,
   self_check, variant?, experimental?}`; self-check is null without a current install.
   `experimental: true` marks a runnable lane whose engine has no entry in the
@@ -1122,6 +1124,13 @@ revision `f7481e6055501a30fb19d090657df9ec1f79ab2c`), `qwen3-embedding-0.6b`
 (transcribe, `nvidia/parakeet-tdt-0.6b-v3`, revision
 `541d1f99c6b0c3cd0b11a95167540bb8edefd82b`), and `qwen3-asr-1.7b` (transcribe,
 `Qwen/Qwen3-ASR-1.7B`, revision `7278e1e70fe206f11671096ffdd38061171dd6e5`).
+
+The preview model `bekko-embedding-a25m` turns text in many languages into vectors
+for search. The preview model `mmbert-reranker-base` scores how well each search
+result answers a query, including when the query and result are in different
+languages. When installed, they appear in `models.list` with `include_preview: true`.
+Neither is chosen unless you name it, even if it is the only installed model for the task.
+
 The frozen `default_for_task` entries are `qwen3-embedding-0.6b` for embed,
 `gte-reranker-modernbert-base` for rerank, and `parakeet-tdt-0.6b-v3` for
 transcribe. Transcribe backend platforms
