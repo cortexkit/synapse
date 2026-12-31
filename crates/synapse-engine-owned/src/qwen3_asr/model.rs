@@ -14,7 +14,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use synapse_quant::q8asr::VerifiedAsrArtifacts;
 
-use super::weights::{copy_weights, WeightCopy};
+use super::weights::{copy_weights, WeightCopy, WeightHold};
 
 const HEAD: &str = "thinker.lm_head.weight";
 const EMBEDDINGS: &str = "thinker.model.embed_tokens.weight";
@@ -248,7 +248,7 @@ pub(super) fn load_decoder(
     config: &Config,
     artifacts: &VerifiedAsrArtifacts,
     mut allocate: impl FnMut(usize) -> Result<*mut c_void>,
-) -> Result<()> {
+) -> Result<WeightHold> {
     let q8 = File::open(&artifacts.q8.object_path)?;
     let half = HalfPackage::open(&artifacts.f16_path)?;
     let lineage: Lineage = serde_json::from_slice(&fs::read(&artifacts.q8.metadata_path)?)?;

@@ -34,7 +34,12 @@ pub(super) struct WeightCopy<'a> {
 // Metal buffers may be used from any thread, and no two windows overlap.
 unsafe impl Sync for WeightCopy<'_> {}
 
-pub(super) fn copy_weights(copies: &[WeightCopy<'_>]) -> Result<()> {
+/// Keeps a model's buffers ready for the GPU as long as it lives.
+pub(super) struct WeightHold {
+    _native: Handle,
+}
+
+pub(super) fn copy_weights(copies: &[WeightCopy<'_>]) -> Result<WeightHold> {
     let windows: Vec<(&WeightCopy<'_>, u64)> = copies
         .iter()
         .flat_map(|copy| {
@@ -76,11 +81,15 @@ pub(super) fn copy_weights(copies: &[WeightCopy<'_>]) -> Result<()> {
         threads
             .into_iter()
             .try_for_each(|thread| thread.join().expect("a weight reader panicked"))
-    })
+    })?;
+    let buffers: Vec<*mut c_void> = copies.iter().map(|copy| copy.target).collect();
+    let native = Handle::new(unsafe { synapse_asr_hold_new(buffers.as_ptr(), buffers.len()) })?;
+    Ok(WeightHold { _native: native })
 }
 
 unsafe extern "C" {
     fn synapse_asr_loader_new(window: usize) -> *mut c_void;
+    fn synapse_asr_hold_new(buffers: *const *mut c_void, count: usize) -> *mut c_void;
     fn synapse_asr_loader_copy(
         raw: *mut c_void,
         file: i32,

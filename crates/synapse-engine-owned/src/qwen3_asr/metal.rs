@@ -11,7 +11,9 @@ use synapse_quant::q8asr::VerifiedAsrArtifacts;
 use super::{
     continuation,
     model::{self, Config, Dimensions},
-    top_two, Chunk, DecodeInput, DecodePlan, DecodePosition, DecodeProgress, PREFILL_CHUNK,
+    top_two,
+    weights::WeightHold,
+    Chunk, DecodeInput, DecodePlan, DecodePosition, DecodeProgress, PREFILL_CHUNK,
 };
 
 static LIBRARY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/qwen3_asr.metallib"));
@@ -23,6 +25,7 @@ static TENSOR_LIBRARY: &[u8] =
 /// buffers, host embeddings, or host copy of any projection matrix.
 pub struct MetalDecoder {
     gpu: Handle,
+    _hold: WeightHold,
     config: Config,
     rope_frequencies: Vec<f32>,
     load_memory: LoadMemory,
@@ -78,7 +81,7 @@ impl MetalDecoder {
                 TENSOR_LIBRARY.len(),
             )
         })?;
-        model::load_decoder(&config, artifacts, |size| {
+        let hold = model::load_decoder(&config, artifacts, |size| {
             let weight = unsafe { synapse_qwen3_asr_weight(gpu.ptr(), size) };
             NonNull::new(weight)
                 .map(NonNull::as_ptr)
@@ -106,6 +109,7 @@ impl MetalDecoder {
             .collect();
         Ok(Self {
             gpu,
+            _hold: hold,
             config,
             rope_frequencies,
             load_memory,

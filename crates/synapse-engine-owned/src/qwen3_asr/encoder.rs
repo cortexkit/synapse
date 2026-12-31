@@ -10,7 +10,7 @@ use synapse_core::{AsrEngineError, AsrProgress, ASR_ENCODER_WIDTH, ASR_MEL_BINS}
 use super::{
     encoder_group_complete,
     model::HalfPackage,
-    weights::{copy_weights, WeightCopy},
+    weights::{copy_weights, WeightCopy, WeightHold},
     ENCODER_LAYERS,
 };
 
@@ -21,7 +21,10 @@ const CONVOLUTION_FRAMES: usize = 100;
 /// keep the GPU busy and the memory the same for every longer recording.
 pub(super) const SEGMENT_FRAMES: usize = 8 * 800;
 
-pub(super) struct MetalEncoder(Handle);
+pub(super) struct MetalEncoder {
+    model: Handle,
+    _hold: WeightHold,
+}
 
 impl MetalEncoder {
     pub(super) fn load(path: &Path) -> Result<Self> {
@@ -43,12 +46,12 @@ impl MetalEncoder {
             });
             Ok(())
         })?;
-        copy_weights(&copies)?;
-        Ok(Self(model))
+        let hold = copy_weights(&copies)?;
+        Ok(Self { model, _hold: hold })
     }
 
     pub(super) fn weight_bytes(&self) -> u64 {
-        unsafe { synapse_asr_encoder_weight_bytes(self.0.ptr()) }
+        unsafe { synapse_asr_encoder_weight_bytes(self.model.ptr()) }
     }
 
     pub(super) fn encode(
@@ -89,7 +92,12 @@ impl MetalEncoder {
     ) -> Result<(), AsrEngineError> {
         let inference = |error: anyhow::Error| AsrEngineError::Inference(error.to_string());
         let request = Handle::new(unsafe {
-            synapse_asr_encoder_begin(self.0.ptr(), mel.as_ptr(), mel.len() / ASR_MEL_BINS, extent)
+            synapse_asr_encoder_begin(
+                self.model.ptr(),
+                mel.as_ptr(),
+                mel.len() / ASR_MEL_BINS,
+                extent,
+            )
         })
         .map_err(inference)?;
         for layer in 0..ENCODER_LAYERS {
