@@ -240,6 +240,7 @@
       "name": "Qwen3 Embedding 0.6B",
       "publisher": "Qwen (Alibaba)",
       "description": "Multilingual text embedding model with an 8192-token context and 1024-dimension vectors.",
+      "query_template": "Instruct: {task}\nQuery:{text}",
       "default_for_task": true,
       "upstream": {
         "hf_repo": "Qwen/Qwen3-Embedding-0.6B",

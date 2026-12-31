@@ -914,6 +914,11 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   Preview models are omitted unless `include_preview: true`; their rows carry `preview: true`.
   In both `models.catalog` and `models.list`, `suited_for` lists what the model is
   meant for (`text`, `code`, or both); if it is absent, the model is suited for both.
+  `query_template` says how to write a search text for an embedding model that takes an
+  instruction, for example `"Instruct: {task}\nQuery:{text}"`: put one sentence about
+  the kind of search in place of `{task}` and the search text in place of `{text}`. The
+  engine doesn't do this itself. If the member is absent, send the search text as it is.
+  Texts to be found are always sent as they are.
   A backend row is `{backend, lane_id, fingerprint, runnable, reason, installed,
   self_check, variant?, experimental?}`; self-check is null without a current install.
   `experimental: true` marks a runnable lane whose engine has no entry in the

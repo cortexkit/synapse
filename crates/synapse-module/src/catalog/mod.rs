@@ -84,6 +84,10 @@ pub(crate) struct CatalogEntry {
         deserialize_with = "deserialize_suited_for"
     )]
     pub suited_for: Option<Vec<SuitedFor>>,
+    /// How a caller writes a search text for an embedding model that takes an
+    /// instruction. Without it, the search text is sent as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_template: Option<String>,
     pub default_for_task: bool,
     #[serde(skip)]
     pub preview: bool,
@@ -538,6 +542,16 @@ impl CatalogEntry {
         rows.into_iter()
     }
 
+    /// Adds what a caller has to know to use the model well.
+    pub(crate) fn project_use(&self, row: &mut serde_json::Value) {
+        if let Some(suited_for) = &self.suited_for {
+            row["suited_for"] = serde_json::json!(suited_for);
+        }
+        if let Some(template) = &self.query_template {
+            row["query_template"] = serde_json::json!(template);
+        }
+    }
+
     /// The lowercase hex SHA-256 of the canonical JSON serialization of
     /// `{files: [{path, sha256, size_bytes, upstream?}], upstream}` in manifest file order.
     /// Roles and backend membership describe usage, not the installed bytes.
@@ -791,6 +805,16 @@ fn validate_entry(entry: &CatalogEntry) -> Result<(), CatalogError> {
     if entry.suited_for.as_ref().is_some_and(Vec::is_empty) {
         return Err(CatalogError::Malformed(format!(
             "{}: suited_for must not be empty",
+            entry.id
+        )));
+    }
+    if entry.query_template.as_ref().is_some_and(|template| {
+        entry.task != "embed"
+            || template.matches("{text}").count() != 1
+            || template.matches("{task}").count() > 1
+    }) {
+        return Err(CatalogError::Malformed(format!(
+            "{}: query_template needs {{text}} once, and is for embedding models",
             entry.id
         )));
     }
@@ -2822,6 +2846,19 @@ mod tests {
             updated.models[0].manifest_digest(),
             catalog.models[0].manifest_digest()
         );
+    }
+
+    #[test]
+    fn query_template_needs_a_place_for_the_text() {
+        for invalid in ["Query:", "{text} {text}", "{task} {task} {text}"] {
+            let error = schema_error(|doc| embed(doc)["query_template"] = json!(invalid));
+            assert!(matches!(error, CatalogError::Malformed(_)), "{error}");
+        }
+        for entry in &compiled_catalog().unwrap().models {
+            let expected =
+                (entry.id == "qwen3-embedding-0.6b").then_some("Instruct: {task}\nQuery:{text}");
+            assert_eq!(entry.query_template.as_deref(), expected, "{}", entry.id);
+        }
     }
 
     #[test]
