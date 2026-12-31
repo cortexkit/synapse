@@ -336,7 +336,7 @@ The management registry in this snapshot is `embed.query`, `embed.batch`,
 
 ### Local batch transcription (`media-provider/v1`)
 
-This surface follows `cortexkit-role-media` 0.3.3. Successful RESPONSE bodies
+This surface follows `cortexkit-role-media` 0.3.13. Successful RESPONSE bodies
 are exactly `{result: answer}`; ERROR bodies are `{code, message, detail}` with
 `detail.class` (`permanent` or `transient`). Local transcription needs neither
 a vault credential nor a host binding and writes no usage or price record.

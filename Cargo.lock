@@ -878,9 +878,9 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-role-media"
-version = "0.3.12"
+version = "0.3.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c889b99b5b651e469365236b14972a0ff118638f666e6e44d338df6d7bb3943"
+checksum = "2a33f7937c96c0bc8a4b1957611cff617ccb656ea33f93b61b3f7969001ca4cc"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-role-budget",
@@ -892,9 +892,9 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-role-media-conformance"
-version = "0.3.12"
+version = "0.3.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3fcb2dcc4d815e73c81b90d0dd1f0e2b81223d6fef01c0001d489c0d02aaa435"
+checksum = "ecad2974892edcdb390ecc189840b637a1f1cc4ac4cbeac75474dde63baf3b52"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3803,7 +3803,7 @@ dependencies = [
 
 [[package]]
 name = "synapse-module"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3876,7 +3876,7 @@ dependencies = [
 
 [[package]]
 name = "synapse-opctl"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "anyhow",
  "clap",
@@ -3937,7 +3937,7 @@ dependencies = [
 
 [[package]]
 name = "synapse-store"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "cortexkit-lease",
  "cortexkit-store",
@@ -3955,7 +3955,7 @@ dependencies = [
 
 [[package]]
 name = "synapse-worker-ane-direct"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "ane",
  "anyhow",
@@ -3979,7 +3979,7 @@ dependencies = [
 
 [[package]]
 name = "synapse-worker-cuda"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "anyhow",
  "clap",
@@ -3995,7 +3995,7 @@ dependencies = [
 
 [[package]]
 name = "synapse-worker-host"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "serde",
  "serde_json",
@@ -4011,7 +4011,7 @@ dependencies = [
 
 [[package]]
 name = "synapse-worker-llama"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "anyhow",
  "cc",
@@ -4032,7 +4032,7 @@ dependencies = [
 
 [[package]]
 name = "synapse-worker-vulkan"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "anyhow",
  "ash",
