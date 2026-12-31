@@ -165,7 +165,8 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
-          # One kernel needs Metal 4, which the image's default Xcode doesn't have.
+          # Qwen3-ASR's kernel for the M5 (prefill_tensor.metal) needs Metal 4, which
+          # the image's default Xcode doesn't have.
           echo SYNAPSE_METAL4_DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer >> "$GITHUB_ENV"
       - name: Install LLVM and ensure Ninja is available
         if: matrix.os_arch == 'windows-x64'

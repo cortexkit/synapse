@@ -50,7 +50,8 @@ jobs:
   macos-checks:
     runs-on: macos-15
     env:
-      # One kernel needs Metal 4, which the image's default Xcode doesn't have.
+      # Qwen3-ASR's kernel for the M5 (prefill_tensor.metal) needs Metal 4, which
+      # the image's default Xcode doesn't have.
       SYNAPSE_METAL4_DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4

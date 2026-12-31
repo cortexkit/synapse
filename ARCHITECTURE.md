@@ -184,8 +184,9 @@ computes parity. `bench/lanes` holds the llama.cpp and speech comparison runners
   `flow_scope_refused`.
 - **Metal crates need full Xcode.** `synapse-engine-owned` compiles Metal shaders with
   `xcrun metal`. If `xcrun` points at the Command Line Tools, build with
-  `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`. One kernel needs Metal 4
-  (Xcode 26); `SYNAPSE_METAL4_DEVELOPER_DIR` names such an Xcode when the default is older.
+  `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`. Qwen3-ASR's
+  kernel for the M5 needs Metal 4 (Xcode 26); `SYNAPSE_METAL4_DEVELOPER_DIR` names such an
+  Xcode when the default is older.
 - **The store is SQLite in WAL mode and refuses a newer schema.** It is opened through
   `cortexkit-store`. If the recorded schema version is newer than the migrations this
   binary carries, `open` fails with `SchemaAheadOfBinary`; migrations are not
