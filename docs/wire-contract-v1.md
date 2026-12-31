@@ -1167,8 +1167,8 @@ integrated ones, that has what this model needs. `qwen3-asr-1.7b-vulkan` needs
 room for the longest recording it accepts, whether or not Parakeet can run.
 Only Bekko has a processor lane. It uses separate threads for questions and for
 bulk work, so a long text does not block a question. Expired or abandoned work
-stops after the current model layer. The first-load self-check requires cosine 0.99999 or
-better against vectors calculated with the same 8-bit weights.
+stops after the current model layer. The first-load self-check requires a cosine similarity of
+0.99999 or better with vectors calculated with the same 8-bit weights.
 
 A catalog id selects the first runnable backend in catalog order that is installed,
 or the first runnable one if none is, and prefers its
