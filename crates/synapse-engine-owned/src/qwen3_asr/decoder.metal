@@ -8,11 +8,6 @@ constant uint ASR_SIMD_WIDTH = 32;
 #include "prefill.metal.h"
 #include "attention.metal.h"
 
-struct ResidualNormConfig {
-    uint width;
-    float epsilon;
-};
-
 struct NormConfig {
     uint width;
     float epsilon;
@@ -40,37 +35,40 @@ inline float asr_pack_sum(float partial, uint group) {
 
 
 
-inline void rmsnorm_body_simd(
-    const device half *input,
-    device half *output,
-    const device half *weight,
-    constant NormConfig &config,
-    uint lane
-) {
-    float partial = 0.0f;
-    for (uint i = lane; i < config.width; i += ASR_SIMD_WIDTH) {
-        float value = (float)input[i];
-        partial += value * value;
-    }
+// A row has a threadgroup of eight simdgroups to itself: every thread takes
+// four neighbouring values at a time. Match ASR_NORM_THREADS in driver.m.
+constant uint NORM_SIMDGROUPS = 8;
+constant uint NORM_THREADS = NORM_SIMDGROUPS * ASR_SIMD_WIDTH;
+
+// The factor of a row, from each thread's part of the sum of its squares.
+inline float norm_scale(float partial, uint width, float epsilon, threadgroup float *sums, uint sg, uint lane) {
     float sum = simd_sum(partial);
-    float inv = rsqrt(sum / (float)config.width + config.epsilon);
-    for (uint i = lane; i < config.width; i += ASR_SIMD_WIDTH) {
-        output[i] = (half)((float)input[i] * inv * (float)weight[i]);
-    }
+    if (lane == 0) sums[sg] = sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    return rsqrt(simd_sum(lane < NORM_SIMDGROUPS ? sums[lane] : 0.0f) / float(width) + epsilon);
 }
 
 kernel void asr_rmsnorm(
-    const device half *input [[buffer(0)]],
-    device half *output [[buffer(1)]],
-    const device half *weight [[buffer(2)]],
+    const device half4 *input [[buffer(0)]],
+    device half4 *output [[buffer(1)]],
+    const device half4 *weight [[buffer(2)]],
     constant NormConfig &config [[buffer(3)]],
-    uint tid [[thread_position_in_grid]],
+    uint row [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
-    uint offset = tid / ASR_SIMD_WIDTH * config.width;
-    rmsnorm_body_simd(input + offset, output + offset, weight, config, lane);
+    threadgroup float sums[NORM_SIMDGROUPS];
+    uint count = config.width / 4;
+    input += row * count;
+    output += row * count;
+    float partial = 0.0f;
+    for (uint i = tid; i < count; i += NORM_THREADS) {
+        float4 value = float4(input[i]);
+        partial += dot(value, value);
+    }
+    float scale = norm_scale(partial, config.width, config.epsilon, sums, sg, lane);
+    for (uint i = tid; i < count; i += NORM_THREADS) output[i] = half4(float4(input[i]) * scale * float4(weight[i]));
 }
-
-
 
 kernel void asr_qk_norm_rope(
     device half *query [[buffer(0)]],
@@ -153,73 +151,30 @@ kernel void asr_qk_norm_rope(
     }
 }
 
+// Adds the residual in place, then writes the normalized row.
 kernel void asr_residual_rmsnorm(
-    device half *projection [[buffer(0)]],
-    const device half *residual [[buffer(1)]],
-    device half *normalized [[buffer(2)]],
-    const device half *weight [[buffer(3)]],
-    constant ResidualNormConfig &config [[buffer(4)]],
-    uint tid [[thread_position_in_grid]],
+    device half4 *projection [[buffer(0)]],
+    const device half4 *residual [[buffer(1)]],
+    device half4 *normalized [[buffer(2)]],
+    const device half4 *weight [[buffer(3)]],
+    constant NormConfig &config [[buffer(4)]],
+    uint row [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
-    uint offset = tid / ASR_SIMD_WIDTH * config.width;
-    projection += offset;
-    residual += offset;
-    normalized += offset;
-    // Lane zero keeps the residual-add sum-of-squares in the original
-    // ascending element order; no single reduction is split. The independent
-    // per-element residual store and normalize outputs are then divided across
-    // the simdgroup, and every stored half is bit-identical to the one-thread
-    // version because the same float expression produces it.
-    float inv = 0.0f;
-    if (lane == 0) {
-        float sum = 0.0f;
-        uint i = 0;
-        for (; i + 4 <= config.width; i += 4) {
-            half4 projection_values = *(const device half4 *)(projection + i);
-            half4 residual_values = *(const device half4 *)(residual + i);
-            float value0 = (float)projection_values[0] + (float)residual_values[0];
-            float value1 = (float)projection_values[1] + (float)residual_values[1];
-            float value2 = (float)projection_values[2] + (float)residual_values[2];
-            float value3 = (float)projection_values[3] + (float)residual_values[3];
-            sum += value0 * value0;
-            sum += value1 * value1;
-            sum += value2 * value2;
-            sum += value3 * value3;
-        }
-        for (; i < config.width; ++i) {
-            float value = (float)projection[i] + (float)residual[i];
-            sum += value * value;
-        }
-        inv = rsqrt(sum / (float)config.width + config.epsilon);
+    threadgroup float sums[NORM_SIMDGROUPS];
+    uint count = config.width / 4;
+    projection += row * count;
+    residual += row * count;
+    normalized += row * count;
+    float partial = 0.0f;
+    for (uint i = tid; i < count; i += NORM_THREADS) {
+        float4 value = float4(projection[i]) + float4(residual[i]);
+        projection[i] = half4(value);
+        partial += dot(value, value);
     }
-    // Lane zero's reads all retire before any lane republishes projection.
-    simdgroup_barrier(mem_flags::mem_device);
-    // Only lane zero holds a non-zero inverse norm, so the maximum is an exact
-    // bit-preserving broadcast.
-    inv = simd_max(inv);
-    uint vector_width = config.width & ~3u;
-    for (uint i = lane * 4; i + 4 <= config.width; i += ASR_SIMD_WIDTH * 4) {
-        half4 projection_values = *(const device half4 *)(projection + i);
-        half4 residual_values = *(const device half4 *)(residual + i);
-        half4 weight_values = *(const device half4 *)(weight + i);
-        half4 updated;
-        updated[0] = (half)((float)projection_values[0] + (float)residual_values[0]);
-        updated[1] = (half)((float)projection_values[1] + (float)residual_values[1]);
-        updated[2] = (half)((float)projection_values[2] + (float)residual_values[2]);
-        updated[3] = (half)((float)projection_values[3] + (float)residual_values[3]);
-        *(device half4 *)(projection + i) = updated;
-        half4 normalized_values;
-        normalized_values[0] = (half)((float)updated[0] * inv * (float)weight_values[0]);
-        normalized_values[1] = (half)((float)updated[1] * inv * (float)weight_values[1]);
-        normalized_values[2] = (half)((float)updated[2] * inv * (float)weight_values[2]);
-        normalized_values[3] = (half)((float)updated[3] * inv * (float)weight_values[3]);
-        *(device half4 *)(normalized + i) = normalized_values;
-    }
-    for (uint i = vector_width + lane; i < config.width; i += ASR_SIMD_WIDTH) {
-        half value = (half)((float)projection[i] + (float)residual[i]);
-        projection[i] = value;
-        normalized[i] = (half)((float)value * inv * (float)weight[i]);
-    }
+    float scale = norm_scale(partial, config.width, config.epsilon, sums, sg, lane);
+    for (uint i = tid; i < count; i += NORM_THREADS) normalized[i] = half4(float4(projection[i]) * scale * float4(weight[i]));
 }
 
 struct BatchQkvConfig {

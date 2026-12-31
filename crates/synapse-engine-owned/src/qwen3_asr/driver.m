@@ -5,12 +5,13 @@
 #include <stdio.h>
 #include <string.h>
 
-// Match PREFILL_CHUNK, the matvec templates, and the Metal tile sizes.
+// Match PREFILL_CHUNK, the matvec templates, and the sizes in the Metal files.
 #define ASR_BATCH 512
 #define ASR_MATVEC_BATCH 16
 #define ASR_PROJECTION_ROWS 32
 #define ASR_PROJECTION_COLS 64
 #define ASR_PROJECTION_THREADS 128
+#define ASR_NORM_THREADS 256
 #define ASR_ATTENTION_KEYS 256
 #define ASR_ATTENTION_ROWS 64
 #define ASR_HEAD_DIM 128
@@ -305,7 +306,8 @@ static void rmsnorm(id<MTLCommandBuffer> command, AsrRequest *r, NSUInteger offs
     [e setBuffer:weight offset:0 atIndex:2];
     struct { uint32_t width; float epsilon; } config = {r->model->d.hidden, r->model->d.epsilon};
     [e setBytes:&config length:sizeof(config) atIndex:3];
-    dispatch(e, batch * 32, 256);
+    [e dispatchThreadgroups:MTLSizeMake(batch, 1, 1) threadsPerThreadgroup:MTLSizeMake(ASR_NORM_THREADS, 1, 1)];
+    [e endEncoding];
 }
 
 // Match PrefillOutput in prefill.metal.h.
@@ -425,7 +427,8 @@ static void feed_forward(id<MTLCommandBuffer> command, AsrRequest *r, NSUInteger
     [e setBuffer:m->weights[w + POST_NORM] offset:0 atIndex:3];
     struct { uint32_t width; float epsilon; } norm = {hidden, m->d.epsilon};
     [e setBytes:&norm length:sizeof(norm) atIndex:4];
-    dispatch(e, batch * 32, 256);
+    [e dispatchThreadgroups:MTLSizeMake(batch, 1, 1) threadsPerThreadgroup:MTLSizeMake(ASR_NORM_THREADS, 1, 1)];
+    [e endEncoding];
     if (batch > ASR_MATVEC_BATCH) {
         prefill_project(command, r, r->norm, r->mlp_out, m->weights[w + GATE], r->rows, hidden, intermediate, batch, STORE_GATE);
         prefill_project(command, r, r->norm, r->mlp_out, m->weights[w + UP], r->rows, hidden, intermediate, batch, APPLY_SWIGLU);
