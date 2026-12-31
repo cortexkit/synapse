@@ -82,6 +82,7 @@ pub(crate) fn management_operations() -> Vec<ManagementOperation> {
         op("certify.transcribe_observe_rerun", Mutate),
         op("role.describe", Query),
         op("media.submit", Mutate),
+        op("media.prepare", Query),
         op("media.status", Query),
         op("media.result", Query),
         op("media.cancel", Mutate),

@@ -38,8 +38,7 @@ impl Lane {
     /// that nobody uses it. Returns whether that gave memory back; a worker that
     /// rests after its crashes has none.
     pub(super) fn make_room(&mut self, runtime: &RuntimeState, id: &str) -> bool {
-        let loaded = self.host.is_some() || self.asr.is_some();
-        if !loaded || runtime.lane_crashes(id).resting() {
+        if !self.loaded() || runtime.lane_crashes(id).resting() {
             return false;
         }
         tracing::info!(target: "lifecycle", lane_id = %id,

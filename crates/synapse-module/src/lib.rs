@@ -171,6 +171,9 @@ struct SynapseHandlerInner {
     state: OnceLock<Arc<ModuleState>>,
     startup: engine_start::Startup,
     singleton: Mutex<startup::Singleton>,
+    /// The latest `speech.keep_loaded`. Its lock orders a change of the setting
+    /// and the end of a start, so that neither overwrites the other.
+    keep_speech_loaded: Mutex<bool>,
     #[cfg(feature = "test-support")]
     initialize_count: std::sync::atomic::AtomicUsize,
     media_principals: Mutex<HashMap<RouteHandle, String>>,

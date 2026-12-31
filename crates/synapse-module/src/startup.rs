@@ -343,6 +343,7 @@ impl SynapseHandler {
                 state: OnceLock::new(),
                 startup: engine_start::Startup::default(),
                 singleton: Mutex::default(),
+                keep_speech_loaded: Mutex::default(),
                 #[cfg(feature = "test-support")]
                 initialize_count: std::sync::atomic::AtomicUsize::new(0),
                 media_principals: Mutex::new(HashMap::new()),

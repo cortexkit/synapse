@@ -177,7 +177,7 @@ Parakeet splits recordings longer than 30 seconds at quiet points. It joins the 
 
 **Lists of names.** `qwen3-asr-1.7b` takes up to 100 names or terms with a recording. If the list is longer, it uses the first 100, or fewer if they are very long, and the answer says how many it left out. Put the names that are most likely to be said first: a name near the end of a long list helps only about half as much. `parakeet-tdt-0.6b-v3` refuses a recording that comes with a list.
 
-**GPU memory.** The engine checks that the GPU has enough free memory to transcribe. Parakeet checks each piece rather than the whole recording. If the two models don't fit on the GPU at the same time, they can take turns: the one without work is unloaded first. A speech model that nobody used for 10 minutes is unloaded, and the next recording loads it again.
+**GPU memory.** The engine checks that the GPU has enough free memory to transcribe. Parakeet checks each piece rather than the whole recording. If the two models don't fit on the GPU at the same time, they can take turns: the one without work is unloaded first. A speech model that nobody used for 10 minutes is unloaded, and the next recording loads it again. An app can have the model loaded while a person still speaks (`media.prepare`), and with [Keep the speech model loaded](#speechkeep_loaded) it never leaves memory.
 
 ### Self-checks
 
@@ -386,6 +386,19 @@ Tight packing. Packs inputs more tightly when serving on the Neural Engine. It a
 - Default: `false`
 
 It has no effect on computers without a Neural Engine. The CortexKit apps show this group on macOS only.
+
+### `/speech`
+
+Speech to text. How speech is turned into text. The field is below.
+
+### `/speech/keep_loaded`
+
+Keep the speech model loaded. Voice messages never wait for the speech model to load, and it takes 3 to 4 GB of memory all the time: the GPU's memory on a computer with a graphics card, and the shared memory on a Mac. When this is off, the model loads when it is needed and leaves memory after 10 quiet minutes.
+
+- Type: true or false
+- Default: `false`
+
+It counts at once, without a restart. It keeps one model: `qwen3-asr-1.7b` if it is installed and runs on this computer, otherwise `parakeet-tdt-0.6b-v3`. If the model can't be loaded, for example because a game holds the memory, the engine tries again every 10 minutes.
 
 ### `/certify_observation`
 

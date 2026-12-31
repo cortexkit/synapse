@@ -329,7 +329,7 @@ The management registry in this snapshot is `embed.query`, `embed.batch`,
 `models.download`, `models.download.cancel`, `models.remove`,
 `cache.gc`, `admission.status`, `certify.observations`, `lanes.pause`,
 `lanes.resume`, `lanes.status`, `diagnostics.findings`, `events_get`, `role.describe`,
-`media.submit`, `media.status`, `media.result`, `media.cancel`,
+`media.submit`, `media.prepare`, `media.status`, `media.result`, `media.cancel`,
 `media.upload_begin`, `media.upload_append`, `media.upload_status`,
 `media.upload_commit`, `media.read`, `certify.transcribe_observation`,
 `certify.transcribe_measurements`, and `certify.transcribe_observe_rerun`.
@@ -354,6 +354,16 @@ all of these operations with `flow_scope_refused`.
   en, es, et, fi, fr, hr, hu, it, lt, lv, mt, nl, pl, pt, ro, ru, sk, sl, sv, uk.
   Only Qwen3-ASR declares `bias_limit`. `preferred` is always empty: which engine
   comes before an online one is a choice that Voice and Media keeps.
+- **media.prepare** {kind, model?} — query; returns `{}` at once. A hint that a
+  recording will probably come soon, for example because a person starts to
+  speak: the engine loads the speech model meanwhile. It makes no job and never
+  downloads. Without `model` it takes Qwen3-ASR if that is installed and runs
+  here, otherwise Parakeet. The model stays loaded for at least 15 minutes from
+  the last call, unless its memory is needed or somebody unloads or pauses it. A
+  kind or model that isn't there, isn't installed or can't load also answers
+  `{}`; the recording itself reports the reason. Only malformed parameters are
+  refused, with `invalid_params`. With the setting `speech.keep_loaded` that same
+  model is always loaded.
 - **media.submit** {client_job_id, kind: "transcribe", model, input: {audio,
   language?, bias?, words?}, decision_id?, deadline_ms?, agent_id?} — mutate; returns `{job_id}`.
   `client_job_id` is 1–128 Unicode scalar values and is scoped to the principal.

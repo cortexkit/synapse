@@ -253,3 +253,15 @@ fn settings_preload_defaults_are_not_inserted_and_task_aliases_are_refused() {
             .remove(alias);
     }
 }
+
+#[test]
+fn only_a_live_setting_changes_without_a_restart() {
+    let old = json!({"microllm_max_tokens": 64, "speech": {"keep_loaded": false}});
+    let new = json!({"microllm_max_tokens": 64, "speech": {"keep_loaded": true}});
+    assert!(restart_required(&old, &new).is_empty());
+    let both = json!({"microllm_max_tokens": 65, "speech": {"keep_loaded": true}});
+    assert_eq!(
+        restart_required(&old, &both),
+        ["/microllm_max_tokens: setting requires a Synapse restart"]
+    );
+}

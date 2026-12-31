@@ -35,6 +35,8 @@ pub(crate) struct ModuleConfig {
     #[serde(default)]
     pub(crate) ane_direct: AneDirectConfig,
     #[serde(default)]
+    pub(crate) speech: SpeechConfig,
+    #[serde(default)]
     pub(crate) log: LogConfig,
     #[serde(default)]
     pub(crate) jobs: JobConfig,
@@ -52,6 +54,7 @@ impl Default for ModuleConfig {
             preload_models: Vec::new(),
             inline: InlineConfig::default(),
             ane_direct: AneDirectConfig::default(),
+            speech: SpeechConfig::default(),
             log: LogConfig::default(),
             jobs: JobConfig::default(),
             microllm_max_tokens: default_microllm_max_tokens(),
@@ -74,6 +77,13 @@ pub(crate) struct AneDirectConfig {
     // Packing is a per-device serving optimization, not part of numerical identity.
     #[serde(default)]
     pub(crate) tight_packing: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SpeechConfig {
+    #[serde(default)]
+    pub(crate) keep_loaded: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]

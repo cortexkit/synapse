@@ -22,6 +22,7 @@ mod page;
 mod pair;
 mod parakeet;
 mod persistence;
+mod ready;
 mod removal;
 mod residency;
 mod results;
@@ -31,6 +32,7 @@ mod tests;
 use lane_state::set_lane_state;
 pub(super) use lane_state::{lane_state, track_load};
 pub(super) use page::{read_page, PageJob};
+pub(super) use ready::{revalidate, set_keep_loaded};
 pub(super) use removal::{holders, QuietLane};
 
 const RETENTION_MS: u64 = 3_600_000;
@@ -51,6 +53,7 @@ pub(super) struct Runtime {
     gate: Mutex<()>,
     lanes: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<Lane>>>>,
     last_finished: residency::LastFinished,
+    ready: ready::Ready,
     states: lane_state::LaneStates,
     unwritten: results::Unwritten,
     leftovers: persistence::Leftovers,
@@ -342,7 +345,7 @@ pub(super) fn start_maintenance(state: &Arc<ModuleState>) {
 }
 
 /// Everything that has to happen again and again, once a minute.
-fn maintain(state: &ModuleState) {
+fn maintain(state: &Arc<ModuleState>) {
     results::retry_unwritten(state);
     embed_job::retry_unwritten_failures(state);
     retry_unwritten_download_failures(state);
@@ -354,6 +357,7 @@ fn maintain(state: &ModuleState) {
         }
     }
     residency::sweep(state);
+    ready::keep_loaded(state);
     clean_store_daily(state);
 }
 
@@ -415,7 +419,7 @@ pub(super) async fn handle(
     let Some(owner) = principal else {
         return outcome(Err(fault("principal_unavailable", None)));
     };
-    if matches!(method, "role.describe" | "media.submit") {
+    if matches!(method, "role.describe" | "media.submit" | "media.prepare") {
         backend_availability::look_again(&state);
     }
     if method == "role.describe" {
@@ -423,6 +427,8 @@ pub(super) async fn handle(
     }
     let answer = if method == "media.submit" {
         submit(state.clone(), owner, params).await
+    } else if method == "media.prepare" {
+        ready::prepare(&state, params).await
     } else if method == "certify.transcribe_observe_rerun" {
         observe_rerun(state.clone(), owner, params).await
     } else if method == "certify.transcribe_measurements" {
@@ -1147,64 +1153,6 @@ fn ensure_host(
     Ok(())
 }
 
-/// Checks a speech install without keeping a new host in memory. A recording
-/// that reached the lane first can keep the host it already loaded.
-pub(super) async fn revalidate(
-    state: Arc<ModuleState>,
-    entry: catalog::CatalogEntry,
-    backend: catalog::CatalogBackend,
-) -> Result<(), WireOperationError> {
-    let lane = backend.lane_id(&entry.id);
-    let check = catalog_transcribe_lane(&entry, &backend)?;
-    let cache = lane_cache(&state.runtime, &lane);
-    let (mut cached, permit) = loop {
-        let cached = cache.clone().lock_owned().await;
-        match state.runtime.execution.clone().try_acquire_owned() {
-            Ok(permit) => break (cached, permit),
-            Err(tokio::sync::TryAcquireError::Closed) => return Ok(()),
-            Err(tokio::sync::TryAcquireError::NoPermits) => {}
-        }
-        // Leave the lane open to recordings and don't join the execution
-        // queue ahead of a recording or search that needs the next slot.
-        drop(cached);
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    };
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        let _pause = lane_pause::admit(&state.runtime, &lane)?;
-        let _serving = lane_serving_gate(&state.runtime, &lane)
-            .try_read_owned()
-            .map_err(|_| {
-                WireOperationError::from_stable(
-                    StableError::model_loading(Some(250)),
-                    "speech lane is busy; revalidation skipped",
-                )
-            })?;
-        if !catalog_installed(&state, &entry, &backend.backend)? {
-            return Ok(());
-        }
-        if state.runtime.lane_crashes(&lane).resting() {
-            residency::finished(&state, lane);
-            return Ok(());
-        }
-        let (key, _) = transcribe_self_check::key(&state, &check)?;
-        cached.retire_outdated(&state.runtime, &lane, &key);
-        let already_loaded = cached.host.is_some() || cached.asr.is_some();
-        let result = if backend.asr.is_some() {
-            asr::ensure_asr(&state, &entry, &backend, &mut cached, true)
-        } else {
-            ensure_host(&state, &entry, &backend, &check, &mut cached, true)
-        };
-        if !already_loaded && (cached.host.is_some() || cached.asr.is_some()) {
-            cached.release(&state.runtime, &lane);
-        }
-        residency::finished(&state, lane);
-        result
-    })
-    .await
-    .map_err(|error| transient_model_load_error(format!("speech revalidation: {error}")))?
-}
-
 fn measurement_snapshot(
     backend: &str,
     result: &transcribe_host::TranscribeResult,
@@ -1525,6 +1473,11 @@ impl Lane {
         if let Err(error) = self.retire() {
             tracing::warn!(target: "lifecycle", lane_id = %id, code = %error.code, error = %error.message, "speech engine shutdown failed");
         }
+    }
+
+    /// Whether a speech model of the lane is in memory.
+    fn loaded(&self) -> bool {
+        self.host.is_some() || self.asr.is_some()
     }
 
     fn retire(&mut self) -> Result<(), WireOperationError> {

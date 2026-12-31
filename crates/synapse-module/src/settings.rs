@@ -40,6 +40,12 @@ fn inline_max_items_field() -> Value {
     field
 }
 
+/// A setting that counts at once. `apply_settings` has to pass it on.
+fn live(mut schema: Value) -> Value {
+    schema["x-ck-apply"] = json!("live");
+    schema
+}
+
 fn section(title: &str, description: &str, properties: Value) -> Value {
     let defaults = properties
         .as_object()
@@ -160,6 +166,9 @@ pub(super) fn schema() -> &'static Schema {
                 "ane_direct": on_platforms(section("Apple Neural Engine", "Direct Apple Neural Engine serving settings.", json!({
                     "tight_packing": harmless(field("boolean", "Tight packing", "Enable tight packing on the direct ANE lane.", false))
                 })), &["macos"]),
+                "speech": live(section("Speech to text", "How speech is turned into text.", json!({
+                    "keep_loaded": harmless(live(field("boolean", "Keep the speech model loaded", "Voice messages never wait for the speech model to load. It takes 3 to 4 GB of memory all the time. When this is off, the model loads when it is needed and leaves memory after ten quiet minutes.", false)))
+                }))),
                 // Only the release certification runner sets this, in its own
                 // isolated daemon, so the settings page never shows it.
                 "certify_observation": guards(hidden(field("boolean", "Certification observations", "Disclose engine-bound observations for the release certification runner only.", false)), true),
@@ -461,6 +470,7 @@ impl SynapseHandler {
         )?;
         validate_hf_endpoint(&config.hf_endpoint)
             .map_err(|_| vec!["/hf_endpoint: invalid Hugging Face endpoint URL".into()])?;
+        let keep_speech_loaded = config.speech.keep_loaded;
         let chosen = self.begin_start(Some(view.effective.clone()), move || Ok(config));
         // After this process restarts, the SDK can still replay the old active
         // view before it delivers the pending one. Until it delivers pending
@@ -470,14 +480,32 @@ impl SynapseHandler {
             .map(|chosen| restart_required(chosen, &view.effective))
             .unwrap_or_default();
         if changes.is_empty() {
+            self.keep_speech_loaded(keep_speech_loaded);
             Ok(())
         } else {
             Err(changes)
         }
     }
 
+    fn keep_speech_loaded(&self, keep: bool) {
+        let mut latest = self
+            .inner
+            .keep_speech_loaded
+            .lock()
+            .expect("speech setting");
+        *latest = keep;
+        if let Some(state) = self.state() {
+            media_jobs::set_keep_loaded(&state, keep);
+        }
+    }
+
     pub(super) async fn apply_legacy_settings(&self) {
-        self.begin_start(None, load_legacy_config);
+        let handler = self.clone();
+        self.begin_start(None, move || {
+            let config = load_legacy_config()?;
+            handler.keep_speech_loaded(config.speech.keep_loaded);
+            Ok(config)
+        });
         let _ = self.inner.startup.settled().await;
     }
 
@@ -503,9 +531,21 @@ impl SynapseHandler {
 fn restart_required(old: &Value, new: &Value) -> Vec<String> {
     leaf_paths(Some(old), new)
         .into_iter()
-        .filter(|path| old.pointer(path) != new.pointer(path))
+        .filter(|path| old.pointer(path) != new.pointer(path) && !counts_at_once(path))
         .map(|path| format!("{path}: setting requires a Synapse restart"))
         .collect()
+}
+
+fn counts_at_once(path: &str) -> bool {
+    let schema: String = path
+        .split('/')
+        .skip(1)
+        .map(|name| format!("/properties/{name}"))
+        .collect();
+    self::schema()
+        .normalized()
+        .pointer(&schema)
+        .is_some_and(|field| field["x-ck-apply"] == "live")
 }
 
 fn unknown_field_from_json_error(error: &serde_json::Error) -> Option<String> {

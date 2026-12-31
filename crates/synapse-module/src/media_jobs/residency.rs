@@ -1,4 +1,4 @@
-use super::{catalog, clock_ms, lane_serving_gate, ModuleState, RuntimeState};
+use super::{catalog, clock_ms, lane_serving_gate, ready, ModuleState, RuntimeState};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -38,14 +38,27 @@ pub(super) fn dependents<'a>(
 }
 
 pub(super) fn finished(state: &ModuleState, lane: String) {
-    let now = (Instant::now(), clock_ms(state));
+    stay(state, lane, MEDIA_IDLE_LIMIT);
+}
+
+/// Keeps the lane's model for this long, or longer if somebody asked for more.
+pub(super) fn stay(state: &ModuleState, lane: String, limit: Duration) {
+    // As if its last recording had ended later.
+    let extra = limit.saturating_sub(MEDIA_IDLE_LIMIT);
+    let ended = (
+        Instant::now() + extra,
+        clock_ms(state).saturating_add(extra.as_millis() as u64),
+    );
     let mut last = state
         .runtime
         .media
         .last_finished
         .lock()
         .expect("speech idle clock");
-    last.insert(lane, now);
+    let entry = last.entry(lane).or_insert(ended);
+    if entry.0 < ended.0 {
+        *entry = ended;
+    }
 }
 
 fn expired(state: &ModuleState, id: &str) -> Option<Duration> {
@@ -64,7 +77,11 @@ fn expired(state: &ModuleState, id: &str) -> Option<Duration> {
 pub(super) fn sweep(state: &ModuleState) {
     let runtime = &state.runtime;
     let lanes = runtime.media.lanes.lock().expect("media lanes").clone();
+    let kept = ready::kept_lane(state);
     for (id, cache) in lanes {
+        if kept.as_ref() == Some(&id) {
+            continue;
+        }
         let Ok(mut lane) = cache.try_lock() else {
             continue;
         };
