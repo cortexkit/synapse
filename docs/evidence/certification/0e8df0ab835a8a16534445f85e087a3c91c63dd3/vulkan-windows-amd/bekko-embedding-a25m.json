@@ -1,0 +1,76 @@
+{
+  "schema": 3,
+  "row_id": "vulkan-windows-amd",
+  "source_commit": "0e8df0ab835a8a16534445f85e087a3c91c63dd3",
+  "machine": {
+    "driver": "AMD proprietary driver 25.30.27.03 (LLPC)",
+    "gpu": {
+      "device_id": "0x15bf",
+      "name": "AMD Radeon Graphics",
+      "uuid_sha256": "3aec480e7d8e6d043c584cbd36249f6feb9bd8d59d23d665ae0cf28d734a167a",
+      "vendor_id": "0x1002"
+    },
+    "os": "Microsoft Windows 11 Pro 10.0.26300",
+    "system_product_name": "ROG Ally X RC72LA_RC72LA"
+  },
+  "executed_artifacts": [
+    {
+      "role": "ck-synapse",
+      "file": "windows-x64/ck-synapse.exe",
+      "sha256": "fb8dc4db7f1bc3be9726b2f2d38fbcb889791e3740f2b600eda8c4ea2d9a3f36"
+    },
+    {
+      "role": "ck-synapse-worker-vulkan",
+      "file": "windows-x64/ck-synapse-worker-vulkan.exe",
+      "sha256": "0ecddb3f4c8e48b48555746b411172cea422a5b553efe9ed3eb024e4c2ae2d75"
+    }
+  ],
+  "model": "bekko-embedding-a25m",
+  "operation": "embed",
+  "profile_id": "bekko-embedding-a25m.owned-vulkan",
+  "fingerprint": "a406b1468f256d960ff1a81382245818db03441cffee171b05fa3235e8911085",
+  "parity": {
+    "model": "bekko-embedding-a25m",
+    "operation": "embed",
+    "profile_id": "bekko-embedding-a25m.owned-vulkan",
+    "fingerprint": "a406b1468f256d960ff1a81382245818db03441cffee171b05fa3235e8911085",
+    "fixture_set_id": "bekko-embedding-a25m.ref-v1.transformers-5.16.1.seed-0",
+    "completed_fixtures": 21,
+    "expected_fixtures": 21,
+    "tolerance_class": "fp16",
+    "metrics": {
+      "max_absolute_error": null,
+      "max_norm_error": 2.8032035359615293e-7,
+      "min_cosine": 0.9999994389446696,
+      "pools": {}
+    },
+    "gates": {
+      "complete": true,
+      "cosine": true,
+      "coverage": true,
+      "coverage_8192": true,
+      "dimension": true,
+      "finite": true,
+      "ranking": true,
+      "score": true,
+      "semantics": true,
+      "unit_norm": true
+    },
+    "failures": []
+  },
+  "admission": {
+    "tokens_8192": {
+      "outcome": "processed",
+      "truncated": false,
+      "diverted": false,
+      "worker_requests": 1
+    },
+    "tokens_8193": {
+      "outcome": "sequence_too_long",
+      "truncated": false,
+      "diverted": false,
+      "worker_requests": 0
+    }
+  },
+  "status": "passed"
+}
