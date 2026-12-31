@@ -5,6 +5,7 @@ fn main() {
         "src/parakeet_mpsgraph.m",
         "src/mpsgraph_runtime.m",
         "src/mpsgraph_runtime.h",
+        "src/gpu_wake.m",
         "src/qwen3_asr/driver.m",
         "src/qwen3_asr/encoder.m",
         "src/qwen3_asr/weights.m",
@@ -34,6 +35,11 @@ fn main() {
         // function held when an exception ended it, up to a whole recording's buffers.
         .flag("-fobjc-arc-exceptions")
         .compile("synapse_parakeet_mpsgraph");
+
+    cc::Build::new()
+        .file("src/gpu_wake.m")
+        .flag("-fobjc-arc")
+        .compile("synapse_gpu_wake");
 
     build_qwen3_asr();
 

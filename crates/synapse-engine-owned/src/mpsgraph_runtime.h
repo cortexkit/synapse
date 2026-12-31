@@ -95,6 +95,8 @@ bool synapse_mps_handles_large_attention(void);
 
 BOOL synapse_mps_gpu_profile_enabled(void);
 double synapse_mps_now_ms(void);
+// See gpu_wake.rs.
+void synapse_gpu_wake_end(void);
 
 // Runs `executable` to completion and returns its first result, or nil with the
 // reason in `failure` if the GPU reported an error: MPSGraph then still returns a

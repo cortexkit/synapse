@@ -305,6 +305,7 @@ MPSGraphTensorData *synapse_mps_run_executable(
     NSString **failure
 ) {
     if (context == NULL || executable == nil || inputs == nil) return nil;
+    synapse_gpu_wake_end();
     const double started = synapse_mps_now_ms();
     if (timing != NULL) {
         timing->encode_ms = -1.0;

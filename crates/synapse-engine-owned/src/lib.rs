@@ -19,6 +19,7 @@ use synapse_core::{
 };
 
 mod catalog;
+pub mod gpu_wake;
 mod memory_relief;
 #[cfg(target_os = "macos")]
 mod metal_residency;
@@ -764,6 +765,7 @@ impl OwnedMetalEmbedEngine {
         model: &LoadedModel,
         pairs: Vec<TokenIds>,
     ) -> Result<RerankScores, EngineError> {
+        gpu_wake::ranking_begins();
         let loaded = self.models.get(&model.model_id).ok_or_else(|| {
             Self::error(
                 EngineErrorStage::Inference,

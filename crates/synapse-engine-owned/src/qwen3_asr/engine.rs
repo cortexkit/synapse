@@ -213,6 +213,7 @@ impl MetalAsrEngine {
         span: std::ops::Range<usize>,
         progress: &mut dyn FnMut(AsrProgress) -> Result<(), AsrEngineError>,
     ) -> Result<AsrTranscribeOutput, AsrEngineError> {
+        crate::gpu_wake::end();
         let started = Instant::now();
         let encoder_vectors =
             encoder.encode(request.mel, request.valid_mel_frames, span.len(), progress)?;

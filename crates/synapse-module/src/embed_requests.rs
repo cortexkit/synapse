@@ -229,7 +229,7 @@ pub(crate) async fn embed_query(state: Arc<ModuleState>, params: Value) -> Handl
     }
     apply_owned_tokenizer_policy(&model, &mut tokenized);
     let ids = vec![params.id.clone().unwrap_or_else(|| "query".to_string())];
-    embed_tokenized(
+    let outcome = embed_tokenized(
         state,
         model,
         ids,
@@ -241,7 +241,9 @@ pub(crate) async fn embed_query(state: Arc<ModuleState>, params: Value) -> Handl
             started,
         },
     )
-    .await
+    .await;
+    synapse_engine_owned::gpu_wake::search_text_answered();
+    outcome
 }
 
 pub(crate) fn sha256_text(text: &str) -> String {
