@@ -791,7 +791,8 @@ mod tests {
         // at most Qwen3's 1.76 GB floor, not the speech lane's 3.28 GB.
         let global = crate::admission::search_requirements(manifest).unwrap().all;
         assert_eq!(global.min_device_local_bytes, 1_764_145_408);
-        assert_eq!(global.min_storage_buffer_range, 310_618_112);
+        // The largest single buffer is mmBERT's table of word pieces.
+        assert_eq!(global.min_storage_buffer_range, 393_216_000);
         assert_eq!(
             crate::admission::requirements(manifest, "parakeet-tdt-0.6b-v3").unwrap(),
             required

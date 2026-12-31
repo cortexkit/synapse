@@ -428,7 +428,7 @@ mod tests {
         let required = search_requirements(manifest).unwrap();
         assert_eq!(
             required.smallest,
-            requirements(manifest, "gte-modernbert-base").unwrap()
+            requirements(manifest, "bekko-embedding-a25m").unwrap()
         );
         assert!(required.smallest.min_device_local_bytes < required.all.min_device_local_bytes);
         let mut small = device();
