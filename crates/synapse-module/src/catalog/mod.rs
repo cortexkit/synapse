@@ -52,7 +52,7 @@ pub(crate) const ALLOWED_ENGINES: [&str; 4] = [
 
 /// Every file role. Qwen3-ASR source packages allow multiple model and config
 /// files; other families keep one model, one tokenizer and at most one config.
-pub(crate) const ALLOWED_ROLES: [&str; 3] = ["model", "tokenizer", "config"];
+pub(crate) const ALLOWED_ROLES: [&str; 4] = ["model", "tokenizer", "config", "projector"];
 
 /// Pooling values the worker protocol parses (`WorkerPooling`).
 const ALLOWED_POOLING: [&str; 3] = ["mean", "cls", "last"];
@@ -80,6 +80,10 @@ pub(crate) struct CatalogEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub languages: Option<Vec<String>>,
     pub default_for_task: bool,
+    #[serde(skip)]
+    pub preview: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<PageReading>,
     pub upstream: Upstream,
     pub files: Vec<CatalogFile>,
     pub backends: Vec<CatalogBackend>,
@@ -87,6 +91,16 @@ pub(crate) struct CatalogEntry {
     pub self_check: Option<SelfCheck>,
     #[serde(skip)]
     manifest_digest: ManifestDigest,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PageReading {
+    pub license: String,
+    pub text_prompt: String,
+    pub table_prompt: String,
+    pub formula_prompt: String,
+    pub self_check_text: String,
 }
 
 /// An entry's manifest digest, computed at its first use: installs and
@@ -398,6 +412,28 @@ pub(crate) fn compiled_catalog() -> Result<&'static Catalog, &'static CatalogErr
         .as_ref()
 }
 
+pub(crate) fn runtime_catalog() -> Result<Catalog, CatalogError> {
+    let mut catalog = compiled_catalog().cloned().map_err(Clone::clone)?;
+    let preview = parse_catalog(include_str!("models-preview.json"))?;
+    // When a model ships publicly, move its entry to models.json.
+    if preview.catalog_revision != catalog.catalog_revision
+        || preview.models.iter().any(|entry| entry.task != "read_page")
+        || preview.models.is_empty()
+    {
+        return Err(CatalogError::Malformed(
+            "invalid page preview catalog".into(),
+        ));
+    }
+    catalog
+        .models
+        .extend(preview.models.into_iter().map(|mut entry| {
+            entry.preview = true;
+            entry
+        }));
+    validate_schema(&catalog)?;
+    Ok(catalog)
+}
+
 impl Catalog {
     pub(crate) fn entry(&self, id: &str) -> Option<&CatalogEntry> {
         self.models.iter().find(|entry| entry.id == id)
@@ -639,7 +675,10 @@ pub(crate) fn validate_schema(catalog: &Catalog) -> Result<(), CatalogError> {
     for entry in &catalog.models {
         validate_entry(entry)?;
     }
-    for task in ["embed", "rerank", "transcribe"] {
+    for task in ["embed", "rerank", "transcribe", "read_page"] {
+        if task == "read_page" && !catalog.models.iter().any(|entry| entry.task == task) {
+            continue;
+        }
         let count = catalog
             .models
             .iter()
@@ -662,7 +701,7 @@ fn validate_entry(entry: &CatalogEntry) -> Result<(), CatalogError> {
     let id = entry.id.clone();
     let embed = match entry.task.as_str() {
         "embed" => true,
-        "rerank" | "transcribe" => false,
+        "rerank" | "transcribe" | "read_page" => false,
         _ => {
             return Err(CatalogError::UnknownTask {
                 id,
@@ -728,6 +767,11 @@ fn validate_entry(entry: &CatalogEntry) -> Result<(), CatalogError> {
 
     let mut paths = BTreeSet::new();
     for file in &entry.files {
+        if entry.task == "read_page" && (!file.path.ends_with(".gguf") || file.size_bytes == 0) {
+            return Err(CatalogError::Malformed(format!(
+                "expected a GGUF page reading asset for {id}"
+            )));
+        }
         if !paths.insert(file.path.as_str()) {
             return Err(CatalogError::DuplicateFilePath {
                 id,
@@ -768,7 +812,56 @@ fn validate_entry(entry: &CatalogEntry) -> Result<(), CatalogError> {
     }
     validate_file_roles(entry)?;
 
-    if entry.task == "transcribe" && entry.self_check.is_some() {
+    if entry.task == "read_page" {
+        if entry.self_check.is_some()
+            || entry.backends.is_empty()
+            || entry.page.as_ref().is_none_or(|p| {
+                [
+                    &p.license,
+                    &p.text_prompt,
+                    &p.table_prompt,
+                    &p.formula_prompt,
+                    &p.self_check_text,
+                ]
+                .iter()
+                .any(|value| value.trim().is_empty())
+            })
+        {
+            return Err(CatalogError::Malformed(format!(
+                "invalid page reading configuration for {id}"
+            )));
+        }
+        let page = entry
+            .page
+            .as_ref()
+            .expect("validated page reading configuration");
+        for backend in &entry.backends {
+            let files = entry.backend_files(&backend.backend);
+            // Version the page fingerprint separately from existing text and
+            // speech lanes. The projector is as much a model input as the GGUF.
+            let key = serde_json::json!([
+                "read_page_v1",
+                synapse_core::worker_engine_names::LLAMA_WORKER_VERSION,
+                backend.backend,
+                files["model"].sha256,
+                files["projector"].sha256,
+                backend.max_tokens,
+                page.text_prompt,
+                page.table_prompt,
+                page.formula_prompt,
+            ]);
+            let canonical = jcs(&key).map_err(CatalogError::Malformed)?;
+            if backend.fingerprint != hex::encode(Sha256::digest(canonical.as_bytes())) {
+                return Err(CatalogError::InvalidFingerprint {
+                    id,
+                    backend: backend.backend.clone(),
+                    fingerprint: backend.fingerprint.clone(),
+                });
+            }
+        }
+        return Ok(());
+    }
+    if entry.page.is_some() || (entry.task == "transcribe" && entry.self_check.is_some()) {
         return Err(CatalogError::SelfCheckUnexpected { id });
     }
     match (&entry.self_check, entry.backends.is_empty()) {
@@ -795,8 +888,25 @@ fn validate_file_roles(entry: &CatalogEntry) -> Result<(), CatalogError> {
         let files = entry.backend_named_files(&backend.backend);
         for (role, min, max) in [
             ("model", 1, maximum),
-            ("tokenizer", 1, 1),
-            ("config", 0, maximum),
+            (
+                "tokenizer",
+                usize::from(entry.task != "read_page"),
+                usize::from(entry.task != "read_page"),
+            ),
+            (
+                "config",
+                0,
+                if entry.task == "read_page" {
+                    0
+                } else {
+                    maximum
+                },
+            ),
+            (
+                "projector",
+                usize::from(entry.task == "read_page"),
+                usize::from(entry.task == "read_page"),
+            ),
         ] {
             let count = files.clone().filter(|(_, file)| file.role == role).count();
             if count < min || count > max {
@@ -867,6 +977,38 @@ fn validate_profile_files(entry: &CatalogEntry) -> Result<(), CatalogError> {
 }
 
 fn validate_backend(id: &str, task: &str, row: &CatalogBackend) -> Result<(), CatalogError> {
+    if task == "read_page" {
+        if row.engine != "llama.cpp"
+            || !matches!(row.backend.as_str(), "metal" | "vulkan")
+            || row.profile.is_some()
+            || row.asr.is_some()
+            || row.variant.is_some()
+            || row.max_duration_ms.is_some()
+            || row.certified_max_duration_ms.is_some()
+            || row.pooling.is_some()
+            || row.normalize.is_some()
+            || row.dims.is_some()
+            || row.attention_units.is_some()
+            || row
+                .max_tokens
+                .is_none_or(|n| n == 0 || n > u64::from(u32::MAX))
+            || row.min_physical_memory_bytes.is_some()
+        {
+            return Err(CatalogError::Malformed(format!(
+                "invalid page reading backend {id}/{}",
+                row.backend
+            )));
+        }
+        return if is_lower_hex(&row.fingerprint, 64) {
+            Ok(())
+        } else {
+            Err(CatalogError::InvalidFingerprint {
+                id: id.into(),
+                backend: row.backend.clone(),
+                fingerprint: row.fingerprint.clone(),
+            })
+        };
+    }
     if let Some(bytes) = row.min_physical_memory_bytes {
         if bytes == 0 || task != "transcribe" || !matches!(row.backend.as_str(), "metal" | "ane") {
             return Err(CatalogError::InvalidBackendField {

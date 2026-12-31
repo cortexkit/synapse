@@ -1,0 +1,83 @@
+{
+  "catalog_revision": 2,
+  "models": [
+    {
+      "id": "paddleocr-vl-1.8",
+      "task": "read_page",
+      "name": "PaddleOCR-VL 1.8",
+      "description": "Read text, tables and formulas from page images.",
+      "publisher": "PaddlePaddle",
+      "default_for_task": true,
+      "page": {
+        "license": "Apache-2.0",
+        "text_prompt": "OCR:",
+        "table_prompt": "Table Recognition:",
+        "formula_prompt": "Formula Recognition:",
+        "self_check_text": "Kasım 2025: 1.365,00"
+      },
+      "upstream": {
+        "hf_repo": "PaddlePaddle/PaddleOCR-VL-1.8-GGUF",
+        "revision": "160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2"
+      },
+      "files": [
+        {
+          "path": "PaddleOCR-VL-1.8-GGUF.gguf",
+          "role": "model",
+          "sha256": "01583c92c074f87c87b6b79f40097848fdc79c752eb312dd77dfed4af61414ac",
+          "size_bytes": 935768736,
+          "backends": ["metal", "vulkan"]
+        },
+        {
+          "path": "PaddleOCR-VL-1.8-GGUF-mmproj.gguf",
+          "role": "projector",
+          "sha256": "7562bdda11508e21e988791409a01b2e65a7e7dd97d8ecd5baec475ec76ab567",
+          "size_bytes": 881770560,
+          "backends": ["metal", "vulkan"]
+        }
+      ],
+      "backends": [
+        {"backend": "metal", "engine": "llama.cpp", "max_tokens": 6000, "fingerprint": "9f3c56e523dca1baeca75f1048ee5a315d20a05232860f46ec2263c0df728677"},
+        {"backend": "vulkan", "engine": "llama.cpp", "max_tokens": 6000, "fingerprint": "a2b346cba331c7f895b83136f6b8fa4da160ffc2dcc32fbba33052d8676298ae"}
+      ]
+    },
+    {
+      "id": "glm-ocr",
+      "task": "read_page",
+      "name": "GLM-OCR",
+      "description": "Read text, tables and formulas from page images.",
+      "publisher": "zai-org",
+      "default_for_task": false,
+      "page": {
+        "license": "MIT",
+        "text_prompt": "Text Recognition:",
+        "table_prompt": "Table Recognition:",
+        "formula_prompt": "Formula Recognition:",
+        "self_check_text": "Kasım 2025: 1.365,00"
+      },
+      "upstream": {
+        "hf_repo": "ggml-org/GLM-OCR-GGUF",
+        "revision": "65a42de1148dbed2297e922b5dbc7d9b70c36578"
+      },
+      "files": [
+        {
+          "path": "GLM-OCR-Q8_0.gguf",
+          "role": "model",
+          "sha256": "45bc244a6446aff850521dc41f18bc8d7105ad5f0c2c8c28af04e7cc4f4d50b1",
+          "size_bytes": 950433408,
+          "backends": ["metal", "vulkan"]
+        },
+        {
+          "path": "mmproj-GLM-OCR-Q8_0.gguf",
+          "role": "projector",
+          "sha256": "9c4b58e33e316ed142eb5dcb41abec3844d3e6e5dc361ffb782c3fa9d175141f",
+          "size_bytes": 484403648,
+          "backends": ["metal", "vulkan"]
+        }
+      ],
+      "backends": [
+        {"backend": "metal", "engine": "llama.cpp", "max_tokens": 6000, "fingerprint": "29edc11f238c8dd851a6d2d49b536fe5fd187f9a1a357c197d9053afe6f86f05"},
+        {"backend": "vulkan", "engine": "llama.cpp", "max_tokens": 6000, "fingerprint": "e8c6a6c97c3416d436c62a71a9db1be288b18a6fd072e9dee2ea71545a5e3c99"}
+      ]
+    }
+  ]
+}

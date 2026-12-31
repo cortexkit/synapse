@@ -243,6 +243,9 @@ pub(crate) fn catalog_self_check_key(
     if entry.task == "transcribe" {
         return transcribe_self_check::key(state, &catalog_transcribe_lane(entry, backend)?);
     }
+    if entry.task == "read_page" {
+        return page_read::self_check_key(state, entry, backend);
+    }
     let identity = if let Some(profile) = backend.profile.as_deref() {
         CatalogProfile::load(profile)
             .and_then(|profile| profile.owned_config(backend.execution.as_deref(), None))
@@ -306,7 +309,10 @@ pub(crate) fn preload_self_check_projection(
     stored_self_check(state, &id)
 }
 
-fn stored_self_check(state: &ModuleState, id: &str) -> Result<Value, WireOperationError> {
+pub(super) fn stored_self_check(
+    state: &ModuleState,
+    id: &str,
+) -> Result<Value, WireOperationError> {
     use rusqlite::OptionalExtension;
     let row = state
         .store

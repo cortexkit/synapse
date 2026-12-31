@@ -19,6 +19,7 @@ use llama_cpp_2::{
     llama_backend::LlamaBackend,
     llama_batch::LlamaBatch,
     model::{params::LlamaModelParams, LlamaModel},
+    mtmd::MtmdContext,
     sampling::LlamaSampler,
     token::LlamaToken,
     TokenToStringError,
@@ -35,9 +36,16 @@ use synapse_core::{
     WorkerRequest, WorkerResponse, DEFAULT_MAX_FRAME_BYTES, WORKER_PROTOCOL_VERSION,
 };
 
-const ENGINE_VERSION: &str = "llama-cpp-2-0.1.151";
+const ENGINE_VERSION: &str = synapse_core::worker_engine_names::LLAMA_WORKER_VERSION;
 const BACKEND_UNAVAILABLE_REASON: &str = "backend_unavailable";
 const DEFAULT_MAX_GENERATE_TOKENS: u32 = 512;
+
+#[path = "page_image.rs"]
+mod page_image;
+#[path = "page_reader.rs"]
+mod page_reader;
+#[path = "page_repeat.rs"]
+mod page_repeat;
 
 #[derive(Parser)]
 #[command(name = "ck-synapse-worker-llama")]
@@ -74,8 +82,9 @@ struct WorkerRuntimeConfig {
 }
 
 struct LoadedRuntime {
-    backend: LlamaBackend,
+    projector: Option<MtmdContext>,
     model: LlamaModel,
+    backend: LlamaBackend,
     config: WorkerRuntimeConfig,
 }
 
@@ -267,6 +276,9 @@ fn worker_request_loop<S: Read + Write>(
                 }
                 synapse_core::worker_framing_sync::write_json_frame(stream, &response, max_frame)?;
             }
+            request @ WorkerRequest::ReadPage { .. } => {
+                page_reader::respond(stream, max_frame, &state, request, &raw)?;
+            }
             WorkerRequest::Unload { req_id, model_ref } => {
                 state.models.remove(&model_ref);
                 synapse_core::worker_framing_sync::write_json_frame(
@@ -371,6 +383,7 @@ fn handle_load(
     let started = Instant::now();
     let path = Path::new(artifact_path);
     verify_digest(path, artifact_digest)?;
+    let projector_path = page_reader::verify_projector(runtime_config)?;
     let config = WorkerRuntimeConfig::from_map(runtime_config)?;
     ensure!(config.ctx_size > 0, "ctx_size must be > 0");
     ensure!(config.batch_size > 0, "batch_size must be > 0");
@@ -388,12 +401,16 @@ fn handle_load(
     };
     let model = LlamaModel::load_from_file(&backend, path, &model_params)
         .with_context(|| format!("load gguf model {}", path.display()))?;
+    let projector = projector_path
+        .map(|path| page_reader::load_projector(path, &model, &config))
+        .transpose()?;
     let dims = usize::try_from(model.n_embd()).context("model embedding dims do not fit usize")?;
     let model_ref = format!("llama:{}", state.next_model);
     state.next_model += 1;
     state.models.insert(
         model_ref.clone(),
         LoadedRuntime {
+            projector,
             backend,
             model,
             config,
@@ -507,19 +524,23 @@ fn generate_tokens(
 fn decode_generated_text(model: &LlamaModel, tokens: &[LlamaToken]) -> Result<String> {
     let mut bytes = Vec::new();
     for token in tokens {
-        bytes.extend(decode_token_piece_bytes(model, *token)?);
+        bytes.extend(decode_token_piece_bytes(model, *token, false)?);
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn decode_token_piece_bytes(model: &LlamaModel, token: LlamaToken) -> Result<Vec<u8>> {
-    match model.token_to_piece_bytes(token, 8, false, None) {
+fn decode_token_piece_bytes(
+    model: &LlamaModel,
+    token: LlamaToken,
+    special: bool,
+) -> Result<Vec<u8>> {
+    match model.token_to_piece_bytes(token, 8, special, None) {
         Ok(bytes) => Ok(bytes),
         Err(TokenToStringError::InsufficientBufferSpace(size)) => model
             .token_to_piece_bytes(
                 token,
                 usize::try_from(-size).context("token piece size does not fit usize")?,
-                false,
+                special,
                 None,
             )
             .context("decode generated token"),

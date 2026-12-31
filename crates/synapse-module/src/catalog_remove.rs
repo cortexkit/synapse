@@ -103,7 +103,7 @@ async fn attempt(
     let mut lanes = Vec::new();
     for backend in &entry.backends {
         let lane = backend.lane_id(&entry.id);
-        let quiet = if entry.task == "transcribe" {
+        let quiet = if matches!(entry.task.as_str(), "transcribe" | "read_page") {
             media_jobs::QuietLane::take(&state.runtime, &lane, deadline)
                 .await
                 .map(QuietLane::Speech)

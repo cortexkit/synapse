@@ -519,7 +519,7 @@ pub(crate) async fn admission_status(state: Arc<ModuleState>) -> HandlerOutcome 
         }
     }
     let catalog_lanes =
-        match Installed::read(&state).and_then(|installed| inventory(&state, &installed)) {
+        match Installed::read(&state).and_then(|installed| inventory(&state, &installed, false)) {
             Ok(models) => models.len(),
             Err(error) => return result_outcome(error_payload(&state, error)),
         };

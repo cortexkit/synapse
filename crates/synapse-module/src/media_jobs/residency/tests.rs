@@ -130,7 +130,7 @@ async fn speech_idle_release_reloads_and_reuses_persisted_check() {
         || crate::model_runtime_state_name(&super::super::lane_state(&state.runtime, id));
     assert_eq!(state_name(), "ready");
 
-    advance(SPEECH_IDLE_LIMIT - Duration::from_secs(1)).await;
+    advance(MEDIA_IDLE_LIMIT - Duration::from_secs(1)).await;
     sweep_once(&state).await;
     assert!(cache.try_lock().unwrap().host.is_some());
     advance(Duration::from_secs(1)).await;
@@ -166,7 +166,7 @@ async fn speech_idle_release_reloads_and_reuses_persisted_check() {
 async fn speech_idle_skips_admission_between_install_check_and_queue_and_then_queued() {
     let (root, state) = fixture("speech-idle-admission", true);
     let cache = preload(&state, MODEL, || {}).await;
-    advance(SPEECH_IDLE_LIMIT).await;
+    advance(MEDIA_IDLE_LIMIT).await;
     let (entered, reached) = oneshot::channel();
     let entered = Mutex::new(Some(entered));
     let (resume, paused) = mpsc::channel();
@@ -224,7 +224,7 @@ async fn speech_idle_skips_running_job_and_counts_from_completion() {
         .clone();
     reached.await.unwrap();
     assert_eq!(status(&state, id.clone()).await, "running");
-    advance(SPEECH_IDLE_LIMIT).await;
+    advance(MEDIA_IDLE_LIMIT).await;
     sweep_once(&state).await;
     resume.send(()).unwrap();
     assert!(
@@ -237,7 +237,7 @@ async fn speech_idle_skips_running_job_and_counts_from_completion() {
         cache.try_lock().unwrap().host.is_some(),
         "job just finished"
     );
-    advance(SPEECH_IDLE_LIMIT).await;
+    advance(MEDIA_IDLE_LIMIT).await;
     sweep_once(&state).await;
     assert!(cache.try_lock().unwrap().host.is_none());
     cleanup(root, state).await;
@@ -275,7 +275,7 @@ async fn speech_idle_fences_new_admission_during_retirement() {
         paused.recv().unwrap();
     })
     .await;
-    advance(SPEECH_IDLE_LIMIT).await;
+    advance(MEDIA_IDLE_LIMIT).await;
     let mut retirement = tokio::task::spawn_blocking({
         let state = state.clone();
         move || maintain(&state)
@@ -321,7 +321,7 @@ async fn speech_idle_releases_parakeet_during_qwen_jobs_without_word_times() {
         Ok(ids)
     }));
 
-    advance(SPEECH_IDLE_LIMIT).await;
+    advance(MEDIA_IDLE_LIMIT).await;
     let mut params = request("qwen");
     params["model"] = json!(model);
     params["input"]["language"] = json!("en");

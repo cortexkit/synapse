@@ -196,7 +196,7 @@ async fn installed_lanes(
         consumer,
         identity,
         "models.catalog",
-        json!({ "query": catalog_id }),
+        json!({ "query": catalog_id, "include_preview": true }),
     )
     .await?;
     ensure_no_error_envelope(&catalog)?;

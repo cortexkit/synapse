@@ -54,7 +54,7 @@ struct PackedPeer {
 }
 
 const PACKED_MODEL: &str = "ane-direct:qwen3-embedding-0.6b.ane-direct-worker:pinned";
-const V3_WITHOUT_PACKED_HELLO: &[u8] = br#"{"v":4,"nonce":"frozen","engine":{"engine":"ane-direct-worker","version":"0.1.0","build_flags":{"kernel_revision":"ane-direct-graph-v1","precision":"f16"}},"pid":42,"max_frame":16777216,"manifest_digest":"frozen-manifest","kernel_revision":"ane-direct-graph-v1"}"#;
+const WITHOUT_PACKED_HELLO: &[u8] = br#"{"v":5,"nonce":"frozen","engine":{"engine":"ane-direct-worker","version":"0.1.0","build_flags":{"kernel_revision":"ane-direct-graph-v1","precision":"f16"}},"pid":42,"max_frame":16777216,"manifest_digest":"frozen-manifest","kernel_revision":"ane-direct-graph-v1"}"#;
 
 async fn packed_peer(legacy: bool, peer: Arc<Mutex<PackedPeer>>) -> Arc<AneServing<DuplexStream>> {
     let connector: AneWorkerConnector<DuplexStream> = Box::new(move || {
@@ -64,8 +64,8 @@ async fn packed_peer(legacy: bool, peer: Arc<Mutex<PackedPeer>>) -> Arc<AneServi
             let task = tokio::spawn(async move {
                 let max = DEFAULT_MAX_FRAME_BYTES;
                 let mut hello: synapse_core::WorkerHello =
-                    serde_json::from_slice(V3_WITHOUT_PACKED_HELLO).unwrap();
-                assert_eq!(serde_json::to_vec(&hello).unwrap(), V3_WITHOUT_PACKED_HELLO);
+                    serde_json::from_slice(WITHOUT_PACKED_HELLO).unwrap();
+                assert_eq!(serde_json::to_vec(&hello).unwrap(), WITHOUT_PACKED_HELLO);
                 if !legacy {
                     hello.packed = Some(synapse_core::PackedCapability::tight256());
                 }

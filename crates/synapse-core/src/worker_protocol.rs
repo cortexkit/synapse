@@ -9,11 +9,17 @@ use crate::worker_engine_names::{
 use crate::EngineIdentity;
 
 /// Version every worker HELLO carries in `v`; the host accepts only an exact
-/// match. Version 4 adds transcription requests and observation frames.
+/// match. Version 5 adds page reading requests and replies.
 /// synapse-module and workers deploy together: an older worker is rejected at
 /// HELLO before receiving a request whose raw frame it cannot recognize.
-pub const WORKER_PROTOCOL_VERSION: u8 = 4;
+pub const WORKER_PROTOCOL_VERSION: u8 = 5;
 pub const DEFAULT_MAX_FRAME_BYTES: u32 = 64 * 1024 * 1024;
+pub const PAGE_MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
+pub const PAGE_MAX_IMAGE_PIXELS: u64 = 50_000_000;
+pub const LOAD_PROJECTOR_PATH: &str = "projector_path";
+pub const LOAD_PROJECTOR_DIGEST: &str = "projector_digest";
+pub const ERR_PAGE_IMAGE_UNREADABLE: &str = "image_unreadable";
+pub const ERR_PAGE_IMAGE_PIXELS: &str = "image_pixels_exceeded";
 
 /// HELLO engine identities of the owned embed/rerank workers (CUDA, Vulkan and
 /// direct ANE). Only these are bound to a model manifest and kernel revision;
@@ -390,6 +396,14 @@ pub struct AneExecutable {
     pub layers: Vec<u32>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageFinish {
+    Complete,
+    Limit,
+    Repeated,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum WorkerRequest {
@@ -461,6 +475,14 @@ pub enum WorkerRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         grammar: Option<String>,
     },
+    /// One raw frame containing the encoded picture, not decoded pixels.
+    ReadPage {
+        req_id: String,
+        model_ref: String,
+        prompt: String,
+        max_tokens: u32,
+        repeat_guard: bool,
+    },
     /// One raw little-endian f32 frame, row-major with 128 mel bins per frame.
     Transcribe {
         req_id: String,
@@ -508,6 +530,7 @@ impl WorkerRequest {
             Self::AneAdmitShape { .. } => "ANE_ADMIT_SHAPE",
             Self::AneEvictShape { .. } => "ANE_EVICT_SHAPE",
             Self::Generate { .. } => "GENERATE",
+            Self::ReadPage { .. } => "READ_PAGE",
             Self::Transcribe { .. } => "TRANSCRIBE",
             Self::AsrTranscribe { .. } => "ASR_TRANSCRIBE",
             Self::Unload { .. } => "UNLOAD",
@@ -528,6 +551,7 @@ impl WorkerRequest {
             | Self::AneAdmitShape { req_id, .. }
             | Self::AneEvictShape { req_id, .. }
             | Self::Generate { req_id, .. }
+            | Self::ReadPage { req_id, .. }
             | Self::Transcribe { req_id, .. }
             | Self::AsrTranscribe { req_id, .. }
             | Self::Unload { req_id, .. }
@@ -547,6 +571,7 @@ impl WorkerRequest {
                 | Self::Rerank { .. }
                 | Self::RerankSequences { .. }
                 | Self::Generate { .. }
+                | Self::ReadPage { .. }
                 | Self::Transcribe { .. }
                 | Self::AsrTranscribe { .. }
         )
@@ -726,6 +751,14 @@ pub enum WorkerResponse {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         generated_token_ids: Vec<u32>,
     },
+    PageText {
+        req_id: String,
+        text: String,
+        finish: PageFinish,
+        width: u32,
+        height: u32,
+        n_gen: u32,
+    },
     Unloaded {
         req_id: String,
     },
@@ -815,6 +848,7 @@ impl WorkerResponse {
             | Self::AsrEncoderOutput { req_id, .. }
             | Self::AsrTokens { req_id, .. }
             | Self::Text { req_id, .. }
+            | Self::PageText { req_id, .. }
             | Self::Unloaded { req_id }
             | Self::Admitted { req_id, .. }
             | Self::Evicted { req_id }
@@ -1155,10 +1189,10 @@ mod tests {
     }
 
     #[test]
-    fn asr_load_manifest_and_ack_have_v4_golden_bytes() {
+    fn asr_load_manifest_and_ack_have_v5_golden_bytes() {
         use sha2::{Digest, Sha256};
 
-        assert_eq!(WORKER_PROTOCOL_VERSION, 4);
+        assert_eq!(WORKER_PROTOCOL_VERSION, 5);
         let artifact = |path: &str, digit: &str| AsrLoadArtifact {
             path: path.into(),
             digest: format!("sha256:{}", digit.repeat(64)),
@@ -1404,7 +1438,7 @@ mod tests {
             serde_json::from_value::<WorkerResponse>(encoded).unwrap(),
             reply
         );
-        assert_eq!(WORKER_PROTOCOL_VERSION, 4);
+        assert_eq!(WORKER_PROTOCOL_VERSION, 5);
     }
 
     #[test]
@@ -1609,7 +1643,7 @@ mod tests {
     }
 
     #[test]
-    fn v3_hello_without_packed_keeps_minimal_bytes_and_binding() {
+    fn v4_hello_without_packed_keeps_minimal_bytes_and_binding() {
         let bytes = br#"{"v":4,"nonce":"legacy","engine":{"engine":"ane-direct-worker","version":"0.1.0"},"pid":42,"max_frame":16777216,"manifest_digest":"manifest","kernel_revision":"ane-direct-graph-v1"}"#;
         let mut hello: WorkerHello = serde_json::from_slice(bytes).unwrap();
         assert!(hello.packed.is_none());
@@ -1717,8 +1751,8 @@ mod tests {
     }
 
     #[test]
-    fn worker_protocol_is_version_three() {
-        assert_eq!(WORKER_PROTOCOL_VERSION, 4);
+    fn worker_protocol_is_version_five() {
+        assert_eq!(WORKER_PROTOCOL_VERSION, 5);
     }
 
     #[test]

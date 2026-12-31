@@ -91,7 +91,7 @@ fn inputs(state: &ModuleState, generated_at_ms: u64) -> Result<Inputs, ()> {
     let mut models_with_wrong_outputs = BTreeSet::new();
     let mut quarantine_causes = Vec::new();
     let mut models = Installed::read(state)
-        .and_then(|installed| inventory(state, &installed))
+        .and_then(|installed| inventory(state, &installed, false))
         .map_err(|_| ())?;
     models.sort_by_key(InventoryModel::model_id);
     for model in models {
@@ -115,7 +115,7 @@ fn inputs(state: &ModuleState, generated_at_ms: u64) -> Result<Inputs, ()> {
         // A lane whose worker died in two loads in a row rests without a model.
         let lane_rests = || state.runtime.lane_crashes(&lane_id).resting();
         let (active, cached) = match &model {
-            InventoryModel::Speech(_) => (lane_rests(), false),
+            InventoryModel::Speech(_) | InventoryModel::Page(_) => (lane_rests(), false),
             InventoryModel::Text(slot) => (
                 match &slot.loaded {
                     Some(model) => model.worker_quarantined(),

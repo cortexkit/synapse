@@ -396,9 +396,9 @@ def gate(args, case_ids, cases, teachers, profile, manifest, revision):
                     conn, _ = listener.accept()
                     with conn:
                         hello = json.loads(receive(conn, time.monotonic() + 30))
-                        require(hello["v"] == 4 and hello["nonce"] == nonce and hello["max_frame"] >= MAX_FRAME,
+                        require(hello["v"] == 5 and hello["nonce"] == nonce and hello["max_frame"] >= MAX_FRAME,
                                 "worker HELLO handshake differs")
-                        send(conn, {"v": 4, "accept": True, "max_frame": MAX_FRAME})
+                        send(conn, {"v": 5, "accept": True, "max_frame": MAX_FRAME})
                         worker = Worker(conn, child, revision, args.nvidia)
                         loaded = worker.load(manifest_path, "sha256:" + hashlib.sha256(manifest).hexdigest())
                         require(loaded["type"] == "LOADED" and loaded["asr_revision"] == revision

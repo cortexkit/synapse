@@ -38,17 +38,18 @@ impl Installed {
 pub(crate) enum InventoryModel<'a> {
     /// A model from the settings, or an embedding or reranking lane.
     Text(Box<ModelSlotSnapshot>),
-    Speech(SpeechLane<'a>),
+    Speech(MediaLane<'a>),
+    Page(MediaLane<'a>),
 }
 
-/// A speech lane has no model slot: its engine belongs to the recordings.
-pub(crate) struct SpeechLane<'a> {
+/// A speech or page lane has no text-model slot; it owns a worker host.
+pub(crate) struct MediaLane<'a> {
     pub(crate) entry: &'a catalog::CatalogEntry,
     pub(crate) backend: &'a catalog::CatalogBackend,
     pub(crate) state: ModelRuntimeState,
 }
 
-impl<'a> SpeechLane<'a> {
+impl<'a> MediaLane<'a> {
     fn new(
         state: &ModuleState,
         entry: &'a catalog::CatalogEntry,
@@ -60,13 +61,21 @@ impl<'a> SpeechLane<'a> {
             state: media_jobs::lane_state(&state.runtime, &backend.lane_id(&entry.id)),
         }
     }
+
+    pub(super) fn model(self) -> InventoryModel<'a> {
+        if self.entry.task == "read_page" {
+            InventoryModel::Page(self)
+        } else {
+            InventoryModel::Speech(self)
+        }
+    }
 }
 
 impl InventoryModel<'_> {
     pub(crate) fn model_id(&self) -> String {
         match self {
             Self::Text(slot) => slot.spec.model_id.clone(),
-            Self::Speech(lane) => lane.backend.lane_id(&lane.entry.id),
+            Self::Speech(lane) | Self::Page(lane) => lane.backend.lane_id(&lane.entry.id),
         }
     }
 }
@@ -76,11 +85,14 @@ impl InventoryModel<'_> {
 pub(crate) fn inventory<'a>(
     state: &'a ModuleState,
     installed: &Installed,
+    include_preview: bool,
 ) -> Result<Vec<InventoryModel<'a>>, WireOperationError> {
     // A download can be committed before its own task registers the new lanes.
     register_installed_lanes(state, installed)?;
     let available = |entry: &catalog::CatalogEntry, backend: &catalog::CatalogBackend| {
-        installed.current(entry, &backend.backend) && runnable(state, entry, backend)
+        (include_preview || !entry.preview)
+            && installed.current(entry, &backend.backend)
+            && runnable(state, entry, backend)
     };
     let slots = state
         .runtime
@@ -99,14 +111,12 @@ pub(crate) fn inventory<'a>(
         .map(|slot| InventoryModel::Text(Box::new(slot)))
         .collect::<Vec<_>>();
     for entry in &state.runtime.release_catalog.models {
-        if entry.task != "transcribe" {
+        if !matches!(entry.task.as_str(), "transcribe" | "read_page") {
             continue;
         }
         for backend in &entry.backends {
             if available(entry, backend) {
-                models.push(InventoryModel::Speech(SpeechLane::new(
-                    state, entry, backend,
-                )));
+                models.push(MediaLane::new(state, entry, backend).model());
             }
         }
     }
@@ -118,14 +128,12 @@ pub(crate) fn inventory_model<'a>(
     state: &'a ModuleState,
     model_id: &str,
 ) -> Result<Option<InventoryModel<'a>>, WireOperationError> {
-    let speech = resolved_catalog_lane(&state.runtime, model_id)
-        .filter(|(entry, _)| entry.task == "transcribe");
-    if let Some((entry, backend)) = speech {
+    let media = resolved_catalog_lane(&state.runtime, model_id)
+        .filter(|(entry, _)| matches!(entry.task.as_str(), "transcribe" | "read_page"));
+    if let Some((entry, backend)) = media {
         let available =
             runnable(state, entry, backend) && catalog_installed(state, entry, &backend.backend)?;
-        return Ok(
-            available.then(|| InventoryModel::Speech(SpeechLane::new(state, entry, backend)))
-        );
+        return Ok(available.then(|| MediaLane::new(state, entry, backend).model()));
     }
     Ok(model_slot_snapshot(&state.runtime, model_id)
         .map(|slot| InventoryModel::Text(Box::new(slot))))
@@ -141,7 +149,7 @@ fn register_installed_lanes(
     installed: &Installed,
 ) -> Result<(), WireOperationError> {
     for entry in &state.runtime.release_catalog.models {
-        if entry.task == "transcribe" {
+        if matches!(entry.task.as_str(), "transcribe" | "read_page") {
             continue;
         }
         for backend in &entry.backends {

@@ -18,6 +18,7 @@ use transcribe_host::Recording;
 
 mod asr;
 mod lane_state;
+mod page;
 mod pair;
 mod parakeet;
 mod persistence;
@@ -29,6 +30,7 @@ pub(crate) mod speed;
 mod tests;
 use lane_state::set_lane_state;
 pub(super) use lane_state::{lane_state, track_load};
+pub(super) use page::{read_page, PageJob};
 pub(super) use removal::{holders, QuietLane};
 
 const RETENTION_MS: u64 = 3_600_000;
@@ -145,6 +147,7 @@ fn clock_ms(state: &ModuleState) -> u64 {
 struct Lane {
     host: Option<transcribe_host::TranscribeHost>,
     asr: Option<catalog::qwen_asr::host::Host>,
+    page: Option<page_read::Host>,
     /// The self-check that the loaded engine passed. Tests that put an engine
     /// here themselves leave it out, and that engine then serves unchecked.
     passed: Option<String>,
@@ -1531,6 +1534,9 @@ impl Lane {
                 .map_err(|e| transient_model_load_error(e.to_string()))?;
         }
         if let Some(mut host) = self.asr.take() {
+            host.unload()?;
+        }
+        if let Some(host) = self.page.take() {
             host.unload()?;
         }
         self.retry = None;

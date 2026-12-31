@@ -534,10 +534,11 @@ fn publish(
         store::DownloadPublication::Stopped(_) => return Ok(false),
         store::DownloadPublication::Proceed { .. } => {}
     }
-    let format = if file.role == "model" {
-        "safetensors"
-    } else {
-        "json"
+    let format = match file.role.as_str() {
+        "projector" => "gguf",
+        "model" if file.path.ends_with(".gguf") => "gguf",
+        "model" => "safetensors",
+        _ => "json",
     };
     state
         .model_cache

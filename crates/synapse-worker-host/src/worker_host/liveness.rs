@@ -131,6 +131,7 @@ pub(super) async fn exchange_collect<S: AsyncRead + AsyncWrite + Unpin>(
             | WorkerRequest::Rerank { .. }
             | WorkerRequest::RerankSequences { .. }
             | WorkerRequest::Generate { .. }
+            | WorkerRequest::ReadPage { .. }
             | WorkerRequest::Transcribe { .. }
             | WorkerRequest::AsrTranscribe { .. }
     );
@@ -308,6 +309,10 @@ pub(super) async fn exchange_collect<S: AsyncRead + AsyncWrite + Unpin>(
                     WorkerResponse::Scores { .. }
                 )
                 | (WorkerRequest::Generate { .. }, WorkerResponse::Text { .. })
+                | (
+                    WorkerRequest::ReadPage { .. },
+                    WorkerResponse::PageText { .. }
+                )
                 | (
                     WorkerRequest::Transcribe { .. },
                     WorkerResponse::Transcript { .. }

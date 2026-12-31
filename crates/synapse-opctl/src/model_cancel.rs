@@ -28,7 +28,11 @@ async fn cancel(
     catalog_id: &str,
     mut request: impl AsyncFnMut(&'static str, Value) -> Result<CommandOutput>,
 ) -> Result<(CommandOutput, String)> {
-    let catalog = request("models.catalog", json!({ "query": catalog_id })).await?;
+    let catalog = request(
+        "models.catalog",
+        json!({ "query": catalog_id, "include_preview": true }),
+    )
+    .await?;
     ensure_no_error_envelope(&catalog)?;
     let model = catalog
         .primary()
@@ -71,7 +75,7 @@ mod tests {
         cancel("model", async |method, params| {
             let result = match method {
                 "models.catalog" => {
-                    assert_eq!(params, json!({ "query": "model" }));
+                    assert_eq!(params, json!({ "query": "model", "include_preview": true }));
                     // The query is a substring search, so other models match too.
                     let mut row = json!({ "id": "model" });
                     if let Some(job) = job {

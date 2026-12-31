@@ -40,5 +40,19 @@
     "license": "MIT",
     "source": "https://github.com/KhronosGroup/SPIRV-Headers/tree/vulkan-sdk-1.4.357.0",
     "text_file": "spirv-headers-mit.txt"
+  },
+  {
+    "name": "stb_image (llama.cpp mtmd helper)",
+    "version": "2.30",
+    "license": "MIT",
+    "source": "https://github.com/ggml-org/llama.cpp/blob/9e3b928fd8c9d14dbf15a8768b9fdd7e5c721d66/vendor/stb/stb_image.h",
+    "text_file": "stb-image-mit.txt"
+  },
+  {
+    "name": "miniaudio (llama.cpp mtmd helper)",
+    "version": "0.11.25",
+    "license": "MIT-0",
+    "source": "https://github.com/ggml-org/llama.cpp/blob/9e3b928fd8c9d14dbf15a8768b9fdd7e5c721d66/vendor/miniaudio/miniaudio.h",
+    "text_file": "miniaudio-mit-0.txt"
   }
 ]

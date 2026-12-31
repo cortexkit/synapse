@@ -273,7 +273,7 @@ fn model_status_payload(module_generation: u64, model: &InventoryModel<'_>) -> V
             &slot.spec.engine,
             &slot.spec.task,
         ),
-        InventoryModel::Speech(lane) => (
+        InventoryModel::Speech(lane) | InventoryModel::Page(lane) => (
             &lane.backend.fingerprint,
             &lane.state,
             &lane.backend.engine,
@@ -439,17 +439,20 @@ pub(crate) async fn model_unload(state: Arc<ModuleState>, params: Value) -> Hand
     } else {
         None
     };
-    if let Some((entry, backend)) = declared.filter(|(entry, _)| entry.task == "transcribe") {
+    if let Some((entry, backend)) =
+        declared.filter(|(entry, _)| matches!(entry.task.as_str(), "transcribe" | "read_page"))
+    {
         // The unload keeps this call's lane guards until the host has retired,
         // even if the caller stops waiting.
         return match media_jobs::unload(&state.runtime, Some(&params.model_id), false, guards).await
         {
             Ok(()) => {
-                let lane = InventoryModel::Speech(SpeechLane {
+                let lane = MediaLane {
                     entry,
                     backend,
                     state: ModelRuntimeState::Unloaded,
-                });
+                }
+                .model();
                 result_outcome(model_status_payload(state.module_generation, &lane))
             }
             Err(error) => result_outcome(error_payload(&state, error)),

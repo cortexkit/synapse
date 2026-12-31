@@ -1053,6 +1053,7 @@ pub(crate) fn build_stored_model_config(
             ModelTask::Embed => None,
             ModelTask::Rerank => Some("synapse-rerank-bos-query-sep-doc-eos-v1".to_string()),
             ModelTask::Generate => Some("synapse-microllm-greedy-v1".to_string()),
+            ModelTask::ReadPage => None,
         },
         prefix_template: None,
         thread_policy: ThreadPolicyClass::Balanced,
@@ -1363,6 +1364,14 @@ fn worker_catalog_transport() -> &'static str {
     } else {
         "unix-socket-worker"
     }
+}
+
+pub(crate) fn page_engine_identity(backend: &str) -> EngineIdentity {
+    worker_catalog_identity(
+        LLAMA_WORKER_ENGINE,
+        synapse_core::worker_engine_names::LLAMA_WORKER_VERSION,
+        &[("backend", backend), ("compiled_backend", backend)],
+    )
 }
 
 fn worker_catalog_identity(engine: &str, version: &str, flags: &[(&str, &str)]) -> EngineIdentity {

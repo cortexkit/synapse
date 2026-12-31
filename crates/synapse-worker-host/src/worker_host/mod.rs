@@ -23,6 +23,8 @@ pub mod ane_residency;
 mod asr;
 pub use asr::{AsrTranscribeInput, AsrTranscription};
 mod engine;
+mod page;
+pub use page::PageOutput;
 mod recovery;
 pub use recovery::LaneCrashes;
 mod request;

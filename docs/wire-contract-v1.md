@@ -324,7 +324,7 @@ skeleton and catalog e2e tests prove runtime behavior; inventory checks alone do
 not prove numerical execution.
 
 The management registry in this snapshot is `embed.query`, `embed.batch`,
-`embed.result`, `rerank.score`, `microllm.oneshot`,
+`embed.result`, `rerank.score`, `microllm.oneshot`, `page.read`,
 `model.status`, `model.unload`, `models.list`, `models.catalog`,
 `models.download`, `models.download.cancel`, `models.remove`,
 `cache.gc`, `admission.status`, `certify.observations`, `lanes.pause`,
@@ -463,7 +463,7 @@ all of these operations with `flow_scope_refused`.
   storage-buffer range used by the request. Both nullable fields are always
   present. Unmeasured required telemetry refuses with `measurement_unavailable`
   naming `certify.transcribe_measurements.<field>`, never a fabricated zero.
-  Worker protocol v4 is unchanged: `TRANSCRIPT` replies optionally carry
+  `TRANSCRIPT` replies optionally carry
   `peak_device_memory_bytes` and `peak_storage_buffer_bytes`, omitted when not measured.
 - **certify.transcribe_observe_rerun** {job_id, audio} — mutate; certification
   observation mode only (`certify_observation_disabled` otherwise), principal-scoped
@@ -869,7 +869,30 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   grammar is refused with `grammar_disabled` before worker dispatch.
   Generations on one model run one after the other. One that waits for its turn
   occupies no execution permit, so other models go on serving.
-- **`models.catalog`** (query) `{query?, task?, runnable_here?, installed?}` →
+- **`page.read` (preview, query)** `{image: {mime, data}, task?, model?, deadline_ms?, max_queue_ms?}` →
+  `{text, finish, empty, image: {width, height}, n_gen}` in the usual envelope.
+  Send one complete page or a cropped block, not a PDF. `mime` is `image/png`,
+  `image/jpeg` or `image/webp`; `data` is standard base64 (2 MiB decoded maximum).
+  The worker decodes and corrects EXIF orientation before reading; the reply
+  dimensions are after rotation. `task` is `text` (default), `table` (HTML with
+  cell spans) or `formula` (LaTeX without outer delimiters). `model` is a catalog
+  or lane id; if omitted, it selects an installed `read_page` lane. This call
+  never downloads a model and ignores unknown fields.
+  Calls run at bulk priority, one page at a time, with `deadline_ms`
+  (default 60,000) and `max_queue_ms` as for `rerank.score`. `finish` is `complete`
+  at the end marker, `limit` at the output limit, or `repeated` when a repeated
+  tail was stopped and reduced to one copy. `n_gen` counts all sampled output
+  pieces, including those removed from a repeated tail. `empty:true` means the
+  model reported no text, and `text` is then empty. Treat HTML and extracted text
+  as untrusted content, and do not assume `complete` guarantees accurate OCR.
+  Invalid images return `invalid_request` with `details.reason` `image_type` or
+  `image_unreadable`. `request_too_large` reports `max_bytes` and `bytes` or
+  `max_pixels` and `pixels` (50 million pixels maximum). Lane, admission and
+  execution refusals use the usual `model_not_installed`, `model_loading`,
+  `backend_unavailable`, `queue_full`, `deadline_exceeded` and `engine_crashed`
+  codes. A first-load page self-check that does not match its expected text
+  refuses with `self_check_failed`.
+- **`models.catalog`** (query) `{query?, task?, runnable_here?, installed?, include_preview?}` →
   `{catalog_revision, models[], free_bytes?}`. `free_bytes` is the free space of the
   drive with the models folder, absent if the drive doesn't tell it. Unknown params are rejected. Filters intersect;
   query is trimmed, case-insensitive substring search over id, name and description;
@@ -877,6 +900,7 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   description, publisher, default_for_task, upstream {hf_repo, revision}, manifest_digest,
   download_bytes, install_state, backends[]}`. Install state is `not_installed`,
   `installed` or `stale`; `installed: false` includes both not-installed and stale.
+  Preview rows are omitted unless `include_preview: true`; those rows carry `preview: true`.
   A backend row is `{backend, lane_id, fingerprint, runnable, reason, installed,
   self_check, variant?, experimental?}`; self-check is null without a current install.
   `experimental: true` marks a runnable lane whose engine has no entry in the
@@ -988,7 +1012,7 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   return empty manifests. Malformed or unknown-field params remain channel
   errors; the listed semantic refusals are result-envelope wire errors with
   details.
-- **models.list** — catalog and per-model state and fingerprints. It never waits
+- **models.list** `{include_preview?}` — catalog and per-model state and fingerprints. It never waits
   for a running request. The top-level
   compatibility fields are `table_epoch: 2` and `alias_rows: []`; per-model
   `table_epoch` remains null where exposed.
@@ -996,10 +1020,11 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   (`max_tokens_source`), bucket/shape ladder (`bucket_ladder`), output dimensions
   (`dims`), dtype/precision (`dtype`), device class (`device_class`), serving
   certification flag (`certified`), and warm-load cost hint (`warm_load_cost_hint_ms`).
-  - `default_for_task` (`"embed"` | `"rerank"`) — present only on the lane selected
+  - `default_for_task` (`"embed"` | `"rerank"` | `"read_page"`) — present only on the lane selected
     for that task when the request omits both the model and fingerprint constraints.
     At most one row per task carries the field; none does for a task with no
-    currently installed, runnable lane.
+    currently installed, runnable lane. Preview rows and their defaults require
+    `include_preview: true` (`ck synapse models list --preview`).
   - `variant` (string) — present only on a catalog lane variant. On Apple GPUs,
     the GTE ModernBERT rerank default is `gte-reranker-modernbert-base-metal-f16`
     when installed. Request `gte-reranker-modernbert-base-metal` explicitly for

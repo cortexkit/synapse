@@ -246,10 +246,11 @@ pub(super) fn mark_list_defaults(
     state: &ModuleState,
     installed: &Installed,
     rows: &mut [Value],
+    include_preview: bool,
 ) -> Result<(), WireOperationError> {
-    for task in [ModelTask::Embed, ModelTask::Rerank] {
+    for task in [ModelTask::Embed, ModelTask::Rerank, ModelTask::ReadPage] {
         let lane = select(state, task, None, None, |entry, backend| {
-            Ok(installed.current(entry, backend))
+            Ok((include_preview || !entry.preview) && installed.current(entry, backend))
         })?;
         if let Some((entry, backend)) = lane {
             let lane = backend.lane_id(&entry.id);

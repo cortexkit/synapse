@@ -242,6 +242,7 @@ fn run_worker<S: Read + Write>(
             unsupported @ (WorkerRequest::RerankSequences { .. }
             | WorkerRequest::Transcribe { .. }
             | WorkerRequest::AsrTranscribe { .. }
+            | WorkerRequest::ReadPage { .. }
             | WorkerRequest::EmbedPacked { .. }
             | WorkerRequest::AneAdmitPacked { .. }
             | WorkerRequest::AneEvictPacked { .. }
@@ -266,6 +267,7 @@ fn run_worker<S: Read + Write>(
                     | WorkerRequest::Generate { .. }
                     | WorkerRequest::Transcribe { .. }
                     | WorkerRequest::AsrTranscribe { .. }
+                    | WorkerRequest::ReadPage { .. }
                     | WorkerRequest::RerankSequences { .. }
                     | WorkerRequest::EmbedPacked { .. }
                     | WorkerRequest::AneAdmitPacked { .. }

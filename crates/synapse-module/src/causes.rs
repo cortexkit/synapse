@@ -186,6 +186,7 @@ pub(crate) fn no_model_for_task(task: ModelTask) -> Option<Cause> {
         ModelTask::Embed => "search",
         ModelTask::Rerank => "ranking",
         ModelTask::Generate => return None,
+        ModelTask::ReadPage => "read_page",
     };
     Some(Cause::new("no_model_for_task", "not_found").with_value("task", Value::choice(task)))
 }

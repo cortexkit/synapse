@@ -540,6 +540,7 @@ enum ModelTask {
     Embed,
     Rerank,
     Generate,
+    ReadPage,
 }
 
 impl ModelTask {
@@ -548,6 +549,7 @@ impl ModelTask {
             Self::Embed => "embed",
             Self::Rerank => "rerank",
             Self::Generate => "generate",
+            Self::ReadPage => "read_page",
         }
     }
 }
@@ -623,6 +625,7 @@ use admission::*;
 mod execution;
 use execution::*;
 mod dispatch;
+mod page_read;
 pub use dispatch::manifest_json;
 use dispatch::*;
 mod embed_requests;

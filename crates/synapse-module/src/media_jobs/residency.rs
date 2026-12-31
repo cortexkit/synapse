@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tokio::time::Instant;
 
-const SPEECH_IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
+const MEDIA_IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 // The wall time in milliseconds is kept beside the monotonic one, which stands
 // still while a Mac or Linux computer sleeps.
@@ -57,7 +57,7 @@ fn expired(state: &ModuleState, id: &str) -> Option<Duration> {
     let idle = finished
         .elapsed()
         .max(Duration::from_millis(now_ms.saturating_sub(finished_ms)));
-    (idle >= SPEECH_IDLE_LIMIT).then_some(idle)
+    (idle >= MEDIA_IDLE_LIMIT).then_some(idle)
 }
 
 /// Tries each cached lane once, without waiting behind inference or admission.
@@ -68,7 +68,9 @@ pub(super) fn sweep(state: &ModuleState) {
         let Ok(mut lane) = cache.try_lock() else {
             continue;
         };
-        if (lane.host.is_none() && lane.asr.is_none()) || expired(state, &id).is_none() {
+        if (lane.host.is_none() && lane.asr.is_none() && lane.page.is_none())
+            || expired(state, &id).is_none()
+        {
             continue;
         }
 
@@ -86,10 +88,10 @@ pub(super) fn sweep(state: &ModuleState) {
         super::forget_engine(runtime, &id);
         match lane.retire() {
             Ok(()) => {
-                tracing::info!(target: "lifecycle", lane_id = %id, idle_ms = idle.as_millis() as u64, "released idle speech host")
+                tracing::info!(target: "lifecycle", lane_id = %id, idle_ms = idle.as_millis() as u64, "released idle media host")
             }
             Err(error) => {
-                tracing::warn!(target: "lifecycle", lane_id = %id, code = %error.code, error = %error.message, "idle speech host shutdown failed")
+                tracing::warn!(target: "lifecycle", lane_id = %id, code = %error.code, error = %error.message, "idle media host shutdown failed")
             }
         }
     }

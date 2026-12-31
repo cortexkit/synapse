@@ -27,13 +27,15 @@ anyhow = { workspace = true }
 clap = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+image = { version = "0.25.9", default-features = false, features = ["png", "jpeg", "webp"] }
+minijinja = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-llama-cpp-2 = { version = "0.1.151", default-features = false, features = ["metal", "common"] }
+llama-cpp-2 = { version = "0.1.151", default-features = false, features = ["metal", "common", "mtmd"] }
 llama-cpp-sys-2 = { version = "0.1.151", features = ["metal", "common"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-llama-cpp-2 = { version = "0.1.151", default-features = false, features = ["common"] }
+llama-cpp-2 = { version = "0.1.151", default-features = false, features = ["common", "mtmd"] }
 llama-cpp-sys-2 = { version = "0.1.151", features = ["common"] }
 
 [build-dependencies]

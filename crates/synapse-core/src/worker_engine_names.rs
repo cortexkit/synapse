@@ -8,6 +8,7 @@
 pub const LLAMA_ENGINE: &str = "llama";
 /// The HELLO identity announced by the llama.cpp worker.
 pub const LLAMA_WORKER_ENGINE: &str = "llama.cpp-worker";
+pub const LLAMA_WORKER_VERSION: &str = "llama-cpp-2-0.1.151";
 /// The HELLO identity announced by the owned CUDA worker.
 pub const CUDA_WORKER_ENGINE: &str = "owned-cuda";
 /// The HELLO identity announced by the owned Vulkan worker.

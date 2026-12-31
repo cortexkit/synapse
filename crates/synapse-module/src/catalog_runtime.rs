@@ -122,8 +122,8 @@ fn text_model_row(state: &ModuleState, slot: ModelSlotSnapshot) -> Value {
 }
 
 /// The row of a speech lane, which counts audio time instead of tokens.
-fn speech_model_row(state: &ModuleState, lane: &SpeechLane<'_>) -> Value {
-    let SpeechLane {
+fn speech_model_row(state: &ModuleState, lane: &MediaLane<'_>) -> Value {
+    let MediaLane {
         entry,
         backend,
         state: runtime_state,
@@ -156,14 +156,28 @@ fn speech_model_row(state: &ModuleState, lane: &SpeechLane<'_>) -> Value {
 }
 
 pub(crate) fn models_list_payload(state: &ModuleState) -> Value {
-    models_list(state).unwrap_or_else(|error| error_payload(state, error))
+    models_list(state, false).unwrap_or_else(|error| error_payload(state, error))
 }
 
-fn models_list(state: &ModuleState) -> Result<Value, WireOperationError> {
+pub(crate) fn models_list_with_params(state: &ModuleState, params: Value) -> HandlerOutcome {
+    if params.get("include_preview").is_none() {
+        return result_outcome(models_list_payload(state));
+    }
+    let Some(include_preview) = params["include_preview"].as_bool() else {
+        return channel_error("invalid_request", "include_preview must be a boolean");
+    };
+    result_outcome(
+        models_list(state, include_preview).unwrap_or_else(|error| error_payload(state, error)),
+    )
+}
+
+fn models_list(state: &ModuleState, include_preview: bool) -> Result<Value, WireOperationError> {
     let installed = Installed::read(state)?;
     let mut models = Vec::new();
-    for model in inventory(state, &installed)? {
+    for model in inventory(state, &installed, include_preview)? {
         let model_id = model.model_id();
+        let preview = resolved_catalog_lane(&state.runtime, &model_id)
+            .is_some_and(|(entry, _)| entry.preview);
         let (mut row, profile) = match model {
             InventoryModel::Text(slot) => {
                 let profile = slot
@@ -177,7 +191,11 @@ fn models_list(state: &ModuleState) -> Result<Value, WireOperationError> {
             InventoryModel::Speech(lane) => {
                 (speech_model_row(state, &lane), lane.backend.profile.clone())
             }
+            InventoryModel::Page(lane) => (page_read::model_row(&lane), None),
         };
+        if preview {
+            row["preview"] = json!(true);
+        }
         if let Some((_, backend)) = resolved_catalog_lane(&state.runtime, &model_id) {
             backend.project_variant(&mut row);
         }
@@ -188,7 +206,7 @@ fn models_list(state: &ModuleState) -> Result<Value, WireOperationError> {
         lane_pause::project(&state.runtime, &mut row);
         models.push(row);
     }
-    catalog_default::mark_list_defaults(state, &installed, &mut models)?;
+    catalog_default::mark_list_defaults(state, &installed, &mut models, include_preview)?;
     models.sort_by(|left, right| left["model_id"].as_str().cmp(&right["model_id"].as_str()));
     Ok(json!({
         "module_generation": state.module_generation,
@@ -268,9 +286,7 @@ pub(crate) fn runtime_release_catalog() -> Result<catalog::Catalog, ModuleError>
             .map_err(|e| ModuleError::Config(format!("test catalog: {e}")))?;
         return catalog::load_schema_valid(&text).map_err(|e| ModuleError::Config(e.to_string()));
     }
-    catalog::compiled_catalog()
-        .cloned()
-        .map_err(|e| ModuleError::Config(e.to_string()))
+    catalog::runtime_catalog().map_err(|e| ModuleError::Config(e.to_string()))
 }
 #[derive(Debug)]
 pub(crate) struct CatalogLaneRefusal {
@@ -516,7 +532,7 @@ pub(crate) fn catalog_lane_backend_reason(
         "cuda" => entry.task == "transcribe",
         _ => false,
     };
-    if !has_own_floor {
+    if !has_own_floor || entry.task == "read_page" {
         return None;
     }
     let profile = match CatalogProfile::load(backend.profile.as_deref().unwrap_or("")) {
@@ -649,6 +665,8 @@ struct ModelsCatalogParams {
     task: Option<String>,
     runnable_here: Option<bool>,
     installed: Option<bool>,
+    #[serde(default)]
+    include_preview: bool,
 }
 /// Whether the backend is installed from the entry's current files.
 pub(crate) fn catalog_installed(
@@ -728,6 +746,9 @@ fn models_catalog_for(
         let installs = Installed::read(state)?;
         let mut rows = Vec::new();
         for entry in &state.runtime.release_catalog.models {
+            if entry.preview && !params.include_preview {
+                continue;
+            }
             let query = params.query.as_deref().unwrap_or("").trim().to_lowercase();
             if ![&entry.id, &entry.name, &entry.description]
                 .iter()
@@ -818,6 +839,12 @@ fn models_catalog_for(
             }
             let download_bytes = entry.download_bytes(&runnable);
             let mut row = json!({"id":entry.id,"task":entry.task,"name":entry.name,"publisher":entry.publisher,"description":entry.description,"default_for_task":entry.default_for_task,"upstream":entry.upstream,"manifest_digest":entry.manifest_digest(),"download_bytes":download_bytes,"install_state":install_state,"backends":backends});
+            if entry.preview {
+                row["preview"] = json!(true);
+            }
+            if let Some(page) = &entry.page {
+                row["license"] = json!(page.license);
+            }
             if runnable.is_empty() {
                 if let Some(cause) = facts
                     .into_iter()
@@ -876,6 +903,10 @@ pub(crate) fn catalog_lanes_needing_revalidation(
 ) -> Result<Vec<(catalog::CatalogEntry, catalog::CatalogBackend)>, WireOperationError> {
     let mut lanes = Vec::new();
     for entry in &state.runtime.release_catalog.models {
+        if entry.task == "read_page" {
+            // Page lanes self-check on cold load, not in background revalidation.
+            continue;
+        }
         for backend in &entry.backends {
             if catalog_lane_backend_reason(
                 &state.runtime,
@@ -1011,6 +1042,9 @@ pub(crate) async fn revalidate_catalog_lane(
 ) -> Result<(), WireOperationError> {
     if entry.task == "transcribe" {
         return media_jobs::revalidate(state, entry, backend).await;
+    }
+    if entry.task == "read_page" {
+        return Ok(());
     }
     ensure_catalog_lane_ready(state, entry, backend, None)
         .await

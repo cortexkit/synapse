@@ -5,6 +5,11 @@ adapted or vendored source from ordinary package dependencies. Dependency licens
 remain those declared by their distributions and lockfile; this file does not
 relicense upstream work.
 
+The llama worker uses the Rust `image` crate (MIT or Apache-2.0) and its PNG,
+JPEG and WebP decoders, and `minijinja` (Apache-2.0). Packaged notices enumerate
+their resolved dependency licenses from Cargo's lockfile and include the bundled
+llama.cpp components listed in [licenses/llama.json](licenses/llama.json).
+
 ## Apple Neural Engine binding (`ane`)
 
 - Upstream: https://github.com/mutable-state-inc/siliconswarm-at-ensue-plugin

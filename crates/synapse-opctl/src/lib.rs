@@ -84,7 +84,11 @@ enum Command {
 #[derive(Debug, Subcommand)]
 enum ModelsCommand {
     /// List every model with its size, state and lanes on this computer.
-    List,
+    List {
+        /// Include preview models.
+        #[arg(long)]
+        preview: bool,
+    },
     /// Download a model and watch until it is installed.
     Download { catalog_id: String },
     /// Stop the running download of a model.
@@ -243,10 +247,12 @@ async fn execute(
             call(consumer, identity, method, params).await
         }
         Command::Models { command } => match command {
-            ModelsCommand::List if !raw_json => {
-                return models_list_view(consumer, identity).await;
+            ModelsCommand::List { preview } if !raw_json => {
+                return models_list_view(consumer, identity, *preview).await;
             }
-            ModelsCommand::List => call(consumer, identity, "models.list", json!({})).await,
+            ModelsCommand::List { preview } => {
+                call(consumer, identity, "models.list", preview_params(*preview)).await
+            }
             ModelsCommand::Download { catalog_id } => {
                 return model_download::run(consumer, identity, catalog_id, raw_json).await;
             }
@@ -560,13 +566,31 @@ fn render_models_remove(response: &Value) -> String {
     }
 }
 
-async fn models_list_view(consumer: &SubcConsumer, identity: &BindIdentity) -> Result<()> {
-    let mut catalog = call(consumer, identity, "models.catalog", json!({})).await?;
+fn preview_params(preview: bool) -> Value {
+    if preview {
+        json!({"include_preview":true})
+    } else {
+        json!({})
+    }
+}
+
+async fn models_list_view(
+    consumer: &SubcConsumer,
+    identity: &BindIdentity,
+    preview: bool,
+) -> Result<()> {
+    let mut catalog = call(
+        consumer,
+        identity,
+        "models.catalog",
+        preview_params(preview),
+    )
+    .await?;
     if response_error(catalog.primary()).is_some() {
         print_line(serde_json::to_string_pretty(&catalog.json_value())?);
         return ensure_no_error_envelope(&catalog);
     }
-    let list = call(consumer, identity, "models.list", json!({})).await?;
+    let list = call(consumer, identity, "models.list", preview_params(preview)).await?;
     if response_error(list.primary()).is_some() {
         print_line(serde_json::to_string_pretty(&list.json_value())?);
         return ensure_no_error_envelope(&list);
@@ -899,10 +923,19 @@ mod tests {
             assert!(matches!(
                 cli.command,
                 Command::Models {
-                    command: ModelsCommand::List
+                    command: ModelsCommand::List { preview: false }
                 }
             ));
         }
+        let preview = Cli::try_parse_from(["ck-synapse", "models", "list", "--preview"]).unwrap();
+        assert!(matches!(
+            preview.command,
+            Command::Models {
+                command: ModelsCommand::List { preview: true }
+            }
+        ));
+        assert_eq!(preview_params(true), json!({"include_preview":true}));
+        assert_eq!(preview_params(false), json!({}));
     }
 
     #[test]
