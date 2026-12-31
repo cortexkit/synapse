@@ -13,6 +13,39 @@
         {
           "backends": [
             {
+              "backend": "metal",
+              "fingerprint": "85b0988a4ffc341deb87b5a4449bda95f52b7440df357dfdd6523b77b23a4fa5",
+              "installed": false,
+              "lane_id": "bekko-embedding-a25m-metal",
+              "reason": "not_supported_on_platform",
+              "runnable": false,
+              "self_check": null
+            },
+            {
+              "backend": "cuda",
+              "fingerprint": "56b878feebe43c882885225d21b61597511f5da275d36146ac4cc64e6de25bda",
+              "installed": false,
+              "lane_id": "bekko-embedding-a25m-cuda",
+              "reason": "driver_missing",
+              "runnable": false,
+              "self_check": null
+            },
+            {
+              "backend": "vulkan",
+              "causes": [
+                {
+                  "code": "engine_part_missing",
+                  "group": "update"
+                }
+              ],
+              "fingerprint": "a406b1468f256d960ff1a81382245818db03441cffee171b05fa3235e8911085",
+              "installed": false,
+              "lane_id": "bekko-embedding-a25m-vulkan",
+              "reason": "worker_missing",
+              "runnable": false,
+              "self_check": null
+            },
+            {
               "backend": "cpu",
               "fingerprint": "721d12cee144da5944fd85db4a8613ec1fb3200b897f47f3a6a8e205e02b5c2c",
               "installed": true,
