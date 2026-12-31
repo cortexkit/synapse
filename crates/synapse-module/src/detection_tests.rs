@@ -650,11 +650,12 @@ async fn management_fixture() {
         models_catalog(state.clone(), json!({})).await,
         "models.catalog",
     );
-    assert_eq!(rows["models"].as_array().unwrap().len(), 7);
+    assert_eq!(rows["models"].as_array().unwrap().len(), 8);
     for row in rows["models"].as_array().unwrap() {
         if row["id"] == "bekko-embedding-a25m" {
-            assert_eq!(row["backends"][0]["backend"], "cpu");
-            assert_eq!(row["backends"][0]["runnable"], true);
+            let lanes = row["backends"].as_array().unwrap();
+            let cpu = lanes.iter().find(|lane| lane["backend"] == "cpu").unwrap();
+            assert_eq!(cpu["runnable"], true);
             continue;
         }
         let download = response_result(

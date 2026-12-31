@@ -29,7 +29,7 @@ async fn cpu_query_completes_while_a_bulk_text_is_still_in_its_first_layer() {
     let bulk_entered = entered.clone();
     let (release, wait) = mpsc::channel::<()>();
     let wait = Mutex::new(wait);
-    let engine = CpuHost::start(1, move |ids, _| {
+    let engine = host(move |ids, _| {
         if ids.len() > 1 {
             bulk_entered.notify_one();
             wait.lock().unwrap().recv_timeout(Duration::from_secs(5))?;
@@ -79,6 +79,16 @@ async fn cpu_query_completes_while_a_bulk_text_is_still_in_its_first_layer() {
     fs::remove_dir_all(root).unwrap();
 }
 
+fn host(
+    calculate: impl Fn(&[u32], &mut dyn FnMut() -> bool) -> anyhow::Result<Option<Vec<f32>>>
+        + Send
+        + Sync
+        + 'static,
+) -> Result<CpuHost, WireOperationError> {
+    let calculate: Arc<Calculate> = Arc::new(calculate);
+    CpuHost::start(1, move || Ok(calculate.clone()))
+}
+
 fn test_model(engine: CpuHost) -> Arc<EmbeddingModel> {
     let tokenizer = SanitizedTokenizer::from_bytes(Path::new("test-tokenizer"),
         br#"{"version":"1.0","truncation":null,"padding":null,"added_tokens":[],"normalizer":null,"pre_tokenizer":null,"post_processor":null,"decoder":null,"model":{"type":"WordLevel","vocab":{"[UNK]":0},"unk_token":"[UNK]"}}"#,
@@ -101,43 +111,50 @@ fn test_model(engine: CpuHost) -> Arc<EmbeddingModel> {
     })
 }
 
-#[test]
-fn cpu_idle_residency_retires_at_ten_minutes_but_not_while_serving() {
-    let (root, state) = isolated_catalog_state("cpu-idle-unload", false);
+#[tokio::test]
+async fn idle_weights_leave_memory_after_ten_minutes_and_come_back_with_a_question() {
+    let (root, state) = isolated_catalog_state("cpu-idle-weights", false);
     let entry = state.runtime.release_catalog.entry(MODEL).unwrap();
     let spec = catalog_lane_spec(&state, entry, entry.backend("cpu").unwrap(), false).unwrap();
-    let engine = CpuHost::start(1, |_, _| Ok(Some(vec![1.0]))).unwrap();
-    let last = *engine.last_used.lock().unwrap();
+    let loads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = loads.clone();
+    let engine = CpuHost::start(1, move || {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Arc::new(|_: &[u32], _: &mut dyn FnMut() -> bool| {
+            Ok(Some(vec![1.0]))
+        }))
+    })
+    .unwrap();
+    let model = test_model(engine);
     state.runtime.catalog.lock().unwrap().insert(
         LANE.into(),
         ModelSlot {
             spec,
             state: ModelRuntimeState::Ready,
-            loaded: Some(test_model(engine)),
+            loaded: Some(model.clone()),
             notify: Arc::new(Notify::new()),
             last_cold_load_ms: None,
         },
     );
-    let loaded = || {
-        model_slot_snapshot(&state.runtime, LANE)
-            .unwrap()
-            .loaded
-            .is_some()
+    let EmbedBackend::Cpu(engine) = &model.backend else {
+        unreachable!()
     };
-    retire_idle(&state.runtime, last + IDLE_LIMIT - Duration::from_secs(1));
-    assert!(loaded());
-    let serving = lane_serving_gate(&state.runtime, LANE)
-        .try_read_owned()
-        .unwrap();
-    retire_idle(&state.runtime, last + IDLE_LIMIT);
-    assert!(loaded());
-    drop(serving);
-    retire_idle(&state.runtime, last + IDLE_LIMIT);
-    assert!(!loaded());
-    assert!(matches!(
-        model_slot_snapshot(&state.runtime, LANE).unwrap().state,
-        ModelRuntimeState::Unloaded
-    ));
+    let ask = || async {
+        let batch = TokenBatch {
+            items: vec![vec![1]],
+        };
+        let vectors = engine.embed(batch, QueueClass::Interactive, None, ()).await;
+        assert_eq!(vectors.unwrap(), [[1.0]]);
+        loads.load(std::sync::atomic::Ordering::SeqCst)
+    };
+    assert_eq!(ask().await, 1);
+    let last = *engine.last_used.lock().unwrap();
+    release_idle(&state.runtime, last + IDLE_LIMIT - Duration::from_secs(1));
+    assert_eq!(ask().await, 1);
+    let last = *engine.last_used.lock().unwrap();
+    release_idle(&state.runtime, last + IDLE_LIMIT);
+    assert!(engine.weights.held.lock().unwrap().is_none());
+    assert_eq!(ask().await, 2);
     drop(state);
     fs::remove_dir_all(root).unwrap();
 }
@@ -151,7 +168,7 @@ async fn dropping_a_processor_request_stops_it_at_the_next_layer() {
     let (observed, observed_result) = oneshot::channel();
     let observed = Mutex::new(Some(observed));
     let engine = Arc::new(
-        CpuHost::start(1, move |_, go_on| {
+        host(move |_, go_on| {
             reached.notify_one();
             waiting
                 .lock()
@@ -199,7 +216,7 @@ async fn cpu_deadline_expires_at_the_next_layer() {
     let wait = Mutex::new(wait);
     let (observed, next_layer) = oneshot::channel();
     let observed = Mutex::new(Some(observed));
-    let engine = CpuHost::start(1, move |_, go_on| {
+    let engine = host(move |_, go_on| {
         // A single layer is allowed to finish; only the next layer is skipped.
         wait.lock().unwrap().recv_timeout(Duration::from_secs(5))?;
         let keep_going = go_on();
@@ -233,7 +250,7 @@ async fn cpu_deadline_expires_at_the_next_layer() {
 }
 
 #[tokio::test]
-async fn cpu_default_is_installed_fallback_and_preview_rows_stay_hidden() {
+async fn cpu_default_is_installed_fallback() {
     let (_root, state) = isolated_catalog_state("cpu-default", false);
     let entry = state.runtime.release_catalog.entry(MODEL).unwrap();
     let choose = || catalog_default::chosen_lane(&state, None, ModelTask::Embed, None, None);
@@ -249,7 +266,7 @@ async fn cpu_default_is_installed_fallback_and_preview_rows_stay_hidden() {
     assert_eq!(rows[0]["id"], MODEL);
     assert_eq!(rows[0]["default_for_task"], true);
     assert_eq!(rows[0]["download_bytes"], 171_363_826);
-    assert_eq!(rows[0]["backends"].as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["backends"].as_array().unwrap().len(), 4);
     assert_eq!(rows[0]["languages"].as_array().unwrap().len(), 50);
 
     install_record(&state, entry, "cpu");
@@ -273,15 +290,14 @@ async fn cpu_default_is_installed_fallback_and_preview_rows_stay_hidden() {
         choose().unwrap().as_deref(),
         Some("qwen3-embedding-0.6b-metal")
     );
-    let preview = call(&state, "models.list", json!({"include_preview":true})).await;
-    let rows = preview["result"]["models"].as_array().unwrap();
+    let installed = call(&state, "models.list", json!({})).await;
+    let rows = installed["result"]["models"].as_array().unwrap();
     let cpu = rows.iter().find(|row| row["model_id"] == LANE).unwrap();
     assert!(cpu.get("default_for_task").is_none());
     let card = rows
         .iter()
         .find(|row| row["model_id"] == "bekko-embedding-a25m-metal")
         .unwrap();
-    assert_eq!(card["preview"], true);
     assert!(card.get("default_for_task").is_none());
 }
 

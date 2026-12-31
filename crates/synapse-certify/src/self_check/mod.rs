@@ -4,7 +4,7 @@ use serde_json::Value;
 use synapse_parity::{
     canonical::sha256_hex,
     evaluator::FixtureSet,
-    manifest::{Compiled, Manifest, PREVIEW_MODEL_SLUGS},
+    manifest::{Compiled, Manifest, MULTILINGUAL_MODEL_SLUGS},
 };
 
 pub mod qwen_asr;
@@ -107,7 +107,7 @@ fn load_bytes(profile: &str, manifest: &Manifest, model: &str, bytes: &[u8]) -> 
                 .flatten(),
         )
         .chain(
-            PREVIEW_MODEL_SLUGS
+            MULTILINGUAL_MODEL_SLUGS
                 .contains(&model)
                 .then_some(MULTILINGUAL_CASES)
                 .into_iter()
@@ -181,7 +181,7 @@ mod tests {
         let index: Value = serde_json::from_slice(INDEX).unwrap();
         for model in synapse_parity::manifest::MODEL_SLUGS
             .into_iter()
-            .chain(PREVIEW_MODEL_SLUGS)
+            .chain(MULTILINGUAL_MODEL_SLUGS)
         {
             let fixture_id = index[model]["fixture_set_id"].as_str().unwrap();
             let entry = &source_index[fixture_id];

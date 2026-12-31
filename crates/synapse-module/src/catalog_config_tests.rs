@@ -163,7 +163,7 @@ fn certification_catalog_derives_only_compiled_lanes_and_keeps_their_pins() {
     let compiled = catalog::compiled_catalog().unwrap();
     let declared = certification_catalog().unwrap();
     let cells = synapse_certify::derive_cells(&declared.lanes);
-    assert_eq!(cells.len(), 47);
+    assert_eq!(cells.len(), 61);
     for cell in &cells {
         let entry = compiled.entry(&cell.model).unwrap();
         let selector = cell.variant_lane_id.as_ref().map_or_else(
@@ -383,9 +383,10 @@ fn catalog_profiles_bind_identity_and_worker_package() {
             .unwrap()
             .fingerprint
         );
-        // The catalog entry pins the fingerprints of a preview model.
-        let is_preview = |slug: &str| synapse_parity::manifest::PREVIEW_MODEL_SLUGS.contains(&slug);
-        if is_preview(&catalog.slug) {
+        // The catalog's own tests pin the fingerprints of these.
+        let is_multilingual =
+            |slug: &str| synapse_parity::manifest::MULTILINGUAL_MODEL_SLUGS.contains(&slug);
+        if is_multilingual(&catalog.slug) {
             continue;
         }
         let expected = [
@@ -418,7 +419,9 @@ fn catalog_profiles_bind_identity_and_worker_package() {
             .unwrap()
             .iter()
             .filter(|(_, profile)| !is_transcribe_profile(&manifest, profile))
-            .filter(|(key, _)| !is_preview(key.split_once(".owned").map_or(key, |parts| parts.0)))
+            .filter(|(key, _)| {
+                !is_multilingual(key.split_once(".owned").map_or(key, |parts| parts.0))
+            })
             .position(|(key, _)| key == id)
             .unwrap();
         assert_eq!(spec.fingerprint.0, expected[index], "{id}");

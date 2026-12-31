@@ -16,7 +16,7 @@ Which modules use it:
 - **AFT** (the Agent Foundational Toolkit) uses embedding and reranking for search.
 - Speech-to-text serves the **media role**: modules that need a recording transcribed ask for it through that role, and the Local AI Engine answers.
 
-You don't need a graphics card for search by meaning. On a computer without a usable card, Bekko uses the processor. A separate thread answers questions while longer texts are indexed in the background. The model leaves memory after ten minutes without work. Better ordering of results, speech, page reading and local text generation still need supported graphics hardware.
+You don't need a graphics card for search by meaning. On a computer without a usable card, Bekko uses the processor. A separate thread answers questions while longer texts are indexed in the background. Most of its memory is free again after ten minutes without work. Better ordering of results, speech, page reading and local text generation still need supported graphics hardware.
 
 ### Models
 
@@ -25,9 +25,10 @@ The engine serves these models:
 | Catalog id | Job | Notes | Download size |
 | --- | --- | --- | --- |
 | `qwen3-embedding-0.6b` | Embedding | Multilingual, 1024-dimension vectors. Default for embedding. | about 1.2 GB |
-| `bekko-embedding-a25m` | Embedding | 50 languages, 384-dimension vectors. Uses the processor if no usable graphics card is available. | about 170 MB on the processor |
+| `bekko-embedding-a25m` | Embedding | For ordinary text in 50 languages, 384-dimension vectors. Small and fast, but not meant for code. Uses the processor if no usable graphics card is available. | about 530 MB, or 170 MB for the processor |
 | `gte-modernbert-base` | Embedding | English, 768-dimension vectors. Small and fast. | about 300 MB |
-| `gte-reranker-modernbert-base` | Reranking | Built on ModernBERT. Default for reranking. | about 600 MB |
+| `gte-reranker-modernbert-base` | Reranking | English and code. Built on ModernBERT. Default for reranking. | about 600 MB |
+| `mmbert-reranker-base` | Reranking | For ordinary text in 20 languages, also when the question is in another language than the text. | about 650 MB |
 | `qwen3-reranker-0.6b` | Reranking | Multilingual. | about 1.2 GB |
 | `parakeet-tdt-0.6b-v3` | Speech-to-text | 25 European languages, word timestamps. Default for speech. | about 2.5 GB |
 | `qwen3-asr-1.7b` | Speech-to-text | 22 languages, recognizes which one it hears. Spells names and terms the way you list them, up to 100 per recording. | about 4.7 GB |
@@ -39,8 +40,10 @@ The engine prepares most models for your hardware when they are first used, and 
 | Catalog id | macOS, on the graphics card | macOS, on the Neural Engine | Linux and Windows |
 | --- | --- | --- | --- |
 | `qwen3-embedding-0.6b` | 2.4 GB | 2.7 GB | 2.4 GB |
+| `bekko-embedding-a25m` | 0.6 GB | not available | 0.8 GB |
 | `gte-modernbert-base` | 0.6 GB | 0.7 GB | 0.6 GB |
 | `gte-reranker-modernbert-base` | 0.6 GB | not available | 0.9 GB |
+| `mmbert-reranker-base` | 0.7 GB | not available | 1.3 GB |
 | `qwen3-reranker-0.6b` | not available | 2.7 GB | 2.4 GB |
 | `parakeet-tdt-0.6b-v3` | 2.5 GB | 3.8 GB | 5.0 GB |
 | `qwen3-asr-1.7b` | 7.8 GB | not available | 7.8 GB |
@@ -55,7 +58,7 @@ Qwen3-ASR 1.7B transcribes on its own and recognizes the language. Install Parak
 
 After a speech model is downloaded, the engine prepares it, tests it and measures its speed in the background. `models.catalog` then says how many seconds of work one minute of sound takes on this computer.
 
-When a caller asks for embedding or reranking without naming a model, the engine uses the default model for that job if it's installed. Otherwise it uses the other model for that job, if you installed that one. For speech, the engine uses Parakeet unless the caller names Qwen3-ASR.
+When a caller asks for embedding or reranking without naming a model, the engine uses the default model for that job if it's installed. Otherwise it uses the other GTE or Qwen3 model for that job, if you installed that one. It never chooses `mmbert-reranker-base` by itself, and `bekko-embedding-a25m` only on the processor, when no other embedding model can run. For speech, the engine uses Parakeet unless the caller names Qwen3-ASR.
 
 ## How to use it
 
@@ -178,7 +181,7 @@ Parakeet splits recordings longer than 30 seconds at quiet points. It joins the 
 
 **Lists of names.** `qwen3-asr-1.7b` takes up to 100 names or terms with a recording. If the list is longer, it uses the first 100, or fewer if they are very long, and the answer says how many it left out. Put the names that are most likely to be said first: a name near the end of a long list helps only about half as much. `parakeet-tdt-0.6b-v3` refuses a recording that comes with a list.
 
-**graphics memory.** The engine checks that the graphics card has enough free memory to transcribe. Parakeet checks each piece rather than the whole recording. If the two models don't fit on the graphics card at the same time, they can take turns: the one without work is unloaded first. A speech model that nobody used for 10 minutes is unloaded, and the next recording loads it again. An app can have the model loaded while a person still speaks (`media.prepare`), and with [Keep the speech model loaded](#speechkeep_loaded) it never leaves memory.
+**Graphics memory.** The engine checks that the graphics card has enough free memory to transcribe. Parakeet checks each piece rather than the whole recording. If the two models don't fit on the graphics card at the same time, they can take turns: the one without work is unloaded first. A speech model that nobody used for 10 minutes is unloaded, and the next recording loads it again. An app can have the model loaded while a person still speaks (`media.prepare`), and with [Keep the speech model loaded](#speechkeep_loaded) it never leaves memory.
 
 ### Self-checks
 
@@ -394,7 +397,7 @@ Speech to text. How speech is turned into text. The field is below.
 
 ### `/speech/keep_loaded`
 
-Keep the speech model loaded. Voice messages never wait for the speech model to load, and it takes 3 to 4 GB of memory all the time: the graphics card's memory on a computer with a graphics card, and the shared memory on a Mac. When this is off, the model loads when it is needed and leaves memory after 10 quiet minutes.
+Keep the speech model loaded. Voice messages never wait for the speech model to load, and it takes 3 to 4 GB of memory all the time: the graphics card's own memory, or the memory that the whole computer shares, as on a Mac. When this is off, the model loads when it is needed and leaves memory after 10 quiet minutes.
 
 - Type: true or false
 - Default: `false`
@@ -661,7 +664,7 @@ Shows typical wait times and how many requests are running or waiting for the en
 `ck health synapse` shows the engine's status. `ck doctor` checks that its program is installed and that it runs healthy. It also makes checks of its own for this module, which change nothing:
 
 - **Programs.** Every worker program that belongs to this kind of computer is there. If one is missing, run `ck setup synapse`. The program for NVIDIA graphics cards is needed only if NVIDIA's driver is installed.
-- **graphics card.** A supported graphics card is there and its driver and libraries are found. A computer without a supported graphics card gets a note, not an error.
+- **Graphics card.** A supported graphics card is there and its driver and libraries are found. A computer without a supported graphics card gets a note, not an error.
 - **Store.** The store isn't newer than the installed program. If the store is or may be in use, `ck doctor` shows the note `store.in_use`. If it can't read the store safely for another reason, it shows the note `store.not_checked`. Those notes mean the store and model files were not checked. If the store is damaged, it shows the note `store.damaged`: the engine will replace the database the next time it starts. You don't need to do anything. If this happens again, check your disk.
 - **Models.** The files of every installed model are there and have the right size. The complete check, `ck doctor --full`, also compares their checksums. If a file is missing or damaged, run `ck synapse models download <catalog-id>` again. A file that can't be read is reported separately: check that your user account may read it and that the disk works.
 

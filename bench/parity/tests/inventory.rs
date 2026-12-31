@@ -8,7 +8,7 @@ use synapse_parity::inventory::{
     Binding, MachineRegistry, ReleaseAssets, ROW_IDS,
 };
 use synapse_parity::manifest::{
-    Manifest, ALL_MODEL_SLUGS, MANIFEST_FILE, MODEL_SLUGS, PREVIEW_MODEL_SLUGS,
+    Manifest, ALL_MODEL_SLUGS, MANIFEST_FILE, MODEL_SLUGS, MULTILINGUAL_MODEL_SLUGS,
 };
 use synapse_parity::preload::{check_preload, PreloadInputs, PRELOAD_MODEL_IDS};
 use synapse_parity::validate::validate_inventory;
@@ -276,7 +276,7 @@ fn reference_fixtures_cover_every_model_with_digests() {
     // checked here; the speech model's document has its own shape and is
     // checked in tests/speech.rs.
     assert_eq!(index.len(), ALL_MODEL_SLUGS.len());
-    for slug in MODEL_SLUGS.into_iter().chain(PREVIEW_MODEL_SLUGS) {
+    for slug in MODEL_SLUGS.into_iter().chain(MULTILINGUAL_MODEL_SLUGS) {
         let id = format!(
             "{slug}.ref-v1.transformers-{}.seed-{}",
             manifest.reference.reference_transformers_version, manifest.reference.reference_seed
@@ -300,7 +300,7 @@ fn reference_fixtures_cover_every_model_with_digests() {
         for category in ["short", "shape_boundary", "batched", "long"] {
             assert!(has(category), "{id} lacks {category}");
         }
-        if PREVIEW_MODEL_SLUGS.contains(&slug) {
+        if MULTILINGUAL_MODEL_SLUGS.contains(&slug) {
             for case_id in [
                 "language-tr",
                 "language-el",

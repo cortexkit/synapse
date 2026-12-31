@@ -83,6 +83,7 @@ impl DedicatedThread {
         let (send, receive) = mpsc::channel::<Work>();
         let (ready, started) = mpsc::sync_channel(0);
         let thread = thread::Builder::new().name(name.into()).spawn(move || {
+            synapse_core::thread_guard::protect_current_thread_or_abort();
             let priority = if background {
                 synapse_native_probe::thread_priority::lower_current_thread()
             } else {
@@ -122,28 +123,48 @@ impl Drop for DedicatedThread {
     }
 }
 
+/// The model's weights, which leave memory after a quiet time. Loading them takes
+/// a few tenths of a second. The table of word pieces stays: reading it again
+/// would hold up the next question for a second.
+struct Weights {
+    load: Box<dyn Fn() -> anyhow::Result<Arc<Calculate>> + Send + Sync>,
+    held: Mutex<Option<Arc<Calculate>>>,
+}
+
+impl Weights {
+    fn get(&self) -> anyhow::Result<Arc<Calculate>> {
+        let mut held = self.held.lock().expect("processor weights");
+        if held.is_none() {
+            *held = Some((self.load)()?);
+        }
+        Ok(held.clone().expect("loaded just now"))
+    }
+}
+
 pub(crate) struct CpuHost {
     query: DedicatedThread,
     bulk: DedicatedThread,
-    calculate: Arc<Calculate>,
+    weights: Arc<Weights>,
     dims: usize,
     last_used: Arc<Mutex<Instant>>,
 }
 
 impl CpuHost {
     pub(crate) fn load(path: &Path) -> Result<Self, WireOperationError> {
+        let calculation = |encoder: Encoder| -> Arc<Calculate> {
+            Arc::new(move |ids, go_on| encoder.embed(ids, go_on))
+        };
         let encoder = Encoder::load(path).map_err(|e| artifact_invalid_error(e.to_string()))?;
-        Self::start(encoder.dimensions(), move |ids, go_on| {
-            encoder.embed(ids, go_on)
-        })
+        let path = path.to_owned();
+        let dims = encoder.dimensions();
+        let host = Self::start(dims, move || Ok(calculation(Encoder::load(&path)?)))?;
+        *host.weights.held.lock().expect("processor weights") = Some(calculation(encoder));
+        Ok(host)
     }
 
     fn start(
         dims: usize,
-        calculate: impl Fn(&[u32], &mut dyn FnMut() -> bool) -> anyhow::Result<Option<Vec<f32>>>
-            + Send
-            + Sync
-            + 'static,
+        load: impl Fn() -> anyhow::Result<Arc<Calculate>> + Send + Sync + 'static,
     ) -> Result<Self, WireOperationError> {
         let launch = |name, background| {
             DedicatedThread::start(name, background).map_err(|error| {
@@ -153,7 +174,10 @@ impl CpuHost {
         Ok(Self {
             query: launch("synapse-cpu-query", false)?,
             bulk: launch("synapse-cpu-bulk", true)?,
-            calculate: Arc::new(calculate),
+            weights: Arc::new(Weights {
+                load: Box::new(load),
+                held: Mutex::new(None),
+            }),
             dims,
             last_used: Arc::new(Mutex::new(Instant::now())),
         })
@@ -178,12 +202,12 @@ impl CpuHost {
         // queue irrevocable work for the thread after its caller has gone away.
         let turn = until(deadline, thread.turn.clone().lock_owned()).await?;
         let (send, receive) = oneshot::channel();
-        let calculate = self.calculate.clone();
+        let weights = self.weights.clone();
         let last_used = self.last_used.clone();
         thread.submit(Box::new(move || {
             let _held = (held, turn);
             let go_on = || !send.is_closed() && !expired(deadline);
-            let result = calculate_batch(&*calculate, batch, go_on);
+            let result = calculate_batch(&weights, batch, go_on);
             *last_used.lock().expect("processor idle clock") = Instant::now();
             let _ = send.send(result);
         }))?;
@@ -225,10 +249,11 @@ impl CpuHost {
         if !batch.items.starts_with(&tokenized.batch.items) {
             return Ok((false, -1.0, MIN_COSINE));
         }
-        let calculate = self.calculate.clone();
+        let weights = self.weights.clone();
         let (send, receive) = mpsc::sync_channel(0);
-        self.bulk.submit(Box::new(move || {
-            let _ = send.send(calculate_batch(&*calculate, batch, || true));
+        // A person's first question may be waiting for this.
+        self.query.submit(Box::new(move || {
+            let _ = send.send(calculate_batch(&weights, batch, || true));
         }))?;
         let found = receive.recv().map_err(|_| stopped())??;
         *self.last_used.lock().expect("processor idle clock") = Instant::now();
@@ -247,50 +272,45 @@ impl CpuHost {
     }
 }
 
-/// Try the same lane and serving locks as a manual unload, without waiting
-/// for a request or a self-check. Check residency again under those locks.
-pub(super) fn retire_idle(runtime: &RuntimeState, now: Instant) {
-    let is_idle = |model: &Arc<EmbeddingModel>| {
-        let EmbedBackend::Cpu(engine) = &model.backend else {
-            return false;
-        };
-        now.saturating_duration_since(*engine.last_used.lock().expect("processor idle clock"))
-            >= IDLE_LIMIT
-    };
-    let catalog = || runtime.catalog.lock().expect("runtime catalog");
-    let idle = catalog()
-        .iter()
-        .filter(|(_, slot)| slot.loaded.as_ref().is_some_and(is_idle))
-        .map(|(id, _)| id.clone())
+/// Releases the weights of processor models that nobody has used for ten minutes.
+pub(super) fn release_idle(runtime: &RuntimeState, now: Instant) {
+    let models = runtime
+        .catalog
+        .lock()
+        .expect("runtime catalog")
+        .values()
+        .filter_map(|slot| slot.loaded.clone())
         .collect::<Vec<_>>();
-    for id in idle {
-        let Ok(_lifecycle) = catalog_lane_lock(runtime, &id).try_lock_owned() else {
+    for model in models {
+        let EmbedBackend::Cpu(engine) = &model.backend else {
             continue;
         };
-        let Ok(_serving) = lane_serving_gate(runtime, &id).try_write_owned() else {
-            continue;
-        };
-        if !catalog()
-            .get(&id)
-            .and_then(|slot| slot.loaded.as_ref())
-            .is_some_and(is_idle)
-        {
+        let last_used = *engine.last_used.lock().expect("processor idle clock");
+        if now.saturating_duration_since(last_used) < IDLE_LIMIT {
             continue;
         }
-        let Ok(Some(model)) = begin_unload(runtime, &id) else {
-            continue;
-        };
-        if let Err(error) = unload_embedding_model_blocking(model) {
-            tracing::warn!(target: "lifecycle", lane_id = %id, error = %error.message, "idle processor model unload failed");
+        // A calculation that runs right now has its own hold on the weights.
+        let held = engine
+            .weights
+            .held
+            .lock()
+            .expect("processor weights")
+            .take();
+        if held.is_some() {
+            tracing::info!(target: "lifecycle", lane_id = %model.model_id, "released idle processor weights");
         }
     }
 }
 
 fn calculate_batch(
-    calculate: &Calculate,
+    weights: &Weights,
     batch: TokenBatch,
     mut go_on: impl FnMut() -> bool,
 ) -> Result<Vectors, WireOperationError> {
+    let failed = |error: anyhow::Error| {
+        WireOperationError::from_stable(StableError::engine_crashed(None), error.to_string())
+    };
+    let calculate = weights.get().map_err(failed)?;
     batch
         .items
         .iter()
@@ -299,12 +319,7 @@ fn calculate_batch(
                 return Err(deadline_error());
             }
             calculate(ids, &mut go_on)
-                .map_err(|e| {
-                    WireOperationError::from_stable(
-                        StableError::engine_crashed(None),
-                        e.to_string(),
-                    )
-                })?
+                .map_err(failed)?
                 .ok_or_else(deadline_error)
         })
         .collect()

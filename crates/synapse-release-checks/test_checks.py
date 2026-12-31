@@ -72,10 +72,9 @@ class ReleaseChecks(unittest.TestCase):
         self.write_catalog()
         self.assertEqual(self.cells(), [('metal-m5', 'single')])
 
-    def test_preview_card_lanes_and_processor_lane_do_not_require_hardware_records(self):
+    def test_a_processor_lane_requires_no_hardware_record(self):
         self.catalog['models'].append({'id': 'search', 'task': 'embed', 'backends': [
-            {'backend': 'metal', 'preview': True}, {'backend': 'cuda', 'preview': True},
-            {'backend': 'vulkan', 'preview': True}, {'backend': 'cpu'},
+            {'backend': 'cpu'},
         ]})
         self.write_catalog()
         self.assertNotIn('search', {model for _, model in self.cells()})

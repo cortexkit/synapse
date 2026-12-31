@@ -280,7 +280,7 @@ fn multilingual_catalog_boundary_matches_upstream_token_ids_and_fingerprints() {
     let (root, state) =
         crate::catalog_runtime_tests::isolated_catalog_state("multilingual-token-ids", true);
     let assets = PathBuf::from(env::var_os("SYNAPSE_TOKEN_IDENTITY_ASSETS").expect(
-        "fetch pinned assets with scripts/fetch-token-identity-assets.py --catalog crates/synapse-module/src/catalog/models-preview.json",
+        "fetch pinned assets with scripts/fetch-token-identity-assets.py --catalog crates/synapse-module/src/catalog/models.json",
     ));
     let mint = env::var("SYNAPSE_MINT_MULTILINGUAL_PINS").as_deref() == Ok("1");
     for (model, task) in [

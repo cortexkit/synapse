@@ -123,7 +123,7 @@ fn every_release_catalog_lane_meets_its_engine_and_client_contract() {
             lanes += 1;
         }
     }
-    assert_eq!(lanes, 27, "every declared catalog lane must be checked");
+    assert_eq!(lanes, 30, "every declared catalog lane must be checked");
     drop(state);
     fs::remove_dir_all(root).unwrap();
 }
@@ -156,7 +156,7 @@ fn catalog_cuda_lane_specs_rehydrate_a_supervised_worker_profile() {
             lanes += 1;
         }
     }
-    assert_eq!(lanes, 5, "every owned-cuda catalog lane must be checked");
+    assert_eq!(lanes, 6, "every owned-cuda catalog lane must be checked");
     // The certification runner preloads the same profiles with
     // `execution: explicit`; that path goes through owned_config as well.
     let preload = CatalogProfile::load("gte-modernbert-base.owned-cuda")
@@ -1001,7 +1001,7 @@ async fn catalog_no_accelerator_lists_every_entry_and_refuses_accelerated_downlo
         models_catalog(state.clone(), json!({})).await,
         "models.catalog",
     );
-    assert_eq!(result["models"].as_array().unwrap().len(), 7);
+    assert_eq!(result["models"].as_array().unwrap().len(), 8);
     for row in result["models"].as_array().unwrap() {
         let bytes = if row["id"] == "bekko-embedding-a25m" {
             171_363_826

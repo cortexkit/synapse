@@ -189,8 +189,8 @@ async fn list(state: Arc<ModuleState>) -> String {
 }
 
 #[tokio::test]
-async fn multilingual_preview_models_require_a_name_even_when_installed() {
-    let (root, state) = fixture("multilingual-preview-defaults");
+async fn models_for_many_languages_require_a_name_even_when_installed() {
+    let (root, state) = fixture("many-languages-defaults");
     for (model, task, stable_default) in [
         ("bekko-embedding-a25m", ModelTask::Embed, QWEN_EMBED),
         ("mmbert-reranker-base", ModelTask::Rerank, GTE_RERANK),
@@ -206,21 +206,10 @@ async fn multilingual_preview_models_require_a_name_even_when_installed() {
         let missing = chosen_lane(&state, None, task, Some(fingerprint), None).unwrap_err();
         assert_eq!(missing.code, "substitution_rejected");
     }
-    let ordinary: Value = serde_json::from_str(&list(state.clone()).await).unwrap();
-    assert!(ordinary["result"]["models"].as_array().unwrap().is_empty());
-    let preview = dispatch_request(
-        state.clone(),
-        MethodEnvelope {
-            method: "models.list".into(),
-            params: json!({"include_preview": true}),
-        },
-    )
-    .await;
-    let preview = crate::tests::response_result(preview, "models.list");
-    let rows = preview["models"].as_array().unwrap();
+    let installed: Value = serde_json::from_str(&list(state.clone()).await).unwrap();
+    let rows = installed["result"]["models"].as_array().unwrap();
     for id in ["bekko-embedding-a25m-metal", "mmbert-reranker-base-metal"] {
         let row = rows.iter().find(|row| row["model_id"] == id).unwrap();
-        assert_eq!(row["preview"], true);
         assert!(row.get("default_for_task").is_none());
         assert_eq!(row["suited_for"], json!(["text"]));
     }
@@ -228,7 +217,7 @@ async fn multilingual_preview_models_require_a_name_even_when_installed() {
         state.clone(),
         MethodEnvelope {
             method: "models.catalog".into(),
-            params: json!({"include_preview": true}),
+            params: json!({}),
         },
     )
     .await;
@@ -240,6 +229,11 @@ async fn multilingual_preview_models_require_a_name_even_when_installed() {
             assert!(row.get("suited_for").is_none());
         } else {
             assert_eq!(row["suited_for"], json!(["text"]));
+            // The processor's lane of Bekko runs here, too, but isn't missing.
+            assert_eq!(row["install_state"], "installed", "{id}");
+        }
+        if id == "bekko-embedding-a25m" {
+            assert_eq!(row["download_bytes"], 492_945_504 + 34_363_442);
         }
     }
     drop(state);

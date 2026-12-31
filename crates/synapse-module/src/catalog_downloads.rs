@@ -183,13 +183,9 @@ pub(super) fn download_backends<'a>(
         }
         return Err(catalog_backend_unavailable(state, entry, Some(declared)));
     }
-    if entry.backends.iter().any(|row| row.backend == "cpu") {
-        // A processor install is a fallback, not an extra download alongside
-        // the graphics card's files. Keep the usual preference among cards.
-        let backend = entry
-            .backends_in_preference_order()
-            .filter(|row| catalog_default::runnable(state, entry, row))
-            .min_by_key(|row| row.backend == "cpu");
+    if let Some(backend) =
+        entry.card_or_processor(|row| catalog_default::runnable(state, entry, row))
+    {
         return backend
             .map(|row| vec![row.backend.as_str()])
             .ok_or_else(|| catalog_backend_unavailable(state, entry, None));

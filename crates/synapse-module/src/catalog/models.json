@@ -570,21 +570,21 @@
       "backends": [
         {
           "backend": "metal", "engine": "owned-metal", "profile": "bekko-embedding-a25m.owned-metal",
-          "preview": true, "default_selection": "never",
+          "default_selection": "never",
           "family": "gte-modernbert", "dtype": "f16", "execution": "explicit", "attention_units": 67108864,
           "max_tokens": 8192, "pooling": "mean", "normalize": true, "dims": 384,
           "fingerprint": "85b0988a4ffc341deb87b5a4449bda95f52b7440df357dfdd6523b77b23a4fa5"
         },
         {
           "backend": "cuda", "engine": "owned-cuda", "profile": "bekko-embedding-a25m.owned-cuda",
-          "preview": true, "default_selection": "never",
+          "default_selection": "never",
           "family": "gte-modernbert", "dtype": "f16", "execution": "explicit", "attention_units": 67108864,
           "max_tokens": 8192, "pooling": "mean", "normalize": true, "dims": 384,
           "fingerprint": "56b878feebe43c882885225d21b61597511f5da275d36146ac4cc64e6de25bda"
         },
         {
           "backend": "vulkan", "engine": "owned-vulkan", "profile": "bekko-embedding-a25m.owned-vulkan",
-          "preview": true, "default_selection": "never",
+          "default_selection": "never",
           "family": "gte-modernbert", "dtype": "f16", "execution": "explicit", "attention_units": 67108864,
           "max_tokens": 8192, "pooling": "mean", "normalize": true, "dims": 384,
           "fingerprint": "a406b1468f256d960ff1a81382245818db03441cffee171b05fa3235e8911085"
@@ -594,6 +594,47 @@
           "family": "gte-modernbert", "dtype": "f32", "execution": "explicit", "attention_units": 67108864,
           "max_tokens": 8192, "pooling": "mean", "normalize": true, "dims": 384,
           "fingerprint": "721d12cee144da5944fd85db4a8613ec1fb3200b897f47f3a6a8e205e02b5c2c"
+        }
+      ]
+    },
+    {
+      "id": "mmbert-reranker-base",
+      "task": "rerank",
+      "name": "mmBERT Reranker Base",
+      "publisher": "ibrahima2222",
+      "description": "Multilingual relevance ranking for query and passage pairs with an 8192-token context.",
+      "languages": ["en","ar","de","es","fr","hi","it","ja","ko","pt","ru","th","zh","nl","pl","tr","vi","id","uk","sv"],
+      "suited_for": ["text"],
+      "default_for_task": false,
+      "upstream": {
+        "hf_repo": "ibrahima2222/mmbert-reranker-base",
+        "revision": "c7c5a363bb227f9bd999260f9a26d7638c1096d1"
+      },
+      "files": [
+        {"path": "model.safetensors", "role": "model", "sha256": "5ce00c96b11f5d403359ef1cf88c471adba2bd52c812abe21d655a10248efeab", "size_bytes": 615076330, "backends": ["metal", "cuda", "vulkan"]},
+        {"path": "tokenizer.json", "role": "tokenizer", "sha256": "609d8f4c067cd3950f88594c5a802616cea245823836ef5848ee4fc40aab5b6f", "size_bytes": 34363188, "backends": ["metal", "cuda", "vulkan"]}
+      ],
+      "backends": [
+        {
+          "backend": "metal", "engine": "owned-metal", "profile": "mmbert-reranker-base.owned-metal",
+          "default_selection": "never",
+          "family": "gte-modernbert", "dtype": "f16", "execution": "explicit", "attention_units": 67108864,
+          "max_tokens": 8192,
+          "fingerprint": "0e2ce8905fcbfcd926e288ef8735d84e9af07ad79c19436f16db839bb0a6abac"
+        },
+        {
+          "backend": "cuda", "engine": "owned-cuda", "profile": "mmbert-reranker-base.owned-cuda",
+          "default_selection": "never",
+          "family": "gte-modernbert", "dtype": "f16", "execution": "explicit", "attention_units": 67108864,
+          "max_tokens": 8192,
+          "fingerprint": "a59163b6a9d7bd833a21603d5b25c83f073d6e1834d18f3d344266acd59e342b"
+        },
+        {
+          "backend": "vulkan", "engine": "owned-vulkan", "profile": "mmbert-reranker-base.owned-vulkan",
+          "default_selection": "never",
+          "family": "gte-modernbert", "dtype": "f16", "execution": "explicit", "attention_units": 67108864,
+          "max_tokens": 8192,
+          "fingerprint": "0921aa306aad52fca0c1703babc8b5488add7beed8ee3476a9c7908b71cf87e1"
         }
       ]
     }

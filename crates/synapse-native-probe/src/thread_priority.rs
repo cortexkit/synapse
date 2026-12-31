@@ -18,9 +18,11 @@ pub fn lower_current_thread() -> std::io::Result<()> {
 
 #[cfg(target_os = "macos")]
 pub fn lower_current_thread() -> std::io::Result<()> {
+    // The class below this one, QOS_CLASS_BACKGROUND, is slowed down so much that
+    // indexing would take many times as long.
     // SAFETY: The QoS class applies to this thread and takes no pointers.
     let result =
-        unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_BACKGROUND, 0) };
+        unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0) };
     if result == 0 {
         Ok(())
     } else {

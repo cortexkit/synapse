@@ -143,11 +143,12 @@ fn manifest_profiles_and_catalog_profile_fingerprints_match_their_pins() {
         .unwrap()
         .iter()
         .filter(|e| matches!(e["task"].as_str(), Some("embed" | "rerank")))
+        // Their pins are in the catalog's own tests.
+        .filter(|e| {
+            !synapse_parity::manifest::MULTILINGUAL_MODEL_SLUGS.contains(&e["id"].as_str().unwrap())
+        })
     {
         for backend in entry["backends"].as_array().unwrap() {
-            if backend["preview"] == true {
-                continue;
-            }
             let Some(id) = backend["profile"].as_str() else {
                 continue;
             };

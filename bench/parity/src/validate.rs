@@ -18,7 +18,7 @@ use crate::hadamard;
 use crate::manifest::{
     profile_id, Family, Grammar, GrammarKind, Head, Lane, Manifest, Model, Normalization,
     Operation, Pooling, ReadoutKind, ALL_MODEL_SLUGS as MODEL_SLUGS, MANIFEST_FILE,
-    PREVIEW_MODEL_SLUGS, SCHEMA, SERVING_MODEL_SLUGS,
+    MULTILINGUAL_MODEL_SLUGS, SCHEMA, SERVING_MODEL_SLUGS,
 };
 use crate::oracle::check_template;
 use crate::rules::{check_profile, MODERNBERT_ROTATION};
@@ -384,7 +384,7 @@ fn check_grammar(slug: &str, model: &Model, config: &Value, parity_dir: &Path) -
             }
             // The Gemma tokenizers use BOS/EOS. The checkpoint's CLS alias
             // can name EOS even though the tokenizer inserts BOS first.
-            let (start, end) = if PREVIEW_MODEL_SLUGS.contains(&slug) {
+            let (start, end) = if MULTILINGUAL_MODEL_SLUGS.contains(&slug) {
                 ("bos", "eos")
             } else {
                 ("cls", "sep")
@@ -696,7 +696,7 @@ fn check_profiles(manifest: &Manifest) -> Result<()> {
             expected_ids.insert(profile_id(slug, lane));
         }
     }
-    for slug in PREVIEW_MODEL_SLUGS {
+    for slug in MULTILINGUAL_MODEL_SLUGS {
         for lane in [Lane::OwnedMetal, Lane::OwnedCuda, Lane::OwnedVulkan] {
             expected_ids.insert(profile_id(slug, lane));
         }

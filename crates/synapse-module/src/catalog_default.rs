@@ -59,8 +59,7 @@ pub(super) fn catalog_default_mark(
     }
     default_lanes(state, ModelTask::Embed)
         .find(|(e, b)| {
-            b.visible(e, false)
-                && catalog_lane_backend_reason(&state.runtime, e, b, platform).is_none()
+            !e.preview && catalog_lane_backend_reason(&state.runtime, e, b, platform).is_none()
         })
         .is_some_and(|(first, _)| first.id == entry.id)
 }
@@ -294,8 +293,7 @@ pub(super) fn mark_list_defaults(
 ) -> Result<(), WireOperationError> {
     for task in [ModelTask::Embed, ModelTask::Rerank, ModelTask::ReadPage] {
         let lane = select(state, task, None, None, |entry, backend| {
-            Ok(backend.visible(entry, include_preview)
-                && installed.current(entry, &backend.backend))
+            Ok((include_preview || !entry.preview) && installed.current(entry, &backend.backend))
         })?;
         if let Some((entry, backend)) = lane {
             let lane = backend.lane_id(&entry.id);

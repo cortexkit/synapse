@@ -357,7 +357,7 @@ fn maintain(state: &Arc<ModuleState>) {
         }
     }
     residency::sweep(state);
-    cpu_host::retire_idle(&state.runtime, Instant::now());
+    cpu_host::release_idle(&state.runtime, Instant::now());
     ready::keep_loaded(state);
     clean_store_daily(state);
 }

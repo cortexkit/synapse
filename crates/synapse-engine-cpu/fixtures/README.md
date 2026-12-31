@@ -1,9 +1,10 @@
 # Bekko Q8 processor reference
 
-`bekko-q8.bin` contains eight cases calculated by the model maker's PyTorch
+`bekko-q8.bin` contains five cases calculated by the model maker's PyTorch
 implementation with the maker's dequantized Q8_0 weights. It includes an
-English, Turkish and Greek question, a single-character text and longer
-English, German, Turkish and Greek documents from the XQuAD question-answering dataset. Each case stores the
+English, Turkish and Greek question, a single-character text and a longer English
+document from the XQuAD question-answering dataset. There are only five because a
+person's first question waits for them. Each case stores the
 word-piece IDs from the pinned tokenizer, including the boundary tokens, and
 the 384-value unit vector.
 

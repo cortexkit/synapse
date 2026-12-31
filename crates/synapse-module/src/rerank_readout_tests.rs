@@ -302,7 +302,7 @@ async fn every_catalog_rerank_backend_selects_probability_readout_by_ownership()
             "missing {backend}"
         );
     }
-    assert_eq!(seen.len(), 6);
+    assert_eq!(seen.len(), 9);
     drop(state);
     fs::remove_dir_all(root).unwrap();
 }
@@ -319,7 +319,8 @@ fn native_catalog_pins_match_real_lane_construction() {
         for backend in entry
             .backends
             .iter()
-            .filter(|backend| backend.profile.is_none())
+            // The processor lane's pin has its own test.
+            .filter(|backend| backend.profile.is_none() && backend.engine != cpu_host::ENGINE)
         {
             let spec =
                 catalog_native_lane_spec(&state, entry, backend, tokenizers[&entry.id].clone())

@@ -13,7 +13,7 @@ pub fn certification_catalog() -> synapse_certify::Result<synapse_certify::Catal
                 model
                     .backends
                     .iter()
-                    .filter(|backend| !backend.preview && backend.engine != cpu_host::ENGINE)
+                    .filter(|backend| backend.engine != cpu_host::ENGINE)
                     .map(|backend| synapse_certify::CatalogLane {
                         model: model.id.clone(),
                         backend: backend.backend.clone(),
@@ -181,7 +181,7 @@ fn models_list(state: &ModuleState, include_preview: bool) -> Result<Value, Wire
     for model in inventory(state, &installed, include_preview)? {
         let model_id = model.model_id();
         let preview = resolved_catalog_lane(&state.runtime, &model_id)
-            .is_some_and(|(entry, backend)| entry.preview || backend.preview);
+            .is_some_and(|(entry, _)| entry.preview);
         let (mut row, profile) = match model {
             InventoryModel::Text(slot) => {
                 let profile = slot
@@ -767,7 +767,6 @@ fn models_catalog_for(
             let runnable = entry
                 .backends
                 .iter()
-                .filter(|b| b.visible(entry, params.include_preview))
                 .filter(|b| {
                     catalog_lane_backend_reason(&state.runtime, entry, b, platform).is_none()
                 })
@@ -779,8 +778,13 @@ fn models_catalog_for(
             {
                 continue;
             }
-            let installed =
-                !runnable.is_empty() && runnable.iter().all(|b| installs.current(entry, b));
+            let one_of_them = entry.card_or_processor(|b| runnable.contains(&&*b.backend));
+            // A model for the card or the processor is there once either is.
+            let installed = if one_of_them.is_some() {
+                runnable.iter().any(|b| installs.current(entry, b))
+            } else {
+                !runnable.is_empty() && runnable.iter().all(|b| installs.current(entry, b))
+            };
             if params.installed.is_some_and(|wanted| wanted != installed) {
                 continue;
             }
@@ -798,11 +802,7 @@ fn models_catalog_for(
                 .then(|| speech_backend_for(&state.runtime, entry, platform))
                 .flatten();
             let mut default_speed = None;
-            for b in entry
-                .backends
-                .iter()
-                .filter(|b| b.visible(entry, params.include_preview))
-            {
+            for b in &entry.backends {
                 let installed = installs.current(entry, &b.backend);
                 let check = if installed {
                     catalog_self_check_projection(state, entry, b)?
@@ -815,9 +815,6 @@ fn models_catalog_for(
                     .is_some_and(CatalogLaneRefusal::proves_no_usable_gpu);
                 let mut row = json!({"backend":b.backend,"lane_id":b.lane_id(&entry.id),"fingerprint":b.fingerprint,"runnable":refusal.is_none(),"reason":refusal.as_ref().map(|r| r.code),"installed":installed,"self_check":check});
                 b.project_variant(&mut row);
-                if b.preview {
-                    row["preview"] = json!(true);
-                }
                 if refusal.is_none() {
                     state.runtime.certified_lanes.project(&b.engine, &mut row);
                 }
@@ -852,7 +849,12 @@ fn models_catalog_for(
                 }
                 backends.push(row);
             }
-            let download_bytes = entry.download_bytes(&runnable);
+            let download_bytes = match one_of_them {
+                Some(lane) => {
+                    entry.download_bytes(&lane.map(|b| &*b.backend).into_iter().collect::<Vec<_>>())
+                }
+                None => entry.download_bytes(&runnable),
+            };
             let mut row = json!({"id":entry.id,"task":entry.task,"name":entry.name,"publisher":entry.publisher,"description":entry.description,"default_for_task":catalog_default::catalog_default_mark(state, entry, platform),"upstream":entry.upstream,"manifest_digest":entry.manifest_digest(),"download_bytes":download_bytes,"install_state":install_state,"backends":backends});
             if entry.preview {
                 row["preview"] = json!(true);

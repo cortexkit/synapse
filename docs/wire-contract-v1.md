@@ -911,8 +911,7 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   description, publisher, default_for_task, upstream {hf_repo, revision}, manifest_digest,
   download_bytes, install_state, backends[]}`. Install state is `not_installed`,
   `installed` or `stale`; `installed: false` includes both not-installed and stale.
-  Preview models and preview backends are omitted unless `include_preview: true`;
-  the preview rows carry `preview: true`. A model can have both public and preview backends.
+  Preview models are omitted unless `include_preview: true`; their rows carry `preview: true`.
   In both `models.catalog` and `models.list`, `suited_for` lists what the model is
   meant for (`text`, `code`, or both); if it is absent, the model is suited for both.
   A backend row is `{backend, lane_id, fingerprint, runnable, reason, installed,
@@ -1122,7 +1121,7 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
 
 ### Catalog serving and migration
 
-The compiled catalog (`catalog_revision: 2`) has six frozen ids:
+The compiled catalog (`catalog_revision: 2`) has eight frozen ids:
 `gte-modernbert-base` (embed,
 `Alibaba-NLP/gte-modernbert-base`, revision `e7f32e3c00f91d699e8c43b53106206bcc72bb22`),
 `gte-reranker-modernbert-base` (rerank, `Alibaba-NLP/gte-reranker-modernbert-base`,
@@ -1131,16 +1130,21 @@ revision `f7481e6055501a30fb19d090657df9ec1f79ab2c`), `qwen3-embedding-0.6b`
 `qwen3-reranker-0.6b` (rerank, `Qwen/Qwen3-Reranker-0.6B`, revision
 `e61197ed45024b0ed8a2d74b80b4d909f1255473`), `parakeet-tdt-0.6b-v3`
 (transcribe, `nvidia/parakeet-tdt-0.6b-v3`, revision
-`541d1f99c6b0c3cd0b11a95167540bb8edefd82b`), and `qwen3-asr-1.7b` (transcribe,
-`Qwen/Qwen3-ASR-1.7B`, revision `7278e1e70fe206f11671096ffdd38061171dd6e5`).
+`541d1f99c6b0c3cd0b11a95167540bb8edefd82b`), `qwen3-asr-1.7b` (transcribe,
+`Qwen/Qwen3-ASR-1.7B`, revision `7278e1e70fe206f11671096ffdd38061171dd6e5`),
+`bekko-embedding-a25m` (embed, `hotchpotch/bekko-embedding-v1-a25m`, revision
+`44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c`), and `mmbert-reranker-base` (rerank,
+`ibrahima2222/mmbert-reranker-base`, revision `c7c5a363bb227f9bd999260f9a26d7638c1096d1`).
 
 `bekko-embedding-a25m` turns text in 50 languages into vectors for search.
 `bekko-embedding-a25m-cpu` runs inside the module with no probe or worker program.
 It is the last choice for an unnamed embedding request: it must be installed, and
 no other eligible installed embedding model can run. When no other eligible model
 can run, `models.catalog` marks Bekko as the runnable default even before install.
-Its graphics card lanes stay in preview and are never defaults. The separate
-`mmbert-reranker-base` preview model is never chosen without being named.
+Its graphics card lanes are never chosen without being named, and neither is
+`mmbert-reranker-base`, which scores how well a text answers a question in 20
+languages, also when the two are in different languages. In `models.catalog`,
+Bekko counts as installed when one of its lanes that run here is.
 
 The frozen `default_for_task` entries are `qwen3-embedding-0.6b` for embed,
 `gte-reranker-modernbert-base` for rerank, and `parakeet-tdt-0.6b-v3` for

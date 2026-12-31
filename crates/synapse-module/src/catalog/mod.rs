@@ -166,8 +166,6 @@ pub(crate) struct CatalogFile {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CatalogBackend {
     pub backend: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub preview: bool,
     #[serde(default, skip_serializing_if = "DefaultSelection::is_normal")]
     pub default_selection: DefaultSelection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -226,10 +224,6 @@ impl DefaultSelection {
 }
 
 impl CatalogBackend {
-    pub(crate) fn visible(&self, entry: &CatalogEntry, include_preview: bool) -> bool {
-        include_preview || !(entry.preview || self.preview)
-    }
-
     pub(crate) fn selector(&self) -> std::borrow::Cow<'_, str> {
         match &self.variant {
             Some(variant) => format!("{}-{variant}", self.backend).into(),
@@ -576,6 +570,24 @@ impl CatalogEntry {
 
     /// The sum of `size_bytes` over this entry's distinct files serving at
     /// least one of `runnable` backends; 0 when none is runnable here.
+    /// For a model that also runs on the processor: the one lane that a download
+    /// installs when nobody names a backend, out of the lanes that run here. The
+    /// processor's files are only for a computer without a usable graphics card.
+    /// `None` for all other models, which are installed for every lane that runs.
+    pub(crate) fn card_or_processor(
+        &self,
+        runnable: impl Fn(&CatalogBackend) -> bool,
+    ) -> Option<Option<&CatalogBackend>> {
+        self.backends
+            .iter()
+            .any(|row| row.backend == "cpu")
+            .then(|| {
+                self.backends_in_preference_order()
+                    .filter(|row| runnable(row))
+                    .min_by_key(|row| row.backend == "cpu")
+            })
+    }
+
     pub(crate) fn download_bytes(&self, runnable: &[&str]) -> u64 {
         self.files
             .iter()
@@ -1159,7 +1171,7 @@ fn validate_backend(id: &str, task: &str, row: &CatalogBackend) -> Result<(), Ca
         "owned-metal"
             if task == "transcribe"
                 || row.variant.is_some()
-                || synapse_parity::manifest::PREVIEW_MODEL_SLUGS.contains(&id) =>
+                || synapse_parity::manifest::MULTILINGUAL_MODEL_SLUGS.contains(&id) =>
         {
             Some("metal")
         }
@@ -1445,7 +1457,7 @@ const FROZEN_MAX_TOKENS: u64 = 8192;
 
 /// What this release ships. Changing any value here is a release decision
 /// that needs new evidence records for the affected backends.
-const FROZEN_ENTRIES: [FrozenEntry; 7] = [
+const FROZEN_ENTRIES: [FrozenEntry; 8] = [
     FrozenEntry {
         id: "bekko-embedding-a25m",
         hf_repo: "hotchpotch/bekko-embedding-v1-a25m",
@@ -1640,6 +1652,56 @@ const FROZEN_ENTRIES: [FrozenEntry; 7] = [
                 backend: "vulkan",
                 engine: "owned-vulkan",
                 profile: Some("gte-reranker-modernbert-base.owned-vulkan"),
+                family: "gte-modernbert",
+                dtype: "f16",
+                execution: "explicit",
+                attention_units: Some(FROZEN_ATTENTION_UNITS),
+                max_tokens: Some(FROZEN_MAX_TOKENS),
+                max_duration_ms: None,
+                pooling: None,
+                normalize: None,
+                dims: None,
+            },
+        ],
+    },
+    FrozenEntry {
+        id: "mmbert-reranker-base",
+        hf_repo: "ibrahima2222/mmbert-reranker-base",
+        revision: "c7c5a363bb227f9bd999260f9a26d7638c1096d1",
+        default_for_task: false,
+        backends: &[
+            FrozenBackend {
+                backend: "metal",
+                engine: "owned-metal",
+                profile: Some("mmbert-reranker-base.owned-metal"),
+                family: "gte-modernbert",
+                dtype: "f16",
+                execution: "explicit",
+                attention_units: Some(FROZEN_ATTENTION_UNITS),
+                max_tokens: Some(FROZEN_MAX_TOKENS),
+                max_duration_ms: None,
+                pooling: None,
+                normalize: None,
+                dims: None,
+            },
+            FrozenBackend {
+                backend: "cuda",
+                engine: "owned-cuda",
+                profile: Some("mmbert-reranker-base.owned-cuda"),
+                family: "gte-modernbert",
+                dtype: "f16",
+                execution: "explicit",
+                attention_units: Some(FROZEN_ATTENTION_UNITS),
+                max_tokens: Some(FROZEN_MAX_TOKENS),
+                max_duration_ms: None,
+                pooling: None,
+                normalize: None,
+                dims: None,
+            },
+            FrozenBackend {
+                backend: "vulkan",
+                engine: "owned-vulkan",
+                profile: Some("mmbert-reranker-base.owned-vulkan"),
                 family: "gte-modernbert",
                 dtype: "f16",
                 execution: "explicit",
@@ -2888,7 +2950,7 @@ mod tests {
     }
 
     #[test]
-    fn compiled_catalog_declares_the_seven_frozen_entries() {
+    fn compiled_catalog_declares_the_eight_frozen_entries() {
         let catalog = compiled_catalog().unwrap();
         let ids: Vec<&str> = catalog
             .models
@@ -2904,7 +2966,8 @@ mod tests {
                 "qwen3-reranker-0.6b",
                 "parakeet-tdt-0.6b-v3",
                 "qwen3-asr-1.7b",
-                "bekko-embedding-a25m"
+                "bekko-embedding-a25m",
+                "mmbert-reranker-base"
             ]
         );
         for (id, lanes) in [
@@ -2980,7 +3043,7 @@ mod tests {
                 .iter()
                 .map(|entry| entry.backends.len())
                 .sum::<usize>(),
-            27
+            30
         );
         for entry in &catalog.models {
             for backend in &entry.backends {
@@ -3050,6 +3113,21 @@ mod tests {
                 "bekko-embedding-a25m",
                 "vulkan",
                 "a406b1468f256d960ff1a81382245818db03441cffee171b05fa3235e8911085",
+            ),
+            (
+                "mmbert-reranker-base",
+                "metal",
+                "0e2ce8905fcbfcd926e288ef8735d84e9af07ad79c19436f16db839bb0a6abac",
+            ),
+            (
+                "mmbert-reranker-base",
+                "cuda",
+                "a59163b6a9d7bd833a21603d5b25c83f073d6e1834d18f3d344266acd59e342b",
+            ),
+            (
+                "mmbert-reranker-base",
+                "vulkan",
+                "0921aa306aad52fca0c1703babc8b5488add7beed8ee3476a9c7908b71cf87e1",
             ),
             // This catalog lane's fingerprint changed on purpose: it opts in to
             // f16 weight projections, recorded in its engine identity as

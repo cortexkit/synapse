@@ -358,7 +358,7 @@ fn model_in_use(runtime: &RuntimeState, model_id: &str) -> WireOperationError {
 
 /// Empties a model's slot for an unload and hands out its engine, if it has one.
 /// From then on no request gets the model, and none that got it still has it.
-pub(super) fn begin_unload(
+fn begin_unload(
     runtime: &RuntimeState,
     model_id: &str,
 ) -> Result<Option<Arc<EmbeddingModel>>, WireOperationError> {
