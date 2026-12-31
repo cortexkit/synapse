@@ -212,8 +212,7 @@ fn catalog_gpu_specs_use_manifest_preload_identity_and_package() {
     for entry in state
         .runtime
         .release_catalog
-        .models
-        .iter()
+        .released()
         .filter(|entry| entry.task != "transcribe")
     {
         for name in ["cuda", "vulkan"] {
