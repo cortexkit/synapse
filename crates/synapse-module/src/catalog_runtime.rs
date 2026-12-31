@@ -213,12 +213,16 @@ fn models_list(state: &ModuleState, include_preview: bool) -> Result<Value, Wire
     }
     catalog_default::mark_list_defaults(state, &installed, &mut models, include_preview)?;
     models.sort_by(|left, right| left["model_id"].as_str().cmp(&right["model_id"].as_str()));
-    Ok(json!({
+    let mut list = json!({
         "module_generation": state.module_generation,
         "table_epoch": FROZEN_TABLE_EPOCH,
         "models": models,
         "alias_rows": [],
-    }))
+    });
+    if let Some(on_battery) = (state.runtime.on_battery)() {
+        list["on_battery"] = json!(on_battery);
+    }
+    Ok(list)
 }
 
 // Compiled release entries require a complete install and their own numerical

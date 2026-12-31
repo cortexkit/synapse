@@ -280,6 +280,7 @@ struct RuntimeState {
     hf_endpoint: String,
     release_catalog: catalog::Catalog,
     certified_lanes: lane_certification::CertifiedLanes,
+    on_battery: fn() -> Option<bool>,
     backends: backend_availability::BackendAvailability,
     catalog_locks: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     serving_gates: Mutex<BTreeMap<String, Arc<tokio::sync::RwLock<()>>>>,

@@ -1041,6 +1041,10 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   for a running request. The top-level
   compatibility fields are `table_epoch: 2` and `alias_rows: []`; per-model
   `table_epoch` remains null where exposed.
+  The top-level `on_battery` says whether the computer runs on battery at this
+  moment, so that a caller can let long work wait, such as indexing old texts. It is
+  false on a computer without a battery and absent where the system doesn't tell. The
+  engine itself refuses and delays nothing on battery.
   `inline_budget`, `recommended_batch`, per-row token ceiling (`max_tokens`), ceiling source
   (`max_tokens_source`), bucket/shape ladder (`bucket_ladder`), output dimensions
   (`dims`), dtype/precision (`dtype`), device class (`device_class`), serving

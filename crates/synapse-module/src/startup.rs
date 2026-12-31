@@ -505,6 +505,7 @@ impl RuntimeState {
             ane_direct: config.ane_direct,
             hf_endpoint,
             release_catalog,
+            on_battery: synapse_native_probe::power::on_battery,
             certified_lanes: lane_certification::CertifiedLanes::for_os_arch(
                 lane_certification::current_os_arch(),
             ),

@@ -23,6 +23,23 @@ fn install(state: &ModuleState, model: &str, backend: &str) {
     install_record(state, entry, backend);
 }
 
+#[tokio::test]
+async fn the_model_list_says_whether_the_computer_runs_on_battery() {
+    let (root, mut state) = fixture("on-battery");
+    for (on_battery, member) in [
+        ((|| Some(true)) as fn() -> Option<bool>, Some(json!(true))),
+        (|| Some(false), Some(json!(false))),
+        (|| None, None),
+    ] {
+        let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
+        runtime.on_battery = on_battery;
+        let answer: Value = serde_json::from_str(&list(state.clone()).await).unwrap();
+        assert_eq!(answer["result"].get("on_battery"), member.as_ref());
+    }
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// Right after setup the first search often comes before the model has arrived.
 #[test]
 fn a_request_without_a_model_says_that_the_default_is_being_downloaded() {

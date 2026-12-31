@@ -552,6 +552,8 @@ pub(super) fn isolated_catalog_state(label: &str, runnable: bool) -> (PathBuf, A
     inner.model_cache = Arc::new(ModelCache::new(root.join("cache")));
     let runtime = Arc::get_mut(&mut inner.runtime).unwrap();
     runtime.catalog.lock().unwrap().clear();
+    // Recorded answers must not depend on the computer that runs the tests.
+    runtime.on_battery = || None;
     runtime.backends.set_runnable(runnable.then_some("metal"));
     runtime
         .backends
