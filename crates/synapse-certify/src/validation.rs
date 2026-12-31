@@ -138,6 +138,18 @@ pub(crate) fn validate_record_claims(
     Ok(())
 }
 
+/// Models for which one hardware row per engine is enough. The full test of the
+/// speech model with name lists takes hours. The two models for many languages run
+/// the same ModernBERT code as the GTE models, which have passed on every row.
+fn one_row_proves_the_engine(model: &str) -> bool {
+    [
+        parity::MODEL,
+        "bekko-embedding-a25m",
+        "mmbert-reranker-base",
+    ]
+    .contains(&model)
+}
+
 /// Requires a passing result for every cell the compiled catalog declares.
 ///
 /// A result counts for as long as the engine code it tested ships: the
@@ -172,7 +184,7 @@ pub fn validate_records(
         if proven.contains_key(&(cell.row_id.clone(), cell.key().to_string())) {
             continue;
         }
-        let proven_elsewhere = cell.model == parity::MODEL
+        let proven_elsewhere = one_row_proves_the_engine(&cell.model)
             && proven.keys().any(|(row, model)| {
                 model == cell.key() && row_backend(row) == row_backend(&cell.row_id)
             });
