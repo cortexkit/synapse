@@ -578,41 +578,51 @@ class ReleaseChecks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'worker feature disabled'):
                 smoke.main(self.root / 'linux-arm64', RELEASE)
 
-    def test_windows_arm_smoke_requires_definite_refusal_without_cuda(self):
+    def test_windows_arm_smoke_requires_processor_support_and_definite_card_refusals(self):
         root = self.root / 'windows-arm64'
         module = 'ck-synapse.exe'
         vulkan = 'ck-synapse-worker-vulkan.exe'
         headline = 'Local AI Engine: models, Neural Engine pause and status\n'
         calls = []
-        backend_code = 2
+        backend_code = 0
         backend_reason = 'driver_missing'
+        cpu_runnable = True
 
         def fake_process(argv, **kwargs):
-            binary, flag = argv
+            binary, flag, *options = argv
             self.assertEqual(Path(binary).parent, root)
             command = (Path(binary).name, flag)
             calls.append(command)
             if flag in ('--probe-floor', '--check-backend'):
                 self.assertIn('VK_DRIVER_FILES', kwargs['env'])
+            if flag == '--check-backend':
+                self.assertEqual(options, ['--json'])
+            report = json.dumps({'usable': cpu_runnable, 'backends': [
+                {'backend': 'vulkan', 'runnable': False, 'reason': backend_reason},
+                {'backend': 'cuda', 'runnable': False, 'reason': 'driver_missing'},
+                {'backend': 'cpu', 'runnable': cpu_runnable, 'reason': None},
+            ]})
             code, output = {
                 (module, '--ck-domain'): (0, headline),
                 (module, '--version'): (0, 'ck-synapse 0.1.0'),
                 ('ck-synapse-worker-llama.exe', '--version'): (0, 'ck-synapse-worker-llama 0.1.0'),
                 (vulkan, '--version'): (0, 'features=vulkan manifest_digest=' + 'a' * 64),
                 (vulkan, '--probe-floor'): (2, 'vulkan_no_device'),
-                (module, '--check-backend'): (backend_code, f'backend_unavailable: vulkan: {backend_reason}\n'
-                                             'backend_unavailable: cuda: driver_missing\n'),
+                (module, '--check-backend'): (backend_code, report),
             }[command]
             return subprocess.CompletedProcess(argv, code, output, '')
 
         with patch.object(smoke, 'check_source'), patch.object(smoke.subprocess, 'run', side_effect=fake_process):
             smoke.main(root, RELEASE)
             self.assertIn((module, '--check-backend'), calls)
-            backend_code = 0
-            with self.assertRaisesRegex(ValueError, 'expected 2/'):
+            backend_code = 2
+            with self.assertRaisesRegex(ValueError, 'expected 0/'):
                 smoke.main(root, RELEASE)
-            backend_code, backend_reason = 2, 'probe_failed'
-            with self.assertRaisesRegex(ValueError, 'expected 2/backend_unavailable: vulkan: driver_missing'):
+            backend_code, cpu_runnable = 0, False
+            with self.assertRaisesRegex(ValueError, 'only the processor'):
+                smoke.main(root, RELEASE)
+            cpu_runnable, backend_reason = True, 'probe_failed'
+            with self.assertRaisesRegex(ValueError, 'expected vulkan refusal: driver_missing'):
                 smoke.main(root, RELEASE)
 
     def test_smoke_refuses_a_program_from_another_commit(self):

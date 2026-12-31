@@ -335,6 +335,27 @@ jobs:
             fi
           fi
           "${build[@]}" -p synapse-worker-llama ${{ matrix.llama_features }} --bin ck-synapse-worker-llama
+      - name: Check processor embeddings against known vectors
+        if: runner.os == 'Linux' || runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          model=target/bekko-embedding-v1-a25m-Q8_0.gguf
+          mkdir -p target
+          curl --fail --location --retry 3 --output "$model" \
+            'https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m-GGUF/resolve/e66a79ccc629ecce20a9c54c55bf3d5a8d7a4b13/bekko-embedding-v1-a25m-Q8_0.gguf'
+          echo "f905325002c0ac60729f0abefaf5ea515a8e233f74fe07445ec2a613b5694795  $model" | sha256sum --check
+          example=compare
+          if [ "$RUNNER_OS" = Linux ]; then
+            cargo zigbuild --release --locked --target "$RUST_TARGET.2.28" -p synapse-engine-cpu --example compare
+          else
+            linker=$(cygpath -u "$MSVC_LINKER")
+            export PATH="${linker%/*}:$PATH"
+            export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+crt-static"
+            cargo build --release --locked --target "$RUST_TARGET" -p synapse-engine-cpu --example compare
+            example=compare.exe
+          fi
+          "${CARGO_TARGET_DIR:-target}/$RUST_TARGET/release/examples/$example" "$model" crates/synapse-engine-cpu/fixtures/bekko-q8.bin
       - name: Build the Linux CUDA worker on glibc 2.28
         if: runner.os == 'Linux'
         shell: bash
@@ -687,7 +708,7 @@ jobs:
           source = open("crates/synapse-store/src/store.rs").read()
           versions = [int(v) for v in re.findall(r"^        version: (\d+),$", source, re.M)]
           assert versions == list(range(1, len(versions) + 1)), versions
-          manifest = {"requires_core": "0.25.37", "stores": {"store.db": versions[-1]}}
+          manifest = {"requires_core": "0.25.74", "stores": {"store.db": versions[-1]}}
           with open("dist/release-manifest.json", "w") as out:
               json.dump(manifest, out, indent=2)
               out.write("\n")

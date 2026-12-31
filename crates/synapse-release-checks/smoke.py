@@ -1,4 +1,5 @@
 """Exercise the packaged module and workers, including refusal exit codes."""
+import json
 import os
 from pathlib import Path
 import re
@@ -7,8 +8,8 @@ import sys
 import tempfile
 
 
-def run(binary, arg, code, token, env=None):
-    p = subprocess.run([str(binary), arg], capture_output=True, text=True, env=env)
+def run(binary, arg, code, token, env=None, options=()):
+    p = subprocess.run([str(binary), arg, *options], capture_output=True, text=True, env=env)
     output = p.stdout + p.stderr
     print(output)
     if p.returncode != code or token not in output:
@@ -72,10 +73,15 @@ def main(root, commit):
     with tempfile.TemporaryDirectory() as empty:
         env = dict(os.environ, VK_DRIVER_FILES=empty)
         run(vulkan, '--probe-floor', 2, 'vulkan_no_device', env)
-        output = run(module, '--check-backend', 2, 'backend_unavailable: vulkan: driver_missing', env)
+        # A machine without drivers can now still use the processor for search.
+        report = json.loads(run(module, '--check-backend', 0, '"backends"', env, options=('--json',)))
+        rows = {row['backend']: row for row in report['backends']}
+        if report['usable'] is not True or [name for name, row in rows.items() if row['runnable']] != ['cpu']:
+            raise ValueError('expected only the processor backend to be runnable')
         # Also where the CUDA worker isn't shipped: no release runner has NVIDIA's driver.
-        if 'backend_unavailable: cuda: driver_missing' not in output.splitlines():
-            raise ValueError('expected CUDA refusal: driver_missing')
+        for backend in ('vulkan', 'cuda'):
+            if rows.get(backend, {}).get('reason') != 'driver_missing':
+                raise ValueError(f'expected {backend} refusal: driver_missing')
     if not windows:
         lavapipe = list(Path('/usr/share/vulkan/icd.d').glob('lvp*.json'))
         if len(lavapipe) != 1:
