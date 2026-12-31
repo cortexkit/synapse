@@ -73,6 +73,22 @@ current user and not be writable for others; the engine creates it with mode 070
 `every_start_gets_its_own_pipe_name` proves naming; the Windows-only
 `pipe_framing_round_trip` proves a named-pipe JSON/raw-frame exchange.
 
+## 6. Check a model's files once
+
+A worker makes sure of the SHA-256 of every model file before it loads it: the hash
+that its own release pins. The module has mostly hashed the same files already, after
+the download or after converting them, and it keeps each hash with the file's identity
+at that moment: device, inode, size, and the times of the last write and change. The
+`checked_files` setting of LOAD carries these records. If the open file still has the
+recorded identity and hash, the worker takes the module's word; otherwise it hashes the
+file. Any write changes the identity, also one that sets the write time back. After a
+failed load, the module forgets its records of that model, so the next load reads every
+byte again.
+
+Checks: `a_known_file_is_not_hashed_until_it_changes` in `synapse-core`;
+`catalog_verification_unchanged_cold_load_skips_hash_and_removal_clears_row` in
+`synapse-module`.
+
 ## Verify a protocol change
 
 Run from the repository root:
@@ -86,19 +102,3 @@ cargo test --locked -p synapse-module --features test-support,e2e --lib --test i
 Run the Windows transport tests on Windows as well; a Linux pass cannot exercise
 named pipes. To reverse a protocol change, restore both peers together and rerun
 their transport tests. Do not mix message revisions while an exchange is in flight.
-
-## 7. Check a model's files once
-
-A worker proves the SHA-256 of every model file before it loads it, against the hash
-that its own release pins. The module has mostly hashed the same files already, after
-the download or after converting them, and it keeps each hash with the file's identity
-at that moment: device, inode, size, and the times of the last write and change. The
-`checked_files` setting of LOAD carries these records. If the open file still has the
-recorded identity and hash, the worker takes the module's word; otherwise it hashes the
-file. Any write changes the identity, also one that sets the write time back. After a
-failed load, the module forgets its records of that model, so the next load reads every
-byte again.
-
-Checks: `a_known_file_is_not_hashed_until_it_changes` in `synapse-core`;
-`catalog_verification_unchanged_cold_load_skips_hash_and_removal_clears_row` in
-`synapse-module`.
