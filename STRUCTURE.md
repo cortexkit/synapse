@@ -16,6 +16,7 @@ crates/                     production Rust crates
   synapse-certify/          release certification records and their validator
   synapse-certify-runner/   ckdev-synapse-certify, the live certification runner (never shipped)
   synapse-core/             shared types, engine traits, tokenizer, worker protocol, scheduler
+  synapse-engine-cpu/       in-process Bekko embedding on the processor, without a graphics card
   synapse-engine-cuda/      CUDA embedding and reranking engine (PTX kernel ports)
   synapse-engine-owned/     Metal embedding, reranking and transcription engine (macOS)
   synapse-llama-log/        keeps llama.cpp's log to warnings and errors (unsafe calls the worker forbids itself)

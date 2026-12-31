@@ -911,7 +911,8 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   description, publisher, default_for_task, upstream {hf_repo, revision}, manifest_digest,
   download_bytes, install_state, backends[]}`. Install state is `not_installed`,
   `installed` or `stale`; `installed: false` includes both not-installed and stale.
-  Preview rows are omitted unless `include_preview: true`; those rows carry `preview: true`.
+  Preview models and preview backends are omitted unless `include_preview: true`;
+  the preview rows carry `preview: true`. A model can have both public and preview backends.
   In both `models.catalog` and `models.list`, `suited_for` lists what the model is
   meant for (`text`, `code`, or both); if it is absent, the model is suited for both.
   A backend row is `{backend, lane_id, fingerprint, runnable, reason, installed,
@@ -930,7 +931,7 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   `download_job_id` is present only while a download of the entry runs; it is the
   id that `model.status` and `models.download.cancel` take.
   Catalog values and pinned upstream revisions come from the compiled document.
-  Transcribe model rows also carry `languages` (language codes) and a `note` for
+  Models with a declared language list carry `languages` (language codes). Speech models can also carry a `note` for
   display. Each speech backend reports the longest recording it takes as `max_duration_ms`
   and, when measured on this computer under its current self-check key, `seconds_per_minute`.
   This number is rounded to one decimal place and is omitted until measured.
@@ -940,7 +941,7 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   for Qwen3-ASR is `device_below_floor`.
   A refused backend row can include `causes` beside `reason`. A model row can
   also include `causes` when none of its backends run here.
-- **`models.download`** (mutate) `{catalog_id, request_key?}` → a flat download
+- **`models.download`** (mutate) `{catalog_id, backend?, request_key?}` → a flat download
   status, initially `queued` or `downloading`, before off-request-path fetching
   completes. No automatic downloads occur. Checks, in order: a derived lane id
   is `invalid_request {model_id, catalog_id}`; an absent catalog id is
@@ -956,6 +957,13 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   and fetches only missing or damaged ones. Every fetched file is size- and
   SHA-256-verified. A blob that can't be read, or that changes while it is
   hashed, fails the job with the transient `model_loading` and stays.
+  `backend`, when supplied, names one of the model's backends; an undeclared name
+  is `invalid_request`. A selected backend gets only its own files. Without a
+  selector, Bekko uses a runnable graphics card backend first, then `cpu`. Other
+  models still download for all their runnable backends. Bekko and explicit
+  backend downloads bind the selected backend set into the job key and scope
+  reuse to that selection. Files can name a different pinned upstream repository
+  and revision from the entry; the override is part of the manifest digest.
   A file that arrived in part is continued with a range request, by the same job
   or a later one, and starts over if the server can't continue it; one with a
   wrong checksum is deleted. Network errors, idle timeouts and the HTTP
@@ -1033,6 +1041,7 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   (`max_tokens_source`), bucket/shape ladder (`bucket_ladder`), output dimensions
   (`dims`), dtype/precision (`dtype`), device class (`device_class`), serving
   certification flag (`certified`), and warm-load cost hint (`warm_load_cost_hint_ms`).
+  - `task` says what each model serves: `embed`, `rerank`, `transcribe`, `read_page` or `generate`.
   - `default_for_task` (`"embed"` | `"rerank"` | `"read_page"`) — present only on the lane selected
     for that task when the request omits both the model and fingerprint constraints.
     At most one row per task carries the field; none does for a task with no
@@ -1087,8 +1096,8 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
     load latency depends on residency (whether the model is already loaded in memory) and
     system load. Omitted if no measurement has been recorded for the model.
 
-  Local embed/rerank rows never report `device_class: cpu`; the current catalog
-  reports `metal` only. Other device classes may appear for profile preloads.
+  The Bekko processor lane reports `device_class: "cpu"`. It is the only
+  catalog model that can serve embedding or ranking on the processor.
   Catalog rows add `self_check` (`state: pending | passed | failed`, with
   identity and evidence when available). For compatibility, `certified` mirrors
   `self_check.state == passed` and `serving_admission` is enabled unless the
@@ -1125,11 +1134,13 @@ revision `f7481e6055501a30fb19d090657df9ec1f79ab2c`), `qwen3-embedding-0.6b`
 `541d1f99c6b0c3cd0b11a95167540bb8edefd82b`), and `qwen3-asr-1.7b` (transcribe,
 `Qwen/Qwen3-ASR-1.7B`, revision `7278e1e70fe206f11671096ffdd38061171dd6e5`).
 
-The preview model `bekko-embedding-a25m` turns text in many languages into vectors
-for search. The preview model `mmbert-reranker-base` scores how well each search
-result answers a query, including when the query and result are in different
-languages. When installed, they appear in `models.list` with `include_preview: true`.
-Neither is chosen unless you name it, even if it is the only installed model for the task.
+`bekko-embedding-a25m` turns text in 50 languages into vectors for search.
+`bekko-embedding-a25m-cpu` runs inside the module with no probe or worker program.
+It is the last choice for an unnamed embedding request: it must be installed, and
+no other eligible installed embedding model can run. When no other eligible model
+can run, `models.catalog` marks Bekko as the runnable default even before install.
+Its graphics card lanes stay in preview and are never defaults. The separate
+`mmbert-reranker-base` preview model is never chosen without being named.
 
 The frozen `default_for_task` entries are `qwen3-embedding-0.6b` for embed,
 `gte-reranker-modernbert-base` for rerank, and `parakeet-tdt-0.6b-v3` for
@@ -1150,7 +1161,10 @@ that needs more is refused by itself as `device_below_floor`. A Vulkan lane is
 judged by the GPU that it would load on: the first one, discrete GPUs before
 integrated ones, that has what this model needs. `qwen3-asr-1.7b-vulkan` needs
 room for the longest recording it accepts, whether or not Parakeet can run.
-There is no CPU fallback.
+Only Bekko has a processor lane. It uses separate threads for questions and for
+bulk work, so a long text does not block a question. Expired or abandoned work
+stops after the current model layer. The first-load self-check requires cosine 0.99999 or
+better against vectors calculated with the same 8-bit weights.
 
 A catalog id selects the first runnable backend in catalog order that is installed,
 or the first runnable one if none is, and prefers its

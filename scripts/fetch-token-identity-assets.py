@@ -21,7 +21,8 @@ def main():
                 continue
             output = args.output / member["sha256"]
             if not output.exists():
-                url = "https://huggingface.co/{}/resolve/{}/{}".format(entry["upstream"]["hf_repo"], entry["upstream"]["revision"], member["path"])
+                upstream = member.get("upstream", entry["upstream"])
+                url = "https://huggingface.co/{}/resolve/{}/{}".format(upstream["hf_repo"], upstream["revision"], member["path"])
                 with urllib.request.urlopen(url, timeout=120) as response:
                     output.write_bytes(response.read())
             data = output.read_bytes()

@@ -40,9 +40,11 @@ def git(root, *args):
 
 def catalog_lanes(root):
     models = load(root / 'crates/synapse-module/src/catalog/models.json')['models']
+    # Processor support is checked by the release build. Preview card lanes
+    # are not offered to users until the hardware records exist.
     return {(row, f"{model['id']}-{backend}-{lane['variant']}" if 'variant' in lane else model['id']):
             (model, lane) for row, backend in ROW_BACKENDS.items() for model in models
-            for lane in model['backends'] if lane['backend'] == backend}
+            for lane in model['backends'] if lane['backend'] == backend and not lane.get('preview')}
 
 
 def catalog_cells(root):

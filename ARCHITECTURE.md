@@ -5,9 +5,9 @@
 Synapse is a local inference service. It runs as the `synapse` module on the subc
 bus (binary `ck-synapse`) and serves embedding, reranking, batch transcription and
 small-model generation to other fleet modules. Embedding, reranking and
-transcription run only on synapse's own engines: Metal and the Neural Engine on
-Apple hardware, CUDA and Vulkan on Linux and Windows. There is no CPU lane for
-these tasks and no remote gateway. Without a runnable backend, requests refuse
+transcription run on synapse's own engines: Metal and the Neural Engine on Apple
+hardware, CUDA and Vulkan on Linux and Windows, and an in-process processor engine
+for Bekko embeddings on all supported platforms. There is no remote gateway. Without a runnable backend, requests refuse
 `backend_unavailable` for embed/rerank or `unsupported` for media transcription;
 modules that want hosted inference call their provider directly. Some engines run
 inside the module process; the rest run in supervised worker processes that the
