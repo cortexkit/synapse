@@ -3819,7 +3819,7 @@ dependencies = [
 
 [[package]]
 name = "synapse-module"
-version = "0.1.0-alpha.9"
+version = "0.1.0-alpha.10"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3893,7 +3893,7 @@ dependencies = [
 
 [[package]]
 name = "synapse-opctl"
-version = "0.1.0-alpha.9"
+version = "0.1.0-alpha.10"
 dependencies = [
  "anyhow",
  "clap",
@@ -3954,7 +3954,7 @@ dependencies = [
 
 [[package]]
 name = "synapse-store"
-version = "0.1.0-alpha.9"
+version = "0.1.0-alpha.10"
 dependencies = [
  "cortexkit-lease",
  "cortexkit-store",
@@ -3972,7 +3972,7 @@ dependencies = [
 
 [[package]]
 name = "synapse-worker-ane-direct"
-version = "0.1.0-alpha.9"
+version = "0.1.0-alpha.10"
 dependencies = [
  "ane",
  "anyhow",
@@ -3996,7 +3996,7 @@ dependencies = [
 
 [[package]]
 name = "synapse-worker-cuda"
-version = "0.1.0-alpha.9"
+version = "0.1.0-alpha.10"
 dependencies = [
  "anyhow",
  "clap",
@@ -4012,7 +4012,7 @@ dependencies = [
 
 [[package]]
 name = "synapse-worker-host"
-version = "0.1.0-alpha.9"
+version = "0.1.0-alpha.10"
 dependencies = [
  "serde",
  "serde_json",
@@ -4028,7 +4028,7 @@ dependencies = [
 
 [[package]]
 name = "synapse-worker-llama"
-version = "0.1.0-alpha.9"
+version = "0.1.0-alpha.10"
 dependencies = [
  "anyhow",
  "cc",
@@ -4050,7 +4050,7 @@ dependencies = [
 
 [[package]]
 name = "synapse-worker-vulkan"
-version = "0.1.0-alpha.9"
+version = "0.1.0-alpha.10"
 dependencies = [
  "anyhow",
  "ash",

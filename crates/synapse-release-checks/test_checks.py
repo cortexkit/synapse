@@ -350,9 +350,9 @@ class ReleaseChecks(unittest.TestCase):
             answers = {
                 ('ck-synapse', ('--ck-domain',)): (0, headline),
                 ('ck-synapse', ('certify', 'source')): (0, RELEASE + '\n'),
-                ('ck-synapse', ('--version',)): (0, 'ck-synapse 0.1.0-alpha.9\n'),
-                ('ck-synapse-worker-llama', ('--version',)): (0, 'ck-synapse-worker-llama 0.1.0-alpha.9\n'),
-                ('ck-synapse-worker-ane-direct', ('--version',)): (0, 'ck-synapse-worker-ane-direct 0.1.0-alpha.9\n'),
+                ('ck-synapse', ('--version',)): (0, 'ck-synapse 0.1.0-alpha.10\n'),
+                ('ck-synapse-worker-llama', ('--version',)): (0, 'ck-synapse-worker-llama 0.1.0-alpha.10\n'),
+                ('ck-synapse-worker-ane-direct', ('--version',)): (0, 'ck-synapse-worker-ane-direct 0.1.0-alpha.10\n'),
             }
             self.assertIn(key, answers)
             code, output = answers[key]
