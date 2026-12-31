@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::num::NonZeroU32;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;

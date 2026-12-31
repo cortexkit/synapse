@@ -30,6 +30,7 @@ use super::{
 mod observation;
 use crate::{
     artifact_invalid_error, catalog_disk,
+    catalog_readiness::tell_checked_files,
     catalog_runtime::{
         catalog_transcribe_lane, catalog_wire_error, validate_catalog_lane_fingerprint,
     },
