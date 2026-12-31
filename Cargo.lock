@@ -3762,6 +3762,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "synapse-engine-cpu"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "half",
+ "memmap2",
+]
+
+[[package]]
 name = "synapse-engine-cuda"
 version = "0.0.0"
 dependencies = [

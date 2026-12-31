@@ -1,0 +1,13 @@
+[package]
+name = "synapse-engine-cpu"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Text embedding on the processor, for computers without a usable graphics card"
+publish = false
+
+[dependencies]
+anyhow = "1"
+half = "2"
+memmap2 = "0.9"
