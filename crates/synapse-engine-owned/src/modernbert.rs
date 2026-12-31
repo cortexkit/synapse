@@ -172,6 +172,7 @@ struct ModernBertModel {
     final_norm: Vec<f32>,
     classification_head: Option<ClassificationHead>,
     catalog_readout: bool,
+    masked_mean_embedding: bool,
 }
 
 /// The weights of one layer as the MPSGraph bridge reads them: the handles that
@@ -375,6 +376,7 @@ impl ModernBertModel {
             final_norm,
             classification_head,
             catalog_readout,
+            masked_mean_embedding: false,
         })
     }
 
@@ -418,7 +420,8 @@ impl ModernBertModel {
         for (row, ids) in sequences.iter().enumerate() {
             for (col, &id) in ids.iter().enumerate() {
                 input_ids[row * seq + col] = id;
-                attention_mask[row * seq + col] = u8::from(id != self.config.pad_token_id);
+                attention_mask[row * seq + col] =
+                    u8::from(self.masked_mean_embedding || id != self.config.pad_token_id);
             }
         }
 
@@ -434,9 +437,26 @@ impl ModernBertModel {
         }
         let pool_started = Instant::now();
         let mut vectors = Vec::with_capacity(real_batch);
-        for row in 0..real_batch {
+        for (row, ids) in sequences.iter().enumerate() {
             let start = row * seq * self.config.hidden_size;
-            let mut vector = hidden.decode(start..start + self.config.hidden_size);
+            let mut vector = if self.masked_mean_embedding {
+                // Only the positions supplied by the tokenizer are real, even
+                // if the input itself contains the padding token's id.
+                let width = self.config.hidden_size;
+                let states = hidden.decode(start..start + ids.len() * width);
+                let mut mean = vec![0.0; width];
+                for token in states.chunks_exact(width) {
+                    for (sum, &value) in mean.iter_mut().zip(token) {
+                        *sum += value;
+                    }
+                }
+                for sum in &mut mean {
+                    *sum /= ids.len() as f32;
+                }
+                mean
+            } else {
+                hidden.decode(start..start + self.config.hidden_size)
+            };
             normalize_l2(&mut vector);
             vectors.push(vector);
         }
@@ -1465,11 +1485,18 @@ fn rope_tables(seq: usize, head_dim: usize, theta: f32) -> (Vec<f32>, Vec<f32>) 
 
 pub(super) fn load_catalog(path: &Path, model: &serde_json::Value) -> Result<Box<dyn ModelFamily>> {
     let config = serde_json::from_value(crate::catalog::config(model))?;
-    let loaded = ModernBertModel::load_with_config(path, config, true)?;
+    let mut loaded = ModernBertModel::load_with_config(path, config, true)?;
     ensure!(
         loaded.classification_head.is_some() == (model["operation"] == "rerank"),
         "operation_mismatch: classifier head"
     );
+    if model["operation"] == "embed" {
+        loaded.masked_mean_embedding = match model["grammar"]["pooling"].as_str() {
+            Some("cls") => false,
+            Some("masked_mean") => true,
+            _ => bail!("unsupported ModernBERT embedding pooling"),
+        };
+    }
     Ok(Box::new(loaded))
 }
 
@@ -1611,6 +1638,36 @@ mod tests {
         assert!(error
             .to_string()
             .contains("no sequence-classification head"));
+    }
+
+    #[test]
+    fn catalog_embedding_pooling_selects_mean_or_cls() {
+        let fixture = ModelFixture::new(HeadFixture::None, "gelu");
+        let mut params: serde_json::Value =
+            serde_json::from_slice(&fs::read(fixture.path().join("config.json")).unwrap()).unwrap();
+        params["norm_eps"] = json!(1e-5);
+        params["activation"] = json!("gelu");
+        let mut model = json!({
+            "architecture": {"family": "modernbert", "params": params},
+            "operation": "embed",
+            "grammar": {"pooling": "masked_mean"}
+        });
+        let path = fixture.path().join("model.safetensors");
+        let run = |spec: &serde_json::Value| {
+            let mut family = load_catalog(&path, spec).unwrap();
+            family.load_host_weights(Precision::F32);
+            family
+                .embed_batch(&mut CpuProvider, &[vec![1, 2, 2], vec![1]], None)
+                .unwrap()
+        };
+        // Token 1 and token 2 point in opposite directions, and the shorter
+        // row gains two padded positions when the two rows are packed together.
+        let mean = run(&model);
+        model["grammar"]["pooling"] = json!("cls");
+        let cls = run(&model);
+        assert!(mean[0][0] < -0.7 && mean[0][1] > 0.7);
+        assert!(cls[0][0] > 0.7 && cls[0][1] < -0.7);
+        assert_eq!(mean[1], cls[1]);
     }
 
     #[test]

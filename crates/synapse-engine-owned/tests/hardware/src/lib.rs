@@ -108,6 +108,12 @@ mod tests {
                     "f16".into(),
                 );
             }
+            if profile.fused_attention_dtype == Some(DType::F16) {
+                config.values.insert(
+                    synapse_engine_owned::FUSED_ATTENTION_DTYPE_CONFIG_KEY.into(),
+                    "f16".into(),
+                );
+            }
         }
         let mut engine = OwnedMetalEmbedEngine::new(family, dtype);
         let loaded = engine
@@ -152,7 +158,17 @@ mod tests {
             let reference = fixtures(&manifest, slug);
             let (mut engine, loaded) = load(&manifest, slug, true);
             let mut observed = BTreeMap::new();
-            for chunk in reference.cases().chunks(8) {
+            let cases = reference.cases();
+            let groups: Vec<_> = if slug == "bekko-embedding-a25m" {
+                // Run the padded batch together and the length sweep one text
+                // at a time, as in the CPU reference.
+                cases
+                    .chunk_by(|a, b| a.category == "batched" && b.category == "batched")
+                    .collect()
+            } else {
+                cases.chunks(8).collect()
+            };
+            for chunk in groups {
                 eprintln!(
                     "METAL_PARITY {slug} cases {}..{}",
                     chunk.first().unwrap().id,
