@@ -7,7 +7,9 @@ use synapse_parity::inventory::{
     check_machine_registry, check_release_assets, check_row_fixture, load_json, module_defaults,
     Binding, MachineRegistry, ReleaseAssets, ROW_IDS,
 };
-use synapse_parity::manifest::{Manifest, ALL_MODEL_SLUGS, MANIFEST_FILE, MODEL_SLUGS};
+use synapse_parity::manifest::{
+    Manifest, ALL_MODEL_SLUGS, MANIFEST_FILE, MODEL_SLUGS, PREVIEW_MODEL_SLUGS,
+};
 use synapse_parity::preload::{check_preload, PreloadInputs, PRELOAD_MODEL_IDS};
 use synapse_parity::validate::validate_inventory;
 use synapse_parity::{parity_dir, repo_root};
@@ -274,7 +276,7 @@ fn reference_fixtures_cover_every_model_with_digests() {
     // checked here; the speech model's document has its own shape and is
     // checked in tests/speech.rs.
     assert_eq!(index.len(), ALL_MODEL_SLUGS.len());
-    for slug in MODEL_SLUGS {
+    for slug in MODEL_SLUGS.into_iter().chain(PREVIEW_MODEL_SLUGS) {
         let id = format!(
             "{slug}.ref-v1.transformers-{}.seed-{}",
             manifest.reference.reference_transformers_version, manifest.reference.reference_seed
@@ -297,6 +299,19 @@ fn reference_fixtures_cover_every_model_with_digests() {
         let has = |category: &str| cases.iter().any(|case| case["category"] == json!(category));
         for category in ["short", "shape_boundary", "batched", "long"] {
             assert!(has(category), "{id} lacks {category}");
+        }
+        if PREVIEW_MODEL_SLUGS.contains(&slug) {
+            for case_id in [
+                "language-tr",
+                "language-el",
+                "language-de",
+                "language-cross",
+            ] {
+                assert!(
+                    cases.iter().any(|case| case["id"] == case_id),
+                    "{id} lacks {case_id}"
+                );
+            }
         }
         if manifest.model(slug).unwrap().operation == synapse_parity::manifest::Operation::Rerank {
             let pool = |name: &str| {

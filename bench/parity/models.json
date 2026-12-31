@@ -19,12 +19,17 @@
   },
   "digests": {
     "grammar": {
+      "bekko-embedding-a25m": "807a49be44aaa131574ecf443fe7563c4f1bfd087b6089a2729243c4086252f9",
       "gte-modernbert-base": "2d31f6b3d00d4a7d53dfef8681c149f047a5b15c782b2327531067c47daa7ffd",
       "gte-reranker-modernbert-base": "6d8710c3739877054b3aa0e0d5f3fd0b5a7ad52441d338ec4025365490f6bccb",
+      "mmbert-reranker-base": "eaa051e9ef6d1cb6e654c91d6d0226c483c6dac7cb926b32dfa61c7c1f3a9c90",
       "qwen3-embedding-0.6b": "0786dec33dd85e7bf6da2bfb5ebfd16736c33dfc87fd8680575853f30facbd21",
       "qwen3-reranker-0.6b": "7a1704427f35997c04ce26ad128707ef10f29fd60b17cd382e8d345c618c0c1f"
     },
     "profiles": {
+      "bekko-embedding-a25m.owned-cuda": "b4a3cb25ed42d9463b4d78320ffb6cd0a36820c1311ff13aadac2ea3811a76fa",
+      "bekko-embedding-a25m.owned-metal": "0afddb8ee9f39400620346f66d5417212107ffb9cde9842f3d98fdec7e69954d",
+      "bekko-embedding-a25m.owned-vulkan": "96e83c376e858fd16c547d8403b867c81857a60eafa1889ec4806c427e03b473",
       "gte-modernbert-base.ane-direct-worker": "797176c690b001c3f8cd76343f764311a2d6943cdeee88f541fc230bd5ad1c2f",
       "gte-modernbert-base.owned-cuda": "481f9ac840dede72ddb35da8f1b7ca3c0626f948021b4040a3c815155604291f",
       "gte-modernbert-base.owned-metal": "9ba0521494657eb281532ead061cd82916a1923a9560d1cddb7212ab7e92398a",
@@ -35,6 +40,9 @@
       "gte-reranker-modernbert-base.owned-metal-f16": "7367ed72c17b3390c6b4a0cd6708ed4df6e85ed6f493a9f179124df21bb7c493",
       "gte-reranker-modernbert-base.owned-metal-f16v2": "01620df2eb6d7abec323c27e7c3c823dfd15d9d8b7caf8cc2377b1482e200ae8",
       "gte-reranker-modernbert-base.owned-vulkan": "1da21b3ab0d541caec40a65fd1cf2cec5c8f1ec590ebc5df360d6bf9471da783",
+      "mmbert-reranker-base.owned-cuda": "0f9b129fb359d380c81e96956e71fb9cb719adfaeed74da4497535ab60d417f9",
+      "mmbert-reranker-base.owned-metal": "a6fe2bf2fd95af14069cad00f497062ee330d266842da3170de8bc5fbe449121",
+      "mmbert-reranker-base.owned-vulkan": "36da2c6bf71b726b8bb14f473cd2bec6c1e9b3de28970cd60c1692dcc99ef46f",
       "parakeet-tdt-0.6b-v3.ane-direct-worker": "d35570d39da3bf1cdf63a72d61af066907cf40ec9f3f4bebefad6e75f0a3536e",
       "parakeet-tdt-0.6b-v3.owned-cuda": "e41be8497607e06c51552af7a1d12d6108c227e50a43ecc2a7d4a6bb0177c67c",
       "parakeet-tdt-0.6b-v3.owned-metal": "641ec0b90dc3f34cffecf88e39dc357932b8444da9c18324f6572a57d4bcfec7",
@@ -50,6 +58,80 @@
     }
   },
   "models": {
+    "bekko-embedding-a25m": {
+      "architecture": {
+        "class": "ModernBertModel",
+        "family": "modernbert",
+        "params": {
+          "activation": "gelu",
+          "attention_bias": false,
+          "attention_mask": "bidirectional",
+          "eos_token_id": 1,
+          "global_attn_every_n_layers": 3,
+          "global_rope_theta": 160000.0,
+          "hidden_size": 384,
+          "intermediate_size": 1152,
+          "local_attention": 128,
+          "local_rope_theta": 160000.0,
+          "max_position_embeddings": 8192,
+          "mlp_bias": false,
+          "mlp_kind": "geglu",
+          "norm_bias": false,
+          "norm_eps": 0.00001,
+          "norm_type": "layernorm",
+          "num_attention_heads": 6,
+          "num_hidden_layers": 13,
+          "pad_token_id": 0,
+          "tie_word_embeddings": false,
+          "vocab_size": 256000
+        }
+      },
+      "checkpoint_digest": "sha256:49a667898c1a314a29417c23da9a6539255aa7fa98ecedd0e8311e172a44c976",
+      "files": {
+        "config.json": "1719a7afae7032fd3b1320af2673740a17ac5fa7e6a12bb5b09e2611bfe8305a",
+        "model.safetensors": "49a667898c1a314a29417c23da9a6539255aa7fa98ecedd0e8311e172a44c976",
+        "special_tokens_map.json": "6e3204c5a4004719c185007a745d1940471a6fb02521cfa0a00306dbb6bc5903",
+        "tokenizer.json": "8bd47075711f75a143d1b78e01a41cc65c1c591b00d3cfeffc23db07adce1392",
+        "tokenizer_config.json": "2ee40d1066ac855e1ea38ac422dbe1f3ddf84c9d415e79272adce569668f3de4"
+      },
+      "grammar": {
+        "kind": "single_sequence",
+        "pad": {
+          "id": 0,
+          "text": "<pad>"
+        },
+        "pooling": "masked_mean",
+        "readout": {
+          "kind": "pooled_hidden_state"
+        },
+        "special_tokens": {
+          "bos": {
+            "id": 2,
+            "text": "<bos>"
+          },
+          "eos": {
+            "id": 1,
+            "text": "<eos>"
+          }
+        },
+        "terminal_tokens": [
+          {
+            "id": 1,
+            "text": "<eos>"
+          }
+        ]
+      },
+      "hf_repo": "hotchpotch/bekko-embedding-v1-a25m",
+      "hf_revision": "44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c",
+      "operation": "embed",
+      "output": {
+        "dimension": 384,
+        "normalization": "l2"
+      },
+      "tensor_index_sha256": "fe787290c45cefc3ce04bea55eb47eae5970566cef4acd232758d02247be7685",
+      "tensor_prefix": "",
+      "tokenizer_digest": "sha256:8bd47075711f75a143d1b78e01a41cc65c1c591b00d3cfeffc23db07adce1392"
+    },
     "gte-modernbert-base": {
       "architecture": {
         "class": "ModernBertModel",
@@ -242,6 +324,128 @@
       "tensor_index_sha256": "1d47a632a2facd6cbbf3f0db5b0fe5e2263a6881d83e1b6380d81ed0ff9cb219",
       "tensor_prefix": "model.",
       "tokenizer_digest": "sha256:2aea6ff4701d063e7e029b6be695a1659f2caaa2ae4fb0e8b18285818271becd"
+    },
+    "mmbert-reranker-base": {
+      "architecture": {
+        "class": "ModernBertForSequenceClassification",
+        "family": "modernbert",
+        "params": {
+          "activation": "gelu",
+          "attention_bias": false,
+          "attention_mask": "bidirectional",
+          "eos_token_id": 1,
+          "global_attn_every_n_layers": 3,
+          "global_rope_theta": 160000.0,
+          "hidden_size": 768,
+          "intermediate_size": 1152,
+          "local_attention": 128,
+          "local_rope_theta": 160000.0,
+          "max_position_embeddings": 8192,
+          "mlp_bias": false,
+          "mlp_kind": "geglu",
+          "norm_bias": false,
+          "norm_eps": 0.00001,
+          "norm_type": "layernorm",
+          "num_attention_heads": 12,
+          "num_hidden_layers": 22,
+          "pad_token_id": 0,
+          "tie_word_embeddings": false,
+          "vocab_size": 256000
+        }
+      },
+      "checkpoint_digest": "sha256:5ce00c96b11f5d403359ef1cf88c471adba2bd52c812abe21d655a10248efeab",
+      "files": {
+        "config.json": "0acaee2439184a0b0f65f6f7c7e2c5c468a3a00b8da5a3d99a2d6561663af224",
+        "model.safetensors": "5ce00c96b11f5d403359ef1cf88c471adba2bd52c812abe21d655a10248efeab",
+        "special_tokens_map.json": "6e3204c5a4004719c185007a745d1940471a6fb02521cfa0a00306dbb6bc5903",
+        "tokenizer.json": "609d8f4c067cd3950f88594c5a802616cea245823836ef5848ee4fc40aab5b6f",
+        "tokenizer_config.json": "3b66ca84514d9aacf4b90c65a61e561127c6c21d81bbf4e8ba9d46a4c15ac82d"
+      },
+      "grammar": {
+        "kind": "pair",
+        "pad": {
+          "id": 0,
+          "text": "<pad>"
+        },
+        "pooling": "masked_mean",
+        "readout": {
+          "kind": "sigmoid_classifier_logit"
+        },
+        "special_tokens": {
+          "bos": {
+            "id": 2,
+            "text": "<bos>"
+          },
+          "eos": {
+            "id": 1,
+            "text": "<eos>"
+          }
+        },
+        "terminal_tokens": [
+          {
+            "id": 1,
+            "text": "<eos>"
+          }
+        ]
+      },
+      "head": {
+        "forbidden_tensor_keys": [
+          "head.dense.bias",
+          "head.norm.bias"
+        ],
+        "norm_eps": 0.00001,
+        "pooling": "masked_mean",
+        "required_tensor_keys": [
+          "classifier.bias",
+          "classifier.weight",
+          "head.dense.weight",
+          "head.norm.weight"
+        ],
+        "stages": [
+          "dense",
+          "activation:gelu",
+          "layernorm",
+          "classifier"
+        ],
+        "tensors": {
+          "classifier": {
+            "key": "classifier.weight",
+            "shape": [
+              1,
+              768
+            ]
+          },
+          "classifier_bias": {
+            "key": "classifier.bias",
+            "shape": [
+              1
+            ]
+          },
+          "dense": {
+            "key": "head.dense.weight",
+            "shape": [
+              768,
+              768
+            ]
+          },
+          "norm": {
+            "key": "head.norm.weight",
+            "shape": [
+              768
+            ]
+          }
+        }
+      },
+      "hf_repo": "ibrahima2222/mmbert-reranker-base",
+      "hf_revision": "c7c5a363bb227f9bd999260f9a26d7638c1096d1",
+      "operation": "rerank",
+      "output": {
+        "dimension": 1,
+        "normalization": "none"
+      },
+      "tensor_index_sha256": "317a3cd10a8ec416d40d196e39e57b25b25e61adcae79f19c5f18a020f643e3b",
+      "tensor_prefix": "model.",
+      "tokenizer_digest": "sha256:609d8f4c067cd3950f88594c5a802616cea245823836ef5848ee4fc40aab5b6f"
     },
     "parakeet-tdt-0.6b-v3": {
       "architecture": {
@@ -522,6 +726,42 @@
     }
   },
   "profiles": {
+    "bekko-embedding-a25m.owned-cuda": {
+      "compute_dtype": "f16",
+      "conversion_rule": "v1",
+      "converted_package_digest": "sha256:802c3cd46cfad0c41c6938526fe998a762fb24c32b9cd2a96c6b49548be786e6",
+      "cuda_min_compute_major": 7,
+      "cuda_min_compute_minor": 5,
+      "cuda_min_driver_api": 13000,
+      "fp32_tensors": [],
+      "lane": "owned-cuda",
+      "model": "bekko-embedding-a25m",
+      "rerank_tolerance_class": "fp16",
+      "storage_dtype": "f16"
+    },
+    "bekko-embedding-a25m.owned-metal": {
+      "compute_dtype": "f16",
+      "conversion_rule": "none",
+      "fp32_tensors": [],
+      "fused_attention_dtype": "f16",
+      "lane": "owned-metal",
+      "model": "bekko-embedding-a25m",
+      "rerank_tolerance_class": "fp16",
+      "storage_dtype": "f16"
+    },
+    "bekko-embedding-a25m.owned-vulkan": {
+      "compute_dtype": "f16",
+      "conversion_rule": "v1",
+      "converted_package_digest": "sha256:8c6a18ae654aff861d6c9f6e0f3f12a261aa43aa3db3a256c3459137f95dd236",
+      "fp32_tensors": [],
+      "lane": "owned-vulkan",
+      "model": "bekko-embedding-a25m",
+      "rerank_tolerance_class": "fp16",
+      "storage_dtype": "f16",
+      "vulkan_min_device_local_bytes": 436066304,
+      "vulkan_min_storage_buffer_range": 196608000,
+      "vulkan_sub_batch_max_tokens": 8192
+    },
     "gte-modernbert-base.ane-direct-worker": {
       "compute_dtype": "f16",
       "conversion_rule": "v1",
@@ -662,6 +902,42 @@
       "storage_dtype": "f16",
       "vulkan_min_device_local_bytes": 564312064,
       "vulkan_min_storage_buffer_range": 77365248,
+      "vulkan_sub_batch_max_tokens": 8192
+    },
+    "mmbert-reranker-base.owned-cuda": {
+      "compute_dtype": "f16",
+      "conversion_rule": "v1",
+      "converted_package_digest": "sha256:bd4b85f27a73870d03277e0ce66850f29a14df1978cf6c5a41179b29de8b11da",
+      "cuda_min_compute_major": 7,
+      "cuda_min_compute_minor": 5,
+      "cuda_min_driver_api": 13000,
+      "fp32_tensors": [],
+      "lane": "owned-cuda",
+      "model": "mmbert-reranker-base",
+      "rerank_tolerance_class": "fp16",
+      "storage_dtype": "f16"
+    },
+    "mmbert-reranker-base.owned-metal": {
+      "compute_dtype": "f16",
+      "conversion_rule": "none",
+      "fp32_tensors": [],
+      "fused_attention_dtype": "f16",
+      "lane": "owned-metal",
+      "model": "mmbert-reranker-base",
+      "rerank_tolerance_class": "fp16",
+      "storage_dtype": "f16"
+    },
+    "mmbert-reranker-base.owned-vulkan": {
+      "compute_dtype": "f16",
+      "conversion_rule": "v1",
+      "converted_package_digest": "sha256:b12845711a2da0f053151108abcd87bd0ff064bb05ec6b8bf81d8af5daa15cbc",
+      "fp32_tensors": [],
+      "lane": "owned-vulkan",
+      "model": "mmbert-reranker-base",
+      "rerank_tolerance_class": "fp16",
+      "storage_dtype": "f16",
+      "vulkan_min_device_local_bytes": 880162816,
+      "vulkan_min_storage_buffer_range": 393216000,
       "vulkan_sub_batch_max_tokens": 8192
     },
     "parakeet-tdt-0.6b-v3.ane-direct-worker": {

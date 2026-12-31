@@ -162,7 +162,10 @@ pub fn derived_profile(model_slug: &str, model: &Model, lane: Lane) -> Result<Pr
         lane,
         storage_dtype: storage,
         compute_dtype: storage,
-        fused_attention_dtype: (lane == Lane::OwnedMetalF16Attention).then_some(DType::F16),
+        fused_attention_dtype: (lane == Lane::OwnedMetalF16Attention
+            || (lane == Lane::OwnedMetal
+                && crate::manifest::PREVIEW_MODEL_SLUGS.contains(&model_slug)))
+        .then_some(DType::F16),
         rerank_tolerance_class: tolerance_class(storage, storage, &fp32),
         fp32_tensors: fp32,
         conversion_rule: if lane.is_worker() { "v1" } else { "none" }.to_string(),

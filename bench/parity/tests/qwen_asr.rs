@@ -79,7 +79,9 @@ fn qwen_asr_addition_preserves_every_existing_profile_and_grammar_digest() {
     for (id, digest) in &expected.profiles {
         assert_eq!(computed.profiles.get(id), Some(digest), "{id}");
     }
-    assert_eq!(computed.grammar, expected.grammar);
+    for (id, digest) in &expected.grammar {
+        assert_eq!(computed.grammar.get(id), Some(digest), "{id}");
+    }
 }
 
 #[test]

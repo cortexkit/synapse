@@ -1,4 +1,11 @@
 {
+  "bekko-embedding-a25m.ref-v1.transformers-5.16.1.seed-0": {
+    "path": "fixtures/bekko-embedding-a25m/bekko-embedding-a25m.ref-v1.transformers-5.16.1.seed-0.json",
+    "sha256": "b380b70ff24116a9088d52e94d9a6de60b6528bc5737af6679ddec59c3fa4a69",
+    "model": "bekko-embedding-a25m",
+    "transformers_version": "5.16.1",
+    "seed": 0
+  },
   "gte-modernbert-base.ref-v1.transformers-5.16.1.seed-0": {
     "model": "gte-modernbert-base",
     "path": "fixtures/gte-modernbert-base/gte-modernbert-base.ref-v1.transformers-5.16.1.seed-0.json",
@@ -12,6 +19,13 @@
     "seed": 0,
     "sha256": "241c7c058148bba3a2e3f1d5a33b25013d688ed320c9bb3dc4f901b8f1a2c083",
     "transformers_version": "5.16.1"
+  },
+  "mmbert-reranker-base.ref-v1.transformers-5.16.1.seed-0": {
+    "path": "fixtures/mmbert-reranker-base/mmbert-reranker-base.ref-v1.transformers-5.16.1.seed-0.json",
+    "sha256": "de0ccb6c189b476651b39bf12258ff8e69b27f825a8b67e02d0bf07c666a9727",
+    "model": "mmbert-reranker-base",
+    "transformers_version": "5.16.1",
+    "seed": 0
   },
   "parakeet-tdt-0.6b-v3.ref-v1.transformers-5.16.1.seed-0": {
     "artifacts": {

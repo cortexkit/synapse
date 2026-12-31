@@ -9,6 +9,8 @@ PARITY = ROOT / "bench/parity"
 DESTINATION = Path(__file__).resolve().parent / "src/self_check"
 BASE_CASES = ["short-0", "boundary-127", "boundary-128", "boundary-129"]
 POOL_CASES = ["pool10-000", "pool10-001", "pool10-002"]
+MULTILINGUAL_MODELS = {"bekko-embedding-a25m", "mmbert-reranker-base"}
+MULTILINGUAL_CASES = ["language-tr", "language-el", "language-de", "language-cross"]
 
 
 def encoded(value):
@@ -24,7 +26,11 @@ def main():
         if hashlib.sha256(source).hexdigest() != entry["sha256"]:
             raise ValueError("source fixture seal mismatch: " + fixture_id)
         document = json.loads(source)
+        if document.get("operation") not in {"embed", "rerank"}:
+            continue
         selected = BASE_CASES + (POOL_CASES if document["operation"] == "rerank" else [])
+        if entry["model"] in MULTILINGUAL_MODELS:
+            selected += MULTILINGUAL_CASES
         cases = {case["id"]: case for case in document["cases"]}
         document["cases"] = [cases[case_id] for case_id in selected]
         subset = encoded(document)

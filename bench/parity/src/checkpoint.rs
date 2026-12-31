@@ -198,38 +198,28 @@ pub fn check_tokenizer(model: &Model, tokenizer: &Tokenizer) -> Result<()> {
     }
     let probe = "Synapse parity probe: the quick brown fox.";
     match (model.architecture.family, model.operation) {
-        (Family::Modernbert, Operation::Embed) => {
-            let ids = encode(tokenizer, probe, true)?;
-            let (cls, sep) = (
-                grammar.special_tokens["cls"].id,
-                grammar.special_tokens["sep"].id,
-            );
-            if ids.first() != Some(&cls)
-                || ids.last() != Some(&sep)
-                || ids.iter().filter(|id| **id == sep).count() != 1
+        (Family::Modernbert, operation) => {
+            let (start, end) = if grammar.special_tokens.contains_key("bos") {
+                ("bos", "eos")
+            } else {
+                ("cls", "sep")
+            };
+            let start_id = grammar.special_tokens[start].id;
+            let end_id = grammar.special_tokens[end].id;
+            let (ids, expected_end_count) = if operation == Operation::Embed {
+                (encode(tokenizer, probe, true)?, 1)
+            } else {
+                let pair = tokenizer
+                    .encode((probe, "a candidate document"), true)
+                    .map_err(|error| perr!("encode pair: {error}"))?;
+                (pair.get_ids().to_vec(), 2)
+            };
+            if ids.first() != Some(&start_id)
+                || ids.last() != Some(&end_id)
+                || ids.iter().filter(|id| **id == end_id).count() != expected_end_count
             {
                 return Err(perr!(
-                    "single-sequence encoding {} is not [cls] … [sep]",
-                    preview(&ids)
-                ));
-            }
-        }
-        (Family::Modernbert, Operation::Rerank) => {
-            let ids = tokenizer
-                .encode((probe, "a candidate document"), true)
-                .map_err(|error| perr!("encode pair: {error}"))?
-                .get_ids()
-                .to_vec();
-            let (cls, sep) = (
-                grammar.special_tokens["cls"].id,
-                grammar.special_tokens["sep"].id,
-            );
-            if ids.first() != Some(&cls)
-                || ids.last() != Some(&sep)
-                || ids.iter().filter(|id| **id == sep).count() != 2
-            {
-                return Err(perr!(
-                    "pair encoding {} is not [cls] q [sep] d [sep]",
+                    "ModernBERT encoding {} must start with {start}, end with {end}, and contain {expected_end_count} {end} tokens",
                     preview(&ids)
                 ));
             }

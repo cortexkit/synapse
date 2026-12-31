@@ -17,8 +17,8 @@ use crate::canonical::{is_sha256_hex, sha256_hex};
 use crate::hadamard;
 use crate::manifest::{
     profile_id, Family, Grammar, GrammarKind, Head, Lane, Manifest, Model, Normalization,
-    Operation, Pooling, ReadoutKind, ALL_MODEL_SLUGS as MODEL_SLUGS, MANIFEST_FILE, SCHEMA,
-    SERVING_MODEL_SLUGS,
+    Operation, Pooling, ReadoutKind, ALL_MODEL_SLUGS as MODEL_SLUGS, MANIFEST_FILE,
+    PREVIEW_MODEL_SLUGS, SCHEMA, SERVING_MODEL_SLUGS,
 };
 use crate::oracle::check_template;
 use crate::rules::{check_profile, MODERNBERT_ROTATION};
@@ -287,7 +287,7 @@ fn check_model(slug: &str, model: &Model, parity_dir: &Path) -> Result<()> {
         return Ok(());
     }
     check_output(slug, model)?;
-    check_grammar(model, &config, parity_dir)?;
+    check_grammar(slug, model, &config, parity_dir)?;
     check_head(model, &config, &index)?;
     Ok(())
 }
@@ -315,18 +315,19 @@ pub fn check_tensor_index(model: &Model, index: &BTreeMap<String, Vec<u64>>) -> 
     Ok(())
 }
 
-/// Output shape, pooling and normalization per model: the embedders return a
-/// hidden-width L2-normalized vector (gte by CLS, Qwen3 by last non-pad
-/// position); the rerankers return one unnormalized score (gte by masked
-/// mean, Qwen3 by last non-pad position).
+/// Embedders return a hidden-width L2-normalized vector; rerankers return a
+/// single score rather than a normalized vector.
 fn check_output(slug: &str, model: &Model) -> Result<()> {
     let hidden = model.architecture.int("hidden_size")? as u32;
     let (pooling, dimension, normalization) = match (slug, model.operation) {
         ("gte-modernbert-base", Operation::Embed) => (Pooling::Cls, hidden, Normalization::L2),
+        ("bekko-embedding-a25m", Operation::Embed) => {
+            (Pooling::MaskedMean, hidden, Normalization::L2)
+        }
         ("qwen3-embedding-0.6b", Operation::Embed) => {
             (Pooling::LastNonPad, hidden, Normalization::L2)
         }
-        ("gte-reranker-modernbert-base", Operation::Rerank) => {
+        ("gte-reranker-modernbert-base" | "mmbert-reranker-base", Operation::Rerank) => {
             (Pooling::MaskedMean, 1, Normalization::None)
         }
         ("qwen3-reranker-0.6b", Operation::Rerank) => (Pooling::LastNonPad, 1, Normalization::None),
@@ -355,7 +356,7 @@ fn config_u64(config: &Value, key: &str) -> Result<u64> {
         .ok_or_else(|| perr!("pinned config.json has no integer `{key}`"))
 }
 
-fn check_grammar(model: &Model, config: &Value, parity_dir: &Path) -> Result<()> {
+fn check_grammar(slug: &str, model: &Model, config: &Value, parity_dir: &Path) -> Result<()> {
     let grammar: &Grammar = model.grammar()?;
     let arch = &model.architecture;
     if u64::from(grammar.pad.id) != arch.int("pad_token_id")? {
@@ -381,21 +382,26 @@ fn check_grammar(model: &Model, config: &Value, parity_dir: &Path) -> Result<()>
             {
                 return Err(perr!("ModernBERT {operation:?} grammar must be {kind:?} with readout {readout:?} and no template"));
             }
-            if roles != BTreeSet::from(["cls", "sep"]) {
-                return Err(perr!(
-                    "ModernBERT grammar special tokens must be exactly cls and sep"
-                ));
+            // The Gemma tokenizers use BOS/EOS. The checkpoint's CLS alias
+            // can name EOS even though the tokenizer inserts BOS first.
+            let (start, end) = if PREVIEW_MODEL_SLUGS.contains(&slug) {
+                ("bos", "eos")
+            } else {
+                ("cls", "sep")
+            };
+            if roles != BTreeSet::from([start, end]) {
+                return Err(perr!("ModernBERT grammar must record {start} and {end}"));
             }
-            if u64::from(grammar.special_tokens["cls"].id) != config_u64(config, "cls_token_id")?
-                || u64::from(grammar.special_tokens["sep"].id)
-                    != config_u64(config, "sep_token_id")?
-            {
-                return Err(perr!(
-                    "ModernBERT cls/sep ids differ from the pinned config.json"
-                ));
+            for role in [start, end] {
+                let expected = config_u64(config, &format!("{role}_token_id"))?;
+                if u64::from(grammar.special_tokens[role].id) != expected {
+                    return Err(perr!(
+                        "ModernBERT {role} id differs from the pinned config.json"
+                    ));
+                }
             }
-            if grammar.terminal_tokens != [grammar.special_tokens["sep"].clone()] {
-                return Err(perr!("ModernBERT inputs end in exactly one sep token"));
+            if grammar.terminal_tokens != [grammar.special_tokens[end].clone()] {
+                return Err(perr!("ModernBERT inputs end in exactly one {end} token"));
             }
         }
         (Family::Qwen3, Operation::Embed) => {
@@ -687,6 +693,11 @@ fn check_profiles(manifest: &Manifest) -> Result<()> {
     let mut expected_ids = BTreeSet::new();
     for slug in SERVING_MODEL_SLUGS {
         for lane in Lane::ALL {
+            expected_ids.insert(profile_id(slug, lane));
+        }
+    }
+    for slug in PREVIEW_MODEL_SLUGS {
+        for lane in [Lane::OwnedMetal, Lane::OwnedCuda, Lane::OwnedVulkan] {
             expected_ids.insert(profile_id(slug, lane));
         }
     }

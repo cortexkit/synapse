@@ -110,6 +110,13 @@ SENTENCES = (
 
 QUERY = "How does the Vulkan worker choose which GPU to run on?"
 
+MULTILINGUAL_PAIRS = (
+    ("tr", "Arılar yiyeceğin yerini nasıl bildirir?", "Arılar dans ederek yiyeceğin yönünü bildirir. 🐝\tKovanda  dans ederler.\n"),
+    ("el", "Ποιο είναι το ψηλότερο βουνό;", "Το Έβερεστ είναι το ψηλότερο βουνό στον κόσμο. 🏔️\tΥψόμετρο:  8.849 μέτρα.\n"),
+    ("de", "Welche Zutaten braucht eine Tomatensoße?", "Tomaten, Basilikum und Olivenöl. 🍅\tFrische  Zutaten\nsind am besten."),
+    ("cross", "Why did the river flood?", "Der Fluss trat nach drei Tagen mit starkem Regen über die Ufer. 🌧️\tDas  Tal\nwurde überflutet."),
+)
+
 
 def corpus_words():
     index = 0
@@ -182,7 +189,7 @@ def make_composer(model_entry: dict, tokenizer) -> Callable[..., list[int]]:
     raise ValueError(f"unknown grammar kind {kind}")
 
 
-def build_cases(model_entry: dict, compose) -> list[dict]:
+def build_cases(model_entry: dict, compose, *, multilingual: bool = False) -> list[dict]:
     """Every fixture case for one model: id, category, text(s) and ids."""
     cases: list[dict] = []
     if model_entry["operation"] == "embed":
@@ -202,6 +209,9 @@ def build_cases(model_entry: dict, compose) -> list[dict]:
         for index, text in enumerate(batch):
             add(f"batch-{index}", "batched", text)
         add(f"long-{LONG_LENGTH}", "long", fit_exact(LONG_LENGTH, compose))
+        if multilingual:
+            for language, query, doc in MULTILINGUAL_PAIRS:
+                add(f"language-{language}", "short", f"{query}\n{doc}")
         return cases
 
     def add_pair(case_id: str, category: str, query: str, doc: str, pool: str | None = None) -> None:
@@ -225,6 +235,9 @@ def build_cases(model_entry: dict, compose) -> list[dict]:
                 SENTENCES[(index * 5 + offset) % len(SENTENCES)] for offset in range(1 + index % 3)
             )
             add_pair(f"pool{pool_size}-{index:03d}", f"pool_{pool_size}", QUERY, doc, pool=f"pool-{pool_size}")
+    if multilingual:
+        for language, query, doc in MULTILINGUAL_PAIRS:
+            add_pair(f"language-{language}", "short", query, doc)
     return cases
 
 
@@ -289,7 +302,12 @@ class TorchBackend:
         with torch.no_grad():
             if self.entry["operation"] == "embed":
                 hidden = self.model(input_ids=input_ids, attention_mask=mask).last_hidden_state
-                pooled = hidden[:, 0] if grammar["pooling"] == "cls" else hidden[rows, last]
+                if grammar["pooling"] == "cls":
+                    pooled = hidden[:, 0]
+                elif grammar["pooling"] == "masked_mean":
+                    pooled = (hidden * mask.unsqueeze(-1)).sum(dim=1) / mask.sum(dim=1, keepdim=True)
+                else:
+                    pooled = hidden[rows, last]
                 pooled = torch.nn.functional.normalize(pooled, p=2, dim=-1)
                 return [[float(v) for v in row] for row in pooled]
             if grammar["readout"]["kind"] == "sigmoid_classifier_logit":
@@ -425,7 +443,9 @@ def run(argv: Sequence[str], *, installed_version: str | None = None,
     entry = manifest["models"][args.model]
     backend = load_backend(args.hf_cache, entry, seed, backend_factory)
     compose = make_composer(entry, backend.tokenizer)
-    cases = build_cases(entry, compose)
+    cases = build_cases(entry, compose, multilingual=args.model in {
+        "bekko-embedding-a25m", "mmbert-reranker-base",
+    })
 
     # Batched cases run as one right-padded batch; every other case runs
     # alone, so its reference involves no padding at all.

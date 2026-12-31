@@ -4,7 +4,7 @@ use serde_json::Value;
 use synapse_parity::{
     canonical::sha256_hex,
     evaluator::FixtureSet,
-    manifest::{Compiled, Manifest},
+    manifest::{Compiled, Manifest, PREVIEW_MODEL_SLUGS},
 };
 
 pub mod qwen_asr;
@@ -15,6 +15,12 @@ pub mod speech;
 // pool so the evaluator's existing ranking gate has real observations to grade.
 pub const BASE_CASES: [&str; 4] = ["short-0", "boundary-127", "boundary-128", "boundary-129"];
 pub const POOL_CASES: [&str; 3] = ["pool10-000", "pool10-001", "pool10-002"];
+const MULTILINGUAL_CASES: [&str; 4] = [
+    "language-tr",
+    "language-el",
+    "language-de",
+    "language-cross",
+];
 const INDEX: &[u8] = include_bytes!("index.json");
 const SOURCE_INDEX: &[u8] = include_bytes!("../../../../bench/parity/fixtures/index.json");
 
@@ -39,8 +45,10 @@ pub struct References {
 }
 fn bytes(model: &str) -> Result<&'static [u8]> {
     match model {
+        "bekko-embedding-a25m" => Ok(include_bytes!("bekko-embedding-a25m.json")),
         "gte-modernbert-base" => Ok(include_bytes!("gte-modernbert-base.json")),
         "gte-reranker-modernbert-base" => Ok(include_bytes!("gte-reranker-modernbert-base.json")),
+        "mmbert-reranker-base" => Ok(include_bytes!("mmbert-reranker-base.json")),
         "qwen3-embedding-0.6b" => Ok(include_bytes!("qwen3-embedding-0.6b.json")),
         "qwen3-reranker-0.6b" => Ok(include_bytes!("qwen3-reranker-0.6b.json")),
         _ => Err(refuse(format!("self-check references missing for {model}"))),
@@ -98,6 +106,13 @@ fn load_bytes(profile: &str, manifest: &Manifest, model: &str, bytes: &[u8]) -> 
                 .into_iter()
                 .flatten(),
         )
+        .chain(
+            PREVIEW_MODEL_SLUGS
+                .contains(&model)
+                .then_some(MULTILINGUAL_CASES)
+                .into_iter()
+                .flatten(),
+        )
         .collect::<Vec<_>>();
     if cases
         .iter()
@@ -149,7 +164,7 @@ mod tests {
             })
             .map(|(id, _)| id)
             .collect();
-        assert_eq!(token_profiles.len(), 18);
+        assert_eq!(token_profiles.len(), 24);
         for profile in token_profiles {
             assert!(load(profile).is_ok(), "{profile}");
         }
@@ -164,12 +179,10 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/parity");
         let source_index: Value = serde_json::from_slice(SOURCE_INDEX).unwrap();
         let index: Value = serde_json::from_slice(INDEX).unwrap();
-        for model in [
-            "gte-modernbert-base",
-            "gte-reranker-modernbert-base",
-            "qwen3-embedding-0.6b",
-            "qwen3-reranker-0.6b",
-        ] {
+        for model in synapse_parity::manifest::MODEL_SLUGS
+            .into_iter()
+            .chain(PREVIEW_MODEL_SLUGS)
+        {
             let fixture_id = index[model]["fixture_set_id"].as_str().unwrap();
             let entry = &source_index[fixture_id];
             let source_bytes = std::fs::read(root.join(entry["path"].as_str().unwrap())).unwrap();

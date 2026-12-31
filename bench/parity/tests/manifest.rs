@@ -555,8 +555,8 @@ fn vulkan_floors_equal_the_sizing_function() {
 #[test]
 fn digests_cover_every_grammar_and_profile_entry() {
     let m = manifest();
-    assert_eq!(m.digests.grammar.len(), 4);
-    assert_eq!(m.digests.profiles.len(), 22);
+    assert_eq!(m.digests.grammar.len(), 6);
+    assert_eq!(m.digests.profiles.len(), 28);
     let mut all: Vec<&String> = m
         .digests
         .grammar
@@ -565,7 +565,7 @@ fn digests_cover_every_grammar_and_profile_entry() {
         .collect();
     all.sort();
     all.dedup();
-    assert_eq!(all.len(), 26, "every entry hashes differently");
+    assert_eq!(all.len(), 34, "every entry hashes differently");
     assert_eq!(m.computed_digests().unwrap(), m.digests);
 
     // Changing a per-profile key changes that profile's digest only.

@@ -34,13 +34,19 @@ pub const SERVING_MODEL_SLUGS: [&str; 5] = [
     "parakeet-tdt-0.6b-v3",
 ];
 
-pub const ALL_MODEL_SLUGS: [&str; 6] = [
+/// Preview search models have GPU profiles and reference fixtures but are not
+/// part of the release certification matrix.
+pub const PREVIEW_MODEL_SLUGS: [&str; 2] = ["bekko-embedding-a25m", "mmbert-reranker-base"];
+
+pub const ALL_MODEL_SLUGS: [&str; 8] = [
     SERVING_MODEL_SLUGS[0],
     SERVING_MODEL_SLUGS[1],
     SERVING_MODEL_SLUGS[2],
     SERVING_MODEL_SLUGS[3],
     SERVING_MODEL_SLUGS[4],
     "qwen3-asr-1.7b",
+    PREVIEW_MODEL_SLUGS[0],
+    PREVIEW_MODEL_SLUGS[1],
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
