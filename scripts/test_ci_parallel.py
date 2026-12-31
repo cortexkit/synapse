@@ -129,7 +129,8 @@ class ParallelCiTests(unittest.TestCase):
         job = PORTABLE["jobs"]["nextest"]
         step = next(s for s in job["steps"] if s.get("name") == "nextest")
         packages = ["synapse-build-stamp", "synapse-core", "synapse-speech",
-                    "synapse-native-probe", "synapse-module",
+                    "synapse-native-probe", "synapse-engine-cpu",
+                    "synapse-llama-log", "synapse-module",
                     "synapse-quant", "synapse-store", "synapse-worker-host", "synapse-certify",
                     "synapse-certify-runner", "synapse-worker-llama",
                     "synapse-opctl", "synapse-engine-cuda",

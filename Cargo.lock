@@ -3811,6 +3811,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "synapse-llama-log"
+version = "0.0.0"
+dependencies = [
+ "llama-cpp-sys-2",
+]
+
+[[package]]
 name = "synapse-module"
 version = "0.1.0-alpha.9"
 dependencies = [
@@ -4033,6 +4040,7 @@ dependencies = [
  "minijinja",
  "sha2",
  "synapse-core",
+ "synapse-llama-log",
  "synapse-module",
  "synapse-native-probe",
  "tokenizers",

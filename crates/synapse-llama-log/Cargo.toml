@@ -1,0 +1,11 @@
+[package]
+name = "synapse-llama-log"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Keeps llama.cpp's log to warnings and errors."
+publish = false
+
+[dependencies]
+llama-cpp-sys-2 = { version = "0.1.151", default-features = false, features = ["common", "mtmd"] }

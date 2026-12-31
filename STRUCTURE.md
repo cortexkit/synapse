@@ -18,6 +18,7 @@ crates/                     production Rust crates
   synapse-core/             shared types, engine traits, tokenizer, worker protocol, scheduler
   synapse-engine-cuda/      CUDA embedding and reranking engine (PTX kernel ports)
   synapse-engine-owned/     Metal embedding, reranking and transcription engine (macOS)
+  synapse-llama-log/        keeps llama.cpp's log to warnings and errors (unsafe calls the worker forbids itself)
   synapse-module/           the subc module (ck-synapse): ops, catalog, media jobs, outbox publisher
   synapse-native-probe/     safe wrappers for the Windows calls the machine profile reads
   synapse-opctl/            library for the ck synapse subcommands

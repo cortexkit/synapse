@@ -64,6 +64,8 @@ async fn vulkan_worker_generates_on_hardware_gpu() {
         .arg(&endpoint)
         .arg("--nonce")
         .arg(&nonce)
+        // The proof of the graphics card below reads lines of every generation.
+        .env("SYNAPSE_LLAMA_FULL_LOG", "1")
         .stderr(fs::File::create(&stderr).unwrap())
         .kill_on_drop(true)
         .spawn()

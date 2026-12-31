@@ -404,6 +404,9 @@ fn handle_load(
     let projector = projector_path
         .map(|path| page_reader::load_projector(path, &model, &config))
         .transpose()?;
+    if std::env::var_os("SYNAPSE_LLAMA_FULL_LOG").is_none() {
+        synapse_llama_log::keep_warnings_only();
+    }
     let dims = usize::try_from(model.n_embd()).context("model embedding dims do not fit usize")?;
     let model_ref = format!("llama:{}", state.next_model);
     state.next_model += 1;

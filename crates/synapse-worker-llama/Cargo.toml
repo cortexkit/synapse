@@ -22,6 +22,7 @@ path = "src/main.rs"
 
 [dependencies]
 synapse-core = { path = "../synapse-core" }
+synapse-llama-log = { path = "../synapse-llama-log" }
 synapse-native-probe = { path = "../synapse-native-probe" }
 anyhow = { workspace = true }
 clap = { workspace = true }
