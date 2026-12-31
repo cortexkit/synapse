@@ -251,7 +251,7 @@ pub(super) fn load_decoder(
 ) -> Result<()> {
     let q8 = File::open(&artifacts.q8.object_path)?;
     let half = HalfPackage::open(&artifacts.f16_path)?;
-    let lineage: Lineage = serde_json::from_reader(File::open(&artifacts.q8.metadata_path)?)?;
+    let lineage: Lineage = serde_json::from_slice(&fs::read(&artifacts.q8.metadata_path)?)?;
     let d = &config.dims;
     ensure!(
         lineage.format == "synapse-owned-decode-q8_0-v1"
