@@ -123,7 +123,7 @@ fn every_release_catalog_lane_meets_its_engine_and_client_contract() {
             lanes += 1;
         }
     }
-    assert_eq!(lanes, 22, "every declared catalog lane must be checked");
+    assert_eq!(lanes, 23, "every declared catalog lane must be checked");
     drop(state);
     fs::remove_dir_all(root).unwrap();
 }

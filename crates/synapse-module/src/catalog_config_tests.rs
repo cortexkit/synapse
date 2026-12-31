@@ -163,7 +163,7 @@ fn certification_catalog_derives_only_compiled_lanes_and_keeps_their_pins() {
     let compiled = catalog::compiled_catalog().unwrap();
     let declared = certification_catalog().unwrap();
     let cells = synapse_certify::derive_cells(&declared.lanes);
-    assert_eq!(cells.len(), 46);
+    assert_eq!(cells.len(), 47);
     for cell in &cells {
         let entry = compiled.entry(&cell.model).unwrap();
         let selector = cell.variant_lane_id.as_ref().map_or_else(
@@ -397,6 +397,7 @@ fn catalog_profiles_bind_identity_and_worker_package() {
             "510721ab2b99d667e5461764ac3c129e0244b4f1b32370a269608aa8e56bba20",
             "bdab90b6bb1d81696d679d3c267c95f90de418fa501a3824f42e0c3c217fe166",
             "d082e0a1df5d44b9ecf653bd6f875a18ba94afb600db50b95713f074a4e8f099",
+            "0e4c9fbfe7a14b4e2e23336b720ae6ec446806fb0e86251b980caea6ed2bde39",
             "29a1a109f29d1496b8924788a3f190a8df8dd8989054ef1b89459eb4300ce195",
             "df0b8ccadc3696d8e08cca52fda0236fc6a33a59134187c52517291ea94ac902",
             "896eb823c1ee5d9c31b42a12163684ab6b707968a619a7c0196775cc394f4148",

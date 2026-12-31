@@ -149,7 +149,7 @@ mod tests {
             })
             .map(|(id, _)| id)
             .collect();
-        assert_eq!(token_profiles.len(), 17);
+        assert_eq!(token_profiles.len(), 18);
         for profile in token_profiles {
             assert!(load(profile).is_ok(), "{profile}");
         }
