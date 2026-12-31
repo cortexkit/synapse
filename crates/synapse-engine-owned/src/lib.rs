@@ -973,7 +973,7 @@ fn run_rerank_bucketed(
         }
     }
     let lengths = pairs.iter().map(Vec::len).collect::<Vec<_>>();
-    let plans = runtime::plan_batches(&lengths, &loaded.buckets).map_err(|length| {
+    let plans = runtime::plan_ranking(&lengths, &loaded.buckets).map_err(|length| {
         OwnedMetalEmbedEngine::error(
             EngineErrorStage::Inference,
             format!("sequence length {length} exceeds certified bucket envelope"),

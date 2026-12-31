@@ -286,6 +286,23 @@ pub(crate) fn plan_batches(
     Ok(plans)
 }
 
+/// Like `plan_batches`, but a group that leaves half of a graph's rows empty
+/// runs on a graph with fewer rows. Somebody waits for a ranking, and a search
+/// with 20 candidates always ends with such a group: empty rows cost as much as
+/// full ones. The groups and their sequence length stay, because padding a
+/// candidate to another length changes its score.
+pub(crate) fn plan_ranking(
+    lengths: &[usize],
+    buckets: &[BatchShape],
+) -> Result<Vec<BatchPlan>, usize> {
+    let mut plans = plan_batches(lengths, buckets)?;
+    for plan in &mut plans {
+        let rows = plan.indices.len().next_power_of_two();
+        plan.shape.batch = plan.shape.batch.min(rows);
+    }
+    Ok(plans)
+}
+
 #[derive(Copy, Clone)]
 enum BlockBackend {
     Metal,
@@ -917,6 +934,27 @@ mod bucket_policy_tests {
                     seq: expected_seq
                 }
             );
+        }
+    }
+
+    #[test]
+    fn a_ranking_calculates_no_half_empty_graph() {
+        let buckets = bucket_shapes(FULL_CONTEXT, FULL_CONTEXT_ATTENTION_UNITS, usize::MAX);
+        for (candidates, rows) in [
+            (1, vec![1]),
+            (3, vec![4]),
+            (10, vec![8, 2]),
+            (13, vec![8, 8]),
+            (20, vec![8, 8, 4]),
+        ] {
+            let lengths = (0..candidates).map(|n| 300 + 7 * n).collect::<Vec<_>>();
+            let plans = plan_ranking(&lengths, &buckets).unwrap();
+            let batches = plans.iter().map(|plan| plan.shape.batch);
+            assert_eq!(batches.collect::<Vec<_>>(), rows);
+            for (plan, grouped) in plans.iter().zip(plan_batches(&lengths, &buckets).unwrap()) {
+                assert_eq!(plan.indices, grouped.indices);
+                assert_eq!(plan.shape.seq, grouped.shape.seq);
+            }
         }
     }
 
