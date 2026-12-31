@@ -123,7 +123,7 @@ impl Host {
         match sample {
             Ok(output)
                 if output.finish == PageFinish::Complete
-                    && output.text == declaration(entry).self_check_text =>
+                    && output.text.trim() == declaration(entry).self_check_text =>
             {
                 catalog_complete_check(state, &host.check_id, generation, "passed", None)?;
                 Ok(host)

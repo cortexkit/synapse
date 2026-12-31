@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use super::Task;
 
-pub(super) fn project(task: Task, paddle: bool, text: String) -> (String, bool) {
+pub(super) fn project(task: Task, paddle: bool, text: &str) -> (String, bool) {
     let trimmed = text.trim();
     if trimmed.is_empty() || trimmed == "[Non-Text]" {
         return (String::new(), true);
@@ -10,7 +10,8 @@ pub(super) fn project(task: Task, paddle: bool, text: String) -> (String, bool) 
     let output = match task {
         Task::Table if paddle => paddle_table(trimmed),
         Task::Formula => formula(trimmed).to_owned(),
-        _ => text,
+        // GLM-OCR begins every answer with a line break.
+        _ => trimmed.to_owned(),
     };
     let empty = output.trim().is_empty();
     (output, empty)

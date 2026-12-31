@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn page_read_dialects_preserve_text_and_table_spans() {
-    let table = |s: &str| dialect::project(Task::Table, true, s.to_owned()).0;
+    let table = |s: &str| dialect::project(Task::Table, true, s).0;
     assert_eq!(table("<fcel>Zählbar bis<lcel><nl><fcel>Pos.<fcel>Betrag<nl><fcel>1<fcel>888,00 €<nl>"),
         "<table><tr><td colspan=\"2\">Zählbar bis</td></tr><tr><td>Pos.</td><td>Betrag</td></tr><tr><td>1</td><td>888,00 €</td></tr></table>");
     assert_eq!(table("<fcel><3 & 4<lcel><ecel><nl><ucel><xcel><fcel>last"),
@@ -11,18 +11,22 @@ fn page_read_dialects_preserve_text_and_table_spans() {
         "<table><tr><td>left</td><td></td></tr><tr><td>still here</td><td></td></tr><tr><td>stray</td></tr></table>");
     let html = "<table><tr><td colspan=\"2\">13.7</td></tr></table>";
     assert_eq!(
-        dialect::project(Task::Table, false, html.into()),
+        dialect::project(Task::Table, false, html),
         (html.into(), false)
     );
     for wrapper in ["$x+1$", "$$x+1$$", r"\(x+1\)", r"\[x+1\]"] {
         assert_eq!(
-            dialect::project(Task::Formula, false, wrapper.into()),
+            dialect::project(Task::Formula, false, wrapper),
             ("x+1".into(), false)
         );
     }
+    assert_eq!(
+        dialect::project(Task::Text, false, "\nKasım 2025\n\n1.365,00\n"),
+        ("Kasım 2025\n\n1.365,00".into(), false)
+    );
     for text in ["  \n", " [Non-Text]\n"] {
         assert_eq!(
-            dialect::project(Task::Text, true, text.into()),
+            dialect::project(Task::Text, true, text),
             (String::new(), true)
         );
     }
