@@ -252,7 +252,9 @@ pub(crate) fn loaded_tokenizer_config(
     owned: Option<&OwnedCatalogConfig>,
 ) -> TokenizerConfig {
     TokenizerConfig {
-        max_tokens: if release_profile(&spec.engine_identity).is_some() {
+        max_tokens: if release_profile(&spec.engine_identity).is_some()
+            || spec.engine == cpu_host::ENGINE
+        {
             usize::MAX
         } else {
             owned_tokenizer_max_tokens(spec.max_tokens, owned)
@@ -333,6 +335,13 @@ pub(crate) fn load_catalog_model_blocking(
         format: spec.artifact_format.clone(),
     };
     let (backend, loaded_model, owned_tokenizer_policy) = match spec.engine.as_str() {
+        cpu_host::ENGINE if catalog_lane.is_some() && task == ModelTask::Embed => (
+            EmbedBackend::Cpu(Arc::new(cpu_host::CpuHost::load(&effective_model_path)?)),
+            LoadedModel {
+                model_id: spec.model_id.clone(),
+            },
+            None,
+        ),
         #[cfg(feature = "test-support")]
         test_deterministic::NAME => {
             let mut engine = test_deterministic::TestDeterministic;
@@ -729,6 +738,7 @@ pub(crate) fn unload_embedding_model_blocking(
 
 fn unload_backend(model: &EmbeddingModel) -> Result<(), WireOperationError> {
     match &model.backend {
+        EmbedBackend::Cpu(_) => Ok(()),
         #[cfg(feature = "test-support")]
         EmbedBackend::TestDeterministic(_) => Ok(()),
         EmbedBackend::Owned(engine) => {

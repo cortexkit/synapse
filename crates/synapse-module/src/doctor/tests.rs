@@ -277,9 +277,11 @@ fn an_old_driver_is_worth_an_update_whether_or_not_vulkan_runs() {
     let findings = backend::backend_findings(&[
         row("cuda", below, ""),
         row("vulkan", Some("driver_missing"), ""),
+        row("cpu", None, ""),
     ]);
     assert_eq!(findings.len(), 1);
     assert_finding(&findings[0], "backend.no_supported_gpu", Severity::Info);
+    assert_eq!(findings[0].summary(), "This computer has no graphics card that the Local AI Engine can use. Search by meaning uses the processor. Better ordering of results, speech and page reading need a graphics card.");
     crate::cause_baseline_tests::assert_causes(
         &serde_json::json!({"causes":findings[0].causes()}),
         &["no_usable_gpu"],

@@ -180,13 +180,7 @@ fn refuse_lasting_holders(
     state: &ModuleState,
     entry: &catalog::CatalogEntry,
 ) -> Result<(), WireOperationError> {
-    let download = |entry: &catalog::CatalogEntry| {
-        state
-            .store
-            .active_download_job(&catalog_request_digest(entry))
-            .map_err(catalog_store_error)
-    };
-    if let Some(job) = download(entry)? {
+    if let Some(job) = catalog_downloads::active_entry_download(state, entry, None)? {
         return Err(in_use(
             entry,
             vec![json!({"kind":"job","job_id":job.job_id})],

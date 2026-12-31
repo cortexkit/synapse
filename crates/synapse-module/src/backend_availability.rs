@@ -77,6 +77,11 @@ impl BackendAvailability {
     }
 
     pub(crate) fn is_runnable(&self, backend: &str) -> bool {
+        if backend == "cpu" {
+            return self
+                .refusal(backend, synapse_core::Platform::current())
+                .is_none();
+        }
         self.read().runnable.contains(backend)
     }
 

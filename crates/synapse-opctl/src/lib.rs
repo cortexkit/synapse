@@ -90,7 +90,12 @@ enum ModelsCommand {
         preview: bool,
     },
     /// Download a model and watch until it is installed.
-    Download { catalog_id: String },
+    Download {
+        catalog_id: String,
+        /// Install only the files for this backend.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Stop the running download of a model.
     Cancel { catalog_id: String },
     /// Remove an installed model.
@@ -253,8 +258,18 @@ async fn execute(
             ModelsCommand::List { preview } => {
                 call(consumer, identity, "models.list", preview_params(*preview)).await
             }
-            ModelsCommand::Download { catalog_id } => {
-                return model_download::run(consumer, identity, catalog_id, raw_json).await;
+            ModelsCommand::Download {
+                catalog_id,
+                backend,
+            } => {
+                return model_download::run(
+                    consumer,
+                    identity,
+                    catalog_id,
+                    backend.as_deref(),
+                    raw_json,
+                )
+                .await;
             }
             ModelsCommand::Cancel { catalog_id } => {
                 return model_cancel::run(consumer, identity, catalog_id, raw_json).await;
@@ -945,8 +960,26 @@ mod tests {
         assert!(cli.json);
         assert!(matches!(
             cli.command,
-            Command::Models { command: ModelsCommand::Download { catalog_id } }
+            Command::Models { command: ModelsCommand::Download { catalog_id, backend: None } }
                 if catalog_id == "embedding"
+        ));
+    }
+
+    #[test]
+    fn parses_models_download_with_an_explicit_backend() {
+        let cli = Cli::try_parse_from([
+            "opctl",
+            "models",
+            "download",
+            "embedding",
+            "--backend",
+            "cpu",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Models { command: ModelsCommand::Download { catalog_id, backend: Some(backend) } }
+                if catalog_id == "embedding" && backend == "cpu"
         ));
     }
 

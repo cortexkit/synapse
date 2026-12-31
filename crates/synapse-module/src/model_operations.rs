@@ -22,6 +22,11 @@ impl EngineView {
                     buckets: Some(info.buckets),
                     dtype: Some(info.dtype.as_str().to_string()),
                 }),
+            EmbedBackend::Cpu(engine) => Some(ExecutionModelInfo {
+                dims: Some(engine.dimensions()),
+                dtype: Some("f32".into()),
+                ..Default::default()
+            }),
             EmbedBackend::Worker(engine) => engine
                 .lock()
                 .ok()
@@ -353,7 +358,7 @@ fn model_in_use(runtime: &RuntimeState, model_id: &str) -> WireOperationError {
 
 /// Empties a model's slot for an unload and hands out its engine, if it has one.
 /// From then on no request gets the model, and none that got it still has it.
-fn begin_unload(
+pub(super) fn begin_unload(
     runtime: &RuntimeState,
     model_id: &str,
 ) -> Result<Option<Arc<EmbeddingModel>>, WireOperationError> {

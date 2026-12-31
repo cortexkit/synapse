@@ -50,7 +50,7 @@ pub(super) async fn snapshot(runtime: &RuntimeState) -> Value {
     }
     for model in models {
         match &model.backend {
-            EmbedBackend::Owned(_) => {}
+            EmbedBackend::Owned(_) | EmbedBackend::Cpu(_) => {}
             #[cfg(unix)]
             EmbedBackend::DirectAne(engine) => {
                 requests.insert(

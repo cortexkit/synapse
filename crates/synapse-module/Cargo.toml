@@ -53,6 +53,7 @@ synapse-quant = { path = "../synapse-quant" }
 synapse-certify = { path = "../synapse-certify" }
 synapse-opctl = { path = "../synapse-opctl" }
 synapse-parity = { path = "../../bench/parity" }
+synapse-engine-cpu = { path = "../synapse-engine-cpu" }
 synapse-engine-owned = { path = "../synapse-engine-owned" }
 synapse-native-probe = { path = "../synapse-native-probe" }
 serde = { workspace = true }

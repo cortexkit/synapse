@@ -246,7 +246,9 @@ pub(crate) fn catalog_self_check_key(
     if entry.task == "read_page" {
         return page_read::self_check_key(state, entry, backend);
     }
-    let identity = if let Some(profile) = backend.profile.as_deref() {
+    let identity = if backend.engine == cpu_host::ENGINE {
+        cpu_host::identity()
+    } else if let Some(profile) = backend.profile.as_deref() {
         CatalogProfile::load(profile)
             .and_then(|profile| profile.owned_config(backend.execution.as_deref(), None))
             .map_err(|error| artifact_invalid_error(error.to_string()))?
@@ -267,7 +269,9 @@ pub(crate) fn catalog_self_check_key(
         }
         identity
     };
-    let fixture_revision = if let Some(profile) = backend.profile.as_deref() {
+    let fixture_revision = if backend.engine == cpu_host::ENGINE {
+        cpu_host::fixture_revision()
+    } else if let Some(profile) = backend.profile.as_deref() {
         synapse_certify::self_check::seal_digest(profile)
             .map_err(|error| artifact_invalid_error(error.to_string()))?
     } else {
@@ -424,6 +428,9 @@ fn owned_numerical_catalog_check(
     backend: &catalog::CatalogBackend,
 ) -> Result<(bool, f64, f64), WireOperationError> {
     catalog_call_fault(&model.model_id, "self_check")?;
+    if let EmbedBackend::Cpu(engine) = &model.backend {
+        return engine.self_check(&model.tokenizer);
+    }
     let EmbedBackend::Owned(engine) = &model.backend else {
         return Err(artifact_invalid_error(
             "catalog self-check requires an owned engine",

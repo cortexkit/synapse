@@ -37,17 +37,16 @@ mod package_tests;
 /// The compiled catalog document shipped with this release.
 pub(crate) const COMPILED_CATALOG_JSON: &str = include_str!("models.json");
 
-/// Every backend value a catalog entry may declare. `cpu`, `ort` and `llama`
-/// are deliberately absent: embedding and reranking serve only on owned
-/// accelerated lanes.
-pub(crate) const ALLOWED_BACKENDS: [&str; 4] = ["metal", "ane", "cuda", "vulkan"];
+/// Every backend value a catalog entry may declare.
+pub(crate) const ALLOWED_BACKENDS: [&str; 5] = ["metal", "ane", "cuda", "vulkan", "cpu"];
 
 /// Every engine value a catalog backend may name in this release.
-pub(crate) const ALLOWED_ENGINES: [&str; 4] = [
+pub(crate) const ALLOWED_ENGINES: [&str; 5] = [
     "owned-metal",
     "ane-direct-worker",
     "owned-cuda",
     "owned-vulkan",
+    "owned-cpu",
 ];
 
 /// Every file role. Qwen3-ASR source packages allow multiple model and config
@@ -156,6 +155,8 @@ pub(crate) struct CatalogFile {
     pub sha256: String,
     pub size_bytes: u64,
     pub backends: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<Upstream>,
 }
 
 /// One declared backend of an entry. The load-parameter fields are optional
@@ -165,6 +166,10 @@ pub(crate) struct CatalogFile {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CatalogBackend {
     pub backend: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preview: bool,
+    #[serde(default, skip_serializing_if = "DefaultSelection::is_normal")]
+    pub default_selection: DefaultSelection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -205,7 +210,26 @@ pub(crate) struct CatalogBackend {
     pub fingerprint: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DefaultSelection {
+    #[default]
+    Normal,
+    Never,
+    Fallback,
+}
+
+impl DefaultSelection {
+    fn is_normal(&self) -> bool {
+        *self == Self::Normal
+    }
+}
+
 impl CatalogBackend {
+    pub(crate) fn visible(&self, entry: &CatalogEntry, include_preview: bool) -> bool {
+        include_preview || !(entry.preview || self.preview)
+    }
+
     pub(crate) fn selector(&self) -> std::borrow::Cow<'_, str> {
         match &self.variant {
             Some(variant) => format!("{}-{variant}", self.backend).into(),
@@ -477,8 +501,9 @@ impl Catalog {
         }
         self.models.iter().find_map(|entry| {
             let selector = id.strip_prefix(&entry.id)?.strip_prefix('-')?;
-            (ALLOWED_BACKENDS.contains(&selector) || entry.backend(selector).is_some())
-                .then_some((entry, Some(selector)))
+            ((selector != "cpu" && ALLOWED_BACKENDS.contains(&selector))
+                || entry.backend(selector).is_some())
+            .then_some((entry, Some(selector)))
         })
     }
 
@@ -519,8 +544,8 @@ impl CatalogEntry {
         rows.into_iter()
     }
 
-    /// The lowercase hex sha256 of the JCS serialization of
-    /// `{files: [{path, sha256, size_bytes}], upstream}` in manifest file order.
+    /// The lowercase hex SHA-256 of the canonical JSON serialization of
+    /// `{files: [{path, sha256, size_bytes, upstream?}], upstream}` in manifest file order.
     /// Roles and backend membership describe usage, not the installed bytes.
     pub(crate) fn manifest_digest(&self) -> String {
         self.manifest_digest
@@ -532,11 +557,17 @@ impl CatalogEntry {
     fn compute_manifest_digest(&self) -> String {
         let manifest = serde_json::json!({
             "upstream": &self.upstream,
-            "files": self.files.iter().map(|file| serde_json::json!({
-                "path": file.path,
-                "sha256": file.sha256,
-                "size_bytes": file.size_bytes,
-            })).collect::<Vec<_>>(),
+            "files": self.files.iter().map(|file| {
+                let mut member = serde_json::json!({
+                    "path": file.path,
+                    "sha256": file.sha256,
+                    "size_bytes": file.size_bytes,
+                });
+                if let Some(upstream) = &file.upstream {
+                    member["upstream"] = serde_json::json!(upstream);
+                }
+                member
+            }).collect::<Vec<_>>(),
         });
         let canonical = jcs(&manifest)
             .expect("catalog manifests hold only strings, integers, and arrays/objects of them");
@@ -724,6 +755,26 @@ pub(crate) fn validate_schema(catalog: &Catalog) -> Result<(), CatalogError> {
     Ok(())
 }
 
+fn validate_upstream(id: &str, upstream: &Upstream) -> Result<(), CatalogError> {
+    let repo_ok = upstream
+        .hf_repo
+        .split_once('/')
+        .is_some_and(|(owner, name)| !owner.is_empty() && !name.is_empty() && !name.contains('/'));
+    if !repo_ok {
+        return Err(CatalogError::InvalidRepo {
+            id: id.into(),
+            hf_repo: upstream.hf_repo.clone(),
+        });
+    }
+    if !is_lower_hex(&upstream.revision, 40) {
+        return Err(CatalogError::InvalidRevision {
+            id: id.into(),
+            revision: upstream.revision.clone(),
+        });
+    }
+    Ok(())
+}
+
 fn validate_entry(entry: &CatalogEntry) -> Result<(), CatalogError> {
     if entry.suited_for.as_ref().is_some_and(Vec::is_empty) {
         return Err(CatalogError::Malformed(format!(
@@ -749,23 +800,7 @@ fn validate_entry(entry: &CatalogEntry) -> Result<(), CatalogError> {
     {
         return Err(CatalogError::RerankWordInEmbedEntry { id });
     }
-    let repo_ok = entry
-        .upstream
-        .hf_repo
-        .split_once('/')
-        .is_some_and(|(owner, name)| !owner.is_empty() && !name.is_empty() && !name.contains('/'));
-    if !repo_ok {
-        return Err(CatalogError::InvalidRepo {
-            id,
-            hf_repo: entry.upstream.hf_repo.clone(),
-        });
-    }
-    if !is_lower_hex(&entry.upstream.revision, 40) {
-        return Err(CatalogError::InvalidRevision {
-            id,
-            revision: entry.upstream.revision.clone(),
-        });
-    }
+    validate_upstream(&id, &entry.upstream)?;
 
     let mut lanes = BTreeSet::new();
     let mut declared = BTreeMap::<&str, (usize, usize)>::new();
@@ -800,6 +835,9 @@ fn validate_entry(entry: &CatalogEntry) -> Result<(), CatalogError> {
 
     let mut paths = BTreeSet::new();
     for file in &entry.files {
+        if let Some(upstream) = &file.upstream {
+            validate_upstream(&id, upstream)?;
+        }
         if entry.task == "read_page" && (!file.path.ends_with(".gguf") || file.size_bytes == 0) {
             return Err(CatalogError::Malformed(format!(
                 "expected a GGUF page reading asset for {id}"
@@ -899,10 +937,9 @@ fn validate_entry(entry: &CatalogEntry) -> Result<(), CatalogError> {
     }
     match (&entry.self_check, entry.backends.is_empty()) {
         (None, false)
-            if entry
-                .backends
-                .iter()
-                .all(|backend| backend.profile.is_some()) =>
+            if entry.backends.iter().all(|backend| {
+                backend.profile.is_some() || backend.engine == crate::cpu_host::ENGINE
+            }) =>
         {
             Ok(())
         }
@@ -1010,6 +1047,26 @@ fn validate_profile_files(entry: &CatalogEntry) -> Result<(), CatalogError> {
 }
 
 fn validate_backend(id: &str, task: &str, row: &CatalogBackend) -> Result<(), CatalogError> {
+    if (row.backend == "cpu" || row.engine == crate::cpu_host::ENGINE)
+        && (row.backend != "cpu"
+            || row.engine != crate::cpu_host::ENGINE
+            || task != "embed"
+            || row.family.as_deref() != Some("gte-modernbert")
+            || row.dtype.as_deref() != Some("f32")
+            || row.execution.as_deref() != Some("explicit")
+            || row.variant.is_some()
+            || row.profile.is_some()
+            || row.asr.is_some()
+            || row.pooling.as_deref() != Some("mean")
+            || row.normalize != Some(true)
+            || row.dims != Some(384)
+            || row.max_tokens != Some(8192))
+    {
+        return Err(CatalogError::Malformed(format!(
+            "invalid processor embedding lane {id}/{}",
+            row.backend
+        )));
+    }
     if task == "read_page" {
         if row.engine != "llama.cpp"
             || !matches!(row.backend.as_str(), "metal" | "vulkan")
@@ -1388,7 +1445,71 @@ const FROZEN_MAX_TOKENS: u64 = 8192;
 
 /// What this release ships. Changing any value here is a release decision
 /// that needs new evidence records for the affected backends.
-const FROZEN_ENTRIES: [FrozenEntry; 6] = [
+const FROZEN_ENTRIES: [FrozenEntry; 7] = [
+    FrozenEntry {
+        id: "bekko-embedding-a25m",
+        hf_repo: "hotchpotch/bekko-embedding-v1-a25m",
+        revision: "44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c",
+        default_for_task: false,
+        backends: &[
+            FrozenBackend {
+                backend: "metal",
+                engine: "owned-metal",
+                profile: Some("bekko-embedding-a25m.owned-metal"),
+                family: "gte-modernbert",
+                dtype: "f16",
+                execution: "explicit",
+                attention_units: Some(FROZEN_ATTENTION_UNITS),
+                max_tokens: Some(FROZEN_MAX_TOKENS),
+                max_duration_ms: None,
+                pooling: Some("mean"),
+                normalize: Some(true),
+                dims: Some(384),
+            },
+            FrozenBackend {
+                backend: "cuda",
+                engine: "owned-cuda",
+                profile: Some("bekko-embedding-a25m.owned-cuda"),
+                family: "gte-modernbert",
+                dtype: "f16",
+                execution: "explicit",
+                attention_units: Some(FROZEN_ATTENTION_UNITS),
+                max_tokens: Some(FROZEN_MAX_TOKENS),
+                max_duration_ms: None,
+                pooling: Some("mean"),
+                normalize: Some(true),
+                dims: Some(384),
+            },
+            FrozenBackend {
+                backend: "vulkan",
+                engine: "owned-vulkan",
+                profile: Some("bekko-embedding-a25m.owned-vulkan"),
+                family: "gte-modernbert",
+                dtype: "f16",
+                execution: "explicit",
+                attention_units: Some(FROZEN_ATTENTION_UNITS),
+                max_tokens: Some(FROZEN_MAX_TOKENS),
+                max_duration_ms: None,
+                pooling: Some("mean"),
+                normalize: Some(true),
+                dims: Some(384),
+            },
+            FrozenBackend {
+                backend: "cpu",
+                engine: "owned-cpu",
+                profile: None,
+                family: "gte-modernbert",
+                dtype: "f32",
+                execution: "explicit",
+                attention_units: Some(FROZEN_ATTENTION_UNITS),
+                max_tokens: Some(FROZEN_MAX_TOKENS),
+                max_duration_ms: None,
+                pooling: Some("mean"),
+                normalize: Some(true),
+                dims: Some(384),
+            },
+        ],
+    },
     FrozenEntry {
         id: "gte-modernbert-base",
         hf_repo: "Alibaba-NLP/gte-modernbert-base",
@@ -2244,7 +2365,7 @@ mod tests {
 
     #[test]
     fn schema_rejects_backend_values_outside_the_allowed_set() {
-        for value in ["cpu", "llama", "ort", "Metal"] {
+        for value in ["llama", "ort", "Metal"] {
             let error = schema_error(|doc| embed(doc)["backends"][0]["backend"] = json!(value));
             assert!(
                 matches!(&error, CatalogError::UnknownBackend { backend, .. } if backend == value),
@@ -2767,7 +2888,7 @@ mod tests {
     }
 
     #[test]
-    fn compiled_catalog_declares_the_six_frozen_entries() {
+    fn compiled_catalog_declares_the_seven_frozen_entries() {
         let catalog = compiled_catalog().unwrap();
         let ids: Vec<&str> = catalog
             .models
@@ -2782,7 +2903,8 @@ mod tests {
                 "qwen3-embedding-0.6b",
                 "qwen3-reranker-0.6b",
                 "parakeet-tdt-0.6b-v3",
-                "qwen3-asr-1.7b"
+                "qwen3-asr-1.7b",
+                "bekko-embedding-a25m"
             ]
         );
         for (id, lanes) in [
@@ -2858,7 +2980,7 @@ mod tests {
                 .iter()
                 .map(|entry| entry.backends.len())
                 .sum::<usize>(),
-            23
+            27
         );
         for entry in &catalog.models {
             for backend in &entry.backends {
@@ -2909,6 +3031,26 @@ mod tests {
     fn existing_catalog_lane_ids_and_fingerprints_are_unchanged() {
         let catalog = compiled_catalog().unwrap();
         let pins = [
+            (
+                "bekko-embedding-a25m",
+                "cpu",
+                "721d12cee144da5944fd85db4a8613ec1fb3200b897f47f3a6a8e205e02b5c2c",
+            ),
+            (
+                "bekko-embedding-a25m",
+                "metal",
+                "85b0988a4ffc341deb87b5a4449bda95f52b7440df357dfdd6523b77b23a4fa5",
+            ),
+            (
+                "bekko-embedding-a25m",
+                "cuda",
+                "56b878feebe43c882885225d21b61597511f5da275d36146ac4cc64e6de25bda",
+            ),
+            (
+                "bekko-embedding-a25m",
+                "vulkan",
+                "a406b1468f256d960ff1a81382245818db03441cffee171b05fa3235e8911085",
+            ),
             // This catalog lane's fingerprint changed on purpose: it opts in to
             // f16 weight projections, recorded in its engine identity as
             // projection_dtype = f16 and graph revision 5. It was
@@ -3304,6 +3446,7 @@ mod tests {
         assert!(catalog.is_reserved_id("qwen3-reranker-0.6b-metal"));
         assert!(!catalog.is_reserved_id("gte-modernbert-base-f16"));
         assert!(!catalog.is_reserved_id("gte-modernbert-base-cpu"));
+        assert!(catalog.is_reserved_id("bekko-embedding-a25m-cpu"));
         assert!(!catalog.is_reserved_id("minilm"));
         assert_eq!(
             lane_id("qwen3-embedding-0.6b", "metal"),

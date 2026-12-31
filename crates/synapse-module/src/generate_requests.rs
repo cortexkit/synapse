@@ -212,7 +212,7 @@ async fn execute_generate(
         EmbedBackend::TestDeterministic(_) => Err(artifact_invalid_error(
             "test-deterministic does not generate",
         )),
-        EmbedBackend::Owned(_) => Err(WireOperationError::from_stable(
+        EmbedBackend::Owned(_) | EmbedBackend::Cpu(_) => Err(WireOperationError::from_stable(
             StableError::artifact_invalid(),
             format!(
                 "model '{}' does not support the legacy microllm.oneshot path",

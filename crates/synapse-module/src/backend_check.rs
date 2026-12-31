@@ -77,7 +77,7 @@ pub fn check_backend(arguments: &[OsString], output: &mut impl Write) -> anyhow:
 pub(super) fn sibling_backend_statuses(
     directory: &Path,
     deadline: Option<Instant>,
-) -> [BackendStatus; 4] {
+) -> [BackendStatus; 5] {
     let (runnable, refusals) =
         detect_backends(|engine| sibling_worker(directory, engine), deadline);
     backend_statuses(
@@ -88,17 +88,18 @@ pub(super) fn sibling_backend_statuses(
     )
 }
 
-fn backend_statuses(
+pub(super) fn backend_statuses(
     runnable: &BTreeSet<String>,
     refusals: &BTreeMap<String, BackendRefusal>,
     platform: Platform,
     os_arch: &str,
-) -> [BackendStatus; 4] {
+) -> [BackendStatus; 5] {
     [
         ("metal", "owned-metal"),
         ("ane", "ane-direct-worker"),
         ("cuda", CUDA_WORKER_ENGINE),
         ("vulkan", "owned-vulkan"),
+        ("cpu", crate::cpu_host::ENGINE),
     ]
     .map(|(backend, engine)| {
         let refusal = backend_reason(runnable, refusals, backend, platform);
@@ -111,12 +112,14 @@ fn backend_statuses(
                 .as_ref()
                 .and_then(|refusal| refusal.worker_code.clone()),
             details: refusal.map_or_else(String::new, |refusal| refusal.details),
-            experimental: runnable && !lane_certification::is_certified(engine, os_arch),
+            experimental: runnable
+                && backend != "cpu"
+                && !lane_certification::is_certified(engine, os_arch),
         }
     })
 }
 
-fn write_backend_report(
+pub(super) fn write_backend_report(
     backends: &[BackendStatus],
     json: bool,
     output: &mut impl Write,
@@ -140,11 +143,12 @@ fn write_backend_report(
             serde_json::json!({"usable": usable, "backends": backends})
         )?;
     } else if usable {
-        let mut runnable = backends.iter().filter(|row| row.runnable);
+        let runnable = backends.iter().filter(|row| row.runnable);
         for row in runnable.clone() {
             writeln!(output, "{}", row.backend)?;
         }
-        if runnable.all(|row| row.experimental) {
+        let mut accelerated = runnable.filter(|row| row.backend != "cpu").peekable();
+        if accelerated.peek().is_some() && accelerated.all(|row| row.experimental) {
             writeln!(output, "experimental: not tested on this hardware")?;
         }
     } else {
@@ -391,6 +395,10 @@ pub(super) fn backend_reason(
     backend: &str,
     platform: Platform,
 ) -> Option<BackendRefusal> {
+    if backend == "cpu" {
+        return (!cfg!(any(target_arch = "x86_64", target_arch = "aarch64")))
+            .then(|| "not_supported_on_platform".into());
+    }
     let macos = platform == Platform::MacOs;
     let reason = if macos && matches!(backend, "cuda" | "vulkan") {
         "not_supported_on_platform"
@@ -413,16 +421,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn backend_check_reports_experimental_only_when_all_runnable_lanes_are_experimental() {
+    fn backend_check_reports_experimental_only_when_all_runnable_accelerators_are_experimental() {
         let runnable = BTreeSet::from(["vulkan".into()]);
         let reasons = BTreeMap::from([("cuda".into(), "probe_failed".into())]);
         for (os_arch, expected, experimental) in [
             (
                 "windows-arm64",
-                "vulkan\nexperimental: not tested on this hardware\n",
+                "vulkan\ncpu\nexperimental: not tested on this hardware\n",
                 true,
             ),
-            ("windows-x64", "vulkan\n", false),
+            ("windows-x64", "vulkan\ncpu\n", false),
         ] {
             let statuses = backend_statuses(&runnable, &reasons, Platform::Windows, os_arch);
             let mut plain = Vec::new();
@@ -437,7 +445,7 @@ mod tests {
             let report: Value = serde_json::from_slice(&json).unwrap();
             assert_eq!(report["usable"], true);
             let rows = report["backends"].as_array().unwrap();
-            assert_eq!(rows.len(), 4);
+            assert_eq!(rows.len(), 5);
             for row in rows {
                 let expected =
                     (experimental && row["backend"] == "vulkan").then_some(Value::Bool(true));
@@ -457,7 +465,7 @@ mod tests {
         );
         let mut plain = Vec::new();
         assert_eq!(write_backend_report(&mixed, false, &mut plain).unwrap(), 0);
-        assert_eq!(String::from_utf8(plain).unwrap(), "metal\nvulkan\n");
+        assert_eq!(String::from_utf8(plain).unwrap(), "metal\nvulkan\ncpu\n");
 
         let unavailable = backend_statuses(
             &BTreeSet::new(),
@@ -468,8 +476,8 @@ mod tests {
         let mut plain = Vec::new();
         assert_eq!(
             write_backend_report(&unavailable, false, &mut plain).unwrap(),
-            1
+            0
         );
-        assert!(!String::from_utf8(plain).unwrap().contains("experimental:"));
+        assert_eq!(String::from_utf8(plain).unwrap(), "cpu\n");
     }
 }

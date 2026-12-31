@@ -76,7 +76,7 @@ fn worker_health_for_model(model: &EmbeddingModel) -> Option<worker_host::Worker
         EmbedBackend::DirectAne(_) => None,
         #[cfg(feature = "test-support")]
         EmbedBackend::TestDeterministic(_) => None,
-        EmbedBackend::Owned(_) => None,
+        EmbedBackend::Owned(_) | EmbedBackend::Cpu(_) => None,
     }
 }
 

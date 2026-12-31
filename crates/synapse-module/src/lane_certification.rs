@@ -46,7 +46,9 @@ impl CertifiedLanes {
     }
 
     pub(super) fn project(&self, engine: &str, row: &mut Value) {
-        if !self.contains(engine) {
+        // The processor engine is verified by the portable release build,
+        // not an entry in the graphics hardware registry.
+        if engine != crate::cpu_host::ENGINE && !self.contains(engine) {
             row["experimental"] = Value::Bool(true);
         }
     }

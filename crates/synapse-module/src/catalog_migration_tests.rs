@@ -60,6 +60,7 @@ impl Fixture {
                     sha256,
                     size_bytes: bytes.len() as u64,
                     backends: backends.into_iter().map(str::to_string).collect(),
+                    upstream: None,
                 });
             }
             let old = sha256_hex(

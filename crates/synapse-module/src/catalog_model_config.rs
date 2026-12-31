@@ -1152,7 +1152,7 @@ fn family_tokenizer_max_tokens(max_tokens: usize, family: Option<OwnedFamily>) -
 pub(crate) fn catalog_tokenizer_config(
     backend: &catalog::CatalogBackend,
 ) -> Result<TokenizerConfig, WireOperationError> {
-    let max_tokens = if backend.profile.is_some() {
+    let max_tokens = if backend.profile.is_some() || backend.engine == cpu_host::ENGINE {
         usize::MAX
     } else {
         let family = OwnedFamily::parse(backend.family.as_deref().expect("validated family"))
@@ -1314,8 +1314,8 @@ pub(crate) fn default_artifact_format(engine_name: &str) -> String {
     match engine_name {
         #[cfg(feature = "test-support")]
         test_deterministic::NAME => test_deterministic::NAME.into(),
-        LLAMA_ENGINE => "gguf".to_string(),
-        // Every owned engine loads a converted safetensors profile package.
+        LLAMA_ENGINE | cpu_host::ENGINE => "gguf".to_string(),
+        // The accelerator engines load converted safetensors profile packages.
         "owned-metal" | "owned-cuda" | "owned-vulkan" | synapse_core::ANE_DIRECT_WORKER_ENGINE => {
             "safetensors-package".to_string()
         }
@@ -1363,6 +1363,7 @@ pub(crate) fn catalog_model_engine_identity(
             "f16",
             "cuda-kernel-v1",
         )),
+        cpu_host::ENGINE => Ok(cpu_host::identity()),
         other => Err(ModuleError::Config(format!(
             "unsupported engine '{other}' for catalog model"
         ))),
@@ -1477,6 +1478,9 @@ pub(crate) fn catalog_lane_spec(
     } else {
         format!("sha256:{}", "0".repeat(64))
     };
+    if backend.engine == cpu_host::ENGINE {
+        return cpu_host::lane_spec(state, entry, backend, sanitized_digest);
+    }
     catalog_native_lane_spec(state, entry, backend, sanitized_digest)
 }
 

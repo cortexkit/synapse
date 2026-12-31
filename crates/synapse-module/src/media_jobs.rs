@@ -357,6 +357,7 @@ fn maintain(state: &Arc<ModuleState>) {
         }
     }
     residency::sweep(state);
+    cpu_host::retire_idle(&state.runtime, Instant::now());
     ready::keep_loaded(state);
     clean_store_daily(state);
 }
@@ -673,9 +674,8 @@ fn guard_installed(
     if !catalog_installed(state, entry, &backend.backend).map_err(wire)? {
         let mut error = fault("model_not_installed", None);
         error.0["detail"]["download_op"] = json!("models.download");
-        if let Ok(job) = state
-            .store
-            .active_download_job(&catalog_request_digest(entry))
+        if let Ok(job) =
+            catalog_downloads::active_entry_download(state, entry, Some(&backend.backend))
         {
             error = error.because(if job.is_some() {
                 causes::model_downloading(entry.into())

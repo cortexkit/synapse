@@ -158,7 +158,15 @@ fn an_omitted_model_never_advises_a_download_this_machine_refuses() {
         assert!(installable.details.unwrap()["lane_id"].is_string());
 
         let nothing_runs = refusal(&[]);
-        assert_eq!(nothing_runs.code, "backend_unavailable");
+        if task == ModelTask::Embed {
+            assert_eq!(nothing_runs.code, "model_not_installed");
+            assert_eq!(
+                nothing_runs.details.as_ref().unwrap()["lane_id"],
+                "bekko-embedding-a25m-cpu"
+            );
+        } else {
+            assert_eq!(nothing_runs.code, "backend_unavailable");
+        }
         assert!(nothing_runs.details.unwrap()["catalog_id"].is_string());
         drop(state);
         fs::remove_dir_all(root).unwrap();

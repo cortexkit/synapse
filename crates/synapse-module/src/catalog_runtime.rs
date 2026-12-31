@@ -13,6 +13,7 @@ pub fn certification_catalog() -> synapse_certify::Result<synapse_certify::Catal
                 model
                     .backends
                     .iter()
+                    .filter(|backend| !backend.preview && backend.engine != cpu_host::ENGINE)
                     .map(|backend| synapse_certify::CatalogLane {
                         model: model.id.clone(),
                         backend: backend.backend.clone(),
@@ -46,6 +47,7 @@ pub(crate) fn recommended_batch_for_engine(
         // which clamps a batch to these limits; clients size their calls from
         // this advice and refuse a lane that advertises none.
         "owned-metal"
+        | cpu_host::ENGINE
         | CUDA_WORKER_ENGINE
         | "owned-vulkan"
         | synapse_core::ANE_DIRECT_WORKER_ENGINE => Some(RecommendedBatch {
@@ -108,6 +110,7 @@ fn text_model_row(state: &ModuleState, slot: ModelSlotSnapshot) -> Value {
         fingerprints: vec![spec.fingerprint],
     };
     let mut row = serde_json::to_value(entry).expect("catalog entry serializes");
+    row["task"] = json!(spec.task);
     state
         .runtime
         .certified_lanes
@@ -143,6 +146,7 @@ fn speech_model_row(state: &ModuleState, lane: &MediaLane<'_>) -> Value {
         warm_load_cost_hint_ms: None,
     };
     let mut row = serde_json::to_value(entry).expect("catalog entry serializes");
+    row["task"] = json!("transcribe");
     state
         .runtime
         .certified_lanes
@@ -177,7 +181,7 @@ fn models_list(state: &ModuleState, include_preview: bool) -> Result<Value, Wire
     for model in inventory(state, &installed, include_preview)? {
         let model_id = model.model_id();
         let preview = resolved_catalog_lane(&state.runtime, &model_id)
-            .is_some_and(|(entry, _)| entry.preview);
+            .is_some_and(|(entry, backend)| entry.preview || backend.preview);
         let (mut row, profile) = match model {
             InventoryModel::Text(slot) => {
                 let profile = slot
@@ -763,6 +767,7 @@ fn models_catalog_for(
             let runnable = entry
                 .backends
                 .iter()
+                .filter(|b| b.visible(entry, params.include_preview))
                 .filter(|b| {
                     catalog_lane_backend_reason(&state.runtime, entry, b, platform).is_none()
                 })
@@ -793,7 +798,11 @@ fn models_catalog_for(
                 .then(|| speech_backend_for(&state.runtime, entry, platform))
                 .flatten();
             let mut default_speed = None;
-            for b in &entry.backends {
+            for b in entry
+                .backends
+                .iter()
+                .filter(|b| b.visible(entry, params.include_preview))
+            {
                 let installed = installs.current(entry, &b.backend);
                 let check = if installed {
                     catalog_self_check_projection(state, entry, b)?
@@ -806,6 +815,9 @@ fn models_catalog_for(
                     .is_some_and(CatalogLaneRefusal::proves_no_usable_gpu);
                 let mut row = json!({"backend":b.backend,"lane_id":b.lane_id(&entry.id),"fingerprint":b.fingerprint,"runnable":refusal.is_none(),"reason":refusal.as_ref().map(|r| r.code),"installed":installed,"self_check":check});
                 b.project_variant(&mut row);
+                if b.preview {
+                    row["preview"] = json!(true);
+                }
                 if refusal.is_none() {
                     state.runtime.certified_lanes.project(&b.engine, &mut row);
                 }
@@ -841,7 +853,7 @@ fn models_catalog_for(
                 backends.push(row);
             }
             let download_bytes = entry.download_bytes(&runnable);
-            let mut row = json!({"id":entry.id,"task":entry.task,"name":entry.name,"publisher":entry.publisher,"description":entry.description,"default_for_task":entry.default_for_task,"upstream":entry.upstream,"manifest_digest":entry.manifest_digest(),"download_bytes":download_bytes,"install_state":install_state,"backends":backends});
+            let mut row = json!({"id":entry.id,"task":entry.task,"name":entry.name,"publisher":entry.publisher,"description":entry.description,"default_for_task":catalog_default::catalog_default_mark(state, entry, platform),"upstream":entry.upstream,"manifest_digest":entry.manifest_digest(),"download_bytes":download_bytes,"install_state":install_state,"backends":backends});
             if entry.preview {
                 row["preview"] = json!(true);
             }
@@ -871,11 +883,7 @@ fn models_catalog_for(
             if let Some(speed) = default_speed {
                 row["seconds_per_minute"] = json!(speed);
             }
-            if let Some(job) = state
-                .store
-                .active_download_job(&catalog_request_digest(entry))
-                .map_err(catalog_store_error)?
-            {
+            if let Some(job) = catalog_downloads::active_entry_download(state, entry, None)? {
                 row["download_job_id"] = json!(job.job_id);
             }
             rows.push(row);
@@ -914,6 +922,10 @@ pub(crate) fn catalog_lanes_needing_revalidation(
             continue;
         }
         for backend in &entry.backends {
+            // Processor weights are loaded and checked on first use, not at startup.
+            if backend.engine == cpu_host::ENGINE {
+                continue;
+            }
             if catalog_lane_backend_reason(
                 &state.runtime,
                 entry,

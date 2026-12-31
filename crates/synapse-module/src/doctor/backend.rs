@@ -12,7 +12,7 @@ use crate::{catalog_runtime::BackendFact, causes};
 const MISSING_WORKER_SUMMARY: &str =
     "The Local AI Engine's {worker} program is missing. Run `ck setup synapse` to put back its current release.";
 const MISSING_CUDA_WORKER_SUMMARY: &str =
-    "This computer has NVIDIA's driver, but the Local AI Engine's program for NVIDIA GPUs isn't installed. Run `ck setup synapse` to add it.";
+    "This computer has NVIDIA's driver, but the Local AI Engine's program for NVIDIA graphics cards isn't installed. Run `ck setup synapse` to add it.";
 
 fn shipped_workers() -> impl Iterator<Item = (&'static str, &'static str)> {
     // These are the archive-root programs in the release build matrix. The
@@ -66,7 +66,8 @@ pub(super) fn backend_findings(rows: &[BackendStatus]) -> Vec<Finding> {
     let mut findings = Vec::new();
     // A missing runtime matters only when nothing else can serve: an NVIDIA
     // computer without cuBLAS can still run models through Vulkan.
-    let any_runnable = rows.iter().any(|row| row.runnable);
+    let cards = || rows.iter().filter(|row| row.backend != "cpu");
+    let any_runnable = cards().any(|row| row.runnable);
     for row in rows {
         let add_cause = |finding: Finding| {
             let cause = row
@@ -85,9 +86,9 @@ pub(super) fn backend_findings(rows: &[BackendStatus]) -> Vec<Finding> {
         match row.reason {
             Some("runtime_missing") if !any_runnable => {
                 let summary = match row.backend {
-                    "cuda" => "The Local AI Engine can't use an NVIDIA GPU because NVIDIA's cuBLAS 13 libraries are missing. Run `ck setup synapse` to put them back.",
-                    "vulkan" => "The Local AI Engine can't use the GPU through Vulkan because the Vulkan loader is missing. Install the graphics driver's Vulkan support to run models on it.",
-                    _ => "The Local AI Engine can't use this computer's GPU because a runtime library is missing.",
+                    "cuda" => "The Local AI Engine can't use an NVIDIA graphics card because NVIDIA's cuBLAS 13 libraries are missing. Run `ck setup synapse` to put them back.",
+                    "vulkan" => "The Local AI Engine can't use the graphics card through Vulkan because the Vulkan loader is missing. Install the graphics driver's Vulkan support to run models on it.",
+                    _ => "The Local AI Engine can't use this computer's graphics card because a runtime library is missing.",
                 };
                 findings.push(add_cause(finding(
                     &format!("backend.runtime_missing.{}", row.backend),
@@ -115,7 +116,7 @@ pub(super) fn backend_findings(rows: &[BackendStatus]) -> Vec<Finding> {
             _ => {}
         }
     }
-    let no_gpu = rows.iter().all(|row| {
+    let no_gpu = cards().all(|row| {
         !row.runnable
             && (matches!(
                 row.reason,
@@ -135,8 +136,8 @@ pub(super) fn backend_findings(rows: &[BackendStatus]) -> Vec<Finding> {
         let finding = finding(
             "backend.no_supported_gpu",
             Severity::Info,
-            "This computer has no supported GPU, so the Local AI Engine serves no models here.",
-            rows.iter()
+            "This computer has no graphics card that the Local AI Engine can use. Search by meaning uses the processor. Better ordering of results, speech and page reading need a graphics card.",
+            cards()
                 .filter_map(|row| Some(code(row.backend, row.reason?)))
                 .collect(),
         );
@@ -157,7 +158,7 @@ fn probe_failed(backend: Option<&str>, details: &str) -> Finding {
             format!("backend.probe_failed.{backend}"),
             if details.is_empty() {
                 format!(
-                    "The Local AI Engine couldn't finish checking the {} GPU backend. Run `ck doctor` again.",
+                    "The Local AI Engine couldn't finish checking the graphics card through {}. Run `ck doctor` again.",
                     backend_label(backend)
                 )
             } else {
@@ -167,7 +168,7 @@ fn probe_failed(backend: Option<&str>, details: &str) -> Finding {
         ),
         None => (
             "backend.probe_failed".into(),
-            "The Local AI Engine couldn't finish checking the GPU in time. Run `ck doctor` again."
+            "The Local AI Engine couldn't finish checking the graphics card in time. Run `ck doctor` again."
                 .into(),
             vec![code("reason", "probe_failed")],
         ),

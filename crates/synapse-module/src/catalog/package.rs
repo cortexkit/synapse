@@ -256,6 +256,7 @@ mod tests {
                 sha256: digest.clone(),
                 size_bytes: 0,
                 backends: vec![backend.backend.clone()],
+                upstream: None,
             })
             .collect();
         (entry, backend)

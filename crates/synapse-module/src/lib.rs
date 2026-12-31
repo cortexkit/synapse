@@ -22,6 +22,7 @@ mod catalog_probe;
 #[cfg(test)]
 mod cause_baseline_tests;
 mod causes;
+mod cpu_host;
 mod diagnostics_findings;
 mod doctor;
 pub use doctor::run as run_doctor;
@@ -534,7 +535,7 @@ fn device_class_for_engine(engine: &str) -> Option<String> {
     match engine {
         "owned-metal" => Some("metal".to_string()),
         CUDA_WORKER_ENGINE | "cuda" => Some("cuda".to_string()),
-        LLAMA_ENGINE | LLAMA_WORKER_ENGINE => Some("cpu".to_string()),
+        "owned-cpu" | LLAMA_ENGINE | LLAMA_WORKER_ENGINE => Some("cpu".to_string()),
         _ => None,
     }
 }
@@ -569,6 +570,7 @@ fn execution_lane_for_engine(engine: &str) -> &'static str {
         synapse_core::ANE_DIRECT_WORKER_ENGINE => "ane-direct",
         CUDA_WORKER_ENGINE => "cuda",
         synapse_core::VULKAN_WORKER_ENGINE => "vulkan",
+        "owned-cpu" => "cpu",
         LLAMA_ENGINE | LLAMA_WORKER_ENGINE => "llama",
         _ => "unknown",
     }
@@ -581,6 +583,7 @@ enum EmbedBackend {
     #[cfg(unix)]
     DirectAne(Arc<worker_host::ane_residency::DirectAneEngine>),
     Owned(Arc<Mutex<OwnedMetalEmbedEngine>>),
+    Cpu(Arc<cpu_host::CpuHost>),
     Worker(Arc<Mutex<worker_host::WorkerEngine>>),
 }
 

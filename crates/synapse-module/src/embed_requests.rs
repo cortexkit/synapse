@@ -637,6 +637,14 @@ pub(crate) async fn execute_embedding_with_catalog_guard(
         permit_started,
     );
     let result = match &model.backend {
+        EmbedBackend::Cpu(engine) => {
+            if let Some(id) = fault_lane.as_deref() {
+                catalog_engine_fault(id, "serve").map_err(engine_error_to_wire)?;
+            }
+            engine
+                .embed(batch, class, deadline, (catalog_guard, _activity))
+                .await
+        }
         #[cfg(feature = "test-support")]
         EmbedBackend::TestDeterministic(engine) => {
             let engine = Arc::clone(engine);

@@ -545,6 +545,57 @@
           "fingerprint": "a5ff92fcdf7a5726c63c390995440f3caec528ef6b7029fcd653ada574b58f00"
         }
       ]
+    },
+    {
+      "id": "bekko-embedding-a25m",
+      "task": "embed",
+      "name": "Bekko Embedding A25M",
+      "publisher": "hotchpotch",
+      "description": "Text embeddings in 50 languages, with an 8192-token context and 384-dimensional vectors.",
+      "languages": ["af","ar","az","bg","bn","ca","cs","da","de","el","en","es","et","eu","fa","fi","fr","he","hi","hr","hu","id","it","ja","jv","ko","ky","lt","lv","mk","ms","nl","no","pl","pt","ro","ru","sk","sl","sq","sr","sv","sw","te","th","tl","tr","uk","vi","zh"],
+      "suited_for": ["text"],
+      "default_for_task": false,
+      "upstream": {
+        "hf_repo": "hotchpotch/bekko-embedding-v1-a25m",
+        "revision": "44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c"
+      },
+      "files": [
+        {"path": "model.safetensors", "role": "model", "sha256": "49a667898c1a314a29417c23da9a6539255aa7fa98ecedd0e8311e172a44c976", "size_bytes": 492945504, "backends": ["metal", "cuda", "vulkan"]},
+        {"path": "tokenizer.json", "role": "tokenizer", "sha256": "8bd47075711f75a143d1b78e01a41cc65c1c591b00d3cfeffc23db07adce1392", "size_bytes": 34363442, "backends": ["metal", "cuda", "vulkan", "cpu"]},
+        {
+          "path": "bekko-embedding-v1-a25m-Q8_0.gguf", "role": "model", "sha256": "f905325002c0ac60729f0abefaf5ea515a8e233f74fe07445ec2a613b5694795", "size_bytes": 137000384, "backends": ["cpu"],
+          "upstream": {"hf_repo": "hotchpotch/bekko-embedding-v1-a25m-GGUF", "revision": "e66a79ccc629ecce20a9c54c55bf3d5a8d7a4b13"}
+        }
+      ],
+      "backends": [
+        {
+          "backend": "metal", "engine": "owned-metal", "profile": "bekko-embedding-a25m.owned-metal",
+          "preview": true, "default_selection": "never",
+          "family": "gte-modernbert", "dtype": "f16", "execution": "explicit", "attention_units": 67108864,
+          "max_tokens": 8192, "pooling": "mean", "normalize": true, "dims": 384,
+          "fingerprint": "85b0988a4ffc341deb87b5a4449bda95f52b7440df357dfdd6523b77b23a4fa5"
+        },
+        {
+          "backend": "cuda", "engine": "owned-cuda", "profile": "bekko-embedding-a25m.owned-cuda",
+          "preview": true, "default_selection": "never",
+          "family": "gte-modernbert", "dtype": "f16", "execution": "explicit", "attention_units": 67108864,
+          "max_tokens": 8192, "pooling": "mean", "normalize": true, "dims": 384,
+          "fingerprint": "56b878feebe43c882885225d21b61597511f5da275d36146ac4cc64e6de25bda"
+        },
+        {
+          "backend": "vulkan", "engine": "owned-vulkan", "profile": "bekko-embedding-a25m.owned-vulkan",
+          "preview": true, "default_selection": "never",
+          "family": "gte-modernbert", "dtype": "f16", "execution": "explicit", "attention_units": 67108864,
+          "max_tokens": 8192, "pooling": "mean", "normalize": true, "dims": 384,
+          "fingerprint": "a406b1468f256d960ff1a81382245818db03441cffee171b05fa3235e8911085"
+        },
+        {
+          "backend": "cpu", "engine": "owned-cpu", "default_selection": "fallback",
+          "family": "gte-modernbert", "dtype": "f32", "execution": "explicit", "attention_units": 67108864,
+          "max_tokens": 8192, "pooling": "mean", "normalize": true, "dims": 384,
+          "fingerprint": "721d12cee144da5944fd85db4a8613ec1fb3200b897f47f3a6a8e205e02b5c2c"
+        }
+      ]
     }
   ]
 }

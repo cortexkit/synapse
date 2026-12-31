@@ -145,6 +145,9 @@ fn manifest_profiles_and_catalog_profile_fingerprints_match_their_pins() {
         .filter(|e| matches!(e["task"].as_str(), Some("embed" | "rerank")))
     {
         for backend in entry["backends"].as_array().unwrap() {
+            if backend["preview"] == true {
+                continue;
+            }
             let Some(id) = backend["profile"].as_str() else {
                 continue;
             };

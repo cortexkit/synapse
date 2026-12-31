@@ -239,7 +239,8 @@ pub(crate) async fn lane_execution_guards(
         Some(held) => LaneServingGuard::Exclusive(held),
         None => acquire_lane_serving(runtime, &model.model_id, deadline).await?,
     };
-    let one_at_a_time = catalog_lane || model.task == ModelTask::Generate;
+    let one_at_a_time = (catalog_lane || model.task == ModelTask::Generate)
+        && !matches!(model.backend, EmbedBackend::Cpu(_));
     let execution = if one_at_a_time && !is_direct_ane(model) {
         Some(acquire_lane_execution(runtime, &model.model_id, class, deadline).await?)
     } else {
@@ -249,15 +250,17 @@ pub(crate) async fn lane_execution_guards(
 }
 
 /// Direct-ANE takes its permit per inference exchange, after the worker
-/// stream, so a request waiting behind a shape compile holds none. Every
-/// other engine takes it here, before the engine call.
+/// stream, so a request waiting behind a shape compile holds none. The
+/// processor host keeps its own permits. Other engines take one here.
 pub(crate) async fn upfront_execution_permit(
     runtime: &RuntimeState,
     model: &EmbeddingModel,
     class: QueueClass,
     deadline: Option<tokio::time::Instant>,
 ) -> Result<Option<InlineExecutionPermit>, WireOperationError> {
-    if is_direct_ane(model) {
+    // The processor host has one independent permit per dedicated thread.
+    // A shared accelerator permit would let bulk inference block a query.
+    if is_direct_ane(model) || matches!(model.backend, EmbedBackend::Cpu(_)) {
         Ok(None)
     } else {
         acquire_execution_permit(runtime, class, deadline)

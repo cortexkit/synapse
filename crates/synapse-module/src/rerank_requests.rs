@@ -353,6 +353,7 @@ pub(crate) async fn execute_rerank_with_catalog_guard(
     let fault_lane = catalog_lane.then(|| model.model_id.clone());
     let permit = upfront_execution_permit(runtime, model, class, deadline).await?;
     let result = match &model.backend {
+        EmbedBackend::Cpu(_) => Err(artifact_invalid_error("processor engine only embeds text")),
         #[cfg(feature = "test-support")]
         EmbedBackend::TestDeterministic(engine) => {
             let _permit = permit;

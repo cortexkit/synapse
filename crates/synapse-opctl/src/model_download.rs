@@ -18,12 +18,14 @@ pub(super) async fn run(
     consumer: &SubcConsumer,
     identity: &BindIdentity,
     catalog_id: &str,
+    backend: Option<&str>,
     raw_json: bool,
 ) -> Result<()> {
     let download = async {
         let mut last_progress = String::new();
         let (output, outcome) = download_and_watch(
             catalog_id,
+            backend,
             async |method, params| call(consumer, identity, method, params).await,
             POLL_INTERVAL,
             |line| {
@@ -70,8 +72,9 @@ pub(super) async fn run(
         biased;
         signal = tokio::signal::ctrl_c() => {
             signal.context("listen for Ctrl-C")?;
+            let backend = backend.map(|backend| format!(" --backend {backend}")).unwrap_or_default();
             bail!("stopped watching {catalog_id}. An accepted download continues in the background. \
-                   Run `ck synapse models download {catalog_id}` again to resume watching, \
+                   Run `ck synapse models download {catalog_id}{backend}` again to resume watching, \
                    or `ck synapse models cancel {catalog_id}` to stop the download.");
         }
         result = download => result,
@@ -88,6 +91,7 @@ enum Outcome {
 
 async fn download_and_watch(
     catalog_id: &str,
+    backend: Option<&str>,
     mut request: impl AsyncFnMut(&'static str, Value) -> Result<CommandOutput>,
     interval: Duration,
     mut progress: impl FnMut(String),
@@ -95,7 +99,10 @@ async fn download_and_watch(
     // Let Synapse derive the key from the catalog ID and manifest. Asking again
     // attaches to an active job, continues what an ended one left, or checks
     // the files if the model is installed.
-    let params = json!({ "catalog_id": catalog_id });
+    let mut params = json!({ "catalog_id": catalog_id });
+    if let Some(backend) = backend {
+        params["backend"] = json!(backend);
+    }
     let mut output = request("models.download", params.clone()).await?;
     loop {
         let watched = watch(output, &mut request, interval, &mut progress).await;
@@ -249,7 +256,7 @@ mod tests {
         let mut progress = Vec::new();
 
         let (output, outcome) =
-            download_and_watch(catalog_id, &mut request, Duration::ZERO, |line| {
+            download_and_watch(catalog_id, None, &mut request, Duration::ZERO, |line| {
                 progress.push(line)
             })
             .await
@@ -266,7 +273,7 @@ mod tests {
         );
 
         let (output, outcome) =
-            download_and_watch(catalog_id, &mut request, Duration::ZERO, |_| {
+            download_and_watch(catalog_id, None, &mut request, Duration::ZERO, |_| {
                 panic!("committed replay should not emit progress")
             })
             .await
@@ -302,10 +309,17 @@ mod tests {
         let mut waits = 0;
         let (output, outcome) = download_and_watch(
             "gte-modernbert-base",
-            async |method, _| {
+            Some("metal"),
+            async |method, params| {
                 let (expected, reply): (_, Result<Value>) =
                     replies.next().expect("unexpected extra call");
                 assert_eq!(method, expected);
+                if method == "models.download" {
+                    assert_eq!(
+                        params,
+                        json!({"catalog_id":"gte-modernbert-base","backend":"metal"})
+                    );
+                }
                 reply.map(|reply| CommandOutput::one(json!({ "result": reply })))
             },
             Duration::ZERO,
@@ -323,6 +337,7 @@ mod tests {
     async fn an_engine_that_does_not_run_at_all_is_an_error_at_once() {
         let error = download_and_watch(
             "gte-modernbert-base",
+            None,
             async |_, _| Err(EngineAway("not reachable".into()).into()),
             Duration::ZERO,
             |_| panic!("no progress without an answer"),

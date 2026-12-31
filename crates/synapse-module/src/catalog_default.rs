@@ -1,4 +1,5 @@
 use super::*;
+use catalog::DefaultSelection;
 
 #[cfg(test)]
 #[path = "catalog_default_tests.rs"]
@@ -15,15 +16,53 @@ fn task_entries(
         .release_catalog
         .models
         .iter()
-        .filter(move |entry| {
-            // These models are opt-in even after they leave preview. Never
-            // change an unnamed request's vector space or ranking model.
-            entry.task == task.as_str()
-                && !matches!(
-                    entry.id.as_str(),
-                    "bekko-embedding-a25m" | "mmbert-reranker-base"
-                )
+        .filter(move |entry| entry.task == task.as_str())
+}
+
+fn default_lanes(state: &ModuleState, task: ModelTask) -> impl Iterator<Item = Lane<'_>> {
+    let entries = task_entries(state, task);
+    let lanes = entries
+        .clone()
+        .filter(|entry| entry.default_for_task)
+        .chain(entries.filter(|entry| !entry.default_for_task))
+        .flat_map(|entry| {
+            entry
+                .backends_in_preference_order()
+                .map(move |row| (entry, row))
+        });
+    let fallback = task_entries(state, task)
+        .flat_map(|entry| {
+            entry
+                .backends_in_preference_order()
+                .map(move |row| (entry, row))
         })
+        .filter(|(_, row)| row.default_selection == DefaultSelection::Fallback);
+    lanes
+        .filter(|(_, row)| row.default_selection == DefaultSelection::Normal)
+        .chain(fallback)
+}
+
+pub(super) fn catalog_default_mark(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    platform: synapse_core::Platform,
+) -> bool {
+    if entry.default_for_task {
+        return true;
+    }
+    if !entry
+        .backends
+        .iter()
+        .any(|b| b.default_selection == DefaultSelection::Fallback)
+    {
+        return false;
+    }
+    default_lanes(state, ModelTask::Embed)
+        .find(|(e, b)| {
+            b.visible(e, false)
+                && catalog_lane_backend_reason(&state.runtime, e, b, platform).is_none()
+        })
+        .is_some_and(|(first, _)| first.id == entry.id)
 }
 
 /// Whether this computer can serve the lane. A usable backend isn't enough: a
@@ -93,7 +132,7 @@ pub(super) fn select_requested<'a>(
     match requested {
         Some(id) => select_named(state, id, task, required, target),
         None => select(state, task, required, target, |entry, backend| {
-            catalog_installed(state, entry, backend)
+            catalog_installed(state, entry, &backend.backend)
         })?
         .ok_or_else(|| missing_default(state, task)),
     }
@@ -105,23 +144,22 @@ fn select<'a>(
     task: ModelTask,
     required: Option<&str>,
     target: Option<&str>,
-    installed: impl Fn(&catalog::CatalogEntry, &str) -> Result<bool, WireOperationError>,
+    installed: impl Fn(
+        &catalog::CatalogEntry,
+        &catalog::CatalogBackend,
+    ) -> Result<bool, WireOperationError>,
 ) -> Result<Option<Lane<'a>>, WireOperationError> {
     if task == ModelTask::Generate {
         return Ok(None);
     }
     let fingerprint = required.or(target);
     if !required.zip(target).is_some_and(|(r, t)| r != t) {
-        let entries = task_entries(state, task);
-        let preferred = entries.clone().filter(|entry| entry.default_for_task);
-        for entry in preferred.chain(entries.filter(|entry| !entry.default_for_task)) {
-            for backend in entry.backends_in_preference_order() {
-                if fingerprint.is_none_or(|f| f == backend.fingerprint)
-                    && runnable(state, entry, backend)
-                    && installed(entry, &backend.backend)?
-                {
-                    return Ok(Some((entry, backend)));
-                }
+        for (entry, backend) in default_lanes(state, task) {
+            if fingerprint.is_none_or(|f| f == backend.fingerprint)
+                && runnable(state, entry, backend)
+                && installed(entry, backend)?
+            {
+                return Ok(Some((entry, backend)));
             }
         }
     }
@@ -144,13 +182,10 @@ fn missing_default(state: &ModuleState, task: ModelTask) -> WireOperationError {
         return crate::catalog_runtime::catalog_unknown_error(task.as_str())
             .because(causes::no_model_for_task(task));
     };
-    for entry in std::iter::once(default).chain(entries.filter(|e| !e.default_for_task)) {
-        if let Some(backend) = entry
-            .backends_in_preference_order()
-            .find(|b| runnable(state, entry, b))
-        {
-            return missing_install_for_request(state, entry, Some(backend), Some(task));
-        }
+    if let Some((entry, backend)) =
+        default_lanes(state, task).find(|(entry, backend)| runnable(state, entry, backend))
+    {
+        return missing_install_for_request(state, entry, Some(backend), Some(task));
     }
     catalog_backend_unavailable(state, default, None)
 }
@@ -230,12 +265,13 @@ fn missing_install_for_request(
     backend: Option<&catalog::CatalogBackend>,
     default_task: Option<ModelTask>,
 ) -> WireOperationError {
-    let job = match state
-        .store
-        .active_download_job(&catalog_request_digest(entry))
-    {
+    let job = match catalog_downloads::active_entry_download(
+        state,
+        entry,
+        backend.map(|b| b.backend.as_str()),
+    ) {
         Ok(job) => job,
-        Err(error) => return catalog_store_error(error),
+        Err(error) => return error,
     };
     let cause = match default_task {
         _ if job.is_some() => Some(causes::model_downloading(entry.into())),
@@ -258,7 +294,8 @@ pub(super) fn mark_list_defaults(
 ) -> Result<(), WireOperationError> {
     for task in [ModelTask::Embed, ModelTask::Rerank, ModelTask::ReadPage] {
         let lane = select(state, task, None, None, |entry, backend| {
-            Ok((include_preview || !entry.preview) && installed.current(entry, backend))
+            Ok(backend.visible(entry, include_preview)
+                && installed.current(entry, &backend.backend))
         })?;
         if let Some((entry, backend)) = lane {
             let lane = backend.lane_id(&entry.id);

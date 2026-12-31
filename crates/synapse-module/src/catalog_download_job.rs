@@ -184,10 +184,15 @@ async fn run_catalog_download(
     Ok(())
 }
 
-fn plan_files(state: &ModuleState, entry: &catalog::CatalogEntry) -> Plan {
-    let runnable = runnable_download_backends(state, entry)
-        .map(|b| b.backend.as_str())
-        .collect::<BTreeSet<_>>();
+fn plan_files(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    selected: Option<&[Value]>,
+) -> Plan {
+    let runnable = selected.map_or_else(
+        || catalog_downloads::download_backends(state, entry, None).unwrap_or_default(),
+        |selected| selected.iter().filter_map(Value::as_str).collect(),
+    );
     let mut installs = Vec::new();
     let mut files = Vec::new();
     let mut planned = BTreeSet::new();
@@ -197,7 +202,7 @@ fn plan_files(state: &ModuleState, entry: &catalog::CatalogEntry) -> Plan {
             .map(|(_, file)| {
                 if planned.insert(file.sha256.clone()) {
                     files.push(PlannedFile {
-                        upstream: entry.upstream.clone(),
+                        upstream: file.upstream.as_ref().unwrap_or(&entry.upstream).clone(),
                         file: file.clone(),
                         counted: false,
                     });
@@ -231,7 +236,7 @@ pub(super) fn download_files_are_cached(
     state: &ModuleState,
     entry: &catalog::CatalogEntry,
 ) -> std::io::Result<bool> {
-    let plan = plan_files(state, entry);
+    let plan = plan_files(state, entry, None);
     if plan.installs.is_empty() {
         return Ok(false);
     }
@@ -271,7 +276,11 @@ fn plan_download(
     if !download_active(state, &record.job_id)? {
         return Ok(None);
     }
-    let mut plan = plan_files(state, entry);
+    let selected = record
+        .params_json
+        .as_ref()
+        .and_then(|params| params["backends"].as_array());
+    let mut plan = plan_files(state, entry, selected.map(Vec::as_slice));
     let mut total = 0u64;
     let mut missing = 0u64;
     for planned in &mut plan.files {
@@ -676,7 +685,22 @@ fn job_files(state: &ModuleState, record: &JobRecord) -> BTreeSet<String> {
     let Some(entry) = job_entry(state, record) else {
         return BTreeSet::new();
     };
-    entry.files.iter().map(|file| file.sha256.clone()).collect()
+    let selected = record
+        .params_json
+        .as_ref()
+        .and_then(|params| params["backends"].as_array());
+    entry
+        .files
+        .iter()
+        .filter(|file| {
+            selected.is_none_or(|rows| {
+                file.backends
+                    .iter()
+                    .any(|backend| rows.iter().any(|row| row == backend))
+            })
+        })
+        .map(|file| file.sha256.clone())
+        .collect()
 }
 
 fn files_of_active_downloads(state: &ModuleState) -> Result<BTreeSet<String>, SynapseStoreError> {

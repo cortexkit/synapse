@@ -278,6 +278,7 @@ async fn catalog_multishard_download_installs_only_pins_and_checks_every_file() 
                     sha256: sha256_hex(body.as_bytes()),
                     size_bytes: body.len() as u64,
                     backends: vec!["metal".into()],
+                    upstream: None,
                 }
             })
             .collect();

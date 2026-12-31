@@ -4,6 +4,7 @@ use super::*;
 #[serde(deny_unknown_fields)]
 struct ModelsDownloadParams {
     catalog_id: String,
+    backend: Option<String>,
     request_key: Option<String>,
 }
 #[derive(Deserialize)]
@@ -119,9 +120,13 @@ pub(crate) async fn models_download(state: Arc<ModuleState>, params: Value) -> H
     let started = {
         let state = state.clone();
         catalog_download_blocking(move || {
-            let admission =
-                admit_catalog_download(&state, &params.catalog_id, params.request_key.as_deref())
-                    .map_err(WireOperationError::before_start)?;
+            let admission = admit_catalog_download_for(
+                &state,
+                &params.catalog_id,
+                params.backend.as_deref(),
+                params.request_key.as_deref(),
+            )
+            .map_err(WireOperationError::before_start)?;
             let response = download_status_payload(&state, admission.record(), false);
             start_admitted_catalog_download(state, admission);
             Ok(response)
@@ -159,11 +164,60 @@ pub(super) fn runnable_download_backends<'a, 's>(
     })
 }
 
+pub(super) fn download_backends<'a>(
+    state: &ModuleState,
+    entry: &'a catalog::CatalogEntry,
+    requested: Option<&str>,
+) -> Result<Vec<&'a str>, WireOperationError> {
+    if let Some(requested) = requested {
+        let declared = entry.backends.iter().find(|row| row.backend == requested);
+        let Some(declared) = declared else {
+            return Err(catalog_wire_error(
+                "invalid_request",
+                json!({"catalog_id":entry.id,"backend":requested}),
+                "model does not declare the requested backend",
+            ));
+        };
+        if runnable_download_backends(state, entry).any(|row| row.backend == requested) {
+            return Ok(vec![declared.backend.as_str()]);
+        }
+        return Err(catalog_backend_unavailable(state, entry, Some(declared)));
+    }
+    if entry.backends.iter().any(|row| row.backend == "cpu") {
+        // A processor install is a fallback, not an extra download alongside
+        // the graphics card's files. Keep the usual preference among cards.
+        let backend = entry
+            .backends_in_preference_order()
+            .filter(|row| catalog_default::runnable(state, entry, row))
+            .min_by_key(|row| row.backend == "cpu");
+        return backend
+            .map(|row| vec![row.backend.as_str()])
+            .ok_or_else(|| catalog_backend_unavailable(state, entry, None));
+    }
+    let rows = runnable_download_backends(state, entry)
+        .map(|row| row.backend.as_str())
+        .collect::<BTreeSet<_>>();
+    if rows.is_empty() {
+        Err(catalog_backend_unavailable(state, entry, None))
+    } else {
+        Ok(rows.into_iter().collect())
+    }
+}
+
 /// Records a download job, or finds the one that already covers the request.
 /// Blocks on the `catalog_disk` lock.
 pub(crate) fn admit_catalog_download(
     state: &ModuleState,
     catalog_id: &str,
+    request_key: Option<&str>,
+) -> Result<store::DownloadAdmission, WireOperationError> {
+    admit_catalog_download_for(state, catalog_id, None, request_key)
+}
+
+pub(super) fn admit_catalog_download_for(
+    state: &ModuleState,
+    catalog_id: &str,
+    requested: Option<&str>,
     request_key: Option<&str>,
 ) -> Result<store::DownloadAdmission, WireOperationError> {
     let _disk = state
@@ -172,11 +226,14 @@ pub(crate) fn admit_catalog_download(
         .lock()
         .expect("catalog disk lock");
     let entry = catalog_entry_for_management(&state.runtime, catalog_id)?;
-    if runnable_download_backends(state, entry).next().is_none() {
-        return Err(catalog_backend_unavailable(state, entry, None));
-    }
+    let backends = download_backends(state, entry, requested)?;
+    let scoped = requested.is_some() || entry.backends.iter().any(|row| row.backend == "cpu");
     if entry.task == "transcribe" {
-        for backend in runnable_download_backends(state, entry) {
+        for backend in entry
+            .backends
+            .iter()
+            .filter(|row| backends.contains(&row.backend.as_str()))
+        {
             if let Some(asr) = &backend.asr {
                 validate_catalog_lane_fingerprint(entry, backend, &asr.fingerprint(backend))?;
                 continue;
@@ -202,25 +259,49 @@ pub(crate) fn admit_catalog_download(
     // reads `committed` must still see that: the finished job answers for a
     // minute, and with the caller's own key for as long as it is kept.
     let committed_reuse_ms = own_key.is_none().then_some(60_000);
-    let request_key = own_key
-        .unwrap_or_else(|| format!("models.download:{}:{}", entry.id, entry.manifest_digest()));
     let mut job_params = json!({"catalog_id":entry.id,"manifest_digest":entry.manifest_digest()});
-    if entry.backends.iter().any(|b| b.asr.is_some()) {
-        let runnable = runnable_download_backends(state, entry)
-            .map(|b| b.backend.as_str())
-            .collect::<Vec<_>>();
-        job_params["download_bytes"] = json!(entry.download_bytes(&runnable));
+    if scoped {
+        job_params["backends"] = json!(backends);
     }
+    let request_digest = if scoped {
+        sha256_hex(
+            catalog::jcs(&job_params)
+                .expect("backend selection serializes")
+                .as_bytes(),
+        )
+    } else {
+        catalog_request_digest(entry)
+    };
+    let request_key = own_key.unwrap_or_else(|| {
+        let key = format!("models.download:{}:{}", entry.id, entry.manifest_digest());
+        if scoped {
+            format!("{key}:{}", backends.join(","))
+        } else {
+            key
+        }
+    });
+    if scoped || entry.backends.iter().any(|b| b.asr.is_some()) {
+        job_params["download_bytes"] = json!(entry.download_bytes(&backends));
+    }
+    let entry_complete = if scoped {
+        let mut complete = true;
+        for backend in backends {
+            complete &= catalog_install_complete(state, entry, backend)?;
+        }
+        complete
+    } else {
+        catalog_entry_complete(state, entry)?
+    };
     state
         .store
         .admit_download_job(&store::DownloadJobRequest {
             request_key: &request_key,
-            request_digest: &catalog_request_digest(entry),
+            request_digest: &request_digest,
             module_generation: state.module_generation,
             params_json: &job_params,
             now_ms: now_ms(),
             result_retention_ttl_ms: state.runtime.jobs.result_retention_ttl_ms,
-            entry_complete: catalog_entry_complete(state, entry)?,
+            entry_complete,
             committed_reuse_ms,
         })
         .map_err(|e| match e {
@@ -229,6 +310,37 @@ pub(crate) fn admit_catalog_download(
             }
             _ => catalog_store_error(e),
         })
+}
+
+pub(super) fn active_entry_download(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: Option<&str>,
+) -> Result<Option<JobRecord>, WireOperationError> {
+    if let Some(job) = state
+        .store
+        .active_download_job(&catalog_request_digest(entry))
+        .map_err(catalog_store_error)?
+    {
+        return Ok(Some(job));
+    }
+    let manifest = entry.manifest_digest();
+    Ok(state
+        .store
+        .active_download_jobs()
+        .map_err(catalog_store_error)?
+        .into_iter()
+        .find(|job| {
+            job.params_json.as_ref().is_some_and(|p| {
+                p["catalog_id"] == entry.id
+                    && p["manifest_digest"] == manifest
+                    && backend.is_none_or(|b| {
+                        p["backends"]
+                            .as_array()
+                            .is_some_and(|rows| rows.iter().any(|row| row == b))
+                    })
+            })
+        }))
 }
 pub(crate) async fn models_download_cancel(
     state: Arc<ModuleState>,

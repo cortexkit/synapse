@@ -90,7 +90,7 @@ pub(crate) fn inventory<'a>(
     // A download can be committed before its own task registers the new lanes.
     register_installed_lanes(state, installed)?;
     let available = |entry: &catalog::CatalogEntry, backend: &catalog::CatalogBackend| {
-        (include_preview || !entry.preview)
+        backend.visible(entry, include_preview)
             && installed.current(entry, &backend.backend)
             && runnable(state, entry, backend)
     };

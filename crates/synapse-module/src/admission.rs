@@ -241,7 +241,9 @@ impl RuntimeState {
         let deadline_at = Some(now.saturating_add(request_budget_ms));
         let deadline = tokio::time::Instant::now() + Duration::from_millis(request_budget_ms);
         let max_queue_ms = max_queue_ms.unwrap_or(self.inline.max_queue_ms);
-        let predicted_start_delay_ms = if self.execution.available_permits() == 0 {
+        let processor = resolved_catalog_lane(self, model_id)
+            .is_some_and(|(_, backend)| backend.engine == cpu_host::ENGINE);
+        let predicted_start_delay_ms = if !processor && self.execution.available_permits() == 0 {
             self.inline.estimated_execution_ms
         } else {
             0
@@ -354,7 +356,7 @@ async fn emit_activity_sample(state: &ModuleState, interval_secs: u64) {
             EmbedBackend::DirectAne(_) => None,
             #[cfg(feature = "test-support")]
             EmbedBackend::TestDeterministic(_) => None,
-            EmbedBackend::Owned(_) => None,
+            EmbedBackend::Owned(_) | EmbedBackend::Cpu(_) => None,
         })
         .collect::<Vec<_>>();
     let worker_rss_mb = tokio::task::spawn_blocking(move || {

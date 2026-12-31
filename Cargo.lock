@@ -3863,6 +3863,7 @@ dependencies = [
  "synapse-build-stamp",
  "synapse-certify",
  "synapse-core",
+ "synapse-engine-cpu",
  "synapse-engine-owned",
  "synapse-module",
  "synapse-native-probe",
