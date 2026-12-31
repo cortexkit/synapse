@@ -346,8 +346,7 @@ fn release_catalog_gpu_worker_load_fixture() {
         for entry in state
             .runtime
             .release_catalog
-            .models
-            .iter()
+            .released()
             .filter(|entry| entry.task != "transcribe")
         {
             let backend = entry.backend(name).unwrap();

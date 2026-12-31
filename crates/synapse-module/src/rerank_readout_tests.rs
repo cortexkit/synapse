@@ -253,8 +253,7 @@ async fn every_catalog_rerank_backend_selects_probability_readout_by_ownership()
     for entry in state
         .runtime
         .release_catalog
-        .models
-        .iter()
+        .released()
         .filter(|entry| entry.task == "rerank")
     {
         for backend in &entry.backends {
