@@ -245,7 +245,7 @@ Change it only to use a Hugging Face mirror. Downloaded files are still checked 
 
 ### `/cache_max_bytes`
 
-Model cache size. A size budget, in bytes, for the downloaded-model cache. A cache clean-up removes files that no installed model needs until the cache fits under it.
+Space for downloaded models (bytes). A size budget, in bytes, for the downloaded-model cache. A cache clean-up removes files that no installed model needs until the cache fits under it.
 
 - Type: whole number, 0 or more
 - Default: `34359738368` (32 GiB)
@@ -254,7 +254,7 @@ Lower it if disk space is tight.
 
 ### `/microllm_max_tokens`
 
-Generation token limit. The most tokens a text-generation request may ask for. Requests asking for more are refused, not shortened. This applies only to text-generation models set up under the `/preload_models` setting; the catalog has none.
+Longest generated text (tokens). The most tokens a text-generation request may ask for. Requests asking for more are refused, not shortened. This applies only to text-generation models set up under the `/preload_models` setting; the catalog has none.
 
 - Type: whole number, 0 to 4,294,967,295
 - Default: `512`
@@ -265,7 +265,7 @@ Direct requests. Limits for requests that are answered straight away, rather tha
 
 ### `/inline/max_items`
 
-Items per request. The most texts in one direct request. A larger embedding request becomes a background job instead. A rerank request with more candidates is refused. The highest value is 256, because an engine takes no more texts at once; a higher one is refused.
+Texts per request. The most texts in one direct request. A larger embedding request becomes a background job instead. A rerank request with more candidates is refused. The highest value is 256, because an engine takes no more texts at once; a higher one is refused.
 
 - Type: whole number, 0 to 256
 - Default: `64`
@@ -279,16 +279,16 @@ Tokens per request. The most input tokens, summed over all texts, in one direct 
 
 ### `/inline/byte_budget`
 
-In-flight byte budget. The most bytes of direct requests the engine holds in progress at once. A new direct request is admitted only while it fits within this budget.
+RAM for requests in progress (bytes). The most bytes of direct requests the engine holds in progress at once. A new direct request is admitted only while it fits within this budget.
 
 - Type: whole number (bytes), 0 or more
 - Default: `67108864` (64 MiB)
 
 ### `/inline/max_queue_ms`
 
-Queue wait limit (ms). When a direct request arrives, the engine estimates how long it will wait, and refuses it at once if the estimate is above this limit. The estimate is `0` while another model run may start, and otherwise the value of `/inline/estimated_execution_ms`. It applies when the caller does not set its own limit.
+Longest expected wait (milliseconds). When a direct request arrives, the engine estimates how long it will wait, and refuses it at once if the estimate is above this limit. The estimate is `0` while another model run may start, and otherwise the value of `/inline/estimated_execution_ms`. It applies when the caller does not set its own limit.
 
-This does not limit how long an accepted request really waits. The request deadline below does that.
+This does not limit how long an accepted request really waits. The time limit for a request, below, does that.
 
 A search (one query, or a rerank request with up to 20 candidates) doesn't wait for a whole batch. Batches run in small steps, and when a search arrives, at most two steps of other work for the same model run before it. If more models are busy than `/inline/max_concurrent_workers` allows at once, those steps can take longer to start.
 
@@ -297,21 +297,21 @@ A search (one query, or a rerank request with up to 20 candidates) doesn't wait 
 
 ### `/inline/deadline_ms`
 
-Request deadline (ms). The deadline for a direct request, when the caller does not set its own.
+Time limit for a request (milliseconds). The deadline for a direct request, when the caller does not set its own.
 
 - Type: whole number (milliseconds), 0 or more
 - Default: `30000`
 
 ### `/inline/estimated_execution_ms`
 
-Estimated run time (ms). How long the engine assumes a direct request takes to run, when it decides whether a new request can still finish in time. It is also the estimated wait that the engine compares with the queue wait limit.
+Expected run time (milliseconds). How long the engine assumes a direct request takes to run, when it decides whether a new request can still finish in time. It is also the estimated wait that the engine compares with the longest expected wait.
 
 - Type: whole number (milliseconds), 0 or more
 - Default: `25`
 
 ### `/inline/max_concurrent_workers`
 
-Concurrent workers. How many model runs may go on at the same time. A value of `0` counts as `1`.
+Models running at the same time. How many model runs may go on at the same time. A value of `0` counts as `1`.
 
 - Type: whole number, 0 or more
 - Default: `2`
@@ -328,39 +328,39 @@ The texts of all waiting and running embedding jobs, with their ids and tokens, 
 
 ### `/jobs/execution_ttl_ms`
 
-Run time limit (ms). How long a background job may run.
+Time limit for a job (milliseconds). How long a background job may run.
 
 - Type: whole number (milliseconds), 0 or more
 - Default: `86400000` (24 hours)
 
 ### `/jobs/result_retention_ttl_ms`
 
-Result retention (ms). How long the results of a finished job are kept for the caller to read. A program that needs its results only once can release them; they are then deleted 10 minutes after it has read them. Finished model-download records are kept for this time.
+Keep results for (milliseconds). How long the results of a finished job are kept for the caller to read. A program that needs its results only once can release them; they are then deleted 10 minutes after it has read them. Finished model-download records are kept for this time.
 
 - Type: whole number (milliseconds), 0 or more
 - Default: `86400000` (24 hours)
 
 ### `/jobs/result_page_bytes`
 
-Result page size. About how many bytes of results one page of a job holds. A single result that is larger gets a page of its own.
+Size of a page of results (bytes). About how many bytes of results one page of a job holds. A single result that is larger gets a page of its own.
 
 - Type: whole number (bytes), 0 or more
 - Default: `524288` (512 KiB)
 
 ### `/jobs/bulk_quantum_tokens`
 
-Bulk scheduling quantum. How many tokens of a background embedding job the engine schedules in one step. A value of `0` counts as `1`.
+Tokens per step of a job. How many tokens of a background embedding job the engine schedules in one step. A value of `0` counts as `1`.
 
 - Type: whole number, 0 or more
 - Default: `3072`
 
 ### `/log`
 
-Logging. Performance and worker logging settings. The fields are below.
+Logging. What the engine writes into its log. The fields are below.
 
 ### `/log/perf_interval_secs`
 
-Performance summary interval (s). How often, in seconds, the engine writes a performance summary to its log.
+Time between performance summaries (seconds). How often, in seconds, the engine writes a performance summary to its log.
 
 - Type: whole number (seconds), 0 or more
 - Default: `0` (off)
@@ -369,7 +369,7 @@ Turn it on while investigating slow requests.
 
 ### `/log/worker_forward_lines_per_sec`
 
-Worker log lines per second. The most log lines per second the engine copies from one worker process into its own log.
+Log lines per second from a process. The most log lines per second the engine copies from one of its own processes into its log.
 
 - Type: whole number, 0 to 4,294,967,295
 - Default: `50`
@@ -380,7 +380,7 @@ Apple Neural Engine. Settings for serving on the Apple Neural Engine. The field 
 
 ### `/ane_direct/tight_packing`
 
-Tight packing. Packs inputs more tightly when serving on the Neural Engine. It affects only `qwen3-embedding-0.6b` on the Neural Engine, and does not change its fingerprint.
+Several short texts at once. Calculates several short texts in one go on the Neural Engine, which is faster on some Macs for large requests. It affects only `qwen3-embedding-0.6b` on the Neural Engine, and does not change its fingerprint.
 
 - Type: true or false
 - Default: `false`
@@ -492,7 +492,7 @@ Normalize vectors. Whether embedding vectors are scaled to unit length.
 
 ### `/preload_models/max_tokens`
 
-Context limit. The model's context limit in tokens.
+Longest text (tokens). The most tokens the model takes in one text.
 
 - Type: whole number, 0 or more, optional
 
@@ -558,13 +558,13 @@ Attention units. The attention unit count for the model.
 
 ### `/preload_models/worker_bin`
 
-Worker executable. The path to the worker program that runs this startup model. It is used for this model only. The catalog's models never use it, so this setting neither adds nor hides a graphics card for them.
+Program that runs the model. The path to the program that runs this startup model. It is used for this model only. The catalog's models never use it, so this setting neither adds nor hides a graphics card for them.
 
 - Type: text, optional
 
 ### `/preload_models/worker_runtime_dir`
 
-Worker runtime folder. The path to the worker's runtime folder.
+Folder for the program's temporary files. The path to the folder in which that program keeps its temporary files.
 
 - Type: text, optional
 

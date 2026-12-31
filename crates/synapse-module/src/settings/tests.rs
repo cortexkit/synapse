@@ -92,7 +92,7 @@ fn every_declared_setting_has_a_title() {
     let mut missing = Vec::new();
     walk("", schema().normalized(), &mut missing);
     assert!(missing.is_empty(), "settings without a title: {missing:?}");
-    assert_eq!(schema().normalized()["title"], "Synapse");
+    assert_eq!(schema().normalized()["title"], "Local AI Engine");
 }
 
 #[test]

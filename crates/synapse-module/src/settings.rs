@@ -32,8 +32,8 @@ fn u32_field(title: &str, description: &str, default: u32) -> Value {
 
 fn inline_max_items_field() -> Value {
     let mut field = unsigned(
-        "Items per request",
-        "Maximum items in one inline request.",
+        "Texts per request",
+        "The most texts in one request that is answered at once.",
         DEFAULT_INLINE_MAX_ITEMS,
     );
     field["maximum"] = json!(INLINE_MAX_ITEMS_LIMIT);
@@ -80,7 +80,7 @@ fn preload_schema() -> Value {
     let mut schema = field(
         "array",
         "Startup models",
-        "Models to register during startup.",
+        "Extra models from files on this computer, ready when the engine starts.",
         json!([]),
     );
     schema["items"] = json!({
@@ -97,7 +97,7 @@ fn preload_schema() -> Value {
             "format": text("Format", "Model artifact format."),
             "pooling": text("Pooling", "Embedding pooling strategy."),
             "normalize": field("boolean", "Normalize vectors", "Normalize embedding vectors.", false),
-            "max_tokens": unsigned("Context limit", "Model context limit in tokens.", 0),
+            "max_tokens": unsigned("Longest text (tokens)", "The most tokens the model takes in one text.", 0),
             "quant": text("Quantization", "Model quantization label."),
             "backend": text("Backend", "Backend name for the model."),
             "family": text("Architecture family", "Model architecture family."),
@@ -108,8 +108,8 @@ fn preload_schema() -> Value {
             "minimum_cuda_driver_api": u32_field("Minimum CUDA driver", "Minimum CUDA driver API version.", 0),
             "execution": text("Execution mode", "Execution mode for the model."),
             "attention_units": unsigned("Attention units", "Attention unit count for the model.", 0),
-            "worker_bin": text("Worker executable", "Path to the worker executable."),
-            "worker_runtime_dir": text("Worker runtime folder", "Path to the worker runtime directory.")
+            "worker_bin": text("Program that runs the model", "Path to the program that runs the model in a process of its own."),
+            "worker_runtime_dir": text("Folder for the program's temporary files", "Path to the folder in which that program keeps its temporary files.")
         }
     });
     schema
@@ -138,33 +138,33 @@ pub(super) fn schema() -> &'static Schema {
     SCHEMA.get_or_init(|| {
         let raw = json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "title": "Synapse",
+            "title": "Local AI Engine",
             "type": "object", "unevaluatedProperties": false, "x-ck-layers": ["user"],
             "properties": {
-                "hf_endpoint": guards(field("string", "Model download address", "Base URL for Hugging Face model downloads.", default_hf_endpoint()), true),
-                "cache_max_bytes": harmless(unsigned("Model cache size", "Model cache size budget in bytes.", DEFAULT_CACHE_MAX_BYTES)),
-                "microllm_max_tokens": harmless(u32_field("Generation token limit", "Maximum tokens for MicroLLM generation.", DEFAULT_MICROLLM_MAX_TOKENS)),
-                "inline": section("Direct requests", "Limits for synchronous model requests.", json!({
+                "hf_endpoint": guards(field("string", "Model download address", "Where models are downloaded from. Change it only to use a mirror of Hugging Face.", default_hf_endpoint()), true),
+                "cache_max_bytes": harmless(unsigned("Space for downloaded models (bytes)", "When the files of downloaded models take more space than this, files that no model needs any more are removed.", DEFAULT_CACHE_MAX_BYTES)),
+                "microllm_max_tokens": harmless(u32_field("Longest generated text (tokens)", "A request for generated text can't ask for more than this.", DEFAULT_MICROLLM_MAX_TOKENS)),
+                "inline": section("Direct requests", "Limits for requests that are answered at once. Larger ones become background jobs.", json!({
                     "max_items": harmless(inline_max_items_field()),
-                    "max_tokens": harmless(unsigned("Tokens per request", "Maximum input tokens in one inline request.", DEFAULT_INLINE_MAX_TOKENS)),
-                    "byte_budget": harmless(unsigned("In-flight byte budget", "Byte budget for in-flight inline requests.", DEFAULT_INLINE_BYTE_BUDGET)),
-                    "max_queue_ms": harmless(unsigned("Queue wait limit (ms)", "Maximum time to queue an inline request, in milliseconds.", DEFAULT_MAX_QUEUE_MS)),
-                    "deadline_ms": harmless(unsigned("Request deadline (ms)", "Inline request deadline in milliseconds.", DEFAULT_DEADLINE_MS)),
-                    "estimated_execution_ms": harmless(unsigned("Estimated run time (ms)", "Estimated inline execution time for admission, in milliseconds.", DEFAULT_ESTIMATED_EXECUTION_MS)),
-                    "max_concurrent_workers": harmless(unsigned("Concurrent workers", "Maximum concurrent inline workers.", DEFAULT_MAX_CONCURRENT_WORKERS))
+                    "max_tokens": harmless(unsigned("Tokens per request", "The most tokens in all texts of one request that is answered at once.", DEFAULT_INLINE_MAX_TOKENS)),
+                    "byte_budget": harmless(unsigned("RAM for requests in progress (bytes)", "A new request is refused while its texts don't fit into this space beside the others.", DEFAULT_INLINE_BYTE_BUDGET)),
+                    "max_queue_ms": harmless(unsigned("Longest expected wait (milliseconds)", "A request that would probably wait longer than this for its turn is refused at once.", DEFAULT_MAX_QUEUE_MS)),
+                    "deadline_ms": harmless(unsigned("Time limit for a request (milliseconds)", "Counts when the program that asks sets no limit of its own.", DEFAULT_DEADLINE_MS)),
+                    "estimated_execution_ms": harmless(unsigned("Expected run time (milliseconds)", "How long a request usually takes. The engine uses it to tell whether a new request can finish in time.", DEFAULT_ESTIMATED_EXECUTION_MS)),
+                    "max_concurrent_workers": harmless(unsigned("Models running at the same time", "A lower number takes less memory of the graphics card.", DEFAULT_MAX_CONCURRENT_WORKERS))
                 })),
-                "jobs": section("Background jobs", "Limits and retention for background jobs.", json!({
-                    "execution_ttl_ms": harmless(unsigned("Run time limit (ms)", "Time allowed for job execution, in milliseconds.", DEFAULT_JOB_EXECUTION_TTL_MS)),
-                    "result_retention_ttl_ms": harmless(unsigned("Result retention (ms)", "Time to retain completed job results, in milliseconds.", DEFAULT_JOB_RESULT_RETENTION_TTL_MS)),
-                    "result_page_bytes": harmless(unsigned("Result page size", "Target size of a job result page, in bytes.", DEFAULT_JOB_RESULT_PAGE_BYTES)),
-                    "bulk_quantum_tokens": harmless(unsigned("Bulk scheduling quantum", "Token quantum when scheduling bulk jobs.", DEFAULT_JOB_BULK_QUANTUM_TOKENS))
+                "jobs": section("Background jobs", "Limits for large requests, and how long their results are kept.", json!({
+                    "execution_ttl_ms": harmless(unsigned("Time limit for a job (milliseconds)", "A job that runs longer ends without the rest of its results.", DEFAULT_JOB_EXECUTION_TTL_MS)),
+                    "result_retention_ttl_ms": harmless(unsigned("Keep results for (milliseconds)", "How long the program that asked can read the results of a finished job.", DEFAULT_JOB_RESULT_RETENTION_TTL_MS)),
+                    "result_page_bytes": harmless(unsigned("Size of a page of results (bytes)", "A job hands over its results in pages of about this size.", DEFAULT_JOB_RESULT_PAGE_BYTES)),
+                    "bulk_quantum_tokens": harmless(unsigned("Tokens per step of a job", "A waiting search goes first after each step, so smaller steps make searches wait less.", DEFAULT_JOB_BULK_QUANTUM_TOKENS))
                 })),
-                "log": section("Logging", "Performance and worker logging settings.", json!({
-                    "perf_interval_secs": harmless(unsigned("Performance summary interval (s)", "Interval for performance summaries in seconds; zero disables them.", 0)),
-                    "worker_forward_lines_per_sec": harmless(u32_field("Worker log lines per second", "Maximum forwarded log lines per second from a worker.", DEFAULT_WORKER_FORWARD_LINES_PER_SEC))
+                "log": section("Logging", "What the engine writes into its log.", json!({
+                    "perf_interval_secs": harmless(unsigned("Time between performance summaries (seconds)", "0 turns them off.", 0)),
+                    "worker_forward_lines_per_sec": harmless(u32_field("Log lines per second from a process", "The most lines that one of the engine's own processes may add to the log in a second.", DEFAULT_WORKER_FORWARD_LINES_PER_SEC))
                 })),
-                "ane_direct": on_platforms(section("Apple Neural Engine", "Direct Apple Neural Engine serving settings.", json!({
-                    "tight_packing": harmless(field("boolean", "Tight packing", "Enable tight packing on the direct ANE lane.", false))
+                "ane_direct": on_platforms(section("Apple Neural Engine", "How models run on the Neural Engine.", json!({
+                    "tight_packing": harmless(field("boolean", "Several short texts at once", "Calculates several short texts in one go on the Neural Engine. Faster on some Macs for large requests; the results stay the same.", false))
                 })), &["macos"]),
                 "speech": live(section("Speech to text", "How speech is turned into text.", json!({
                     "keep_loaded": harmless(live(field("boolean", "Keep the speech model loaded", "Voice messages never wait for the speech model to load. It takes 3 to 4 GB of memory all the time. When this is off, the model loads when it is needed and leaves memory after ten quiet minutes.", false)))
