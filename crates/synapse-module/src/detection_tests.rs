@@ -538,8 +538,8 @@ fn parity_manifest_pins_equal_cuda_floors() {
         .iter()
         .filter(|(id, _)| id.ends_with(".owned-cuda"))
         .collect();
-    // One CUDA profile per model: four token models and Parakeet.
-    assert_eq!(cuda.len(), 5);
+    // One CUDA profile per model: six token models and Parakeet.
+    assert_eq!(cuda.len(), 7);
     assert_eq!(baseline, [13000, 7, 5]);
     for (id, profile) in cuda {
         assert_eq!(floor(profile), baseline, "{id}");

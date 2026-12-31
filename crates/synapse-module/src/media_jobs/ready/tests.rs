@@ -73,6 +73,13 @@ impl Loads {
             tokio::task::yield_now().await;
         }
         assert_eq!(self.count.load(Ordering::SeqCst), number);
+        // The load holds the lane for a moment after the model is there, and upkeep
+        // passes over a lane that is in use.
+        drop(
+            lane_serving_gate(&self.state.runtime, &self.lane)
+                .write_owned()
+                .await,
+        );
     }
 
     async fn upkeep(&self) {

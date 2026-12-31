@@ -136,7 +136,7 @@ fn manifest_profiles_and_catalog_profile_fingerprints_match_their_pins() {
         );
         profiles += 1;
     }
-    assert_eq!(profiles, 18);
+    assert_eq!(profiles, 24);
     let mut lanes = 0;
     for entry in catalog["models"]
         .as_array()

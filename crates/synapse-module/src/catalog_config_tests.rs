@@ -383,6 +383,11 @@ fn catalog_profiles_bind_identity_and_worker_package() {
             .unwrap()
             .fingerprint
         );
+        // The catalog entry pins the fingerprints of a preview model.
+        let is_preview = |slug: &str| synapse_parity::manifest::PREVIEW_MODEL_SLUGS.contains(&slug);
+        if is_preview(&catalog.slug) {
+            continue;
+        }
         let expected = [
             "c0f400f352d41b549b864b9cbe59bc7c401e820c48c0585b98d1bc7d7c6eecd0",
             "27166bbf06d295c10dad348a8df8bf6774e209791bef402fc4847b24f96b1b39",
@@ -413,6 +418,7 @@ fn catalog_profiles_bind_identity_and_worker_package() {
             .unwrap()
             .iter()
             .filter(|(_, profile)| !is_transcribe_profile(&manifest, profile))
+            .filter(|(key, _)| !is_preview(key.split_once(".owned").map_or(key, |parts| parts.0)))
             .position(|(key, _)| key == id)
             .unwrap();
         assert_eq!(spec.fingerprint.0, expected[index], "{id}");

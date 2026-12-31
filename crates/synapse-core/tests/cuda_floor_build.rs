@@ -9,7 +9,7 @@ fn manifest() -> serde_json::Value {
 #[test]
 fn every_cuda_profile_agrees_with_public_floor_constants() {
     let manifest = manifest();
-    // One CUDA profile per model: four token models and Parakeet.
+    // One CUDA profile per model: six token models and Parakeet.
     assert_eq!(
         manifest["profiles"]
             .as_object()
@@ -17,7 +17,7 @@ fn every_cuda_profile_agrees_with_public_floor_constants() {
             .values()
             .filter(|p| p["lane"] == "owned-cuda")
             .count(),
-        5
+        7
     );
     let floor = floor_build::collect_cuda_floor(&manifest).unwrap();
     assert_eq!(floor, [13000, 7, 5]);
