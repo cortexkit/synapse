@@ -16,28 +16,28 @@
         "self_check_text": "Kasım 2025: 1.365,00"
       },
       "upstream": {
-        "hf_repo": "PaddlePaddle/PaddleOCR-VL-1.8-GGUF",
-        "revision": "160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2"
+        "hf_repo": "prithivMLmods/PaddleOCR-VL-1.8-GGUF",
+        "revision": "bd27775edfad7751fbe1ed80bc24e1c1f964cb24"
       },
       "files": [
         {
-          "path": "PaddleOCR-VL-1.8-GGUF.gguf",
+          "path": "PaddleOCR-VL-1.8.Q8_0.gguf",
           "role": "model",
-          "sha256": "01583c92c074f87c87b6b79f40097848fdc79c752eb312dd77dfed4af61414ac",
-          "size_bytes": 935768736,
+          "sha256": "6447c7cf0dfa0d250f686c6ac2e0d70757991bf7939c25b08e91ec09167515c9",
+          "size_bytes": 498315616,
           "backends": ["metal", "vulkan"]
         },
         {
-          "path": "PaddleOCR-VL-1.8-GGUF-mmproj.gguf",
+          "path": "PaddleOCR-VL-1.8.mmproj-q8_0.gguf",
           "role": "projector",
-          "sha256": "7562bdda11508e21e988791409a01b2e65a7e7dd97d8ecd5baec475ec76ab567",
-          "size_bytes": 881770560,
+          "sha256": "17f1c8b426921d7dfe88e9c58385d4767d444ba934ec18cb73e0ded53f128c5f",
+          "size_bytes": 597566080,
           "backends": ["metal", "vulkan"]
         }
       ],
       "backends": [
-        {"backend": "metal", "engine": "llama.cpp", "max_tokens": 6000, "fingerprint": "9f3c56e523dca1baeca75f1048ee5a315d20a05232860f46ec2263c0df728677"},
-        {"backend": "vulkan", "engine": "llama.cpp", "max_tokens": 6000, "fingerprint": "a2b346cba331c7f895b83136f6b8fa4da160ffc2dcc32fbba33052d8676298ae"}
+        {"backend": "metal", "engine": "llama.cpp", "max_tokens": 6000, "fingerprint": "3770327110844c1a3f337b53d94b1de79368de318de8423eeb8dd3cdfde771f9"},
+        {"backend": "vulkan", "engine": "llama.cpp", "max_tokens": 6000, "fingerprint": "44790cfcc38385c37101c6a2e1d6119bac6455aae30077925a8e2fa5244b559f"}
       ]
     }
   ]
