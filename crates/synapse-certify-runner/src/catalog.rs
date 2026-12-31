@@ -91,7 +91,8 @@ pub(crate) async fn install_lane(
         bounded(
             client,
             "models.download",
-            json!({"catalog_id": model}),
+            // Without a backend, Bekko would get only the lane this computer prefers.
+            json!({"catalog_id": model, "backend": backend}),
             deadline,
         )
         .await?,
@@ -476,7 +477,10 @@ mod tests {
         .unwrap();
         assert_eq!(pin.lane_id, "model-metal-f16");
         assert_eq!(pin.fingerprint, "new");
-        assert_eq!(client.calls[1].1, json!({"catalog_id":"model"}));
+        assert_eq!(
+            client.calls[1].1,
+            json!({"catalog_id":"model","backend":"metal"})
+        );
     }
 
     #[tokio::test]
@@ -520,7 +524,10 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(got.fingerprint, "pin");
-        assert_eq!(client.calls[1].1, json!({"catalog_id":"model"}));
+        assert_eq!(
+            client.calls[1].1,
+            json!({"catalog_id":"model","backend":"metal"})
+        );
         assert_eq!(client.calls[2].1, json!({"job_id":"job"}));
         for state in ["failed", "cancelled"] {
             let mut client = stub(vec![
