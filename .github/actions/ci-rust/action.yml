@@ -21,8 +21,15 @@ runs:
       run: |
         $paths = @($env:GITHUB_WORKSPACE, $env:TEMP, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo")
         $paths = @($paths | Where-Object { $_ } | Select-Object -Unique)
-        Add-MpPreference -ExclusionPath $paths
-        Set-MpPreference -DisableRealtimeMonitoring $true
+        # This only makes the build faster. Now and then the scanner's service
+        # doesn't answer on a fresh machine, and the build goes on without it.
+        try {
+          Add-MpPreference -ExclusionPath $paths -ErrorAction Stop
+          Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+        } catch {
+          Write-Output "::warning::The virus scanner stays on: $_"
+          exit 0
+        }
         Get-MpPreference | Select-Object DisableRealtimeMonitoring, ExclusionPath | Format-List
         Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled | Format-List
 
