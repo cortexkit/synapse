@@ -480,10 +480,11 @@ void ShapePlan::compute(StageProfile *profile) {
     FAMILY_CUDA_CHECK(cudaGetLastError());
 }
 
-// Serves the request that a new plan was built for and logs the plan. It
+// Serves the request that a new plan was built for, with `plan_log` also logs it. It
 // doesn't capture a graph: many lengths come only once, and a capture with its
 // check costs a second forward that only later requests of the shape repay.
 void ShapePlan::first_run(const uint32_t *host_ids, const uint8_t *host_mask, const uint32_t *positions, float *host_output) {
+    if (!plan_log()) return run(host_ids, host_mask, positions, host_output);
     // Logged before the forward so the GEMM choices for a shape are on record
     // even when the forward fails.
     const MatmulPlan *matmuls[] = {&hq, &hkv, &qh, &hi, &ih, &qk, &pv};
@@ -536,7 +537,7 @@ void ShapePlan::capture_and_verify(const uint32_t *host_ids, const uint8_t *host
         append_repeat_diagnosis(message, host_ids, host_mask, uncaptured, captured);
         throw std::runtime_error(message.str());
     }
-    std::fprintf(stderr, "CUDA Qwen3 shape %dx%d: captured_exact=true\n", batch, seq);
+    if (plan_log()) std::fprintf(stderr, "CUDA Qwen3 shape %dx%d: captured_exact=true\n", batch, seq);
 }
 
 // Only called after the uncaptured forward of capture_and_verify and the first

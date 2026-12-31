@@ -457,10 +457,11 @@ void ShapePlan::compute(StageProfile *profile) {
     FAMILY_CUDA_CHECK(cudaGetLastError());
 }
 
-// Serves the request that a new plan was built for and logs the plan. It
+// Serves the request that a new plan was built for, with `plan_log` also logs it. It
 // doesn't capture a graph: many lengths come only once, and a capture with its
 // check costs a second forward that only later requests of the shape repay.
 void ShapePlan::first_run(const void *input, const uint8_t *host_mask, const uint32_t *positions, float *host_output) {
+    if (!plan_log()) return run(input, host_mask, positions, host_output);
     StageProfile profile;
     run(input, host_mask, positions, host_output, &profile);
     std::unordered_map<std::string, double> stage_ms = profile.collect();
@@ -509,7 +510,7 @@ void ShapePlan::capture_and_verify(const void *input, const uint8_t *host_mask, 
         message << "ModernBERT captured output differs from uncaptured output; max_abs=" << maximum << " index=" << maximum_index;
         throw std::runtime_error(message.str());
     }
-    std::fprintf(stderr, "CUDA ModernBERT shape %dx%d: captured_exact=true\n", batch, seq);
+    if (plan_log()) std::fprintf(stderr, "CUDA ModernBERT shape %dx%d: captured_exact=true\n", batch, seq);
 }
 
 void ShapePlan::upload(const void *input, const uint8_t *host_mask) {

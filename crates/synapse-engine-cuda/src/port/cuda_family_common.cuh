@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <list>
 #include <memory>
@@ -440,6 +441,14 @@ struct StageProfile {
         return totals;
     }
 };
+
+// Whether the worker logs the kernels and stage times of each new plan, for tuning.
+// Every new batch shape makes a plan, so by default these lines would be more than
+// half of a person's log, and the measuring costs time in the plan's first run.
+inline bool plan_log() {
+    static const bool wanted = std::getenv("SYNAPSE_CUDA_PLAN_LOG") != nullptr;
+    return wanted;
+}
 
 // Queues the copy of a finished batch x seq x hidden output to the host. With
 // `positions` only the row at positions[index] of each sequence is copied, one
