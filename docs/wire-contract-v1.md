@@ -356,8 +356,9 @@ all of these operations with `flow_scope_refused`.
   comes before an online one is a choice that Voice and Media keeps.
 - **media.prepare** {kind, model?} — query; returns `{}` at once. A hint that a
   recording will probably come soon, for example because a person starts to
-  speak: the engine loads the speech model meanwhile. It makes no job and never
-  downloads. Without `model` it takes Qwen3-ASR if that is installed and runs
+  speak: the engine loads the speech model meanwhile. On a Mac it also works
+  through the last recording's `bias` terms, so that a recording with the same
+  ones waits only for its own sound. It makes no job and never downloads. Without `model` it takes Qwen3-ASR if that is installed and runs
   here, otherwise Parakeet. The model stays loaded for at least 15 minutes from
   the last call, unless its memory is needed or somebody unloads or pauses it. A
   kind or model that isn't there, isn't installed or can't load also answers
