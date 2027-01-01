@@ -17,6 +17,7 @@ pub enum StableErrorCode {
     DeadlineExceeded,
     ModelLoading,
     LanePaused,
+    OnBattery,
     NotCertified,
     SubstitutionRejected,
     ArtifactInvalid,
@@ -37,13 +38,14 @@ pub enum StableErrorCode {
 
 impl StableErrorCode {
     /// Every stable error code in declaration order.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::QueueFull,
         Self::RequestTooLarge,
         Self::SequenceTooLong,
         Self::DeadlineExceeded,
         Self::ModelLoading,
         Self::LanePaused,
+        Self::OnBattery,
         Self::NotCertified,
         Self::SubstitutionRejected,
         Self::ArtifactInvalid,
@@ -309,7 +311,7 @@ mod tests {
 
     #[test]
     fn stable_error_code_all_covers_every_variant() {
-        const VARIANT_COUNT: usize = 22;
+        const VARIANT_COUNT: usize = 23;
 
         // This match is intentionally exhaustive so enum additions update the
         // enumeration and its expected cardinality together.
@@ -321,6 +323,7 @@ mod tests {
                 | StableErrorCode::DeadlineExceeded
                 | StableErrorCode::ModelLoading
                 | StableErrorCode::LanePaused
+                | StableErrorCode::OnBattery
                 | StableErrorCode::NotCertified
                 | StableErrorCode::SubstitutionRejected
                 | StableErrorCode::ArtifactInvalid

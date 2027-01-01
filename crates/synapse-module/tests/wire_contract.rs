@@ -15,6 +15,7 @@ fn stable_name(code: StableErrorCode) -> &'static str {
         DeadlineExceeded => "deadline_exceeded",
         ModelLoading => "model_loading",
         LanePaused => "lane_paused",
+        OnBattery => "on_battery",
         NotCertified => "not_certified",
         SubstitutionRejected => "substitution_rejected",
         ArtifactInvalid => "artifact_invalid",

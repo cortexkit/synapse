@@ -52,6 +52,10 @@ fn platform_only_settings_carry_their_marks() {
     let properties = &schema().normalized()["properties"];
     assert_eq!(properties["ane_direct"]["x-ck-platforms"], json!(["macos"]));
     assert_eq!(
+        properties["pause_on_battery"]["x-ck-platforms"],
+        json!(["linux", "windows"])
+    );
+    assert_eq!(
         properties["certify_observation"]["x-ck-hidden"],
         json!(true)
     );
@@ -259,6 +263,8 @@ fn only_a_live_setting_changes_without_a_restart() {
     let old = json!({"microllm_max_tokens": 64, "speech": {"keep_loaded": false}});
     let new = json!({"microllm_max_tokens": 64, "speech": {"keep_loaded": true}});
     assert!(restart_required(&old, &new).is_empty());
+    let on_battery = json!({"microllm_max_tokens": 64, "pause_on_battery": false});
+    assert!(restart_required(&old, &on_battery).is_empty());
     let both = json!({"microllm_max_tokens": 65, "speech": {"keep_loaded": true}});
     assert_eq!(
         restart_required(&old, &both),

@@ -236,7 +236,7 @@ Nothing. The engine asks for no approvals and needs no operating-system permissi
 
 ## Settings
 
-Settings are per-user and take effect after the Local AI Engine restarts. There are no project settings. You can change them on the module's settings page in the CortexKit app, or in the user settings file: `~/.config/cortexkit/synapse.jsonc` on Linux and macOS, `%APPDATA%\cortexkit\synapse.jsonc` on Windows. An absolute `XDG_CONFIG_HOME` replaces `~/.config` (or `%APPDATA%`) on all three platforms. A change made in the file goes through CortexKit's settings review before it applies; editing the file alone does not change a running engine.
+Settings are per-user. They take effect after the Local AI Engine restarts, except for the two that say that they count at once. There are no project settings. You can change them on the module's settings page in the CortexKit app, or in the user settings file: `~/.config/cortexkit/synapse.jsonc` on Linux and macOS, `%APPDATA%\cortexkit\synapse.jsonc` on Windows. An absolute `XDG_CONFIG_HOME` replaces `~/.config` (or `%APPDATA%`) on all three platforms. A change made in the file goes through CortexKit's settings review before it applies; editing the file alone does not change a running engine.
 
 The defaults suit most computers. Most people never need to change a setting here.
 
@@ -405,6 +405,15 @@ Keep the speech model loaded. Voice messages never wait for the speech model to 
 - Default: `false`
 
 It counts at once, without a restart. It keeps one model: `qwen3-asr-1.7b` if it is installed and runs on this computer, otherwise `parakeet-tdt-0.6b-v3`. If the model can't be loaded, for example because a game holds the memory, the engine tries again every 10 minutes.
+
+### `/pause_on_battery`
+
+Pause background work on battery. On a laptop without a usable graphics card, work that nobody is waiting for rests until the laptop is plugged in, such as preparing old chats for search. Searches and new texts always work at once.
+
+- Type: true or false
+- Default: `true`
+
+It counts at once, without a restart. Preparing a large history of 40,000 passages takes about 3.4 hours on one processor core, and would empty the battery faster during that time. On a graphics card the same work takes minutes, so it isn't paused there. The CortexKit apps show this setting on Linux and Windows only, because a Mac always uses its graphics card.
 
 ### `/certify_observation`
 
@@ -706,6 +715,10 @@ This computer has no supported graphics card for the model, or the backend that 
 #### `model_loading` or `shape_compiling`
 
 The model is still loading and running its self-check (`model_loading`), or the Neural Engine is compiling a new input size (`shape_compiling`). Both are temporary. Wait for the time the reply suggests and try again. A first compile on the Neural Engine can take from seconds to minutes; it carries on even after the request gives up.
+
+#### `on_battery`
+
+The laptop runs on battery, and the work can wait, for example the first index of old texts. It goes on by itself after the laptop is plugged in. To have it done on battery, too, turn off [Pause background work on battery](#pause_on_battery).
 
 #### `lane_paused`
 

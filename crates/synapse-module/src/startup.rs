@@ -343,7 +343,7 @@ impl SynapseHandler {
                 state: OnceLock::new(),
                 startup: engine_start::Startup::default(),
                 singleton: Mutex::default(),
-                keep_speech_loaded: Mutex::default(),
+                live_settings: Mutex::default(),
                 #[cfg(feature = "test-support")]
                 initialize_count: std::sync::atomic::AtomicUsize::new(0),
                 media_principals: Mutex::new(HashMap::new()),
@@ -505,7 +505,7 @@ impl RuntimeState {
             ane_direct: config.ane_direct,
             hf_endpoint,
             release_catalog,
-            on_battery: synapse_native_probe::power::on_battery,
+            battery: battery::Battery::new(config.pause_on_battery),
             certified_lanes: lane_certification::CertifiedLanes::for_os_arch(
                 lane_certification::current_os_arch(),
             ),

@@ -73,6 +73,9 @@ pub(crate) struct EmbedBatchParams {
     pub(crate) required_fingerprint: Option<String>,
     #[serde(default)]
     pub(crate) required_epoch: Option<u64>,
+    /// Nobody is waiting for the result, as for a first index.
+    #[serde(default)]
+    can_wait: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -283,6 +286,11 @@ pub(crate) async fn embed_batch(state: Arc<ModuleState>, params: Value) -> Handl
         Ok(guard) => guard,
         Err(error) => return result_outcome(error_payload(&state, error)),
     };
+    if params.can_wait {
+        if let Err(error) = battery::admit_background(&state.runtime, params.model.as_deref()) {
+            return result_outcome(error_payload(&state, error));
+        }
+    }
     let items = Arc::new(items);
     let catalog_sequences = match preflight_catalog(
         &state,

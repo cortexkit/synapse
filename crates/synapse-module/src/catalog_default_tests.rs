@@ -32,7 +32,7 @@ async fn the_model_list_says_whether_the_computer_runs_on_battery() {
         (|| None, None),
     ] {
         let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
-        runtime.on_battery = on_battery;
+        runtime.battery.in_use = on_battery;
         let answer: Value = serde_json::from_str(&list(state.clone()).await).unwrap();
         assert_eq!(answer["result"].get("on_battery"), member.as_ref());
     }

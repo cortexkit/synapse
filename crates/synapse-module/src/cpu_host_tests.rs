@@ -250,6 +250,36 @@ async fn cpu_deadline_expires_at_the_next_layer() {
 }
 
 #[tokio::test]
+async fn work_that_can_wait_rests_only_on_battery_and_on_the_processor() {
+    let (root, mut state) = isolated_catalog_state("cpu-on-battery", false);
+    let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
+    runtime.battery.in_use = || Some(true);
+    runtime.backends.add_runnable("metal");
+    let entry = state.runtime.release_catalog.entry(MODEL).unwrap();
+    install_record(&state, entry, "cpu");
+    install_record(&state, entry, "metal");
+    let ask = |lane: &str, can_wait: bool| {
+        let params = json!({"model": lane, "texts": ["an old chat"], "can_wait": can_wait});
+        let state = state.clone();
+        async move { call(&state, "embed.batch", params).await["result"]["error"].clone() }
+    };
+    let refused = ask(LANE, true).await;
+    assert_eq!(refused["code"], "on_battery");
+    assert_eq!(refused["class"], "transient");
+    assert_eq!(refused["retry_after_ms"], 900_000);
+    assert_eq!(refused["safe_to_retry_same_request"], true);
+    // The model's files are missing here, so what isn't refused fails later.
+    for (lane, can_wait) in [(LANE, false), ("bekko-embedding-a25m-metal", true)] {
+        let code = ask(lane, can_wait).await["code"].clone();
+        assert!(code.is_string() && code != "on_battery", "{lane}: {code}");
+    }
+    state.runtime.battery.set_pause(false);
+    assert_ne!(ask(LANE, true).await["code"], "on_battery");
+    drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn cpu_default_is_installed_fallback() {
     let (_root, state) = isolated_catalog_state("cpu-default", false);
     let entry = state.runtime.release_catalog.entry(MODEL).unwrap();

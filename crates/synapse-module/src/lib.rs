@@ -15,6 +15,7 @@ use std::{
 };
 mod backend_availability;
 mod backend_check;
+mod battery;
 mod catalog;
 mod catalog_default;
 mod catalog_migration;
@@ -172,9 +173,9 @@ struct SynapseHandlerInner {
     state: OnceLock<Arc<ModuleState>>,
     startup: engine_start::Startup,
     singleton: Mutex<startup::Singleton>,
-    /// The latest `speech.keep_loaded`. Its lock orders a change of the setting
-    /// and the end of a start, so that neither overwrites the other.
-    keep_speech_loaded: Mutex<bool>,
+    /// The latest settings that count without a restart. The lock orders a change
+    /// of them and the end of a start, so that neither overwrites the other.
+    live_settings: Mutex<settings::LiveSettings>,
     #[cfg(feature = "test-support")]
     initialize_count: std::sync::atomic::AtomicUsize,
     media_principals: Mutex<HashMap<RouteHandle, String>>,
@@ -280,7 +281,7 @@ struct RuntimeState {
     hf_endpoint: String,
     release_catalog: catalog::Catalog,
     certified_lanes: lane_certification::CertifiedLanes,
-    on_battery: fn() -> Option<bool>,
+    battery: battery::Battery,
     backends: backend_availability::BackendAvailability,
     catalog_locks: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     serving_gates: Mutex<BTreeMap<String, Arc<tokio::sync::RwLock<()>>>>,

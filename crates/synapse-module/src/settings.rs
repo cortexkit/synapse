@@ -169,6 +169,7 @@ pub(super) fn schema() -> &'static Schema {
                 "speech": live(section("Speech to text", "How speech is turned into text.", json!({
                     "keep_loaded": harmless(live(field("boolean", "Keep the speech model loaded", "Voice messages never wait for the speech model to load. It takes 3 to 4 GB of memory all the time. When this is off, the model loads when it is needed and leaves memory after ten quiet minutes.", false)))
                 }))),
+                "pause_on_battery": harmless(live(on_platforms(field("boolean", "Pause background work on battery", "On a laptop without a usable graphics card, work that nobody is waiting for rests until the laptop is plugged in, such as preparing old chats for search. Searches and new texts always work at once.", true), &["linux", "windows"]))),
                 // Only the release certification runner sets this, in its own
                 // isolated daemon, so the settings page never shows it.
                 "certify_observation": guards(hidden(field("boolean", "Certification observations", "Disclose engine-bound observations for the release certification runner only.", false)), true),
@@ -454,6 +455,27 @@ fn leaf_paths(old: Option<&Value>, new: &Value) -> BTreeSet<String> {
     paths
 }
 
+/// The settings that count without a restart.
+#[derive(Clone, Copy, Default)]
+pub(super) struct LiveSettings {
+    keep_speech_loaded: bool,
+    pause_on_battery: bool,
+}
+
+impl LiveSettings {
+    fn of(config: &ModuleConfig) -> Self {
+        Self {
+            keep_speech_loaded: config.speech.keep_loaded,
+            pause_on_battery: config.pause_on_battery,
+        }
+    }
+
+    pub(super) fn put_into(self, state: &Arc<ModuleState>) {
+        media_jobs::set_keep_loaded(state, self.keep_speech_loaded);
+        state.runtime.battery.set_pause(self.pause_on_battery);
+    }
+}
+
 impl SynapseHandler {
     /// Accepts the delivered settings unless they themselves are wrong. The
     /// daemon never delivers refused settings again, so whether the engine then
@@ -470,7 +492,7 @@ impl SynapseHandler {
         )?;
         validate_hf_endpoint(&config.hf_endpoint)
             .map_err(|_| vec!["/hf_endpoint: invalid Hugging Face endpoint URL".into()])?;
-        let keep_speech_loaded = config.speech.keep_loaded;
+        let live_settings = LiveSettings::of(&config);
         let chosen = self.begin_start(Some(view.effective.clone()), move || Ok(config));
         // After this process restarts, the SDK can still replay the old active
         // view before it delivers the pending one. Until it delivers pending
@@ -480,22 +502,18 @@ impl SynapseHandler {
             .map(|chosen| restart_required(chosen, &view.effective))
             .unwrap_or_default();
         if changes.is_empty() {
-            self.keep_speech_loaded(keep_speech_loaded);
+            self.put_live_settings(live_settings);
             Ok(())
         } else {
             Err(changes)
         }
     }
 
-    fn keep_speech_loaded(&self, keep: bool) {
-        let mut latest = self
-            .inner
-            .keep_speech_loaded
-            .lock()
-            .expect("speech setting");
-        *latest = keep;
+    fn put_live_settings(&self, settings: LiveSettings) {
+        let mut latest = self.inner.live_settings.lock().expect("live settings");
+        *latest = settings;
         if let Some(state) = self.state() {
-            media_jobs::set_keep_loaded(&state, keep);
+            settings.put_into(&state);
         }
     }
 
@@ -503,7 +521,7 @@ impl SynapseHandler {
         let handler = self.clone();
         self.begin_start(None, move || {
             let config = load_legacy_config()?;
-            handler.keep_speech_loaded(config.speech.keep_loaded);
+            handler.put_live_settings(LiveSettings::of(&config));
             Ok(config)
         });
         let _ = self.inner.startup.settled().await;

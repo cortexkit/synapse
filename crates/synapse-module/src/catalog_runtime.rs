@@ -219,7 +219,7 @@ fn models_list(state: &ModuleState, include_preview: bool) -> Result<Value, Wire
         "models": models,
         "alias_rows": [],
     });
-    if let Some(on_battery) = (state.runtime.on_battery)() {
+    if let Some(on_battery) = (state.runtime.battery.in_use)() {
         list["on_battery"] = json!(on_battery);
     }
     Ok(list)

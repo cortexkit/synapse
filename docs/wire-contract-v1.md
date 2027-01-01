@@ -67,7 +67,7 @@ Transient errors may carry retry_after_ms. Never poll-hammer
 a permanent code.
 
 Error-code vocabularies are surface-specific. Core `StableErrorCode` supplies
-`queue_full`, `deadline_exceeded`, `model_loading`,
+`queue_full`, `deadline_exceeded`, `model_loading`, `on_battery`,
 `substitution_rejected`, `artifact_invalid`, `engine_crashed`,
 `probe_required`, `migration_required`, and `module_restarted` here.
 `not_certified` remains a reserved core error name; Synapse no longer emits it.
@@ -224,6 +224,14 @@ message. A failed download carries `error` beside `state` in its flat status.
   Never returned because another request is executing or a Neural Engine
   shape is compiling.
   Admitted batch jobs wait within their execution budget and never fail with it.
+- `on_battery` — transient, `retry_after_ms: 900000`, safe to retry the same
+  request. An `embed.batch` with `can_wait: true` is refused this way, before
+  anything is queued, while the computer runs on battery, its lane calculates on
+  the processor and the person's setting `pause_on_battery` is on, as it is by
+  default. Never on a graphics card, and never where the system doesn't tell
+  whether it runs on battery. Accepted jobs go on.
+  **Consumer disposition:** stop this round of background work and ask again after
+  `retry_after_ms`. Nothing is broken, so nobody has to be told.
 - `shape_compiling` — transient, `retry_after_ms` at least 1000, safe to retry
   the same request. Direct Neural Engine lanes only. The worker compiles each
   padded sequence shape the first time it is used (seconds to minutes) and
@@ -818,13 +826,16 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
     calls of other lanes, and a Qwen3-ASR recording keeps one permit until it is
     done. On the Neural Engine, a search can also wait for a shape to load. Only
     `deadline_ms` limits the whole wait.
-- **embed.batch** {model, items[{id, text}], request_key?, …} — inline when
+- **embed.batch** {model, items[{id, text}], request_key?, can_wait?, …} — inline when
   within both `inline_budget` limits (`max_items` and total `max_tokens`, from
   `models.list`); over either limit → job: {job_id} back immediately. A batch
   over budget must carry a non-empty `request_key`; without one it is
   channel-level `invalid_request`. Item ids must be unique, counting the position
   ids given to bare-string items; a repeated id is channel-level
   `invalid_request` naming it, before any tokenization.
+  `can_wait: true` marks work that nobody is waiting for, such as the first index of
+  old texts: on battery it can be refused with `on_battery`. Never set it for a search
+  text, or for a text that somebody has just written.
   - **embed.result** {job_id, page?, release?} — `page` is a page index from 0
     (default 0). There is no cursor, and every other request member is ignored.
     A caller that stores what it reads and won't come back sends `release: true`
@@ -1070,7 +1081,8 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   The top-level `on_battery` says whether the computer runs on battery at this
   moment, so that a caller can let long work wait, such as indexing old texts. It is
   false on a computer without a battery and absent where the system doesn't tell. The
-  engine itself refuses and delays nothing on battery.
+  engine itself refuses only embedding work marked `can_wait` (see `on_battery` under
+  section 2).
   `inline_budget`, `recommended_batch`, per-row token ceiling (`max_tokens`), ceiling source
   (`max_tokens_source`), bucket/shape ladder (`bucket_ladder`), output dimensions
   (`dims`), dtype/precision (`dtype`), device class (`device_class`), serving

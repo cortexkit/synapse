@@ -36,6 +36,8 @@ pub(crate) struct ModuleConfig {
     pub(crate) ane_direct: AneDirectConfig,
     #[serde(default)]
     pub(crate) speech: SpeechConfig,
+    #[serde(default = "default_pause_on_battery")]
+    pub(crate) pause_on_battery: bool,
     #[serde(default)]
     pub(crate) log: LogConfig,
     #[serde(default)]
@@ -55,12 +57,17 @@ impl Default for ModuleConfig {
             inline: InlineConfig::default(),
             ane_direct: AneDirectConfig::default(),
             speech: SpeechConfig::default(),
+            pause_on_battery: default_pause_on_battery(),
             log: LogConfig::default(),
             jobs: JobConfig::default(),
             microllm_max_tokens: default_microllm_max_tokens(),
             cache_max_bytes: default_cache_max_bytes(),
         }
     }
+}
+
+fn default_pause_on_battery() -> bool {
+    true
 }
 
 fn default_microllm_max_tokens() -> u32 {

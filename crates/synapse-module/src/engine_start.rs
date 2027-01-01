@@ -376,13 +376,9 @@ impl SynapseHandler {
             .expect("the start follows HELLO_ACK");
         let state = self.initialize(ack, config)?;
         {
-            let keep = self
-                .inner
-                .keep_speech_loaded
-                .lock()
-                .expect("speech setting");
+            let latest = self.inner.live_settings.lock().expect("live settings");
             let _ = self.inner.state.set(Arc::clone(&state));
-            media_jobs::set_keep_loaded(&state, *keep);
+            latest.put_into(&state);
         }
         diagnostics_findings::start(&state);
         start_catalog_revalidation(Arc::clone(&state));
