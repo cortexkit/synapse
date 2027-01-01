@@ -31,7 +31,7 @@ pub(crate) mod speed;
 mod tests;
 use lane_state::set_lane_state;
 pub(super) use lane_state::{lane_state, track_load};
-pub(super) use page::{read_page, PageJob};
+pub(super) use page::{read_page, revalidate_page, PageJob, PAGE_EXECUTION_LANE};
 pub(super) use ready::{revalidate, set_keep_loaded};
 pub(super) use removal::{holders, QuietLane};
 
@@ -75,6 +75,8 @@ pub(super) struct Runtime {
     asr_engine: Mutex<Option<Arc<asr::TestEngine>>>,
     #[cfg(test)]
     asr_loader: Mutex<Option<Arc<asr::TestHostLoader>>>,
+    #[cfg(all(test, unix))]
+    pub(crate) page_loader: Mutex<Option<Arc<TestPageLoader>>>,
     #[cfg(test)]
     admission_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     #[cfg(test)]
@@ -86,6 +88,9 @@ type TestRunner = dyn Fn(&str, &[u8]) -> Result<Value, Fault> + Send + Sync;
 type TestLoader = dyn Fn(&str) -> Result<transcribe_host::TranscribeHost, transcribe_host::TranscribeHostError>
     + Send
     + Sync;
+#[cfg(all(test, unix))]
+type TestPageLoader =
+    dyn Fn(&ModuleState, &str) -> (worker_host::WorkerEngine, LoadedModel) + Send + Sync;
 
 /// Marks a submit that is between its install check and its job record, so
 /// catalog removal cannot delete the lane's files while the gates are open.

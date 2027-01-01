@@ -800,9 +800,21 @@ fn models_catalog_for(
             let mut backends = Vec::new();
             let mut facts = Vec::new();
             let mut no_usable_gpu = !entry.backends.is_empty();
-            let default = (entry.task == "transcribe")
-                .then(|| speech_backend_for(&state.runtime, entry, platform))
-                .flatten();
+            let (default, speed_field) = match entry.task.as_str() {
+                "transcribe" => (
+                    speech_backend_for(&state.runtime, entry, platform),
+                    "seconds_per_minute",
+                ),
+                "read_page" => (
+                    entry.backends_in_preference_order().find(|backend| {
+                        installs.current(entry, &backend.backend)
+                            && catalog_lane_backend_reason(&state.runtime, entry, backend, platform)
+                                .is_none()
+                    }),
+                    "seconds_per_table",
+                ),
+                _ => (None, ""),
+            };
             let mut default_speed = None;
             for b in &entry.backends {
                 let installed = installs.current(entry, &b.backend);
@@ -840,10 +852,17 @@ fn models_catalog_for(
                 {
                     row["max_duration_ms"] = json!(duration);
                 }
-                if installed && entry.task == "transcribe" {
-                    let lane = catalog_transcribe_lane(entry, b)?;
-                    if let Some(speed) = transcribe_self_check::seconds_per_minute(state, &lane)? {
-                        row["seconds_per_minute"] = json!(speed);
+                if installed {
+                    let speed = match entry.task.as_str() {
+                        "transcribe" => transcribe_self_check::seconds_per_minute(
+                            state,
+                            &catalog_transcribe_lane(entry, b)?,
+                        )?,
+                        "read_page" => page_read::seconds_per_table(state, entry, b)?,
+                        _ => None,
+                    };
+                    if let Some(speed) = speed {
+                        row[speed_field] = json!(speed);
                         if default.is_some_and(|backend| std::ptr::eq(backend, b)) {
                             default_speed = Some(speed);
                         }
@@ -883,7 +902,7 @@ fn models_catalog_for(
                 row["note"] = json!(note);
             }
             if let Some(speed) = default_speed {
-                row["seconds_per_minute"] = json!(speed);
+                row[speed_field] = json!(speed);
             }
             if let Some(job) = catalog_downloads::active_entry_download(state, entry, None)? {
                 row["download_job_id"] = json!(job.job_id);
@@ -914,15 +933,12 @@ mod speech_tests;
 /// as it is after its download: an update that changes its fingerprint, or a
 /// restart during that check, leaves it without either. Voice and Media sends
 /// recordings only to a lane whose speed is known, so no request would start it.
+/// Page lanes also need a timing before callers can estimate a read.
 pub(crate) fn catalog_lanes_needing_revalidation(
     state: &ModuleState,
 ) -> Result<Vec<(catalog::CatalogEntry, catalog::CatalogBackend)>, WireOperationError> {
     let mut lanes = Vec::new();
     for entry in &state.runtime.release_catalog.models {
-        if entry.task == "read_page" {
-            // Page lanes self-check on cold load, not in background revalidation.
-            continue;
-        }
         for backend in &entry.backends {
             // Processor weights are loaded and checked on first use, not at startup.
             if backend.engine == cpu_host::ENGINE {
@@ -937,6 +953,12 @@ pub(crate) fn catalog_lanes_needing_revalidation(
             .is_some()
                 || !catalog_installed(state, entry, &backend.backend)?
             {
+                continue;
+            }
+            if entry.task == "read_page" {
+                if page_read::seconds_per_table(state, entry, backend)?.is_none() {
+                    lanes.push((entry.clone(), backend.clone()));
+                }
                 continue;
             }
             let check = catalog_self_check_projection(state, entry, backend)?;
@@ -1053,8 +1075,7 @@ pub(crate) async fn check_installed_lane(
     }
 }
 
-/// Speech lanes have no embedding model slot: their self-check belongs to the
-/// media lane owner that serves `media.submit`, not to the embedding loader.
+/// The media lane owner checks speech and page models; they have no embedding slot.
 pub(crate) async fn revalidate_catalog_lane(
     state: Arc<ModuleState>,
     entry: catalog::CatalogEntry,
@@ -1064,7 +1085,7 @@ pub(crate) async fn revalidate_catalog_lane(
         return media_jobs::revalidate(state, entry, backend).await;
     }
     if entry.task == "read_page" {
-        return Ok(());
+        return media_jobs::revalidate_page(state, entry, backend).await;
     }
     ensure_catalog_lane_ready(state, entry, backend, None)
         .await

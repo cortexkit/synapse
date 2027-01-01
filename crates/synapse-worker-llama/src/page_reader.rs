@@ -1,4 +1,9 @@
-use std::{collections::BTreeMap, io::Write, path::Path};
+use std::{
+    collections::BTreeMap,
+    io::Write,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use anyhow::{bail, ensure, Context, Result};
 use llama_cpp_2::{
@@ -11,8 +16,8 @@ use minijinja::{context, Environment};
 use synapse_core::{
     checked_files::CheckedFiles,
     worker_framing_sync::{write_json_frame, ProgressWriter},
-    PageFinish, WorkerProgressPhase, WorkerRequest, WorkerResponse, ERR_PAGE_IMAGE_PIXELS,
-    ERR_PAGE_IMAGE_UNREADABLE, LOAD_PROJECTOR_DIGEST, LOAD_PROJECTOR_PATH,
+    PageFinish, WorkerProgressPhase, WorkerRequest, WorkerResponse, ERR_DEADLINE_EXCEEDED,
+    ERR_PAGE_IMAGE_PIXELS, ERR_PAGE_IMAGE_UNREADABLE, LOAD_PROJECTOR_DIGEST, LOAD_PROJECTOR_PATH,
 };
 
 use super::{
@@ -68,12 +73,14 @@ pub(super) fn respond(
     request: WorkerRequest,
     raw: &[u8],
 ) -> Result<()> {
+    let started = Instant::now();
     let WorkerRequest::ReadPage {
         req_id,
         model_ref,
         prompt,
         max_tokens,
         repeat_guard,
+        stop_after_ms,
     } = request
     else {
         unreachable!("page reader only handles READ_PAGE");
@@ -102,10 +109,18 @@ pub(super) fn respond(
         .get(&model_ref)
         .context("unknown model_ref")
         .and_then(|runtime| {
-            read(runtime, &prompt, max_tokens, repeat_guard, rgb, || {
-                writer.completed(WorkerProgressPhase::Inference)?;
-                Ok(())
-            })
+            read(
+                runtime,
+                &prompt,
+                max_tokens,
+                repeat_guard,
+                rgb,
+                || check_deadline(started.elapsed(), stop_after_ms),
+                || {
+                    writer.completed(WorkerProgressPhase::Inference)?;
+                    Ok(())
+                },
+            )
         });
     ensure!(!writer.failed(), "progress stream write failed");
     let response = match page {
@@ -123,9 +138,30 @@ pub(super) fn respond(
             height,
             n_gen,
         },
+        Err(error) if error.is::<PageDeadlineExceeded>() => {
+            WorkerResponse::error(Some(req_id), ERR_DEADLINE_EXCEEDED, error.to_string())
+        }
         Err(error) => WorkerResponse::error(Some(req_id), "inference_failed", error.to_string()),
     };
     Ok(write_json_frame(stream, &response, max_frame)?)
+}
+
+#[derive(Debug)]
+struct PageDeadlineExceeded;
+
+impl std::fmt::Display for PageDeadlineExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("page reading deadline expired")
+    }
+}
+
+impl std::error::Error for PageDeadlineExceeded {}
+
+fn check_deadline(elapsed: Duration, stop_after_ms: Option<u64>) -> Result<()> {
+    if stop_after_ms.is_some_and(|ms| elapsed >= Duration::from_millis(ms)) {
+        return Err(PageDeadlineExceeded.into());
+    }
+    Ok(())
 }
 
 struct Page {
@@ -162,8 +198,10 @@ fn read(
     max_tokens: u32,
     repeat_guard: bool,
     rgb: image::RgbImage,
+    check_deadline: impl Fn() -> Result<()>,
     mut progress: impl FnMut() -> Result<()>,
 ) -> Result<Page> {
+    check_deadline()?;
     ensure!(
         max_tokens > 0 && max_tokens <= runtime.config.max_generate_tokens,
         "invalid page output limit"
@@ -206,6 +244,7 @@ fn read(
     let mut context = new_context(runtime, capacity)?;
     let batch_size =
         i32::try_from(runtime.config.batch_size).context("page batch size overflow")?;
+    check_deadline()?;
     let mut position = chunks.eval_chunks(projector, &context, 0, 0, batch_size, true)?;
     drop(chunks);
     progress()?;
@@ -221,6 +260,7 @@ fn read(
     let mut pending = Vec::new();
     let mut batch = LlamaBatch::new(1, 1);
     for i in 0..max_tokens {
+        check_deadline()?;
         let token = sampler.sample(&context, -1);
         if runtime.model.is_eog_token(token) {
             page.finish = PageFinish::Complete;
@@ -231,6 +271,7 @@ fn read(
         pending.extend(decode_token_piece_bytes(&runtime.model, token, true)?);
         append_text(&mut page.text, &mut pending)?;
         page.n_gen += 1;
+        check_deadline()?;
         progress()?;
         if let Some(cut) = (repeat_guard && pending.is_empty())
             .then(|| page_repeat::repeated_tail(&page.text))
@@ -274,6 +315,22 @@ fn append_text(text: &mut String, pending: &mut Vec<u8>) -> Result<()> {
                 text.push('\u{fffd}');
                 consumed += invalid;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_deadline_stops_at_the_budget() {
+        assert!(check_deadline(Duration::MAX, None).is_ok());
+        assert!(check_deadline(Duration::from_micros(4_999), Some(5)).is_ok());
+        for (elapsed, limit) in [(0, 0), (5, 5), (6, 5)] {
+            assert!(check_deadline(Duration::from_millis(elapsed), Some(limit))
+                .unwrap_err()
+                .is::<PageDeadlineExceeded>());
         }
     }
 }

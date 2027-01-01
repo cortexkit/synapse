@@ -20,6 +20,7 @@ pub const LOAD_PROJECTOR_PATH: &str = "projector_path";
 pub const LOAD_PROJECTOR_DIGEST: &str = "projector_digest";
 pub const ERR_PAGE_IMAGE_UNREADABLE: &str = "image_unreadable";
 pub const ERR_PAGE_IMAGE_PIXELS: &str = "image_pixels_exceeded";
+pub const ERR_DEADLINE_EXCEEDED: &str = "deadline_exceeded";
 
 /// HELLO engine identities of the owned embed/rerank workers (CUDA, Vulkan and
 /// direct ANE). Only these are bound to a model manifest and kernel revision;
@@ -482,6 +483,8 @@ pub enum WorkerRequest {
         prompt: String,
         max_tokens: u32,
         repeat_guard: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop_after_ms: Option<u64>,
     },
     /// One raw little-endian f32 frame, row-major with 128 mel bins per frame.
     Transcribe {

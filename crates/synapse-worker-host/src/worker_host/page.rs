@@ -1,7 +1,8 @@
 use synapse_core::{
     LoadedModel, PageFinish, RuntimeConfig, ValidatedArtifact, WorkerRequest, WorkerResponse,
-    PAGE_MAX_IMAGE_PIXELS,
+    ERR_DEADLINE_EXCEEDED, PAGE_MAX_IMAGE_PIXELS,
 };
+use tokio::time::Instant;
 
 use super::{WorkerEngine, WorkerHost, WorkerHostError};
 
@@ -14,6 +15,23 @@ pub struct PageOutput {
     pub n_gen: u32,
 }
 
+fn remaining_ms(deadline: Option<Instant>) -> Result<Option<u64>, WorkerHostError> {
+    deadline
+        .map(|deadline| {
+            let ms = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis();
+            if ms == 0 {
+                return Err(WorkerHostError::WorkerErr {
+                    code: ERR_DEADLINE_EXCEEDED.into(),
+                    msg: "page reading deadline expired".into(),
+                });
+            }
+            Ok(u64::try_from(ms).unwrap_or(u64::MAX))
+        })
+        .transpose()
+}
+
 impl WorkerHost {
     async fn read_page(
         &mut self,
@@ -22,7 +40,9 @@ impl WorkerHost {
         max_tokens: u32,
         raw: Vec<u8>,
         serving: bool,
+        deadline: Option<Instant>,
     ) -> Result<PageOutput, WorkerHostError> {
+        remaining_ms(deadline)?;
         let (model_ref, crash_key) = self.ensure_worker_model(model).await?;
         let request = WorkerRequest::ReadPage {
             req_id: self.next_req_id("page"),
@@ -30,6 +50,7 @@ impl WorkerHost {
             prompt,
             max_tokens,
             repeat_guard: true,
+            stop_after_ms: remaining_ms(deadline)?,
         };
         match self.send_request(request, Some(raw), false).await {
             Ok((
@@ -91,6 +112,7 @@ impl WorkerEngine {
         max_tokens: u32,
         raw: Vec<u8>,
         job_id: Option<&str>,
+        deadline: Option<Instant>,
     ) -> Result<PageOutput, WorkerHostError> {
         let mut host = self.lock_host()?;
         host.set_log_job_id(job_id);
@@ -100,6 +122,7 @@ impl WorkerEngine {
             max_tokens,
             raw,
             job_id.is_some(),
+            deadline,
         ));
         host.set_log_job_id(None);
         result
@@ -123,6 +146,7 @@ mod tests {
                 prompt,
                 max_tokens,
                 repeat_guard,
+                stop_after_ms,
             } = request
             else {
                 panic!("expected READ_PAGE");
@@ -131,6 +155,7 @@ mod tests {
             assert_eq!(prompt, "Table Recognition:");
             assert_eq!(*max_tokens, 12);
             assert!(*repeat_guard);
+            assert_eq!(*stop_after_ms, None);
             assert_eq!(raw, Some(b"encoded image".as_slice()));
             vec![
                 (
@@ -160,6 +185,7 @@ mod tests {
                 "Table Recognition:".into(),
                 12,
                 b"encoded image".to_vec(),
+                None,
                 None,
             )
             .unwrap();

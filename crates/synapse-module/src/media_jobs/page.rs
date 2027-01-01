@@ -1,5 +1,7 @@
 use super::*;
 
+pub(crate) const PAGE_EXECUTION_LANE: &str = "page.read";
+
 pub(crate) struct PageJob<'a> {
     pub task: page_read::Task,
     pub raw: Vec<u8>,
@@ -17,14 +19,7 @@ pub(crate) fn read_page(
     let lane = backend.lane_id(&entry.id);
     let cache = lane_cache(&state.runtime, &lane);
     let mut cached = cache.blocking_lock();
-    let (check, _) = page_read::self_check_key(state, entry, backend)?;
-    if cached
-        .page
-        .as_ref()
-        .is_some_and(|host| host.check_id != check)
-    {
-        cached.release(&state.runtime, &lane);
-    }
+    retire_outdated(state, entry, backend, &lane, &mut cached)?;
     if !catalog_installed(state, entry, &backend.backend)? {
         return Err(catalog_default::missing_install(
             state,
@@ -50,6 +45,7 @@ pub(crate) fn read_page(
             backend.max_tokens.expect("page ceiling") as u32,
             job.raw,
             Some(job.job),
+            Some(job.deadline),
         )
     };
     if result
@@ -62,4 +58,76 @@ pub(crate) fn read_page(
         residency::finished(state, lane);
     }
     result
+}
+
+fn retire_outdated(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: &catalog::CatalogBackend,
+    lane: &str,
+    cached: &mut Lane,
+) -> Result<(), WireOperationError> {
+    let (check, _) = page_read::self_check_key(state, entry, backend)?;
+    if cached
+        .page
+        .as_ref()
+        .is_some_and(|host| host.check_id != check)
+    {
+        cached.release(&state.runtime, lane);
+    }
+    Ok(())
+}
+
+pub(crate) async fn revalidate_page(
+    state: Arc<ModuleState>,
+    entry: catalog::CatalogEntry,
+    backend: catalog::CatalogBackend,
+) -> Result<(), WireOperationError> {
+    if state.runtime.certify_observation
+        || page_read::seconds_per_table(&state, &entry, &backend)?.is_some()
+    {
+        return Ok(());
+    }
+    let lane = backend.lane_id(&entry.id);
+    let gate = lane_serving_gate(&state.runtime, &lane);
+    let serving = gate.clone().read_owned().await;
+    let execution =
+        acquire_lane_execution(&state.runtime, PAGE_EXECUTION_LANE, QueueClass::Bulk, None).await?;
+    let permit = acquire_execution_permit(&state.runtime, QueueClass::Bulk, None).await?;
+    tokio::task::spawn_blocking(move || {
+        let _guards = (execution, permit);
+        let cache = lane_cache(&state.runtime, &lane);
+        let mut cached = cache.blocking_lock();
+        if !catalog_installed(&state, &entry, &backend.backend)?
+            || page_read::seconds_per_table(&state, &entry, &backend)?.is_some()
+        {
+            return Ok(());
+        }
+        retire_outdated(&state, &entry, &backend, &lane, &mut cached)?;
+        if cached.page.is_none() {
+            // Foreground cold loads report Loading. A background probe instead
+            // lets pages queue behind its execution guard, even during self-check.
+            cached.page = Some(page_read::Host::load(&state, &entry, &backend)?);
+            set_lane_state(&state.runtime, &lane, ModelRuntimeState::Ready);
+        }
+        let host = cached.page.as_ref().expect("loaded page host");
+        let mut crashed = false;
+        if let Err(error) = page_read::measure_if_missing(&state, &entry, &backend, host) {
+            crashed = error.code == "engine_crashed";
+            tracing::warn!(target: "catalog", lane_id = %lane, code = %error.code,
+                error = %error.message, "could not measure page reading speed");
+        }
+        drop(serving);
+        // Pages hold a shared guard while queued as well as running. Keep the
+        // host if one is waiting, and let the usual idle sweep handle it later.
+        let idle = gate.try_write_owned();
+        if crashed || idle.is_ok() {
+            cached.release(&state.runtime, &lane);
+        } else {
+            residency::finished(&state, lane);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|error| transient_model_load_error(format!("page load: {error}")))?
 }

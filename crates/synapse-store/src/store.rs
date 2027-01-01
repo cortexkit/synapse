@@ -932,6 +932,10 @@ const MIGRATIONS: &[Migration] = &[
             INSERT INTO models_changed_state (id, generation) VALUES (0, 0);
         "#,
     },
+    Migration {
+        version: 25,
+        statements: "ALTER TABLE catalog_self_checks ADD COLUMN seconds_per_table REAL;",
+    },
 ];
 
 static JOB_COUNTER: AtomicU64 = AtomicU64::new(0);

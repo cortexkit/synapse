@@ -890,7 +890,9 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   or lane id; if omitted, it selects an installed `read_page` lane. This call
   never downloads a model and ignores unknown fields.
   Calls run at bulk priority, one page at a time, with `deadline_ms`
-  (default 60,000) and `max_queue_ms` as for `rerank.score`. `finish` is `complete`
+  (default 60,000) and `max_queue_ms` as for `rerank.score`. At the deadline the
+  model stops generating. If it is evaluating the picture, that step must finish
+  first. `finish` is `complete`
   at the end marker, `limit` at the output limit, or `repeated` when a repeated
   tail was stopped and reduced to one copy. `n_gen` counts all sampled output
   pieces, including those removed from a repeated tail. `empty:true` means that
@@ -938,8 +940,11 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   Catalog values and pinned upstream revisions come from the compiled document.
   Models with a declared language list carry `languages` (language codes). Speech models can also carry a `note` for
   display. Each speech backend reports the longest recording it takes as `max_duration_ms`
-  and, when measured on this computer under its current self-check key, `seconds_per_minute`.
-  This number is rounded to one decimal place and is omitted until measured.
+  and its speed as `seconds_per_minute`.
+  Page-reading backends report `seconds_per_table`, the time to read a sample
+  table after warm-up. Both speeds are measured on this computer under the
+  backend's current self-check key. They are rounded to one decimal place and
+  omitted until measured. `seconds_per_table` is at least 0.1.
   The model row repeats the speed of the backend a job gets when it does not
   name one, if that backend has been measured. Token limits are not part
   of these rows. On Mac, less than 8 GB of physical memory for Parakeet or 16 GB

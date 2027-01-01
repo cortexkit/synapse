@@ -1,15 +1,18 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use synapse_core::{
-    ERR_PAGE_IMAGE_PIXELS, ERR_PAGE_IMAGE_UNREADABLE, PAGE_MAX_IMAGE_BYTES, PAGE_MAX_IMAGE_PIXELS,
+    ERR_DEADLINE_EXCEEDED, ERR_PAGE_IMAGE_PIXELS, ERR_PAGE_IMAGE_UNREADABLE, PAGE_MAX_IMAGE_BYTES,
+    PAGE_MAX_IMAGE_PIXELS,
 };
 use tokio::time::Instant as Deadline;
 
 mod dialect;
 mod host;
+mod speed;
 #[cfg(test)]
 mod tests;
 pub(super) use host::{self_check_key, Host};
+pub(crate) use speed::{measure_if_missing, seconds_per_table};
 
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -180,7 +183,7 @@ async fn read(
     // when the next request selects a different model.
     let execution = acquire_lane_execution(
         &state.runtime,
-        "page.read",
+        media_jobs::PAGE_EXECUTION_LANE,
         QueueClass::Bulk,
         Some(deadline),
     )
@@ -249,6 +252,9 @@ pub(super) fn expired() -> WireOperationError {
 
 fn worker_error(error: worker_host::WorkerHostError, lane: &str) -> WireOperationError {
     if let worker_host::WorkerHostError::WorkerErr { code, msg } = &error {
+        if code == ERR_DEADLINE_EXCEEDED {
+            return expired();
+        }
         if code == ERR_PAGE_IMAGE_UNREADABLE {
             return image_error(code);
         }

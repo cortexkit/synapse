@@ -1,5 +1,25 @@
 use super::*;
 
+#[cfg(unix)]
+mod mock;
+
+fn installed_page(label: &str) -> (PathBuf, Arc<ModuleState>, &'static str) {
+    let (root, state) = crate::catalog_runtime_tests::isolated_catalog_state(label, false);
+    let backend = if synapse_core::Platform::current() == synapse_core::Platform::MacOs {
+        "metal"
+    } else {
+        "vulkan"
+    };
+    state.runtime.backends.set_runnable([backend]);
+    let entry = state
+        .runtime
+        .release_catalog
+        .entry("paddleocr-vl-1.8")
+        .unwrap();
+    crate::catalog_lane_tests::install_record(&state, entry, backend);
+    (root, state, backend)
+}
+
 #[test]
 fn page_read_dialects_preserve_text_and_table_spans() {
     let table = |s: &str| dialect::project(Task::Table, s).0;
@@ -79,24 +99,13 @@ fn page_read_request_refusals() {
 
 #[tokio::test]
 async fn page_read_preview_filter_hides_even_installed_models() {
-    use crate::{
-        catalog_lane_tests::install_record, catalog_runtime_tests::isolated_catalog_state,
-        tests::response_result,
-    };
-    let (root, state) = isolated_catalog_state("page-preview", false);
-    let platform = synapse_core::Platform::current();
-    let backend = if platform == synapse_core::Platform::MacOs {
-        "metal"
-    } else {
-        "vulkan"
-    };
-    state.runtime.backends.set_runnable([backend]);
+    use crate::tests::response_result;
+    let (root, state, backend) = installed_page("page-preview");
     let entry = state
         .runtime
         .release_catalog
         .entry("paddleocr-vl-1.8")
         .unwrap();
-    install_record(&state, entry, backend);
     let id = entry.backend(backend).unwrap().lane_id(&entry.id);
     for include_preview in [false, true] {
         let catalog = response_result(
@@ -126,6 +135,81 @@ async fn page_read_preview_filter_hides_even_installed_models() {
             assert_eq!(lane["default_for_task"], "read_page");
         }
     }
+    drop(state);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn page_read_catalog_speed_is_published_once_after_a_pass() {
+    use crate::tests::response_result;
+    let (root, state, backend) = installed_page("page-catalog-speed");
+    let entry = state
+        .runtime
+        .release_catalog
+        .entry("paddleocr-vl-1.8")
+        .unwrap();
+    let backend = entry.backend(backend).unwrap();
+    let (id, key) = self_check_key(&state, entry, backend).unwrap();
+    let generation = catalog_check_generation(&state, &id, &key).unwrap();
+    let model_changes = || {
+        state
+            .store
+            .sqlite()
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT count(*) FROM event_outbox WHERE subject=?1",
+                    [store::MODELS_CHANGED_SUBJECT],
+                    |row| row.get::<_, i64>(0),
+                )
+            })
+            .unwrap()
+    };
+    let mut before_write = model_changes();
+    for passed in [false, true] {
+        if passed {
+            assert!(catalog_complete_check(&state, &id, generation, "passed", None).unwrap());
+            assert_eq!(seconds_per_table(&state, entry, backend).unwrap(), None);
+            before_write = model_changes();
+        }
+        speed::record_speed(&state, &id, generation, Duration::ZERO).unwrap();
+        speed::record_speed(&state, &id, generation, Duration::from_secs(8)).unwrap();
+        assert_eq!(model_changes(), before_write + i64::from(passed));
+
+        let catalog = response_result(
+            models_catalog(
+                state.clone(),
+                json!({
+                    "task":"read_page", "include_preview":true,
+                }),
+            )
+            .await,
+            "models.catalog",
+        );
+        let model = &catalog["models"][0];
+        let lane = model["backends"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["backend"] == backend.backend)
+            .unwrap();
+        for row in [model, lane] {
+            assert_eq!(
+                row.get("seconds_per_table"),
+                passed.then(|| json!(0.1)).as_ref()
+            );
+        }
+    }
+    let list = response_result(
+        models_list_with_params(&state, json!({"include_preview":true})),
+        "models.list",
+    );
+    let lane = list["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["model_id"] == backend.lane_id(&entry.id))
+        .unwrap();
+    assert!(lane.get("seconds_per_table").is_none());
     drop(state);
     std::fs::remove_dir_all(root).unwrap();
 }

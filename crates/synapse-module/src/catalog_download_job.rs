@@ -166,19 +166,38 @@ async fn run_catalog_download(
                 .admission_telemetry
                 .record_job_completed();
             sync_installed_catalog_slots(&commit_state)?;
-            return Ok(true);
+            return Ok(Some(plan.installs));
         }
-        Ok(false)
+        Ok(None)
     })
     .await?;
-    if committed {
-        if let Some(entry) = job_entry(state, record).filter(|entry| entry.task == "transcribe") {
-            if let Some(backend) = catalog_runtime::default_speech_backend(&state.runtime, entry) {
-                let (state, entry, backend) = (state.clone(), entry.clone(), backend.clone());
-                tokio::spawn(async move {
-                    catalog_runtime::check_installed_lane(state, entry, backend).await;
-                });
-            }
+    if let Some((installs, entry)) = committed.zip(job_entry(state, record)) {
+        let backends: Vec<_> = match entry.task.as_str() {
+            "transcribe" => catalog_runtime::default_speech_backend(&state.runtime, entry)
+                .into_iter()
+                .cloned()
+                .collect(),
+            "read_page" => entry
+                .backends
+                .iter()
+                .filter(|backend| {
+                    installs
+                        .iter()
+                        .any(|install| install.backend == backend.backend)
+                        && catalog_default::runnable(state, entry, backend)
+                })
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        };
+        if !backends.is_empty() {
+            let (state, entry) = (state.clone(), entry.clone());
+            tokio::spawn(async move {
+                for backend in backends {
+                    catalog_runtime::check_installed_lane(state.clone(), entry.clone(), backend)
+                        .await;
+                }
+            });
         }
     }
     Ok(())

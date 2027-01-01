@@ -54,6 +54,12 @@ Ownership of execution permits and hardware leases lasts through that drain.
 A genuine transport fault instead uses bounded recovery with generation fencing;
 a stale fault must not restart a replacement worker.
 
+`READ_PAGE` can include `stop_after_ms`. The worker counts from receipt and
+checks the limit before it evaluates the picture and after each generated piece.
+Picture evaluation cannot be interrupted. On expiry the worker replies `ERR`
+with code `deadline_exceeded` and keeps the model loaded. With no limit, the
+worker reads the page as usual.
+
 Checks: `live_worker_deadline_drains_before_next_correct_response`,
 `serving_caller_cancellation_drains_reply_without_restart`, and
 `stale_serving_fault_after_recovery_does_not_restart_restored_owner` in the module.
