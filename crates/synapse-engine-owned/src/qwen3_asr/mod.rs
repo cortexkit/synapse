@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use anyhow::{ensure, Context, Result};
 use synapse_core::{AsrEngineError, AsrProgress, AsrTranscribeRequest, ASR_MEL_BINS};
+use synapse_speech::qwen::PromptBlocks;
 
 #[cfg(target_os = "macos")]
 mod encoder;
@@ -24,9 +25,11 @@ pub use metal::{LoadMemory, MetalDecoder};
 
 // Match ASR_BATCH in the native driver.
 const PREFILL_CHUNK: usize = 512;
-/// A block of at most this many rows runs on other kernels, whose results differ in
-/// the last digits. Match ASR_MATVEC_BATCH in the native driver.
-const SMALL_BLOCK: usize = 16;
+const BLOCKS: PromptBlocks = PromptBlocks {
+    rows: PREFILL_CHUNK,
+    // Match ASR_MATVEC_BATCH in the native driver.
+    small: 16,
+};
 const KV_ALIGNMENT: usize = 1024;
 const MAX_MEL_FRAMES: usize = 60_000;
 const ENCODER_GROUP_LAYERS: usize = 4;
@@ -156,8 +159,9 @@ impl<'a> DecodePlan<'a> {
         let span = &self.input.audio_span;
         let prompt = self.input.prompt_ids;
         let audio = self.input.encoder_vectors;
-        token_blocks(&prompt[..span.start], ready)
-            .map(|(pos, ids)| (pos, ids.len(), Chunk::Tokens(ids)))
+        BLOCKS
+            .after(span.start, ready)
+            .map(|block| (block.start, block.len(), Chunk::Tokens(&prompt[block])))
             .chain(
                 audio
                     .chunks(PREFILL_CHUNK * hidden)
@@ -171,47 +175,13 @@ impl<'a> DecodePlan<'a> {
                     }),
             )
             .chain(
-                token_blocks(&prompt[span.end..], 0)
-                    .map(|(pos, ids)| (span.end + pos, ids.len(), Chunk::Tokens(ids))),
+                prompt[span.end..]
+                    .chunks(PREFILL_CHUNK)
+                    .enumerate()
+                    .map(|(i, ids)| (span.end + i * PREFILL_CHUNK, ids.len(), Chunk::Tokens(ids))),
             )
             .map(|(pos, size, chunk)| (pos, chunk, pos + size == prompt.len()))
     }
-}
-
-/// The blocks of `ids` without the first `ready` of them.
-fn token_blocks(ids: &[u32], ready: usize) -> impl Iterator<Item = (usize, &[u32])> {
-    ids.chunks(PREFILL_CHUNK)
-        .enumerate()
-        .filter_map(move |(i, block)| {
-            let start = i * PREFILL_CHUNK;
-            let skip = ready.saturating_sub(start);
-            (skip < block.len()).then(|| (start + skip, &block[skip..]))
-        })
-}
-
-/// How many of the `start` rows before the audio are worth keeping for the next
-/// prompt. A small last block stays out, because in a longer prompt the same rows
-/// would belong to a larger one.
-fn rows_to_keep(start: usize) -> usize {
-    let last = start % PREFILL_CHUNK;
-    if last <= SMALL_BLOCK {
-        start - last
-    } else {
-        start
-    }
-}
-
-/// How many kept rows a prompt with `ids` before its audio takes over. Enough of a
-/// block is left for the kernels that the whole block would run on, so the kept
-/// rows never change a result.
-fn reusable_rows(kept: &[u32], ids: &[u32]) -> usize {
-    let same = kept.iter().zip(ids).take_while(|(a, b)| a == b).count();
-    if same == ids.len() {
-        return same;
-    }
-    let block = same - same % PREFILL_CHUNK;
-    let end = ids.len().min(block + PREFILL_CHUNK);
-    block.max(same.min(end.saturating_sub(SMALL_BLOCK + 1)))
 }
 
 fn validate_prompt(

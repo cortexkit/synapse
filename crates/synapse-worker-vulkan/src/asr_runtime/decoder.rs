@@ -1,12 +1,15 @@
+use std::sync::Arc;
+
 use anyhow::{ensure, Result};
 use synapse_parity::vulkan::Buffer;
 
+use super::super::{vk, Device};
 use super::{
     compute::{Compute, Params, TOP_TWO_GROUP},
     encoder::shape,
-    memory::{buffer, f32_buffer, half_buffer, part, Memory, TABLE_ROWS},
+    memory::{buffer, f32_buffer, half_buffer, part, Memory, PendingMemory, TABLE_ROWS},
 };
-use crate::asr::request::{Position, Request, PREFILL_CHUNK, VOCAB};
+use crate::asr::request::{Position, Request, PREFILL_CHUNK, PROMPT_BLOCKS, VOCAB};
 
 pub(super) const PREFIX: &str = "thinker.model";
 pub(super) const EMBED: &str = "thinker.model.embed_tokens.weight";
@@ -55,15 +58,60 @@ pub(super) fn scratch(capacity: u32) -> Vec<Buffer> {
         f32_buffer("act", STEP_ROWS * FF),
         buffer("partials", partials_bytes(ATTENTION_ROWS, capacity)),
     ];
-    for layer in 0..LAYERS {
-        plan.push(half_buffer(part("cache_k", layer), capacity * KV_WIDTH));
-        plan.push(half_buffer(part("cache_v", layer), capacity * KV_WIDTH));
-    }
+    plan.extend(caches(capacity));
     plan
+}
+
+/// The keys and values of `rows` positions, one row after the other.
+fn caches(rows: u32) -> impl Iterator<Item = Buffer> {
+    (0..LAYERS)
+        .flat_map(|layer| [part("cache_k", layer), part("cache_v", layer)])
+        .map(move |name| half_buffer(name, rows * KV_WIDTH))
+}
+
+/// Copies the first `rows` positions of all keys and values, and waits for it.
+fn copy_caches(device: &Arc<Device>, from: &Memory, to: &Memory, rows: u32) -> Result<()> {
+    let copies = caches(rows)
+        .map(|cache| {
+            let (from, to) = (from.descriptor(&cache.name)?, to.descriptor(&cache.name)?);
+            ensure!(
+                cache.bytes <= from.range.min(to.range),
+                "{} is shorter than {rows} rows",
+                cache.name
+            );
+            let region = vk::BufferCopy::default()
+                .src_offset(from.offset)
+                .dst_offset(to.offset)
+                .size(cache.bytes);
+            Ok((from.buffer, to.buffer, region))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    // Every submission of `Compute` waits for earlier writes of any kind, and its own
+    // are visible to a later copy.
+    device.submit(|command| {
+        for &(from, to, region) in &copies {
+            unsafe { device.raw.cmd_copy_buffer(command, from, to, &[region]) };
+        }
+    })
+}
+
+/// The start of the last prompt, up to its audio, with the keys and values
+/// calculated for it. The next recording mostly has the same list of names.
+pub(super) struct KeptPrompt {
+    ids: Vec<u32>,
+    caches: Memory,
+}
+
+impl KeptPrompt {
+    pub fn device_bytes(&self) -> u64 {
+        self.caches.device_bytes()
+    }
 }
 
 pub(super) struct Decoder<'a> {
     pub gpu: &'a mut Compute,
+    pub device: &'a Arc<Device>,
+    pub kept: &'a mut Option<KeptPrompt>,
     pub mem: &'a Memory,
     pub half: &'a Memory,
     pub q8: &'a Memory,
@@ -76,7 +124,9 @@ impl Decoder<'_> {
         request: &Request<'_>,
         progress: &mut impl FnMut() -> Result<()>,
     ) -> Result<Vec<Position>> {
-        for (positions, is_audio) in request.chunks() {
+        let ready = self.reuse(&request.prompt[..request.audio.start])?;
+        for (positions, is_audio) in request.chunks(ready) {
+            let end = positions.end;
             let rows = positions.len() as u32;
             let start = positions.start as u32;
             if is_audio {
@@ -93,10 +143,13 @@ impl Decoder<'_> {
             }
             self.forward(start, rows)?;
             self.gpu.flush()?;
+            if end == request.audio.start && ready < PROMPT_BLOCKS.to_keep(end) {
+                self.keep(&request.prompt[..end]);
+            }
             progress()?;
         }
         let last_chunk_rows = request
-            .chunks()
+            .chunks(ready)
             .last()
             .expect("validated prompt is nonempty")
             .0
@@ -115,6 +168,43 @@ impl Decoder<'_> {
         )?;
         self.gpu.finish_phase("decode", positions.len() - 1);
         Ok(positions)
+    }
+
+    /// Begins with the kept rows that fit a prompt with `ids` before its audio.
+    fn reuse(&self, ids: &[u32]) -> Result<usize> {
+        let Some(kept) = self.kept.as_ref() else {
+            return Ok(0);
+        };
+        let rows = PROMPT_BLOCKS.reusable(&kept.ids, ids);
+        if rows > 0 {
+            copy_caches(self.device, &kept.caches, self.mem, rows as u32)?;
+        }
+        Ok(rows)
+    }
+
+    /// Keeps the start of this prompt in place of the last one. Without room for it,
+    /// the next recording calculates its names again, as it would without this.
+    fn keep(&mut self, ids: &[u32]) {
+        let ids = &ids[..PROMPT_BLOCKS.to_keep(ids.len())];
+        let rows = ids.len() as u32;
+        *self.kept = None;
+        let copied = (|| {
+            let plan = PendingMemory::prepare(self.device, caches(rows).collect())?;
+            let caches = self
+                .device
+                .with_speech_budget(plan.device_bytes(), || plan.allocate())?;
+            copy_caches(self.device, self.mem, &caches, rows)?;
+            anyhow::Ok(caches)
+        })();
+        match copied {
+            Ok(caches) => {
+                *self.kept = Some(KeptPrompt {
+                    ids: ids.to_vec(),
+                    caches,
+                });
+            }
+            Err(error) => eprintln!("qwen3-asr-vulkan names not kept: {error:#}"),
+        }
     }
 
     fn gather(&mut self, ids: &[u32]) -> Result<()> {

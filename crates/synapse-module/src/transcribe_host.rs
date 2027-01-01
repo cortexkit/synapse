@@ -58,13 +58,6 @@ impl MetalAsrTranscribeHost {
         Ok(Self { engine })
     }
 
-    pub(crate) fn read_ahead(
-        &mut self,
-        prompt_start: &[u32],
-    ) -> Result<(), synapse_core::AsrEngineError> {
-        self.engine.read_ahead(prompt_start)
-    }
-
     pub fn transcribe_prepared(
         &mut self,
         request: synapse_core::AsrTranscribeRequest<'_>,

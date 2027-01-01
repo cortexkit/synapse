@@ -11,9 +11,9 @@ use synapse_quant::q8asr::VerifiedAsrArtifacts;
 use super::{
     continuation,
     model::{self, Config, Dimensions},
-    reusable_rows, rows_to_keep, token_blocks, top_two,
+    top_two,
     weights::WeightHold,
-    Chunk, DecodeInput, DecodePlan, DecodePosition, DecodeProgress, PREFILL_CHUNK,
+    Chunk, DecodeInput, DecodePlan, DecodePosition, DecodeProgress, BLOCKS, PREFILL_CHUNK,
 };
 
 static LIBRARY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/qwen3_asr.metallib"));
@@ -155,7 +155,7 @@ impl MetalDecoder {
         for (position, chunk, last) in plan.chunks(hidden, ready) {
             debug_assert_eq!(position, request.position);
             first = request.forward(chunk, last)?;
-            if request.position == start.len() && ready < rows_to_keep(start.len()) {
+            if request.position == start.len() && ready < BLOCKS.to_keep(start.len()) {
                 request.keep(&mut self.kept, start)?;
             }
             progress(DecodeProgress::Prefill {
@@ -174,35 +174,6 @@ impl MetalDecoder {
             },
             &mut progress,
         )
-    }
-
-    /// Calculates the start of the next prompt, up to its audio, before the
-    /// recording is there. Another prompt then only loses this work.
-    pub fn read_ahead(&mut self, ids: &[u32]) -> Result<()> {
-        let vocab = self.config.dims.vocab;
-        ensure!(
-            ids.len() < self.config.max_positions && ids.iter().all(|&id| id < vocab),
-            "invalid start of an ASR prompt"
-        );
-        let rows = rows_to_keep(ids.len());
-        let kept = |kept: &KeptPrompt| kept.ids == ids[..rows];
-        if rows == 0 || self.kept.as_ref().is_some_and(kept) {
-            return Ok(());
-        }
-        // `use_prefix` leaves at least the audio's first row to calculate.
-        let positions = ids.len() + 1;
-        let mut request = Request::new(
-            &self.gpu,
-            &self.config.dims,
-            &self.rope_frequencies,
-            positions,
-            positions,
-        )?;
-        let ready = request.reuse(self.kept.as_ref(), ids)?;
-        for (_, block) in token_blocks(ids, ready) {
-            request.forward(Chunk::Tokens(block), false)?;
-        }
-        request.keep(&mut self.kept, ids)
     }
 
     fn plan<'a>(&self, input: DecodeInput<'a>) -> Result<DecodePlan<'a>> {
@@ -234,7 +205,10 @@ impl MetalDecoder {
         // as the native types. Sizing reads them without allocating buffers.
         let device = unsafe {
             synapse_qwen3_asr_request_bytes(&self.config.dims, &dims)
-                + synapse_qwen3_asr_prefix_bytes(&self.config.dims, rows_to_keep(span.start) as u32)
+                + synapse_qwen3_asr_prefix_bytes(
+                    &self.config.dims,
+                    BLOCKS.to_keep(span.start) as u32,
+                )
         };
         let staging = u64::from(dims.batch_capacity)
             * (u64::from(self.config.dims.hidden) + 4 * self.rope_frequencies.len() as u64)
@@ -281,7 +255,7 @@ impl<'a> Request<'a> {
     /// Begins with the kept rows that fit a prompt with `ids` before its audio.
     fn reuse(&mut self, kept: Option<&KeptPrompt>, ids: &[u32]) -> Result<usize> {
         let Some(kept) = kept else { return Ok(0) };
-        let rows = reusable_rows(&kept.ids, ids);
+        let rows = BLOCKS.reusable(&kept.ids, ids);
         if rows > 0 {
             check(unsafe {
                 synapse_qwen3_asr_use_prefix(self.gpu.ptr(), kept.rows.ptr(), rows as u32)
@@ -293,7 +267,7 @@ impl<'a> Request<'a> {
 
     /// Keeps the start of this prompt in place of the last one.
     fn keep(&self, kept: &mut Option<KeptPrompt>, ids: &[u32]) -> Result<()> {
-        let rows = rows_to_keep(ids.len());
+        let rows = BLOCKS.to_keep(ids.len());
         // Frees the last one first, so that there are never two beside a request.
         *kept = None;
         *kept = Some(KeptPrompt {

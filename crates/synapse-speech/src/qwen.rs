@@ -4,6 +4,7 @@
 #[cfg(feature = "qwen")]
 mod bias;
 mod frontend;
+mod kept;
 mod language;
 #[cfg(feature = "qwen")]
 mod parse;
@@ -14,6 +15,7 @@ pub use crate::timing::align_words;
 #[cfg(feature = "qwen")]
 pub use bias::{trim_name_list, TrimmedNameList};
 pub use frontend::{audio_tokens, mel_frames, Features, Frontend};
+pub use kept::PromptBlocks;
 pub use language::{language_code, language_name, LANGUAGES};
 #[cfg(feature = "qwen")]
 pub use parse::ParsedTranscript;

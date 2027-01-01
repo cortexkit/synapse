@@ -32,6 +32,7 @@ pub(crate) struct Engine {
     half: Memory,
     q8: Memory,
     gpu: Compute,
+    kept: Option<decoder::KeptPrompt>,
     pub max_duration_ms: usize,
     pub(crate) host_rss_after_load: Option<u64>,
 }
@@ -104,6 +105,7 @@ impl Engine {
             half,
             q8,
             gpu,
+            kept: None,
             max_duration_ms,
             host_rss_after_load: synapse_core::worker_protocol::asr_host_rss_bytes()
                 .map(|rss| host_bytes(rss, resident, gpu_in_rss)),
@@ -150,16 +152,24 @@ impl Engine {
             scratch + self.resident_bytes() <= heap_size(&self.device),
             "vulkan_insufficient_memory"
         );
-        let enc_pending = PendingMemory::prepare(&self.device, enc_plan)?;
-        let dec_pending = PendingMemory::prepare(&self.device, dec_plan)?;
-        let (enc_mem, dec_mem) = self.device.with_speech_budget(
-            enc_pending.device_bytes() + dec_pending.device_bytes(),
-            || Ok((enc_pending.allocate()?, dec_pending.allocate()?)),
-        )?;
+        let allocate = || {
+            let enc_pending = PendingMemory::prepare(&self.device, enc_plan.clone())?;
+            let dec_pending = PendingMemory::prepare(&self.device, dec_plan.clone())?;
+            self.device.with_speech_budget(
+                enc_pending.device_bytes() + dec_pending.device_bytes(),
+                || Ok((enc_pending.allocate()?, dec_pending.allocate()?)),
+            )
+        };
+        let (enc_mem, dec_mem) = match allocate() {
+            // The recording needs the memory more than the kept names do.
+            Err(_) if self.kept.take().is_some() => allocate()?,
+            allocated => allocated?,
+        };
         // The two request arenas coexist through the final readback. Their
         // allocation requirements include the driver's alignment padding.
+        let names = self.kept.as_ref().map_or(0, |kept| kept.device_bytes());
         let peak_device_memory_bytes =
-            self.resident_bytes() + enc_mem.device_bytes() + dec_mem.device_bytes();
+            self.resident_bytes() + names + enc_mem.device_bytes() + dec_mem.device_bytes();
         eprintln!(
             "qwen3-asr-vulkan request device_bytes={} kv_capacity={}",
             peak_device_memory_bytes, request.capacity
@@ -174,6 +184,8 @@ impl Engine {
         self.gpu.finish_phase("encoder", request.audio.len());
         let positions = decoder::Decoder {
             gpu: &mut self.gpu,
+            device: &self.device,
+            kept: &mut self.kept,
             mem: &dec_mem,
             half: &self.half,
             q8: &self.q8,

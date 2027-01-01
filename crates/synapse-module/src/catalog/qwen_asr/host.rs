@@ -322,73 +322,59 @@ impl Host {
         )
     }
 
-    /// Calculates what a recording with these names begins with, so that it
-    /// waits only for its own sound. Engines in a worker don't do this.
+    /// Lets the engine hear a tenth of a second of silence with these names. It keeps
+    /// what it calculated for them, and the next recording waits only for its own sound.
     pub(crate) fn read_ahead(&mut self, terms: &[String]) -> Result<(), WireOperationError> {
-        match &mut self.backend {
-            #[cfg(target_os = "macos")]
-            Backend::Metal(engine) => {
-                let terms = terms.iter().map(String::as_str).collect::<Vec<_>>();
-                let prompt = Tokenizer::pinned()
-                    .render(PromptRequest {
-                        terms: &terms,
-                        prompt: None,
-                        language: None,
-                        audio_tokens: 1,
-                        bias_limit: usize::MAX,
-                    })
-                    .map_err(|error| artifact_invalid_error(error.to_string()))?;
-                engine
-                    .read_ahead(&prompt.ids[..prompt.span.start])
-                    .map_err(metal_error)
-            }
-            Backend::Worker(..) => {
-                let _ = terms;
-                Ok(())
-            }
-        }
+        let terms = terms.iter().map(String::as_str).collect::<Vec<_>>();
+        self.force(&[0.0; 1_600], &terms, &[])
     }
 
     fn measure(&mut self) -> Option<Duration> {
         let samples = transcribe_self_check::measurement_pcm();
-        let tokenizer = Tokenizer::pinned();
-        let token = *tokenizer.encode(" the").ok()?.first()?;
+        let token = *Tokenizer::pinned().encode(" the").ok()?.first()?;
         // Repeated audio can make free decoding loop. A minute of speech costs
         // about 200 generated tokens, so keep the decoder work reproducible.
         let ids = [token; 200];
-        transcribe_self_check::measure_second_run(|| {
-            let features = Frontend::new()
-                .process_samples(&samples)
-                .map_err(|error| artifact_invalid_error(error.to_string()))?;
-            let prompt = tokenizer
-                .render(PromptRequest {
-                    terms: &[],
-                    prompt: None,
-                    language: None,
-                    audio_tokens: features.audio_tokens,
-                    bias_limit: 0,
-                })
-                .map_err(|error| artifact_invalid_error(error.to_string()))?;
-            self.backend
-                .transcribe(
-                    AsrTranscribeRequest {
-                        mel: &features.values,
-                        mel_frames: features.mel_frames,
-                        valid_mel_frames: features.valid_mel_frames,
-                        prompt_ids: &prompt.ids,
-                        span: AsrAudioSpan {
-                            start: prompt.span.start,
-                            len: prompt.span.len,
-                        },
-                        // The engines predict one token after the last forced one.
-                        max_new_tokens: ids.len() + 1,
-                        observe: true,
-                        forced_ids: Some(&ids),
+        transcribe_self_check::measure_second_run(|| self.force(&samples, &[], &ids))
+    }
+
+    /// Runs a recording whose text is given as token `ids`, for the work alone.
+    fn force(
+        &mut self,
+        samples: &[f32],
+        terms: &[&str],
+        ids: &[u32],
+    ) -> Result<(), WireOperationError> {
+        let invalid = |error: synapse_speech::Error| artifact_invalid_error(error.to_string());
+        let features = Frontend::new().process_samples(samples).map_err(invalid)?;
+        let prompt = Tokenizer::pinned()
+            .render(PromptRequest {
+                terms,
+                prompt: None,
+                language: None,
+                audio_tokens: features.audio_tokens,
+                bias_limit: usize::MAX,
+            })
+            .map_err(invalid)?;
+        self.backend
+            .transcribe(
+                AsrTranscribeRequest {
+                    mel: &features.values,
+                    mel_frames: features.mel_frames,
+                    valid_mel_frames: features.valid_mel_frames,
+                    prompt_ids: &prompt.ids,
+                    span: AsrAudioSpan {
+                        start: prompt.span.start,
+                        len: prompt.span.len,
                     },
-                    None,
-                )
-                .map(|_| ())
-        })
+                    // The engines predict one token after the last forced one.
+                    max_new_tokens: ids.len() + 1,
+                    observe: true,
+                    forced_ids: Some(ids),
+                },
+                None,
+            )
+            .map(|_| ())
     }
 
     pub(crate) fn unload(&mut self) -> Result<(), WireOperationError> {

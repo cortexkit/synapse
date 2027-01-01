@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, ops::Range};
 
 use synapse_core::{AsrAudioSpan, WorkerRequest, ASR_ENCODER_WIDTH, ASR_MEL_BINS};
-use synapse_speech::qwen::audio_tokens;
+use synapse_speech::qwen::{audio_tokens, PromptBlocks};
 
 pub(crate) const MAX_DURATION_MS: usize = 600_000;
 pub(crate) const VOCAB: u32 = 151_936;
@@ -11,6 +11,11 @@ pub(crate) const STOP_IDS: [u32; 2] = [151_643, 151_645];
 /// From this size on those reads no longer matter next to the arithmetic, while
 /// a slow GPU still finishes a chunk, and reports progress, within seconds.
 pub(crate) const PREFILL_CHUNK: usize = 256;
+/// A single row takes asr_q8_vector instead of asr_q8_matrix.
+pub(crate) const PROMPT_BLOCKS: PromptBlocks = PromptBlocks {
+    rows: PREFILL_CHUNK,
+    small: 1,
+};
 pub(crate) const MAX_NON_AUDIO_PROMPT: usize = synapse_speech::qwen::NAME_LIST_TOKENS + 64;
 const KV_ALIGNMENT: usize = 1024;
 const DECODE_PROGRESS_INTERVAL: usize = 16;
@@ -121,7 +126,9 @@ impl<'a> Request<'a> {
         Ok(())
     }
 
-    pub(crate) fn chunks(&self) -> impl Iterator<Item = (Range<usize>, bool)> + '_ {
+    /// What is left to calculate once the first `ready` rows are there. They end at
+    /// the audio at the latest.
+    pub(crate) fn chunks(&self, ready: usize) -> impl Iterator<Item = (Range<usize>, bool)> + '_ {
         // Vector chunks are supplied by the encoder; text chunks gather from
         // the embedding table. A chunk never mixes the two sources.
         [
@@ -130,10 +137,10 @@ impl<'a> Request<'a> {
             (self.audio.end..self.prompt.len(), false),
         ]
         .into_iter()
-        .flat_map(|(range, audio)| {
-            (range.start..range.end)
-                .step_by(PREFILL_CHUNK)
-                .map(move |pos| (pos..(pos + PREFILL_CHUNK).min(range.end), audio))
+        .flat_map(move |(range, audio)| {
+            PROMPT_BLOCKS
+                .after(range.len(), ready.saturating_sub(range.start))
+                .map(move |block| (range.start + block.start..range.start + block.end, audio))
         })
     }
 }
@@ -199,10 +206,10 @@ mod tests {
         prompt_ids.resize(958, 12);
         let plan = Request::parse(&input, MAX_DURATION_MS).unwrap();
         assert_eq!(plan.capacity, 2048);
-        assert_eq!(plan.chunks().next(), Some((0..1, false)));
-        assert_eq!(plan.chunks().nth(1), Some((1..3, true)));
-        assert_eq!(plan.chunks().nth(2), Some((3..259, false)));
-        assert_eq!(plan.chunks().last().unwrap().0.end, 958);
+        assert_eq!(plan.chunks(0).next(), Some((0..1, false)));
+        assert_eq!(plan.chunks(0).nth(1), Some((1..3, true)));
+        assert_eq!(plan.chunks(0).nth(2), Some((3..259, false)));
+        assert_eq!(plan.chunks(0).last().unwrap().0.end, 958);
         assert!(plan.validate_mel(&[f32::NAN; 1280]).is_err());
         assert_eq!((plan.valid, plan.observe), (10, true));
     }

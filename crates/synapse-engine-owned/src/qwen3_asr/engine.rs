@@ -89,14 +89,6 @@ impl MetalAsrEngine {
         self.load_memory
     }
 
-    /// Calculates a prompt up to its audio, so that the next recording with the
-    /// same list of names doesn't wait for it.
-    pub fn read_ahead(&mut self, prompt_start: &[u32]) -> Result<(), AsrEngineError> {
-        self.decoder
-            .read_ahead(prompt_start)
-            .map_err(|error| AsrEngineError::Inference(format!("{error:#}")))
-    }
-
     pub fn stage_timing(&self) -> Option<MetalAsrStageTiming> {
         self.stage_timing
     }
