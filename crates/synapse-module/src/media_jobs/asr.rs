@@ -283,12 +283,18 @@ pub(super) fn ensure_asr(
     Ok(())
 }
 
-/// Gets a loaded model ready for the last recording's list of names.
-pub(super) fn read_names_ahead(cached: &mut Lane) -> Result<(), WireOperationError> {
-    match &mut cached.asr {
-        Some(host) if !cached.names.is_empty() => host.read_ahead(&cached.names),
-        _ => Ok(()),
+/// Does what the next recording would otherwise wait for besides the model: the
+/// first use after a program start builds the word-piece table, and a list of names
+/// stands before the sound.
+pub(super) fn read_ahead(cached: &mut Lane) -> Result<(), WireOperationError> {
+    let Some(host) = &mut cached.asr else {
+        return Ok(());
+    };
+    qwen::Tokenizer::pinned();
+    if cached.names.is_empty() {
+        return Ok(());
     }
+    host.read_ahead(&cached.names)
 }
 
 fn transcribe(

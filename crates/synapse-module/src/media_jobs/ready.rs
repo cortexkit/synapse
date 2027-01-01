@@ -76,7 +76,7 @@ async fn load(
         let result = if backend.asr.is_some() {
             asr::ensure_asr(&state, &entry, &backend, &mut cached, !stay).and_then(|()| {
                 if stay {
-                    asr::read_names_ahead(&mut cached)
+                    asr::read_ahead(&mut cached)
                 } else {
                     Ok(())
                 }

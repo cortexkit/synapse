@@ -24,8 +24,8 @@ pub use metal::{LoadMemory, MetalDecoder};
 
 // Match ASR_BATCH in the native driver.
 const PREFILL_CHUNK: usize = 512;
-/// A block of at most this many rows runs on other kernels, and its last digits
-/// differ. Match ASR_MATVEC_BATCH in the native driver.
+/// A block of at most this many rows runs on other kernels, whose results differ in
+/// the last digits. Match ASR_MATVEC_BATCH in the native driver.
 const SMALL_BLOCK: usize = 16;
 const KV_ALIGNMENT: usize = 1024;
 const MAX_MEL_FRAMES: usize = 60_000;
