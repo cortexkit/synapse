@@ -640,6 +640,56 @@
           "fingerprint": "0921aa306aad52fca0c1703babc8b5488add7beed8ee3476a9c7908b71cf87e1"
         }
       ]
+    },
+    {
+      "id": "paddleocr-vl-1.8",
+      "task": "read_page",
+      "name": "PaddleOCR-VL 1.8",
+      "description": "Reads text, tables and formulas from pictures of pages and finds where they are on a page. Needs a graphics card.",
+      "publisher": "PaddlePaddle",
+      "default_for_task": true,
+      "page": {
+        "license": "Apache-2.0",
+        "text_prompt": "OCR:",
+        "table_prompt": "Table Recognition:",
+        "formula_prompt": "Formula Recognition:",
+        "self_check_text": "Kasım 2025: 1.365,00"
+      },
+      "upstream": {
+        "hf_repo": "prithivMLmods/PaddleOCR-VL-1.8-GGUF",
+        "revision": "bd27775edfad7751fbe1ed80bc24e1c1f964cb24"
+      },
+      "files": [
+        {
+          "path": "PaddleOCR-VL-1.8.Q8_0.gguf",
+          "role": "model",
+          "sha256": "6447c7cf0dfa0d250f686c6ac2e0d70757991bf7939c25b08e91ec09167515c9",
+          "size_bytes": 498315616,
+          "backends": ["metal", "vulkan"]
+        },
+        {
+          "path": "PaddleOCR-VL-1.8.mmproj-q8_0.gguf",
+          "role": "projector",
+          "sha256": "17f1c8b426921d7dfe88e9c58385d4767d444ba934ec18cb73e0ded53f128c5f",
+          "size_bytes": 597566080,
+          "backends": ["metal", "vulkan"]
+        },
+        {
+          "path": "inference.onnx",
+          "role": "layout",
+          "sha256": "47e158c877ba082674a00463e01a52aa84917f3ba5a2c77731688c85eb4b6e75",
+          "size_bytes": 136832715,
+          "backends": ["metal", "vulkan"],
+          "upstream": {
+            "hf_repo": "PaddlePaddle/PP-DocLayoutV4_onnx",
+            "revision": "beb3488e0d7f3a3610d5dc9c2277de8fbdf40d1c"
+          }
+        }
+      ],
+      "backends": [
+        {"backend": "metal", "engine": "llama.cpp", "max_tokens": 6000, "fingerprint": "3770327110844c1a3f337b53d94b1de79368de318de8423eeb8dd3cdfde771f9"},
+        {"backend": "vulkan", "engine": "llama.cpp", "max_tokens": 6000, "fingerprint": "44790cfcc38385c37101c6a2e1d6119bac6455aae30077925a8e2fa5244b559f"}
+      ]
     }
   ]
 }

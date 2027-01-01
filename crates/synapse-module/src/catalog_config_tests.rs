@@ -164,6 +164,7 @@ fn certification_catalog_derives_only_compiled_lanes_and_keeps_their_pins() {
     let declared = certification_catalog().unwrap();
     let cells = synapse_certify::derive_cells(&declared.lanes);
     assert_eq!(cells.len(), 61);
+    assert!(!declared.tasks.values().any(|task| task == "read_page"));
     for cell in &cells {
         let entry = compiled.entry(&cell.model).unwrap();
         let selector = cell.variant_lane_id.as_ref().map_or_else(

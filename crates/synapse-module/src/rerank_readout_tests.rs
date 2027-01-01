@@ -253,7 +253,7 @@ async fn every_catalog_rerank_backend_selects_probability_readout_by_ownership()
     for entry in state
         .runtime
         .release_catalog
-        .released()
+        .profiled_releases()
         .filter(|entry| entry.task == "rerank")
     {
         for backend in &entry.backends {
@@ -315,7 +315,7 @@ fn native_catalog_pins_match_real_lane_construction() {
     ))
     .unwrap();
     let mut checked = 0;
-    for entry in state.runtime.release_catalog.released() {
+    for entry in state.runtime.release_catalog.profiled_releases() {
         for backend in entry
             .backends
             .iter()

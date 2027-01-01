@@ -88,6 +88,16 @@ class ReleaseChecks(unittest.TestCase):
         self.assertEqual(set(self.cells()) - set(check.benchmark_cells(self.root)), speech)
         self.assertTrue(speech <= set(self.cells()))
 
+    def test_page_reader_needs_neither_hardware_records_nor_speed_comparisons(self):
+        hardware_cells = self.cells()
+        benchmark_cells = check.benchmark_cells(self.root)
+        self.catalog['models'].append({'id': 'page-reader', 'task': 'read_page', 'backends': [
+            {'backend': 'metal'}, {'backend': 'vulkan'},
+        ]})
+        self.write_catalog()
+        self.assertEqual(self.cells(), hardware_cells)
+        self.assertEqual(check.benchmark_cells(self.root), benchmark_cells)
+
     def test_only_qwen_asr_backends_with_outdated_pins_or_profile_need_fresh_results(self):
         rows = {'metal': 'metal-m5', 'cuda': 'cuda-linux-nvidia', 'vulkan': 'vulkan-linux-amd'}
         self.catalog['models'].append({'id': check.QWEN_ASR, 'task': 'transcribe', 'backends': [

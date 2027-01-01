@@ -7,8 +7,7 @@ pub fn certification_catalog() -> synapse_certify::Result<synapse_certify::Catal
         catalog::compiled_catalog().map_err(|error| synapse_certify::Error(error.to_string()))?;
     Ok(synapse_certify::Catalog {
         lanes: compiled
-            .models
-            .iter()
+            .profiled_releases()
             .flat_map(|model| {
                 model
                     .backends
@@ -28,8 +27,7 @@ pub fn certification_catalog() -> synapse_certify::Result<synapse_certify::Catal
             })
             .collect(),
         tasks: compiled
-            .models
-            .iter()
+            .profiled_releases()
             .map(|model| (model.id.clone(), model.task.clone()))
             .collect(),
     })

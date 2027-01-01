@@ -721,7 +721,14 @@ async fn compiled_catalog_listing_is_frozen_sorted_and_filters_intersect() {
         &daemon.connection_file_path,
         None,
         None,
-        &[("SYNAPSE_TEST_RUNNABLE_BACKENDS", "metal")],
+        &[
+            ("SYNAPSE_TEST_RUNNABLE_BACKENDS", "metal"),
+            // Listing checks that the worker is present but does not run it.
+            (
+                "SYNAPSE_LLAMA_WORKER_BIN",
+                env!("CARGO_BIN_EXE_synapse-worker-timeout-mock"),
+            ),
+        ],
     );
     let (_daemon, _module, mut consumer, route) =
         open_route_for_started_module(daemon, module).await;
@@ -743,6 +750,7 @@ async fn compiled_catalog_listing_is_frozen_sorted_and_filters_intersect() {
             "gte-modernbert-base",
             "gte-reranker-modernbert-base",
             "mmbert-reranker-base",
+            "paddleocr-vl-1.8",
             "parakeet-tdt-0.6b-v3",
             "qwen3-asr-1.7b",
             "qwen3-embedding-0.6b",
@@ -862,6 +870,7 @@ async fn compiled_catalog_listing_is_frozen_sorted_and_filters_intersect() {
                 "gte-modernbert-base",
                 "gte-reranker-modernbert-base",
                 "mmbert-reranker-base",
+                "paddleocr-vl-1.8",
                 "parakeet-tdt-0.6b-v3",
                 "qwen3-asr-1.7b",
                 "qwen3-embedding-0.6b",
@@ -2053,7 +2062,7 @@ async fn catalog_unavailable_backend_is_listed_but_never_downloaded() {
         serde_json::from_str(include_str!("../../src/catalog/models.json")).unwrap();
     let mut h = CatalogHarness::start_catalog("ok", None, catalog, BTreeMap::new(), "", None).await;
     let listing = h.call("models.catalog", serde_json::json!({})).await;
-    assert_eq!(listing["models"].as_array().unwrap().len(), 8);
+    assert_eq!(listing["models"].as_array().unwrap().len(), 9);
     for entry in listing["models"].as_array().unwrap() {
         assert_eq!(entry["install_state"], "not_installed");
         for backend in entry["backends"].as_array().unwrap() {

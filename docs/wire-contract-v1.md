@@ -891,7 +891,7 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   grammar is refused with `grammar_disabled` before worker dispatch.
   Generations on one model run one after the other. One that waits for its turn
   occupies no execution permit, so other models go on serving.
-- **`page.read` (preview, query)** `{image: {mime, data}, task?, model?, deadline_ms?, max_queue_ms?}` →
+- **`page.read` (query)** `{image: {mime, data}, task?, model?, deadline_ms?, max_queue_ms?}` →
   `{text, finish, empty, image: {width, height}, n_gen}` in the usual envelope.
   Send one complete page or a cropped block, not a PDF. `mime` is `image/png`,
   `image/jpeg` or `image/webp`; `data` is standard base64 (2 MiB decoded maximum).
@@ -917,7 +917,7 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   `backend_unavailable`, `queue_full`, `deadline_exceeded` and `engine_crashed`
   codes. A first-load page self-check that does not match its expected text
   refuses with `self_check_failed`.
-- **`page.layout` (preview, query)** `{image: {mime, data}, model?, deadline_ms?, max_queue_ms?}` →
+- **`page.layout` (query)** `{image: {mime, data}, model?, deadline_ms?, max_queue_ms?}` →
   `{blocks: [{kind, box: [left, top, right, bottom], score}], image: {width, height}}`
   in the usual envelope. Send a whole page. The image limits, EXIF correction,
   model selection, and errors match `page.read`. Unknown fields are ignored.

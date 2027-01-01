@@ -382,7 +382,9 @@ def generate_catalog(manifest: dict, hf_cache: Path, seed: int, version: str,
         "OMP_NUM_THREADS=1, MKL_NUM_THREADS=1; bench/parity/reference/generate_reference.py --catalog"
     )
     for model in catalog["models"]:
-        if "self_check" not in model:
+        # The page reader uses llama.cpp, so we measured its accuracy once on real
+        # pages and each computer checks it with a test picture before first use.
+        if model["task"] == "read_page" or "self_check" not in model:
             continue
         entry = manifest["models"][model["id"]]
         if model["upstream"] != {"hf_repo": entry["hf_repo"], "revision": entry["hf_revision"]}:

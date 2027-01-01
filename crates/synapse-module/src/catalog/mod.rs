@@ -457,13 +457,11 @@ pub(crate) fn compiled_catalog() -> Result<&'static Catalog, &'static CatalogErr
 pub(crate) fn runtime_catalog() -> Result<Catalog, CatalogError> {
     let mut catalog = compiled_catalog().cloned().map_err(Clone::clone)?;
     let preview = parse_catalog(include_str!("models-preview.json"))?;
-    // When a model ships publicly, move its entry to models.json.
     if preview.catalog_revision != catalog.catalog_revision
         || preview
             .models
             .iter()
             .any(|entry| !matches!(entry.task.as_str(), "read_page" | "embed" | "rerank"))
-        || preview.models.is_empty()
     {
         return Err(CatalogError::Malformed("invalid preview catalog".into()));
     }
@@ -478,10 +476,12 @@ pub(crate) fn runtime_catalog() -> Result<Catalog, CatalogError> {
 }
 
 impl Catalog {
-    /// The models that people can choose, without previews.
-    #[cfg(test)]
-    pub(crate) fn released(&self) -> impl Iterator<Item = &CatalogEntry> {
-        self.models.iter().filter(|entry| !entry.preview)
+    pub(crate) fn profiled_releases(&self) -> impl Iterator<Item = &CatalogEntry> {
+        // The page reader uses llama.cpp, so we measured its accuracy once on real
+        // pages and each computer checks it with a test picture before first use.
+        self.models
+            .iter()
+            .filter(|entry| !entry.preview && entry.task != "read_page")
     }
 
     pub(crate) fn entry(&self, id: &str) -> Option<&CatalogEntry> {
@@ -1965,8 +1965,7 @@ pub(crate) fn validate_release(catalog: &Catalog) -> Result<(), CatalogError> {
         .map(|entry| entry.id.to_string())
         .collect();
     let mut actual: Vec<String> = catalog
-        .models
-        .iter()
+        .profiled_releases()
         .map(|entry| entry.id.clone())
         .collect();
     actual.sort();
@@ -2091,7 +2090,7 @@ pub(crate) fn validate_release(catalog: &Catalog) -> Result<(), CatalogError> {
             }
         }
     }
-    for entry in &catalog.models {
+    for entry in catalog.profiled_releases() {
         validate_profile_files(entry)?;
     }
     Ok(())
@@ -3002,8 +3001,7 @@ mod tests {
     fn compiled_catalog_declares_the_eight_frozen_entries() {
         let catalog = compiled_catalog().unwrap();
         let ids: Vec<&str> = catalog
-            .models
-            .iter()
+            .profiled_releases()
             .map(|entry| entry.id.as_str())
             .collect();
         assert_eq!(
@@ -3088,13 +3086,12 @@ mod tests {
         );
         assert_eq!(
             catalog
-                .models
-                .iter()
+                .profiled_releases()
                 .map(|entry| entry.backends.len())
                 .sum::<usize>(),
             30
         );
-        for entry in &catalog.models {
+        for entry in catalog.profiled_releases() {
             for backend in &entry.backends {
                 assert_ne!(
                     backend.fingerprint,
@@ -3306,8 +3303,7 @@ mod tests {
         assert_eq!(
             pins.len(),
             catalog
-                .models
-                .iter()
+                .profiled_releases()
                 .map(|entry| entry.backends.len())
                 .sum::<usize>()
         );

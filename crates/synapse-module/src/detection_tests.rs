@@ -650,7 +650,7 @@ async fn management_fixture() {
         models_catalog(state.clone(), json!({})).await,
         "models.catalog",
     );
-    assert_eq!(rows["models"].as_array().unwrap().len(), 8);
+    assert_eq!(rows["models"].as_array().unwrap().len(), 9);
     for row in rows["models"].as_array().unwrap() {
         if row["id"] == "bekko-embedding-a25m" {
             let lanes = row["backends"].as_array().unwrap();

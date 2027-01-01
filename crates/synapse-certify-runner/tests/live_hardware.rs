@@ -69,7 +69,14 @@ fn catalog() -> synapse_certify::Catalog {
     ))
     .unwrap();
     let mut catalog = synapse_certify::Catalog::default();
-    for model in raw["models"].as_array().unwrap() {
+    // The page reader uses llama.cpp, so we measured its accuracy once on real
+    // pages and each computer checks it with a test picture before first use.
+    for model in raw["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|model| model["task"] != "read_page")
+    {
         let id = model["id"].as_str().unwrap();
         catalog
             .tasks

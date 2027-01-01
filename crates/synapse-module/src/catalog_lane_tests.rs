@@ -279,7 +279,7 @@ fn catalog_transcribe_config_never_uses_an_embed_owned_family() {
 fn catalog_certified_duration_does_not_change_lane_identity_or_installed_bytes() {
     let (root, state) = isolated_catalog_state("speech-cap-identities", false);
     let mut lanes = 0;
-    for entry in state.runtime.release_catalog.released() {
+    for entry in state.runtime.release_catalog.profiled_releases() {
         let mut uncapped = entry.clone();
         for backend in &mut uncapped.backends {
             backend.certified_max_duration_ms = None;

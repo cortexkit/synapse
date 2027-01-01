@@ -100,13 +100,16 @@ fn page_read_request_refusals() {
 #[tokio::test]
 async fn page_read_preview_filter_hides_even_installed_models() {
     use crate::tests::response_result;
-    let (root, state, backend) = installed_page("page-preview");
-    let entry = state
-        .runtime
+    let (root, mut state, backend) = installed_page("page-preview");
+    let runtime = Arc::get_mut(&mut Arc::get_mut(&mut state).unwrap().runtime).unwrap();
+    let mut preview = runtime
         .release_catalog
         .entry("paddleocr-vl-1.8")
-        .unwrap();
-    let id = entry.backend(backend).unwrap().lane_id(&entry.id);
+        .unwrap()
+        .clone();
+    preview.preview = true;
+    let id = preview.backend(backend).unwrap().lane_id(&preview.id);
+    runtime.release_catalog.models = vec![preview];
     for include_preview in [false, true] {
         let catalog = response_result(
             models_catalog(
@@ -139,13 +142,44 @@ async fn page_read_preview_filter_hides_even_installed_models() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn page_read_keeps_existing_install_and_self_check_keys() {
+    let (root, state) =
+        crate::catalog_runtime_tests::isolated_catalog_state("page-identity", false);
+    let entry = state
+        .runtime
+        .release_catalog
+        .entry("paddleocr-vl-1.8")
+        .unwrap();
+    // Pin the installed manifest and the existing self-check IDs for a fixed
+    // OS build with no reported GPU driver.
+    assert_eq!(
+        entry.manifest_digest(),
+        "b6d972d9974d76cce738ad9646b6180f6e07a498f7fcdc51d82055bb2c9b2b48"
+    );
+    for (backend, expected) in [
+        (
+            "metal",
+            "3ec2083fb165e22b19b951616065fabff985678689118eaf81d37f049b6b4838",
+        ),
+        (
+            "vulkan",
+            "d1c9b500b529023b88b469bff7a40a892b246cb116dcb2c20ea274e49f63f0e5",
+        ),
+    ] {
+        let (id, _) = self_check_key(&state, entry, entry.backend(backend).unwrap()).unwrap();
+        assert_eq!(id, expected, "{backend}");
+    }
+    drop(state);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[tokio::test]
 async fn page_read_without_its_program_is_not_runnable_and_says_why() {
     use crate::tests::response_result;
     let (root, state, backend) = installed_page("page-no-program");
     state.runtime.backends.set_page_program_missing();
-    let params = json!({"include_preview": true});
-    let reply = models_catalog(state.clone(), params).await;
+    let reply = models_catalog(state.clone(), json!({})).await;
     let catalog = response_result(reply, "models.catalog");
     let model = |id: &str| {
         let rows = catalog["models"].as_array().unwrap();
@@ -201,16 +235,12 @@ async fn page_read_catalog_speed_is_published_once_after_a_pass() {
         assert_eq!(model_changes(), before_write + i64::from(passed));
 
         let catalog = response_result(
-            models_catalog(
-                state.clone(),
-                json!({
-                    "task":"read_page", "include_preview":true,
-                }),
-            )
-            .await,
+            models_catalog(state.clone(), json!({"task":"read_page"})).await,
             "models.catalog",
         );
         let model = &catalog["models"][0];
+        assert_eq!(model["default_for_task"], true);
+        assert!(model.get("preview").is_none());
         let lane = model["backends"]
             .as_array()
             .unwrap()
@@ -224,16 +254,14 @@ async fn page_read_catalog_speed_is_published_once_after_a_pass() {
             );
         }
     }
-    let list = response_result(
-        models_list_with_params(&state, json!({"include_preview":true})),
-        "models.list",
-    );
+    let list = response_result(models_list_with_params(&state, json!({})), "models.list");
     let lane = list["models"]
         .as_array()
         .unwrap()
         .iter()
         .find(|row| row["model_id"] == backend.lane_id(&entry.id))
         .unwrap();
+    assert_eq!(lane["default_for_task"], "read_page");
     assert!(lane.get("seconds_per_table").is_none());
     drop(state);
     std::fs::remove_dir_all(root).unwrap();

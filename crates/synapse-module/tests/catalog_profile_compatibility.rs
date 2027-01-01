@@ -142,6 +142,8 @@ fn manifest_profiles_and_catalog_profile_fingerprints_match_their_pins() {
         .as_array()
         .unwrap()
         .iter()
+        // The page reader uses llama.cpp, so we measured its accuracy once on real
+        // pages and each computer checks it with a test picture before first use.
         .filter(|e| matches!(e["task"].as_str(), Some("embed" | "rerank")))
         // Their pins are in the catalog's own tests.
         .filter(|e| {

@@ -474,11 +474,12 @@ fn render_models_list(catalog: &Value, list: &Value) -> String {
                 .and_then(Value::as_str)
                 .unwrap_or("<missing>")
                 .to_string();
-            let task = model
-                .get("task")
-                .and_then(Value::as_str)
-                .unwrap_or("<missing>")
-                .to_string();
+            let task = match model.get("task").and_then(Value::as_str) {
+                Some("read_page") => "read page",
+                Some(task) => task,
+                None => "<missing>",
+            }
+            .to_string();
             let size = model
                 .get("download_bytes")
                 .and_then(Value::as_u64)
@@ -1200,6 +1201,15 @@ mod tests {
                 "catalog_revision": 2,
                 "models": [
                     {
+                        "id": "paddleocr-vl-1.8",
+                        "task": "read_page",
+                        "download_bytes": 0,
+                        "install_state": "not_installed",
+                        "backends": [
+                            {"backend": "metal", "lane_id": "paddleocr-vl-1.8-metal", "runnable": false}
+                        ]
+                    },
+                    {
                         "id": "parakeet-tdt-0.6b-v3",
                         "task": "transcribe",
                         "install_state": "not_installed",
@@ -1232,6 +1242,14 @@ mod tests {
         let header = table.lines().next().expect("table has a header");
         assert!(header.contains("id"));
         assert!(header.contains("lanes"));
+        let page = table
+            .lines()
+            .find(|row| row.starts_with("paddleocr-vl-1.8"))
+            .unwrap();
+        assert!(
+            page.contains("read page") && page.ends_with("  -"),
+            "{page}"
+        );
         assert!(table.contains("1.2 GB"), "qwen size renders in GB: {table}");
         assert!(
             table.contains("not installed"),

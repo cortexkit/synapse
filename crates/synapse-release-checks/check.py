@@ -40,6 +40,9 @@ def git(root, *args):
 
 def catalog_lanes(root):
     models = load(root / 'crates/synapse-module/src/catalog/models.json')['models']
+    # The page reader uses llama.cpp, so we measured its accuracy once on real
+    # pages and each computer checks it with a test picture before first use.
+    models = [model for model in models if model.get('task') != 'read_page']
     # The processor's lane needs no hardware row: the release build itself checks it.
     return {(row, f"{model['id']}-{backend}-{lane['variant']}" if 'variant' in lane else model['id']):
             (model, lane) for row, backend in ROW_BACKENDS.items() for model in models

@@ -96,7 +96,7 @@ fn every_serving_engine_logs_a_named_lane() {
 fn every_release_catalog_lane_meets_its_engine_and_client_contract() {
     let (root, state) = isolated_catalog_state("catalog-client-contract", true);
     let mut lanes = 0;
-    for entry in state.runtime.release_catalog.released() {
+    for entry in state.runtime.release_catalog.profiled_releases() {
         for backend in &entry.backends {
             if let Some(asr) = &backend.asr {
                 let lane = catalog_transcribe_lane(entry, backend).unwrap();
@@ -136,7 +136,7 @@ fn catalog_cuda_lane_specs_rehydrate_a_supervised_worker_profile() {
     // supervised worker execution, so the stored spec must carry that.
     let (root, state) = isolated_catalog_state("cuda-specs", true);
     let mut lanes = 0;
-    for entry in state.runtime.release_catalog.released() {
+    for entry in state.runtime.release_catalog.profiled_releases() {
         for backend in &entry.backends {
             if backend.engine != CUDA_WORKER_ENGINE || entry.task == "transcribe" {
                 continue;
@@ -212,7 +212,7 @@ fn catalog_gpu_specs_use_manifest_preload_identity_and_package() {
     for entry in state
         .runtime
         .release_catalog
-        .released()
+        .profiled_releases()
         .filter(|entry| entry.task != "transcribe")
     {
         for name in ["cuda", "vulkan"] {
@@ -346,7 +346,7 @@ fn release_catalog_gpu_worker_load_fixture() {
         for entry in state
             .runtime
             .release_catalog
-            .released()
+            .profiled_releases()
             .filter(|entry| entry.task != "transcribe")
         {
             let backend = entry.backend(name).unwrap();
@@ -416,7 +416,7 @@ fn mint_release_catalog_fingerprints() {
     let hub =
         PathBuf::from(env::var_os("SYNAPSE_PINNED_HF_CACHE").expect("SYNAPSE_PINNED_HF_CACHE"));
     let (root, state) = isolated_catalog_state("mint-catalog-fingerprints", false);
-    for entry in state.runtime.release_catalog.released() {
+    for entry in state.runtime.release_catalog.profiled_releases() {
         let file = &entry.backend_files("cuda")["tokenizer"];
         let tokenizer_path = hub.join(format!(
             "models--{}/snapshots/{}/{}",
@@ -1003,7 +1003,16 @@ async fn catalog_no_accelerator_lists_every_entry_and_refuses_accelerated_downlo
         models_catalog(state.clone(), json!({})).await,
         "models.catalog",
     );
-    assert_eq!(result["models"].as_array().unwrap().len(), 8);
+    let rows = result["models"].as_array().unwrap();
+    assert_eq!(rows.len(), 9);
+    let page = rows.iter().find(|row| row["task"] == "read_page").unwrap();
+    assert_eq!(page["id"], "paddleocr-vl-1.8");
+    assert!(page.get("preview").is_none());
+    assert!(page["backends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|backend| backend["runnable"] == false));
     for row in result["models"].as_array().unwrap() {
         let bytes = if row["id"] == "bekko-embedding-a25m" {
             171_363_826
