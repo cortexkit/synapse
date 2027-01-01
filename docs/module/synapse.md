@@ -4,16 +4,17 @@ The Local AI Engine (module id `synapse`) runs AI models on your own computer. O
 
 ## What it does
 
-The Local AI Engine does three jobs:
+The Local AI Engine does four jobs:
 
 - **Embedding.** It turns text into vectors, so other modules can search by meaning rather than by exact words.
 - **Reranking.** It scores how well each passage in a list answers a query, so search results can be put in a better order.
 - **Speech-to-text.** It transcribes recorded audio into text with word timestamps. With the larger speech model, you can also list names and terms that it should spell correctly.
+- **Reading pages.** It finds the tables, texts and pictures on a scanned or photographed page, and reads them. A table comes out with its rows and columns.
 
 Which modules use it:
 
 - **Magic Context** (the Context and Memory Manager) uses embedding and reranking for search.
-- **AFT** (the Agent Foundational Toolkit) uses embedding and reranking for search.
+- **AFT** (the Agent Foundational Toolkit) uses embedding and reranking for search, and page reading for tables in scanned documents.
 - Speech-to-text serves the **media role**: modules that need a recording transcribed ask for it through that role, and the Local AI Engine answers.
 
 You don't need a graphics card for search by meaning. On a computer without a usable card, Bekko uses the processor. A separate thread answers questions while longer texts are indexed in the background. Most of its memory is free again after ten minutes without work. Better ordering of results, speech, page reading and local text generation still need supported graphics hardware.
@@ -32,6 +33,7 @@ The engine serves these models:
 | `qwen3-reranker-0.6b` | Reranking | Multilingual. | about 1.2 GB |
 | `parakeet-tdt-0.6b-v3` | Speech-to-text | 25 European languages, word timestamps. Default for speech. | about 2.5 GB |
 | `qwen3-asr-1.7b` | Speech-to-text | 22 languages, recognizes which one it hears. Spells names and terms the way you list them, up to 100 per recording. | about 4.7 GB |
+| `paddleocr-vl-1.8` | Reading pages | Text, tables and formulas from pictures of pages. Tested with German, English, Greek, Spanish and Turkish. Needs a graphics card. | about 1.3 GB |
 
 The download sizes are the sums of the file sizes the catalog pins for each model. The exact number depends on which backends your computer can run.
 
@@ -47,6 +49,7 @@ The engine prepares most models for your hardware when they are first used, and 
 | `qwen3-reranker-0.6b` | not available | 2.7 GB | 2.4 GB |
 | `parakeet-tdt-0.6b-v3` | 2.5 GB | 3.8 GB | 5.0 GB |
 | `qwen3-asr-1.7b` | 7.8 GB | not available | 7.8 GB |
+| `paddleocr-vl-1.8` | 1.3 GB | not available | 1.3 GB |
 
 Bekko on the processor uses about 170 MB of disk space and needs no prepared copy. Other models can use the same download on more than one backend, with a prepared copy for each. While a model is being prepared, it can need that space once more. On a Mac, compiled programs for the graphics card and the Neural Engine come on top.
 
@@ -161,6 +164,7 @@ NVIDIA's license text is in `THIRD-PARTY-NOTICES.md` in the CUDA download.
 | `mmbert-reranker-base` | yes | no | yes | yes | no |
 | `parakeet-tdt-0.6b-v3` | yes | yes | yes | yes | no |
 | `qwen3-asr-1.7b` | yes | no | yes | yes | no |
+| `paddleocr-vl-1.8` | yes | no | through Vulkan | yes | no |
 
 ### Text limits
 
@@ -184,6 +188,12 @@ Parakeet splits recordings longer than 30 seconds at quiet points. It joins the 
 **Lists of names.** `qwen3-asr-1.7b` takes up to 100 names or terms with a recording. If the list is longer, it uses the first 100, or fewer if they are very long, and the answer says how many it left out. Put the names that are most likely to be said first: a name near the end of a long list helps only about half as much. `parakeet-tdt-0.6b-v3` refuses a recording that comes with a list.
 
 **Graphics memory.** The engine checks that the graphics card has enough free memory to transcribe. Parakeet checks each piece rather than the whole recording. If the two models don't fit on the graphics card at the same time, they can take turns: the one without work is unloaded first. A speech model that nobody used for 10 minutes is unloaded, and the next recording loads it again. An app can have the model loaded while a person still speaks (`media.prepare`), and with [Keep the speech model loaded](#speechkeep_loaded) it never leaves memory.
+
+### Page reading limits
+
+A page is a PNG, JPEG or WebP picture of up to 2 MiB. Reading a table takes about a second on a current Mac or a mid-range NVIDIA card, and a few seconds on a small computer. `models.catalog` says how long a sample table took on this computer.
+
+The model can make mistakes that look right, so check important numbers against the page. What we have seen: it writes `₺` as `₹`, a vertical line as the letter `I`, and a line break inside a table cell as a space. A table with thousands of characters in one piece can be cut short; the answer says so.
 
 ### Self-checks
 

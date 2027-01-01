@@ -1,6 +1,6 @@
 [package]
 name = "synapse-worker-llama"
-version = "0.1.0-alpha.13"
+version = "0.1.0-alpha.14"
 edition.workspace = true
 rust-version = "1.91"
 license.workspace = true
