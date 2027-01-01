@@ -283,6 +283,14 @@ pub(super) fn ensure_asr(
     Ok(())
 }
 
+/// Gets a loaded model ready for the last recording's list of names.
+pub(super) fn read_names_ahead(cached: &mut Lane) -> Result<(), WireOperationError> {
+    match &mut cached.asr {
+        Some(host) if !cached.names.is_empty() => host.read_ahead(&cached.names),
+        _ => Ok(()),
+    }
+}
+
 fn transcribe(
     state: &ModuleState,
     entry: &catalog::CatalogEntry,
@@ -335,6 +343,9 @@ fn transcribe_once(
         }
     }
     ensure_asr(state, entry, backend, cached, false).map_err(error)?;
+    if !options.terms.is_empty() {
+        cached.names.clone_from(&options.terms);
+    }
     let host = cached.asr.as_mut().expect("loaded Qwen3-ASR host");
     host.transcribe_samples(
         audio.samples_16khz(),

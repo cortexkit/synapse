@@ -155,6 +155,9 @@ struct Lane {
     /// here themselves leave it out, and that engine then serves unchecked.
     passed: Option<String>,
     retry: Option<(Instant, Fault)>,
+    /// The last recording's list of names. It outlives the loaded model, because
+    /// the next recording mostly has the same one.
+    names: Vec<String>,
 }
 #[derive(Clone, Debug)]
 struct Fault(Value);

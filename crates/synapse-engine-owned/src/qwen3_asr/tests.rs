@@ -56,7 +56,7 @@ fn qwen3_asr_prefill_inserts_only_encoder_rows_and_keeps_absolute_positions() {
     let mut audio_chunks = Vec::new();
     let mut end = 0;
     let mut final_chunks = 0;
-    for (pos, chunk, last) in plan.chunks(HIDDEN) {
+    for (pos, chunk, last) in plan.chunks(HIDDEN, 0) {
         assert_eq!(pos, end);
         match chunk {
             Chunk::Tokens(ids) => {
@@ -79,6 +79,52 @@ fn qwen3_asr_prefill_inserts_only_encoder_rows_and_keeps_absolute_positions() {
     assert_eq!(audio_chunks, [512, 1]);
     assert_eq!(end, prompt.len());
     assert_eq!(rows, vectors);
+}
+
+#[test]
+fn qwen3_asr_a_kept_prompt_leaves_each_block_on_its_own_kernels() {
+    let ids: Vec<u32> = (100..1_300).collect();
+    // The kernels change between 16 and 17 rows. So either a block is taken over as a
+    // whole, or what is left of it is as large as its own kernels want.
+    for (start, kept, same, reused) in [
+        (379, 379, 379, 379),
+        (379, 379, 370, 362),
+        (379, 379, 200, 200),
+        (379, 200, 200, 200),
+        (379, 375, 375, 362),
+        (600, 600, 580, 580),
+        (600, 600, 512, 512),
+        (600, 600, 510, 495),
+        (528, 512, 512, 512),
+        (528, 512, 511, 495),
+        (9, 379, 3, 0),
+    ] {
+        let mut last = ids[..kept].to_vec();
+        last[same..].fill(1);
+        assert_eq!(
+            reusable_rows(&last, &ids[..start]),
+            reused,
+            "{same} of {start}"
+        );
+        let mut position = reused;
+        for (at, block) in token_blocks(&ids[..start], reused) {
+            assert_eq!((at, block), (position, &ids[at..at + block.len()]));
+            let whole = (start - at / PREFILL_CHUNK * PREFILL_CHUNK).min(PREFILL_CHUNK);
+            assert_eq!(block.len() > SMALL_BLOCK, whole > SMALL_BLOCK);
+            position += block.len();
+        }
+        assert_eq!(position, start);
+    }
+    for (start, rows) in [
+        (9, 0),
+        (16, 0),
+        (17, 17),
+        (512, 512),
+        (528, 512),
+        (529, 529),
+    ] {
+        assert_eq!(rows_to_keep(start), rows);
+    }
 }
 
 #[test]

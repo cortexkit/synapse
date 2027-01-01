@@ -74,7 +74,13 @@ async fn load(
         let already_loaded = cached.loaded();
         // Only the check of an install also measures its speed.
         let result = if backend.asr.is_some() {
-            asr::ensure_asr(&state, &entry, &backend, &mut cached, !stay)
+            asr::ensure_asr(&state, &entry, &backend, &mut cached, !stay).and_then(|()| {
+                if stay {
+                    asr::read_names_ahead(&mut cached)
+                } else {
+                    Ok(())
+                }
+            })
         } else {
             ensure_host(&state, &entry, &backend, &check, &mut cached, !stay)
         };

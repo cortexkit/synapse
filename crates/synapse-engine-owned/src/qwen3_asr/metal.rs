@@ -11,7 +11,7 @@ use synapse_quant::q8asr::VerifiedAsrArtifacts;
 use super::{
     continuation,
     model::{self, Config, Dimensions},
-    top_two,
+    reusable_rows, rows_to_keep, token_blocks, top_two,
     weights::WeightHold,
     Chunk, DecodeInput, DecodePlan, DecodePosition, DecodeProgress, PREFILL_CHUNK,
 };
@@ -29,6 +29,14 @@ pub struct MetalDecoder {
     config: Config,
     rope_frequencies: Vec<f32>,
     load_memory: LoadMemory,
+    kept: Option<KeptPrompt>,
+}
+
+/// The start of a prompt, up to its audio, with the keys and values calculated for
+/// it. A caller mostly sends the same list of names with the next recording.
+struct KeptPrompt {
+    ids: Vec<u32>,
+    rows: Handle,
 }
 
 /// Before/after samples measure process-wide resident set size (RSS) and Metal's
@@ -113,6 +121,7 @@ impl MetalDecoder {
             config,
             rope_frequencies,
             load_memory,
+            kept: None,
         })
     }
 
@@ -129,25 +138,26 @@ impl MetalDecoder {
         mut progress: impl FnMut(DecodeProgress) -> Result<()>,
     ) -> Result<Vec<DecodePosition>> {
         let hidden = self.config.dims.hidden as usize;
-        let vocab = self.config.dims.vocab as usize;
         let plan = self.plan(input)?;
-        let dims = RequestDimensions::new(plan.capacity, plan.input.prompt_ids.len())?;
-        let batch_capacity = dims.batch_capacity as usize;
-        let gpu = Handle::new(unsafe { synapse_qwen3_asr_create_request(self.gpu.ptr(), &dims) })?;
-        let mut request = Request {
-            gpu,
-            hidden,
-            vocab,
-            rope_frequencies: &self.rope_frequencies,
-            audio: vec![0; batch_capacity * hidden],
-            cosines: vec![0; batch_capacity * self.rope_frequencies.len() * 2],
-            sines: vec![0; batch_capacity * self.rope_frequencies.len() * 2],
-            position: 0,
-        };
+        let start = &plan.input.prompt_ids[..plan.input.audio_span.start];
+        let mut request = Request::new(
+            &self.gpu,
+            &self.config.dims,
+            &self.rope_frequencies,
+            plan.capacity,
+            plan.input.prompt_ids.len(),
+        )?;
+        let ready = request.reuse(self.kept.as_ref(), start)?;
+        if ready > 0 {
+            progress(DecodeProgress::Prefill { positions: ready })?;
+        }
         let mut first = None;
-        for (position, chunk, last) in plan.chunks(hidden) {
+        for (position, chunk, last) in plan.chunks(hidden, ready) {
             debug_assert_eq!(position, request.position);
             first = request.forward(chunk, last)?;
+            if request.position == start.len() && ready < rows_to_keep(start.len()) {
+                request.keep(&mut self.kept, start)?;
+            }
             progress(DecodeProgress::Prefill {
                 positions: request.position,
             })?;
@@ -164,6 +174,35 @@ impl MetalDecoder {
             },
             &mut progress,
         )
+    }
+
+    /// Calculates the start of the next prompt, up to its audio, before the
+    /// recording is there. Another prompt then only loses this work.
+    pub fn read_ahead(&mut self, ids: &[u32]) -> Result<()> {
+        let vocab = self.config.dims.vocab;
+        ensure!(
+            ids.len() < self.config.max_positions && ids.iter().all(|&id| id < vocab),
+            "invalid start of an ASR prompt"
+        );
+        let rows = rows_to_keep(ids.len());
+        let kept = |kept: &KeptPrompt| kept.ids == ids[..rows];
+        if rows == 0 || self.kept.as_ref().is_some_and(kept) {
+            return Ok(());
+        }
+        // `use_prefix` leaves at least the audio's first row to calculate.
+        let positions = ids.len() + 1;
+        let mut request = Request::new(
+            &self.gpu,
+            &self.config.dims,
+            &self.rope_frequencies,
+            positions,
+            positions,
+        )?;
+        let ready = request.reuse(self.kept.as_ref(), ids)?;
+        for (_, block) in token_blocks(ids, ready) {
+            request.forward(Chunk::Tokens(block), false)?;
+        }
+        request.keep(&mut self.kept, ids)
     }
 
     fn plan<'a>(&self, input: DecodeInput<'a>) -> Result<DecodePlan<'a>> {
@@ -183,7 +222,7 @@ impl MetalDecoder {
     ) -> Result<u64> {
         let capacity = super::validate_prompt(
             input.prompt_ids,
-            span,
+            span.clone(),
             input.max_new_tokens,
             input.forced_ids,
             self.config.dims.vocab as usize,
@@ -193,7 +232,10 @@ impl MetalDecoder {
         let dims = RequestDimensions::new(capacity, input.prompt_ids.len())?;
         // SAFETY: the inputs are initialized FFI structs with the same layout
         // as the native types. Sizing reads them without allocating buffers.
-        let device = unsafe { synapse_qwen3_asr_request_bytes(&self.config.dims, &dims) };
+        let device = unsafe {
+            synapse_qwen3_asr_request_bytes(&self.config.dims, &dims)
+                + synapse_qwen3_asr_prefix_bytes(&self.config.dims, rows_to_keep(span.start) as u32)
+        };
         let staging = u64::from(dims.batch_capacity)
             * (u64::from(self.config.dims.hidden) + 4 * self.rope_frequencies.len() as u64)
             * size_of::<u16>() as u64;
@@ -212,7 +254,57 @@ struct Request<'a> {
     position: usize,
 }
 
-impl Request<'_> {
+impl<'a> Request<'a> {
+    fn new(
+        model: &Handle,
+        dims: &Dimensions,
+        rope_frequencies: &'a [f32],
+        capacity: usize,
+        prompt_length: usize,
+    ) -> Result<Self> {
+        let (hidden, vocab) = (dims.hidden as usize, dims.vocab as usize);
+        let dims = RequestDimensions::new(capacity, prompt_length)?;
+        let batch_capacity = dims.batch_capacity as usize;
+        let gpu = Handle::new(unsafe { synapse_qwen3_asr_create_request(model.ptr(), &dims) })?;
+        Ok(Self {
+            gpu,
+            hidden,
+            vocab,
+            rope_frequencies,
+            audio: vec![0; batch_capacity * hidden],
+            cosines: vec![0; batch_capacity * rope_frequencies.len() * 2],
+            sines: vec![0; batch_capacity * rope_frequencies.len() * 2],
+            position: 0,
+        })
+    }
+
+    /// Begins with the kept rows that fit a prompt with `ids` before its audio.
+    fn reuse(&mut self, kept: Option<&KeptPrompt>, ids: &[u32]) -> Result<usize> {
+        let Some(kept) = kept else { return Ok(0) };
+        let rows = reusable_rows(&kept.ids, ids);
+        if rows > 0 {
+            check(unsafe {
+                synapse_qwen3_asr_use_prefix(self.gpu.ptr(), kept.rows.ptr(), rows as u32)
+            })?;
+            self.position = rows;
+        }
+        Ok(rows)
+    }
+
+    /// Keeps the start of this prompt in place of the last one.
+    fn keep(&self, kept: &mut Option<KeptPrompt>, ids: &[u32]) -> Result<()> {
+        let rows = rows_to_keep(ids.len());
+        // Frees the last one first, so that there are never two beside a request.
+        *kept = None;
+        *kept = Some(KeptPrompt {
+            ids: ids[..rows].to_vec(),
+            rows: Handle::new(unsafe {
+                synapse_qwen3_asr_keep_prefix(self.gpu.ptr(), rows as u32)
+            })?,
+        });
+        Ok(())
+    }
+
     fn forward(&mut self, input: Chunk<'_>, read_logits: bool) -> Result<Option<DecodePosition>> {
         let (ids, audio_ptr, batch) = match input {
             Chunk::Tokens(ids) => (ids.as_ptr(), ptr::null(), ids.len()),
@@ -330,6 +422,9 @@ unsafe extern "C" {
         read_logits: i32,
     ) -> i32;
     fn synapse_qwen3_asr_logits(raw: *mut c_void) -> *const f32;
+    fn synapse_qwen3_asr_prefix_bytes(d: *const Dimensions, rows: u32) -> u64;
+    fn synapse_qwen3_asr_keep_prefix(raw: *mut c_void, rows: u32) -> *mut c_void;
+    fn synapse_qwen3_asr_use_prefix(raw: *mut c_void, prefix: *mut c_void, rows: u32) -> i32;
     fn synapse_qwen3_asr_device_bytes(
         raw: *mut c_void,
         before: *mut u64,

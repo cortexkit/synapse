@@ -322,6 +322,33 @@ impl Host {
         )
     }
 
+    /// Calculates what a recording with these names begins with, so that it
+    /// waits only for its own sound. Engines in a worker don't do this.
+    pub(crate) fn read_ahead(&mut self, terms: &[String]) -> Result<(), WireOperationError> {
+        match &mut self.backend {
+            #[cfg(target_os = "macos")]
+            Backend::Metal(engine) => {
+                let terms = terms.iter().map(String::as_str).collect::<Vec<_>>();
+                let prompt = Tokenizer::pinned()
+                    .render(PromptRequest {
+                        terms: &terms,
+                        prompt: None,
+                        language: None,
+                        audio_tokens: 1,
+                        bias_limit: usize::MAX,
+                    })
+                    .map_err(|error| artifact_invalid_error(error.to_string()))?;
+                engine
+                    .read_ahead(&prompt.ids[..prompt.span.start])
+                    .map_err(metal_error)
+            }
+            Backend::Worker(..) => {
+                let _ = terms;
+                Ok(())
+            }
+        }
+    }
+
     fn measure(&mut self) -> Option<Duration> {
         let samples = transcribe_self_check::measurement_pcm();
         let tokenizer = Tokenizer::pinned();

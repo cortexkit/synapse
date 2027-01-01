@@ -59,6 +59,18 @@ enum {
 @implementation AsrRequest
 @end
 
+// The keys and values of a prompt's first rows, kept after their request. For each
+// layer the keys come first, then the values, both as rows of each head in turn.
+@interface AsrPrefix : NSObject {
+@public
+    AsrWeights *model;
+    uint32_t rows;
+    id<MTLBuffer> cache;
+}
+@end
+@implementation AsrPrefix
+@end
+
 static _Thread_local char last_error[1024];
 
 static int fail(NSString *message) {
@@ -524,6 +536,80 @@ int synapse_qwen3_asr_forward(void *raw, const uint32_t *ids, const uint16_t *au
             }
             if (!complete(command)) return -1;
             r->position += batch;
+            return 0;
+        } @catch (NSException *exception) {
+            return fail(exception.reason);
+        }
+    }
+}
+
+static size_t cached_row_bytes(AsrDimensions d) { return (size_t)d.head_dim * 2; }
+
+uint64_t synapse_qwen3_asr_prefix_bytes(const AsrDimensions *d, uint32_t rows) {
+    return 2ull * d->layers * d->kv_heads * rows * cached_row_bytes(*d);
+}
+
+// Copies the first `rows` rows of every cache, from a request to `p` or back. A
+// request's rows of one head lie `capacity` rows apart, the kept ones `p->rows`.
+static int copy_prefix(AsrRequest *r, AsrPrefix *p, uint32_t rows, BOOL keep) {
+    AsrDimensions d = r->model->d;
+    id<MTLCommandBuffer> command = [r->model->queue commandBuffer];
+    id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
+    if (!blit) return fail(@"failed to copy Qwen3-ASR KV rows");
+    const size_t row = cached_row_bytes(d);
+    size_t kept = 0;
+    for (uint32_t layer = 0; layer < d.layers; ++layer) {
+        for (id<MTLBuffer> cache in @[r->keys[layer], r->values[layer]]) {
+            for (uint32_t head = 0; head < d.kv_heads; ++head, kept += p->rows * row) {
+                const size_t own = (size_t)head * r->capacity * row;
+                if (keep) {
+                    [blit copyFromBuffer:cache sourceOffset:own toBuffer:p->cache destinationOffset:kept size:rows * row];
+                } else {
+                    [blit copyFromBuffer:p->cache sourceOffset:kept toBuffer:cache destinationOffset:own size:rows * row];
+                }
+            }
+        }
+    }
+    [blit endEncoding];
+    return complete(command) ? 0 : -1;
+}
+
+// Keeps the first `rows` rows that the request has calculated.
+void *synapse_qwen3_asr_keep_prefix(void *raw, uint32_t rows) {
+    @autoreleasepool {
+        @try {
+            AsrRequest *r = (__bridge AsrRequest *)raw;
+            if (rows == 0 || rows > r->position) {
+                fail(@"Qwen3-ASR keeps only rows that it has calculated");
+                return NULL;
+            }
+            AsrPrefix *p = [AsrPrefix new];
+            p->model = r->model;
+            p->rows = rows;
+            p->cache = temporary(r->model, synapse_qwen3_asr_prefix_bytes(&r->model->d, rows));
+            if (p->cache == nil) {
+                fail(@"failed to allocate the kept Qwen3-ASR prompt");
+                return NULL;
+            }
+            return copy_prefix(r, p, rows, YES) == 0 ? (__bridge_retained void *)p : NULL;
+        } @catch (NSException *exception) {
+            fail(exception.reason);
+            return NULL;
+        }
+    }
+}
+
+// Starts a new request with the first `rows` kept rows instead of calculating them.
+int synapse_qwen3_asr_use_prefix(void *raw, void *raw_prefix, uint32_t rows) {
+    @autoreleasepool {
+        @try {
+            AsrRequest *r = (__bridge AsrRequest *)raw;
+            AsrPrefix *p = (__bridge AsrPrefix *)raw_prefix;
+            if (r->position != 0 || p->model != r->model || rows > p->rows || rows >= r->prompt_length) {
+                return fail(@"invalid kept Qwen3-ASR prompt");
+            }
+            if (copy_prefix(r, p, rows, NO) != 0) return -1;
+            r->position = rows;
             return 0;
         } @catch (NSException *exception) {
             return fail(exception.reason);
