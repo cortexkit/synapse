@@ -69,5 +69,13 @@
     "source": "https://huggingface.co/Qwen/Qwen3-Reranker-0.6B/tree/e61197ed45024b0ed8a2d74b80b4d909f1255473",
     "declared_at": "https://huggingface.co/Qwen/Qwen3-Reranker-0.6B/blob/e61197ed45024b0ed8a2d74b80b4d909f1255473/README.md",
     "text_file": "apache-2.0.txt"
+  },
+  {
+    "name": "PP-DocLayoutV4 self-check reference outputs",
+    "version": "beb3488e0d7f3a3610d5dc9c2277de8fbdf40d1c",
+    "license": "Apache-2.0",
+    "source": "https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx/tree/beb3488e0d7f3a3610d5dc9c2277de8fbdf40d1c",
+    "declared_at": "https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx/blob/beb3488e0d7f3a3610d5dc9c2277de8fbdf40d1c/README.md",
+    "text_file": "apache-2.0.txt"
   }
 ]

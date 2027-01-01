@@ -116,6 +116,15 @@ async fn attempt(
             return Ok(Attempt::Busy(lane_holders(&state.runtime, &lane)));
         };
         lanes.push(quiet);
+        if entry.task == "read_page" && entry.backend_files(&backend.backend).contains_key("layout")
+        {
+            let layout = media_jobs::layout_lane(&lane);
+            let Some(quiet) = media_jobs::QuietLane::take(&state.runtime, &layout, deadline).await
+            else {
+                return Ok(Attempt::Busy(lane_holders(&state.runtime, &lane)));
+            };
+            lanes.push(QuietLane::Speech(quiet));
+        }
     }
     let (state, entry) = (state.clone(), entry.clone());
     on_blocking_pool(move || {

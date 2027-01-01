@@ -18,6 +18,7 @@ pub const PAGE_MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 pub const PAGE_MAX_IMAGE_PIXELS: u64 = 50_000_000;
 pub const LOAD_PROJECTOR_PATH: &str = "projector_path";
 pub const LOAD_PROJECTOR_DIGEST: &str = "projector_digest";
+pub const PAGE_LAYOUT_FORMAT: &str = "onnx";
 pub const ERR_PAGE_IMAGE_UNREADABLE: &str = "image_unreadable";
 pub const ERR_PAGE_IMAGE_PIXELS: &str = "image_pixels_exceeded";
 pub const ERR_DEADLINE_EXCEEDED: &str = "deadline_exceeded";
@@ -405,6 +406,27 @@ pub enum PageFinish {
     Repeated,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageBlockKind {
+    Text,
+    Title,
+    Table,
+    Formula,
+    Picture,
+    Header,
+    Footer,
+    Footnote,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PageBlock {
+    pub kind: PageBlockKind,
+    #[serde(rename = "box")]
+    pub bounds: [u32; 4],
+    pub score: f64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum WorkerRequest {
@@ -486,6 +508,13 @@ pub enum WorkerRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stop_after_ms: Option<u64>,
     },
+    /// One raw frame containing the encoded picture, not decoded pixels.
+    PageLayout {
+        req_id: String,
+        model_ref: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop_after_ms: Option<u64>,
+    },
     /// One raw little-endian f32 frame, row-major with 128 mel bins per frame.
     Transcribe {
         req_id: String,
@@ -534,6 +563,7 @@ impl WorkerRequest {
             Self::AneEvictShape { .. } => "ANE_EVICT_SHAPE",
             Self::Generate { .. } => "GENERATE",
             Self::ReadPage { .. } => "READ_PAGE",
+            Self::PageLayout { .. } => "PAGE_LAYOUT",
             Self::Transcribe { .. } => "TRANSCRIBE",
             Self::AsrTranscribe { .. } => "ASR_TRANSCRIBE",
             Self::Unload { .. } => "UNLOAD",
@@ -555,6 +585,7 @@ impl WorkerRequest {
             | Self::AneEvictShape { req_id, .. }
             | Self::Generate { req_id, .. }
             | Self::ReadPage { req_id, .. }
+            | Self::PageLayout { req_id, .. }
             | Self::Transcribe { req_id, .. }
             | Self::AsrTranscribe { req_id, .. }
             | Self::Unload { req_id, .. }
@@ -575,6 +606,7 @@ impl WorkerRequest {
                 | Self::RerankSequences { .. }
                 | Self::Generate { .. }
                 | Self::ReadPage { .. }
+                | Self::PageLayout { .. }
                 | Self::Transcribe { .. }
                 | Self::AsrTranscribe { .. }
         )
@@ -762,6 +794,12 @@ pub enum WorkerResponse {
         height: u32,
         n_gen: u32,
     },
+    PageBlocks {
+        req_id: String,
+        blocks: Vec<PageBlock>,
+        width: u32,
+        height: u32,
+    },
     Unloaded {
         req_id: String,
     },
@@ -852,6 +890,7 @@ impl WorkerResponse {
             | Self::AsrTokens { req_id, .. }
             | Self::Text { req_id, .. }
             | Self::PageText { req_id, .. }
+            | Self::PageBlocks { req_id, .. }
             | Self::Unloaded { req_id }
             | Self::Admitted { req_id, .. }
             | Self::Evicted { req_id }

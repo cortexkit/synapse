@@ -54,5 +54,13 @@
     "license": "MIT-0",
     "source": "https://github.com/ggml-org/llama.cpp/blob/9e3b928fd8c9d14dbf15a8768b9fdd7e5c721d66/vendor/miniaudio/miniaudio.h",
     "text_file": "miniaudio-mit-0.txt"
+  },
+  {
+    "name": "PP-DocLayoutV4 reading-order decoder",
+    "version": "PP-DocLayoutV4 image processor",
+    "license": "Apache-2.0",
+    "source": "https://github.com/huggingface/transformers/blob/main/src/transformers/models/pp_doclayout_v4/image_processing_pp_doclayout_v4.py",
+    "text_file": "apache-2.0.txt",
+    "attribution": "Copyright 2026 The PaddlePaddle Team and The HuggingFace Inc. team. Synapse ports the reading-order decoder to Rust."
   }
 ]

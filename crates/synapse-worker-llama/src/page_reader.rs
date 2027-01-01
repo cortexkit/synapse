@@ -1,9 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    io::Write,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, io::Write, path::Path, time::Instant};
 
 use anyhow::{bail, ensure, Context, Result};
 use llama_cpp_2::{
@@ -17,12 +12,13 @@ use synapse_core::{
     checked_files::CheckedFiles,
     worker_framing_sync::{write_json_frame, ProgressWriter},
     PageFinish, WorkerProgressPhase, WorkerRequest, WorkerResponse, ERR_DEADLINE_EXCEEDED,
-    ERR_PAGE_IMAGE_PIXELS, ERR_PAGE_IMAGE_UNREADABLE, LOAD_PROJECTOR_DIGEST, LOAD_PROJECTOR_PATH,
+    LOAD_PROJECTOR_DIGEST, LOAD_PROJECTOR_PATH,
 };
 
 use super::{
-    decode_token_piece_bytes, new_context, page_image, page_repeat, verify_digest, LoadedRuntime,
-    WorkerRuntimeConfig, WorkerState,
+    decode_token_piece_bytes, new_context, page_image,
+    page_image::{check_deadline, PageDeadlineExceeded},
+    page_repeat, verify_digest, LoadedRuntime, WorkerRuntimeConfig, WorkerState,
 };
 
 pub(super) fn verify_projector<'a>(
@@ -88,19 +84,11 @@ pub(super) fn respond(
     let rgb = match page_image::decode(raw) {
         Ok(image) => image,
         Err(error) => {
-            let (code, msg) = match error {
-                page_image::DecodeError::Unreadable => {
-                    (ERR_PAGE_IMAGE_UNREADABLE, "unreadable image".into())
-                }
-                page_image::DecodeError::TooManyPixels(pixels) => {
-                    (ERR_PAGE_IMAGE_PIXELS, pixels.to_string())
-                }
-            };
             return Ok(write_json_frame(
                 stream,
-                &WorkerResponse::error(Some(req_id), code, msg),
+                &error.response(req_id),
                 max_frame,
-            )?);
+            )?)
         }
     };
     let mut writer = ProgressWriter::new(stream, &req_id, max_frame);
@@ -144,24 +132,6 @@ pub(super) fn respond(
         Err(error) => WorkerResponse::error(Some(req_id), "inference_failed", error.to_string()),
     };
     Ok(write_json_frame(stream, &response, max_frame)?)
-}
-
-#[derive(Debug)]
-struct PageDeadlineExceeded;
-
-impl std::fmt::Display for PageDeadlineExceeded {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("page reading deadline expired")
-    }
-}
-
-impl std::error::Error for PageDeadlineExceeded {}
-
-fn check_deadline(elapsed: Duration, stop_after_ms: Option<u64>) -> Result<()> {
-    if stop_after_ms.is_some_and(|ms| elapsed >= Duration::from_millis(ms)) {
-        return Err(PageDeadlineExceeded.into());
-    }
-    Ok(())
 }
 
 struct Page {
@@ -322,6 +292,7 @@ fn append_text(text: &mut String, pending: &mut Vec<u8>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn page_deadline_stops_at_the_budget() {

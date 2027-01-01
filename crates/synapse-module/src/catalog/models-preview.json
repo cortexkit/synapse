@@ -33,6 +33,17 @@
           "sha256": "17f1c8b426921d7dfe88e9c58385d4767d444ba934ec18cb73e0ded53f128c5f",
           "size_bytes": 597566080,
           "backends": ["metal", "vulkan"]
+        },
+        {
+          "path": "inference.onnx",
+          "role": "layout",
+          "sha256": "47e158c877ba082674a00463e01a52aa84917f3ba5a2c77731688c85eb4b6e75",
+          "size_bytes": 136832715,
+          "backends": ["metal", "vulkan"],
+          "upstream": {
+            "hf_repo": "PaddlePaddle/PP-DocLayoutV4_onnx",
+            "revision": "beb3488e0d7f3a3610d5dc9c2277de8fbdf40d1c"
+          }
         }
       ],
       "backends": [

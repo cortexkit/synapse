@@ -2,7 +2,7 @@
 name = "synapse-worker-llama"
 version = "0.1.0-alpha.12"
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.91"
 license.workspace = true
 description = "Synapse supervised llama.cpp worker binary."
 publish = false
@@ -28,6 +28,9 @@ anyhow = { workspace = true }
 clap = { workspace = true }
 image = { version = "0.25.9", default-features = false, features = ["png", "jpeg", "webp"] }
 minijinja = "2"
+rayon = "1"
+tract-linalg = { version = "0.23.12", features = ["multithread-mm"] }
+tract-onnx = "0.23.12"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 llama-cpp-2 = { version = "0.1.151", default-features = false, features = ["metal", "common", "mtmd"] }
@@ -42,6 +45,8 @@ cortexkit-windows-program-info = { workspace = true }
 cc = "1"
 
 [dev-dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
 synapse-module = { path = "../synapse-module" }
 tokenizers = { workspace = true }
 tokio = { workspace = true }

@@ -8,10 +8,12 @@ use tokio::time::Instant as Deadline;
 
 mod dialect;
 mod host;
+mod layout;
 mod speed;
 #[cfg(test)]
 mod tests;
 pub(super) use host::{program, self_check_key, Host};
+pub(super) use layout::{handle as handle_layout, LayoutHost};
 pub(crate) use speed::{measure_if_missing, seconds_per_table};
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -127,44 +129,9 @@ async fn read(
 ) -> Result<Value, WireOperationError> {
     let raw = params.image.decode()?;
     let deadline = started + Duration::from_millis(params.deadline_ms.unwrap_or(60_000));
-    backend_availability::look_again(state);
-    let (entry, backend) = match catalog_default::select_requested(
-        state,
-        params.model.as_deref(),
-        ModelTask::ReadPage,
-        None,
-        None,
-    ) {
-        Ok(lane) => lane,
-        Err(error) if error.code == "unknown_model" => {
-            return Err(catalog_wire_error(
-                "model_not_installed",
-                json!({"model_id":params.model}),
-                "page model is not installed",
-            )
-            .because(params.model.as_deref().map(causes::model_unknown)));
-        }
-        Err(error) => return Err(error),
-    };
-    if !catalog_installed(state, entry, &backend.backend)? {
-        return Err(catalog_default::missing_install(
-            state,
-            entry,
-            Some(backend),
-        ));
-    }
+    let (entry, backend) = select_lane(state, params.model.as_deref())?;
     let lane = backend.lane_id(&entry.id);
-    if matches!(
-        media_jobs::lane_state(&state.runtime, &lane),
-        ModelRuntimeState::Loading
-    ) {
-        let mut error = WireOperationError::from_stable(
-            StableError::model_loading(Some(250)),
-            "page model is loading",
-        );
-        error.details = Some(json!({"lane_id":lane}));
-        return Err(error);
-    }
+    check_loading(state, &lane, &lane)?;
     let job = state
         .runtime
         .activity_telemetry
@@ -213,21 +180,91 @@ async fn read(
             .runtime
             .activity_telemetry
             .record_completed_tokens(output.n_gen.into());
-        let envelope = ResponseEnvelope {
-            fingerprint: Fingerprint(backend.fingerprint),
-            table_epoch: FROZEN_TABLE_EPOCH,
-            dims: 0,
-            provenance: ResponseProvenance {
-                engine: page_engine_identity(&backend.backend),
-                owned_decode: Default::default(),
-            },
-            module_generation: call_state.module_generation,
-            equivalent_to: Vec::new(),
-            payload: json!({ "text":text, "finish":output.finish, "empty":empty,
-                "image":{"width":output.width, "height":output.height}, "n_gen":output.n_gen }),
-        };
-        Ok(serde_json::to_value(envelope).expect("page envelope serializes"))
+        Ok(page_envelope(
+            &call_state,
+            &backend,
+            Fingerprint(backend.fingerprint.clone()),
+            json!({
+                "text":text, "finish":output.finish, "empty":empty,
+                "image":{"width":output.width, "height":output.height}, "n_gen":output.n_gen,
+            }),
+        ))
     });
+    wait_for_page(deadline, handle).await
+}
+
+fn select_lane<'a>(
+    state: &'a Arc<ModuleState>,
+    model: Option<&str>,
+) -> Result<(&'a catalog::CatalogEntry, &'a catalog::CatalogBackend), WireOperationError> {
+    backend_availability::look_again(state);
+    let (entry, backend) =
+        match catalog_default::select_requested(state, model, ModelTask::ReadPage, None, None) {
+            Ok(lane) => lane,
+            Err(error) if error.code == "unknown_model" => {
+                return Err(catalog_wire_error(
+                    "model_not_installed",
+                    json!({"model_id":model}),
+                    "page model is not installed",
+                )
+                .because(model.map(causes::model_unknown)));
+            }
+            Err(error) => return Err(error),
+        };
+    if !catalog_installed(state, entry, &backend.backend)? {
+        return Err(catalog_default::missing_install(
+            state,
+            entry,
+            Some(backend),
+        ));
+    }
+    Ok((entry, backend))
+}
+
+fn check_loading(
+    state: &ModuleState,
+    cache_lane: &str,
+    lane: &str,
+) -> Result<(), WireOperationError> {
+    if matches!(
+        media_jobs::lane_state(&state.runtime, cache_lane),
+        ModelRuntimeState::Loading
+    ) {
+        let mut error = WireOperationError::from_stable(
+            StableError::model_loading(Some(250)),
+            "page model is loading",
+        );
+        error.details = Some(json!({"lane_id":lane}));
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn page_envelope(
+    state: &ModuleState,
+    backend: &catalog::CatalogBackend,
+    fingerprint: Fingerprint,
+    payload: Value,
+) -> Value {
+    let envelope = ResponseEnvelope {
+        fingerprint,
+        table_epoch: FROZEN_TABLE_EPOCH,
+        dims: 0,
+        provenance: ResponseProvenance {
+            engine: page_engine_identity(&backend.backend),
+            owned_decode: Default::default(),
+        },
+        module_generation: state.module_generation,
+        equivalent_to: Vec::new(),
+        payload,
+    };
+    serde_json::to_value(envelope).expect("page envelope serializes")
+}
+
+async fn wait_for_page(
+    deadline: Deadline,
+    handle: tokio::task::JoinHandle<Result<Value, WireOperationError>>,
+) -> Result<Value, WireOperationError> {
     let result = tokio::time::timeout_at(deadline, handle)
         .await
         .map_err(|_| expired())?;

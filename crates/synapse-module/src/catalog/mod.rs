@@ -51,7 +51,7 @@ pub(crate) const ALLOWED_ENGINES: [&str; 5] = [
 
 /// Every file role. Qwen3-ASR source packages allow multiple model and config
 /// files; other families keep one model, one tokenizer and at most one config.
-pub(crate) const ALLOWED_ROLES: [&str; 4] = ["model", "tokenizer", "config", "projector"];
+pub(crate) const ALLOWED_ROLES: [&str; 5] = ["model", "tokenizer", "config", "projector", "layout"];
 
 /// Pooling values the worker protocol parses (`WorkerPooling`).
 const ALLOWED_POOLING: [&str; 3] = ["mean", "cls", "last"];
@@ -877,9 +877,17 @@ fn validate_entry(entry: &CatalogEntry) -> Result<(), CatalogError> {
         if let Some(upstream) = &file.upstream {
             validate_upstream(&id, upstream)?;
         }
-        if entry.task == "read_page" && (!file.path.ends_with(".gguf") || file.size_bytes == 0) {
+        if entry.task == "read_page"
+            && (file.size_bytes == 0
+                || !file.path.ends_with(if file.role == "layout" {
+                    ".onnx"
+                } else {
+                    ".gguf"
+                }))
+        {
             return Err(CatalogError::Malformed(format!(
-                "expected a GGUF page reading asset for {id}"
+                "invalid page reading asset for {id}: {}",
+                file.path
             )));
         }
         if !paths.insert(file.path.as_str()) {
@@ -1016,6 +1024,7 @@ fn validate_file_roles(entry: &CatalogEntry) -> Result<(), CatalogError> {
                 usize::from(entry.task == "read_page"),
                 usize::from(entry.task == "read_page"),
             ),
+            ("layout", 0, usize::from(entry.task == "read_page")),
         ] {
             let count = files.clone().filter(|(_, file)| file.role == role).count();
             if count < min || count > max {

@@ -33,7 +33,7 @@ use synapse_core::WorkerHelloAck;
 use synapse_core::{
     checked_files::CheckedFiles, decode_i32_frame, worker_engine_names::LLAMA_WORKER_ENGINE,
     EngineIdentity, WorkerHello, WorkerRequest, WorkerResponse, DEFAULT_MAX_FRAME_BYTES,
-    WORKER_PROTOCOL_VERSION,
+    PAGE_LAYOUT_FORMAT, WORKER_PROTOCOL_VERSION,
 };
 
 const ENGINE_VERSION: &str = synapse_core::worker_engine_names::LLAMA_WORKER_VERSION;
@@ -42,6 +42,8 @@ const DEFAULT_MAX_GENERATE_TOKENS: u32 = 512;
 
 #[path = "page_image.rs"]
 mod page_image;
+#[path = "page_layout/mod.rs"]
+mod page_layout;
 #[path = "page_reader.rs"]
 mod page_reader;
 #[path = "page_repeat.rs"]
@@ -90,6 +92,7 @@ struct LoadedRuntime {
 
 struct WorkerState {
     models: HashMap<String, LoadedRuntime>,
+    layout: Option<(String, page_layout::Model)>,
     next_model: u64,
 }
 
@@ -97,6 +100,7 @@ impl WorkerState {
     fn new() -> Self {
         Self {
             models: HashMap::new(),
+            layout: None,
             next_model: 0,
         }
     }
@@ -279,8 +283,18 @@ fn worker_request_loop<S: Read + Write>(
             request @ WorkerRequest::ReadPage { .. } => {
                 page_reader::respond(stream, max_frame, &state, request, &raw)?;
             }
+            request @ WorkerRequest::PageLayout { .. } => {
+                page_layout::respond(stream, max_frame, state.layout.as_ref(), request, &raw)?;
+            }
             WorkerRequest::Unload { req_id, model_ref } => {
                 state.models.remove(&model_ref);
+                if state
+                    .layout
+                    .as_ref()
+                    .is_some_and(|(reference, _)| *reference == model_ref)
+                {
+                    state.layout = None;
+                }
                 synapse_core::worker_framing_sync::write_json_frame(
                     stream,
                     &WorkerResponse::Unloaded { req_id },
@@ -293,7 +307,7 @@ fn worker_request_loop<S: Read + Write>(
                     &WorkerResponse::Pong {
                         req_id,
                         rss_mb: 0,
-                        models_loaded: state.models.len(),
+                        models_loaded: state.models.len() + usize::from(state.layout.is_some()),
                         placement_share: None,
                         // This lane accepts any sequence up to the model's
                         // configured maximum, so it advertises no bucket ladder.
@@ -373,9 +387,38 @@ fn handle_load(
     format: &str,
     runtime_config: &BTreeMap<String, String>,
 ) -> Result<WorkerResponse> {
+    if format == PAGE_LAYOUT_FORMAT {
+        ensure!(
+            state.models.is_empty() && state.layout.is_none(),
+            "page layout requires a dedicated worker"
+        );
+        let started = Instant::now();
+        let path = Path::new(artifact_path);
+        verify_digest(
+            path,
+            artifact_digest,
+            &CheckedFiles::from_load(runtime_config),
+        )?;
+        let layout = page_layout::Model::load(path)?;
+        let model_ref = format!("page-layout:{}", state.next_model);
+        state.next_model += 1;
+        state.layout = Some((model_ref.clone(), layout));
+        return Ok(WorkerResponse::loaded(
+            req_id,
+            model_ref,
+            0,
+            started.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
+            None,
+            None,
+        ));
+    }
+    ensure!(
+        state.layout.is_none(),
+        "page layout requires a dedicated worker"
+    );
     ensure!(
         format == "gguf",
-        "llama worker only loads gguf artifacts, got {format}"
+        "llama worker does not load {format} artifacts"
     );
     validate_requested_backend(runtime_config)?;
     #[cfg(all(feature = "vulkan", any(target_os = "linux", windows)))]

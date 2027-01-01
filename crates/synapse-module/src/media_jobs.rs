@@ -31,7 +31,9 @@ pub(crate) mod speed;
 mod tests;
 use lane_state::set_lane_state;
 pub(super) use lane_state::{lane_state, track_load};
-pub(super) use page::{read_page, revalidate_page, PageJob, PAGE_EXECUTION_LANE};
+pub(super) use page::{
+    layout_lane, layout_page, read_page, revalidate_page, PageJob, PAGE_EXECUTION_LANE,
+};
 pub(super) use ready::{revalidate, set_keep_loaded};
 pub(super) use removal::{holders, QuietLane};
 
@@ -77,6 +79,8 @@ pub(super) struct Runtime {
     asr_loader: Mutex<Option<Arc<asr::TestHostLoader>>>,
     #[cfg(all(test, unix))]
     pub(crate) page_loader: Mutex<Option<Arc<TestPageLoader>>>,
+    #[cfg(all(test, unix))]
+    pub(crate) layout_loader: Mutex<Option<Arc<TestPageLoader>>>,
     #[cfg(test)]
     admission_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     #[cfg(test)]
@@ -156,6 +160,7 @@ struct Lane {
     host: Option<transcribe_host::TranscribeHost>,
     asr: Option<catalog::qwen_asr::host::Host>,
     page: Option<page_read::Host>,
+    layout: Option<page_read::LayoutHost>,
     /// The self-check that the loaded engine passed. Tests that put an engine
     /// here themselves leave it out, and that engine then serves unchecked.
     passed: Option<String>,
@@ -1501,6 +1506,9 @@ impl Lane {
         if let Some(host) = self.page.take() {
             host.unload()?;
         }
+        if let Some(host) = self.layout.take() {
+            host.unload()?;
+        }
         self.retry = None;
         Ok(())
     }
@@ -1524,6 +1532,7 @@ pub(super) async fn unload<G: Send + Sync + 'static>(
         .filter(|(id, _)| {
             let matches = model.is_none_or(|model| {
                 model == id.as_str()
+                    || page::catalog_lane(id) == Some(model)
                     || runtime
                         .release_catalog
                         .resolve_reserved(model)

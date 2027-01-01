@@ -14,6 +14,46 @@ pub(crate) struct Host {
     pub(crate) check_id: String,
 }
 
+pub(super) fn locate(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: &catalog::CatalogBackend,
+    file: &catalog::CatalogFile,
+) -> Result<PathBuf, WireOperationError> {
+    let path = locator_path(
+        &ModelAssetLocator::CacheDigest {
+            digest: file.sha256.clone(),
+        },
+        &state.model_cache,
+    )?
+    .path;
+    if fs::metadata(&path).ok().map(|m| m.len()) != Some(file.size_bytes) {
+        return Err(catalog_default::missing_install(
+            state,
+            entry,
+            Some(backend),
+        ));
+    }
+    Ok(path)
+}
+
+pub(super) fn new_worker(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: &catalog::CatalogBackend,
+    worker_lane: &str,
+) -> Result<WorkerEngine, WireOperationError> {
+    let binary =
+        program().ok_or_else(|| catalog_backend_unavailable(state, entry, Some(backend)))?;
+    let runtime_dir = env::var_os(worker_runtime_dir_env_var(LLAMA_ENGINE))
+        .map(PathBuf::from)
+        .unwrap_or_else(synapse_core::default_worker_runtime_dir);
+    let mut host = media_jobs::worker_config(&state.runtime, worker_lane, binary, runtime_dir);
+    host.worker_id = format!("synapse-llama-{worker_lane}");
+    host.engine_identity = Some(page_engine_identity(&backend.backend));
+    WorkerEngine::new(host).map_err(|error| worker_error(error, &backend.lane_id(&entry.id)))
+}
+
 pub(crate) fn self_check_key(
     state: &ModuleState,
     entry: &catalog::CatalogEntry,
@@ -111,46 +151,19 @@ impl Host {
         let files = entry.backend_files(&backend.backend);
         let model_file = files["model"];
         let projector_file = files["projector"];
-        let locate = |file: &catalog::CatalogFile| {
-            let path = locator_path(
-                &ModelAssetLocator::CacheDigest {
-                    digest: file.sha256.clone(),
-                },
-                &state.model_cache,
-            )?;
-            if fs::metadata(&path.path).ok().map(|m| m.len()) != Some(file.size_bytes) {
-                return Err(catalog_default::missing_install(
-                    state,
-                    entry,
-                    Some(backend),
-                ));
-            }
-            Ok(path)
-        };
-        let model = locate(model_file)?;
-        let projector = locate(projector_file)?;
-        let binary =
-            program().ok_or_else(|| catalog_backend_unavailable(state, entry, Some(backend)))?;
-        let runtime_dir = env::var_os(worker_runtime_dir_env_var(LLAMA_ENGINE))
-            .map(PathBuf::from)
-            .unwrap_or_else(synapse_core::default_worker_runtime_dir);
-        let mut host = media_jobs::worker_config(&state.runtime, lane, binary, runtime_dir);
-        host.worker_id = format!("synapse-llama-{lane}");
-        host.engine_identity = Some(page_engine_identity(&backend.backend));
-        let worker = WorkerEngine::new(host).map_err(|error| worker_error(error, lane))?;
+        let model = locate(state, entry, backend, model_file)?;
+        let projector = locate(state, entry, backend, projector_file)?;
+        let worker = new_worker(state, entry, backend, lane)?;
         let artifact = ValidatedArtifact {
             digest: model_file.sha256.clone(),
             format: "gguf".into(),
         };
         let mut config = RuntimeConfig {
             values: BTreeMap::from([
-                (
-                    "artifact_path".into(),
-                    model.path.to_string_lossy().into_owned(),
-                ),
+                ("artifact_path".into(), model.to_string_lossy().into_owned()),
                 (
                     LOAD_PROJECTOR_PATH.into(),
-                    projector.path.to_string_lossy().into_owned(),
+                    projector.to_string_lossy().into_owned(),
                 ),
                 (LOAD_PROJECTOR_DIGEST.into(), projector_file.sha256.clone()),
                 ("backend".into(), backend.backend.clone()),

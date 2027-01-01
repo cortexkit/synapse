@@ -24,7 +24,7 @@ mod asr;
 pub use asr::{AsrTranscribeInput, AsrTranscription};
 mod engine;
 mod page;
-pub use page::PageOutput;
+pub use page::{LayoutOutput, PageOutput};
 mod recovery;
 pub use recovery::LaneCrashes;
 mod request;

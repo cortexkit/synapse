@@ -148,6 +148,7 @@ fn request_stage(request: &WorkerRequest) -> &'static str {
         WorkerRequest::AneEvictShape { .. } => "ane_evict_shape",
         WorkerRequest::Generate { .. } => "generate",
         WorkerRequest::ReadPage { .. } => "read_page",
+        WorkerRequest::PageLayout { .. } => "page_layout",
         WorkerRequest::Transcribe { .. } => "transcribe",
         WorkerRequest::AsrTranscribe { .. } => "asr_transcribe",
         WorkerRequest::Unload { .. } => "unload",

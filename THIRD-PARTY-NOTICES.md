@@ -6,9 +6,14 @@ remain those declared by their distributions and lockfile; this file does not
 relicense upstream work.
 
 The llama worker uses the Rust `image` crate (MIT or Apache-2.0) and its PNG,
-JPEG and WebP decoders, and `minijinja` (Apache-2.0). Packaged notices enumerate
+JPEG and WebP decoders, `minijinja` (Apache-2.0), and `tract` for ONNX page
+layout. Packaged notices enumerate
 their resolved dependency licenses from Cargo's lockfile and include the bundled
 llama.cpp components listed in [licenses/llama.json](licenses/llama.json).
+
+PP-DocLayoutV4 is downloaded from [PaddlePaddle/PP-DocLayoutV4_onnx](https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx/tree/beb3488e0d7f3a3610d5dc9c2277de8fbdf40d1c)
+under Apache-2.0. The ONNX weights are not embedded. The worker's reading-order
+decoder adapts the PP-DocLayoutV4 processor by the PaddlePaddle and Hugging Face teams.
 
 ## Apple Neural Engine binding (`ane`)
 

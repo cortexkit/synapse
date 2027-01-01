@@ -1,6 +1,6 @@
 use synapse_core::{
-    LoadedModel, PageFinish, RuntimeConfig, ValidatedArtifact, WorkerRequest, WorkerResponse,
-    ERR_DEADLINE_EXCEEDED, PAGE_MAX_IMAGE_PIXELS,
+    LoadedModel, PageBlock, PageFinish, RuntimeConfig, ValidatedArtifact, WorkerRequest,
+    WorkerResponse, ERR_DEADLINE_EXCEEDED, PAGE_MAX_IMAGE_PIXELS,
 };
 use tokio::time::Instant;
 
@@ -13,6 +13,13 @@ pub struct PageOutput {
     pub width: u32,
     pub height: u32,
     pub n_gen: u32,
+}
+
+#[derive(Debug)]
+pub struct LayoutOutput {
+    pub blocks: Vec<PageBlock>,
+    pub width: u32,
+    pub height: u32,
 }
 
 fn remaining_ms(deadline: Option<Instant>) -> Result<Option<u64>, WorkerHostError> {
@@ -33,6 +40,83 @@ fn remaining_ms(deadline: Option<Instant>) -> Result<Option<u64>, WorkerHostErro
 }
 
 impl WorkerHost {
+    async fn layout_page(
+        &mut self,
+        model: &LoadedModel,
+        raw: Vec<u8>,
+        serving: bool,
+        deadline: Option<Instant>,
+    ) -> Result<LayoutOutput, WorkerHostError> {
+        remaining_ms(deadline)?;
+        // A replacement plan must pass the caller's fixture before it can
+        // see user data. Do not silently reload a lost layout model here.
+        self.close_unusable_connection().await;
+        let loaded = self.loaded_models.get(&model.model_id).ok_or_else(|| {
+            WorkerHostError::Protocol(format!("unknown loaded model {}", model.model_id))
+        })?;
+        let crash_key = loaded.crash_key.clone();
+        let Some(model_ref) = loaded
+            .worker_model_ref
+            .clone()
+            .filter(|_| self.connection.is_some())
+        else {
+            self.record_crash(crash_key);
+            return Err(WorkerHostError::EngineCrashed {
+                stage: "page_layout".into(),
+                detail: "layout worker is disconnected".into(),
+                stderr_tail: String::new(),
+            });
+        };
+        let request = WorkerRequest::PageLayout {
+            req_id: self.next_req_id("page-layout"),
+            model_ref,
+            stop_after_ms: remaining_ms(deadline)?,
+        };
+        match self.send_request(request, Some(raw), false).await {
+            Ok((
+                WorkerResponse::PageBlocks {
+                    blocks,
+                    width,
+                    height,
+                    ..
+                },
+                None,
+            )) if width > 0
+                && height > 0
+                && u64::from(width) * u64::from(height) <= PAGE_MAX_IMAGE_PIXELS
+                && blocks.len() <= 300
+                && blocks.iter().all(|block| {
+                    let [left, top, right, bottom] = block.bounds;
+                    left < right
+                        && top < bottom
+                        && right <= width
+                        && bottom <= height
+                        && (0.5..=1.0).contains(&block.score)
+                }) =>
+            {
+                if serving {
+                    self.crashes().strikes.remove(&crash_key);
+                }
+                Ok(LayoutOutput {
+                    blocks,
+                    width,
+                    height,
+                })
+            }
+            Ok((WorkerResponse::Err { code, msg, .. }, _)) => {
+                Err(WorkerHostError::WorkerErr { code, msg })
+            }
+            Ok(_) => Err(WorkerHostError::Protocol(
+                "invalid PAGE_LAYOUT reply".into(),
+            )),
+            Err(error @ WorkerHostError::EngineCrashed { .. }) => {
+                self.record_crash(crash_key);
+                Err(error)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     async fn read_page(
         &mut self,
         model: &LoadedModel,
@@ -124,6 +208,22 @@ impl WorkerEngine {
             job_id.is_some(),
             deadline,
         ));
+        host.set_log_job_id(None);
+        result
+    }
+
+    pub fn layout_page_with_job(
+        &self,
+        model: &LoadedModel,
+        raw: Vec<u8>,
+        job_id: Option<&str>,
+        deadline: Option<Instant>,
+    ) -> Result<LayoutOutput, WorkerHostError> {
+        let mut host = self.lock_host()?;
+        host.set_log_job_id(job_id);
+        let result =
+            self.runtime()
+                .block_on(host.layout_page(model, raw, job_id.is_some(), deadline));
         host.set_log_job_id(None);
         result
     }

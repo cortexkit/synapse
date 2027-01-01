@@ -60,6 +60,15 @@ Picture evaluation cannot be interrupted. On expiry the worker replies `ERR`
 with code `deadline_exceeded` and keeps the model loaded. With no limit, the
 worker reads the page as usual.
 
+The host starts a separate `ck-synapse-worker-llama` process for page layout.
+It sends `LOAD` with format `onnx`, the artifact path and its digest. This load
+does not initialize llama.cpp or the graphics device. `PAGE_LAYOUT` carries
+`req_id`, `model_ref` and optional `stop_after_ms`, then one raw frame containing
+the encoded picture. `PAGE_BLOCKS` carries `req_id`, `blocks`, `width` and
+`height`; there is no raw reply frame. Progress marks completed preparation
+steps. The worker checks the time budget before inference. It cannot interrupt
+an inference already in progress, so it checks the budget again after the run.
+
 Checks: `live_worker_deadline_drains_before_next_correct_response`,
 `serving_caller_cancellation_drains_reply_without_restart`, and
 `stale_serving_fault_after_recovery_does_not_restart_restored_owner` in the module.

@@ -85,7 +85,10 @@ pub(super) fn sweep(state: &ModuleState) {
         let Ok(mut lane) = cache.try_lock() else {
             continue;
         };
-        if (lane.host.is_none() && lane.asr.is_none() && lane.page.is_none())
+        if (lane.host.is_none()
+            && lane.asr.is_none()
+            && lane.page.is_none()
+            && lane.layout.is_none())
             || expired(state, &id).is_none()
         {
             continue;
@@ -94,7 +97,10 @@ pub(super) fn sweep(state: &ModuleState) {
         // A submit holds its serving read guard before recording the job and
         // keeps it while queued and running. A Qwen job holds Parakeet's guard
         // only when it actually requests timing from that lane.
-        let Ok(_serving) = lane_serving_gate(runtime, &id).try_write_owned() else {
+        let Ok(_serving) =
+            lane_serving_gate(runtime, super::page::catalog_lane(&id).unwrap_or(&id))
+                .try_write_owned()
+        else {
             continue;
         };
         // A job might have finished after the first clock check.

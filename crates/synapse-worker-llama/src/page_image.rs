@@ -1,12 +1,43 @@
-use std::io::Cursor;
+use std::{io::Cursor, time::Duration};
 
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbImage};
-use synapse_core::{PAGE_MAX_IMAGE_BYTES, PAGE_MAX_IMAGE_PIXELS};
+use synapse_core::{
+    WorkerResponse, ERR_PAGE_IMAGE_PIXELS, ERR_PAGE_IMAGE_UNREADABLE, PAGE_MAX_IMAGE_BYTES,
+    PAGE_MAX_IMAGE_PIXELS,
+};
 
 #[derive(Debug)]
 pub(super) enum DecodeError {
     Unreadable,
     TooManyPixels(u64),
+}
+
+impl DecodeError {
+    pub(super) fn response(self, req_id: String) -> WorkerResponse {
+        let (code, msg) = match self {
+            Self::Unreadable => (ERR_PAGE_IMAGE_UNREADABLE, "unreadable image".into()),
+            Self::TooManyPixels(pixels) => (ERR_PAGE_IMAGE_PIXELS, pixels.to_string()),
+        };
+        WorkerResponse::error(Some(req_id), code, msg)
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct PageDeadlineExceeded;
+
+impl std::fmt::Display for PageDeadlineExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("page reading deadline expired")
+    }
+}
+
+impl std::error::Error for PageDeadlineExceeded {}
+
+pub(super) fn check_deadline(elapsed: Duration, stop_after_ms: Option<u64>) -> anyhow::Result<()> {
+    if stop_after_ms.is_some_and(|ms| elapsed >= Duration::from_millis(ms)) {
+        return Err(PageDeadlineExceeded.into());
+    }
+    Ok(())
 }
 
 pub(super) fn decode(raw: &[u8]) -> Result<RgbImage, DecodeError> {

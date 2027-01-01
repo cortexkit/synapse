@@ -1,6 +1,50 @@
 use super::*;
 
 pub(crate) const PAGE_EXECUTION_LANE: &str = "page.read";
+const LAYOUT_SUFFIX: &str = ".layout";
+
+pub(crate) fn layout_lane(catalog_lane: &str) -> String {
+    format!("{catalog_lane}{LAYOUT_SUFFIX}")
+}
+
+pub(super) fn catalog_lane(lane: &str) -> Option<&str> {
+    lane.strip_suffix(LAYOUT_SUFFIX)
+}
+
+/// Layout and reading share the file lease, but cache and retire their workers
+/// separately so a layout can finish while the reader is busy or unloaded.
+pub(crate) fn layout_page(
+    state: &ModuleState,
+    entry: &catalog::CatalogEntry,
+    backend: &catalog::CatalogBackend,
+    raw: Vec<u8>,
+    job: &str,
+    deadline: tokio::time::Instant,
+) -> Result<worker_host::LayoutOutput, WireOperationError> {
+    let lane = backend.lane_id(&entry.id);
+    let owner = layout_lane(&lane);
+    let cache = lane_cache(&state.runtime, &owner);
+    let mut cached = cache.blocking_lock();
+    if tokio::time::Instant::now() >= deadline {
+        return Err(page_read::expired());
+    }
+    if cached.layout.is_none() {
+        cached.layout = Some(track_load(&state.runtime, &owner, || {
+            page_read::LayoutHost::load(state, entry, backend)
+        })?);
+    }
+    let host = cached.layout.as_ref().expect("loaded layout host");
+    let result = host.run(&lane, raw, job, deadline);
+    if result
+        .as_ref()
+        .is_err_and(|error| error.code == "engine_crashed")
+    {
+        cached.release(&state.runtime, &owner);
+    } else {
+        residency::finished(state, owner);
+    }
+    result
+}
 
 pub(crate) struct PageJob<'a> {
     pub task: page_read::Task,
