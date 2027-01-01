@@ -101,12 +101,12 @@ pub fn pad(sequences: &[Vec<i32>], pad_id: i32) -> Result<Padded, String> {
 
 /// The most tokens, padding included, that share the steps of one forward pass.
 #[cfg(any(feature = "vulkan", test))]
-const GROUP_TOKENS: usize = 512;
+const GROUP_TOKENS: usize = 2048;
 
 /// Which sequences run together, as positions in `sequences`.
 ///
 /// Every step takes a minimum time, however few rows it has, and a card is only
-/// busy with a few hundred. So short sequences share a pass, padded to the longest
+/// busy with a few thousand. So short sequences share a pass, padded to the longest
 /// of them; longer ones run alone. Padding doesn't change the bits of a result.
 #[cfg(any(feature = "vulkan", test))]
 fn inference_groups(sequences: &[Vec<i32>]) -> Vec<Vec<usize>> {
@@ -131,7 +131,7 @@ mod tests {
 
     #[test]
     fn short_sequences_share_a_pass_and_long_ones_run_alone() {
-        let sequences = [7, 1_000, 200, 300, 230, 10, 100].map(|length| vec![1; length]);
+        let sequences = [7, 4_000, 800, 1_200, 900, 10, 400].map(|length| vec![1; length]);
         assert_eq!(
             inference_groups(&sequences),
             [vec![1], vec![3], vec![4, 2], vec![6, 5, 0]]

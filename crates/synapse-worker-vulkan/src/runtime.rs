@@ -892,7 +892,7 @@ impl Arena {
         let (pipeline, groups) = match cooperative {
             Some(pipeline) => (
                 pipeline,
-                params.rows.div_ceil(COOPERATIVE_BLOCK) * params.cols.div_ceil(COOPERATIVE_BLOCK),
+                params.rows.div_ceil(COOPERATIVE_ROWS) * params.cols.div_ceil(COOPERATIVE_COLUMNS),
             ),
             None if params.op == ATTENTION_OP => (device.attention, count.div_ceil(64)),
             None if params.op == NORM_OP => (device.norm, params.rows),
@@ -1030,7 +1030,8 @@ impl Arena {
 }
 
 /// Rows and columns that one subgroup of the cooperative matrix kernel calculates.
-const COOPERATIVE_BLOCK: u32 = 32;
+const COOPERATIVE_ROWS: u32 = 32;
+const COOPERATIVE_COLUMNS: u32 = 64;
 
 /// Push-constant operation code for normalization, which has a pipeline of its own.
 const NORM_OP: u32 = 2;
