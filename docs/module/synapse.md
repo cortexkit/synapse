@@ -151,14 +151,16 @@ NVIDIA's license text is in `THIRD-PARTY-NOTICES.md` in the CUDA download.
 
 ### Models per backend
 
-| Model | Metal | Neural Engine | CUDA | Vulkan |
-| --- | --- | --- | --- | --- |
-| `gte-modernbert-base` | yes | yes | yes | yes |
-| `gte-reranker-modernbert-base` | yes | no | yes | yes |
-| `qwen3-embedding-0.6b` | yes | yes | yes | yes |
-| `qwen3-reranker-0.6b` | no | yes | yes | yes |
-| `parakeet-tdt-0.6b-v3` | yes | yes | yes | yes |
-| `qwen3-asr-1.7b` | yes | no | yes | yes |
+| Model | Metal | Neural Engine | CUDA | Vulkan | Processor |
+| --- | --- | --- | --- | --- | --- |
+| `gte-modernbert-base` | yes | yes | yes | yes | no |
+| `gte-reranker-modernbert-base` | yes | no | yes | yes | no |
+| `qwen3-embedding-0.6b` | yes | yes | yes | yes | no |
+| `qwen3-reranker-0.6b` | no | yes | yes | yes | no |
+| `bekko-embedding-a25m` | yes | no | yes | yes | yes |
+| `mmbert-reranker-base` | yes | no | yes | yes | no |
+| `parakeet-tdt-0.6b-v3` | yes | yes | yes | yes | no |
+| `qwen3-asr-1.7b` | yes | no | yes | yes | no |
 
 ### Text limits
 
