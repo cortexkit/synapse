@@ -955,13 +955,16 @@ pub(crate) fn catalog_lanes_needing_revalidation(
             {
                 continue;
             }
+            let check = catalog_self_check_projection(state, entry, backend)?;
             if entry.task == "read_page" {
-                if page_read::seconds_per_table(state, entry, backend)?.is_none() {
+                // A failed check stays failed, so this lane never gets a timing.
+                if check["state"] != "failed"
+                    && page_read::seconds_per_table(state, entry, backend)?.is_none()
+                {
                     lanes.push((entry.clone(), backend.clone()));
                 }
                 continue;
             }
-            let check = catalog_self_check_projection(state, entry, backend)?;
             if entry.task == "transcribe" && check["state"] == "passed" {
                 let lane = catalog_transcribe_lane(entry, backend)?;
                 if transcribe_self_check::seconds_per_minute(state, &lane)?.is_none() {

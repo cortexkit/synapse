@@ -213,3 +213,27 @@ async fn page_read_catalog_speed_is_published_once_after_a_pass() {
     drop(state);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn page_read_a_failed_check_is_not_repeated_in_the_background() {
+    let (root, state, backend) = installed_page("page-failed-check");
+    let entry = state
+        .runtime
+        .release_catalog
+        .entry("paddleocr-vl-1.8")
+        .unwrap();
+    let backend = entry.backend(backend).unwrap();
+    let open = || {
+        catalog_runtime::catalog_lanes_needing_revalidation(&state)
+            .unwrap()
+            .len()
+    };
+    assert_eq!(open(), 1);
+    let (id, key) = self_check_key(&state, entry, backend).unwrap();
+    let generation = catalog_check_generation(&state, &id, &key).unwrap();
+    let reason = Some("numerical_mismatch");
+    assert!(catalog_complete_check(&state, &id, generation, "failed", reason).unwrap());
+    assert_eq!(open(), 0);
+    drop(state);
+    std::fs::remove_dir_all(root).unwrap();
+}
