@@ -40,6 +40,9 @@ pub(crate) struct Layout {
     pub runtime: PathBuf,
     pub artifacts: Vec<ArtifactFile>,
     engine: &'static str,
+    /// The program that reads pages. Certification runs leave it out, because
+    /// their records name every program that took part.
+    page_reader: Option<PathBuf>,
 }
 
 impl Layout {
@@ -124,7 +127,21 @@ impl Layout {
             runtime,
             artifacts,
             engine: crate::live::lane(row),
+            page_reader: None,
         })
+    }
+
+    /// Give the candidate the program that reads pages, as an installation has it.
+    pub fn add_page_reader(&mut self, assets: &Path, row: &str) -> Result<()> {
+        let role = "ck-synapse-worker-llama";
+        let program = assets.join(os_arch(row)?).join(binary_file(row, role));
+        if program.is_file() {
+            self.page_reader = Some(
+                synapse_core::dev_binary::ckdev_binary_hard_link(program, self.root.join(role))
+                    .map_err(|e| refuse(e.to_string()))?,
+            );
+        }
+        Ok(())
     }
 
     pub fn environment(&self) -> Vec<(String, Option<PathBuf>)> {
@@ -139,12 +156,13 @@ impl Layout {
         ]
         .into_iter()
         .flat_map(|engine| {
-            let selected = engine == self.engine && self.worker.is_some();
+            let worker = match engine {
+                "llama" => self.page_reader.clone(),
+                _ => self.worker.clone().filter(|_| engine == self.engine),
+            };
+            let selected = worker.is_some();
             [
-                (
-                    synapse_core::cuda::worker_binary_env_var(engine),
-                    selected.then(|| self.worker.clone().unwrap()),
-                ),
+                (synapse_core::cuda::worker_binary_env_var(engine), worker),
                 // The candidate runs in root; a relative IPC path avoids Unix socket path limits in long checkouts.
                 (
                     synapse_core::cuda::worker_runtime_dir_env_var(engine),

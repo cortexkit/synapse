@@ -59,7 +59,8 @@ pub fn run(options: &Options) -> Result<()> {
     if programs.exists() {
         std::fs::remove_dir_all(&programs).map_err(err)?;
     }
-    let layout = Layout::new(&assets, &programs, &options.row)?;
+    let mut layout = Layout::new(&assets, &programs, &options.row)?;
+    layout.add_page_reader(&assets, &options.row)?;
     let runtime = tokio::runtime::Runtime::new().map_err(err)?;
     let served = runtime.block_on(async {
         let mut session =
