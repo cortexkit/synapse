@@ -582,8 +582,6 @@ impl CatalogEntry {
         hex::encode(Sha256::digest(canonical.as_bytes()))
     }
 
-    /// The sum of `size_bytes` over this entry's distinct files serving at
-    /// least one of `runnable` backends; 0 when none is runnable here.
     /// For a model that also runs on the processor: the one lane that a download
     /// installs when nobody names a backend, out of the lanes that run here. The
     /// processor's files are only for a computer without a usable graphics card.
@@ -602,6 +600,8 @@ impl CatalogEntry {
             })
     }
 
+    /// The sum of `size_bytes` over this entry's distinct files serving at
+    /// least one of `runnable` backends; 0 when none is runnable here.
     pub(crate) fn download_bytes(&self, runnable: &[&str]) -> u64 {
         self.files
             .iter()

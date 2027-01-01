@@ -739,8 +739,10 @@ async fn compiled_catalog_listing_is_frozen_sorted_and_filters_intersect() {
     assert_eq!(
         ids,
         [
+            "bekko-embedding-a25m",
             "gte-modernbert-base",
             "gte-reranker-modernbert-base",
+            "mmbert-reranker-base",
             "parakeet-tdt-0.6b-v3",
             "qwen3-asr-1.7b",
             "qwen3-embedding-0.6b",
@@ -755,8 +757,8 @@ async fn compiled_catalog_listing_is_frozen_sorted_and_filters_intersect() {
             .find(|e| e["id"] == row["id"])
             .unwrap();
         assert_eq!(row["upstream"], entry["upstream"]);
-        // The digest covers each file's path, sha256 and size in manifest order,
-        // plus upstream; a file's role and backends describe usage, not bytes.
+        // The digest covers each file's path, sha256, size and own upstream in manifest
+        // order, plus the entry's upstream; a file's role and backends describe usage, not bytes.
         // These are ASCII strings and integer sizes, so sorted compact JSON
         // produces the canonical bytes required by the manifest digest contract.
         let files = entry["files"]
@@ -764,11 +766,15 @@ async fn compiled_catalog_listing_is_frozen_sorted_and_filters_intersect() {
             .unwrap()
             .iter()
             .map(|file| {
-                serde_json::json!({
+                let mut member = serde_json::json!({
                     "path": file["path"],
                     "sha256": file["sha256"],
                     "size_bytes": file["size_bytes"],
-                })
+                });
+                if let Some(upstream) = file.get("upstream") {
+                    member["upstream"] = upstream.clone();
+                }
+                member
             })
             .collect::<Vec<_>>();
         let manifest = serde_json::json!({"upstream":entry["upstream"],"files":files});
@@ -784,7 +790,7 @@ async fn compiled_catalog_listing_is_frozen_sorted_and_filters_intersect() {
             );
         }
         // Every declared backend is listed in catalog order. This module only
-        // declares Metal runnable, so Metal lanes are runnable and ANE lanes
+        // declares Metal runnable, and the processor always is, so ANE lanes
         // are listed with the reason they can't run here.
         let listed = row["backends"].as_array().unwrap();
         let declared = entry["backends"].as_array().unwrap();
@@ -800,7 +806,7 @@ async fn compiled_catalog_listing_is_frozen_sorted_and_filters_intersect() {
                 format!("{}-{selector}", row["id"].as_str().unwrap())
             );
             assert_eq!(backend["fingerprint"], declared["fingerprint"]);
-            assert_eq!(backend["runnable"], name == "metal");
+            assert_eq!(backend["runnable"], matches!(name, "metal" | "cpu"));
             assert_eq!(backend["installed"], false);
             assert_eq!(backend["self_check"], Value::Null);
             if row["task"] == "transcribe" {
@@ -819,7 +825,8 @@ async fn compiled_catalog_listing_is_frozen_sorted_and_filters_intersect() {
                 }
             }
         }
-        // Download bytes count only files a runnable backend would fetch.
+        // Download bytes count only files that a download without a named backend
+        // fetches, and that takes the processor only where no graphics card is usable.
         let total: u64 = entry["files"]
             .as_array()
             .unwrap()
@@ -834,21 +841,27 @@ async fn compiled_catalog_listing_is_frozen_sorted_and_filters_intersect() {
         assert_eq!(row["download_bytes"], total, "{}", row["id"]);
     }
     assert_eq!(
-        rows[1]["upstream"]["revision"],
+        rows[2]["upstream"]["revision"],
         "f7481e6055501a30fb19d090657df9ec1f79ab2c"
     );
     for (i, params, expected) in [
         (
             101,
             serde_json::json!({"query":" RERANK "}),
-            vec!["gte-reranker-modernbert-base", "qwen3-reranker-0.6b"],
+            vec![
+                "gte-reranker-modernbert-base",
+                "mmbert-reranker-base",
+                "qwen3-reranker-0.6b",
+            ],
         ),
         (
             102,
             serde_json::json!({"runnable_here":true}),
             vec![
+                "bekko-embedding-a25m",
                 "gte-modernbert-base",
                 "gte-reranker-modernbert-base",
+                "mmbert-reranker-base",
                 "parakeet-tdt-0.6b-v3",
                 "qwen3-asr-1.7b",
                 "qwen3-embedding-0.6b",
@@ -869,7 +882,7 @@ async fn compiled_catalog_listing_is_frozen_sorted_and_filters_intersect() {
         (
             106,
             serde_json::json!({"query":"rerank","runnable_here":true,"task":"rerank"}),
-            vec!["gte-reranker-modernbert-base"],
+            vec!["gte-reranker-modernbert-base", "mmbert-reranker-base"],
         ),
     ] {
         let result = route_request(
@@ -1683,14 +1696,15 @@ async fn catalog_native_non_macos_lists_metal_as_unsupported_without_override() 
     // Metal and the Neural Engine are Apple-only, so off macOS they are never
     // supported. CUDA and Vulkan are supported here; whether they are runnable
     // depends on the host's GPU and built workers, so only their platform
-    // reason is asserted. This test host builds no GPU worker and has no GPU,
-    // so nothing is runnable and nothing would be downloaded.
+    // reason is asserted. This test host builds no GPU worker and has no GPU, so
+    // only the model with a processor lane is runnable and would be downloaded.
     let mut apple_backends = 0;
     let mut gpu_backends = 0;
     for row in result["result"]["models"].as_array().unwrap() {
-        assert_eq!(row["download_bytes"], 0);
+        let on_processor = row["id"] == "bekko-embedding-a25m";
+        assert_eq!(row["download_bytes"] != 0, on_processor, "{}", row["id"]);
         for backend in row["backends"].as_array().unwrap() {
-            assert_eq!(backend["runnable"], false);
+            assert_eq!(backend["runnable"], backend["backend"] == "cpu");
             assert_eq!(backend["installed"], false);
             assert_eq!(backend["self_check"], Value::Null);
             match backend["backend"].as_str().unwrap() {
@@ -1702,6 +1716,7 @@ async fn catalog_native_non_macos_lists_metal_as_unsupported_without_override() 
                     gpu_backends += 1;
                     assert_ne!(backend["reason"], "not_supported_on_platform");
                 }
+                "cpu" => assert!(on_processor),
                 other => panic!("unexpected catalog backend {other}"),
             }
         }
@@ -1715,7 +1730,9 @@ async fn catalog_native_non_macos_lists_metal_as_unsupported_without_override() 
         serde_json::json!({"method":"models.catalog","params":{"runnable_here":true}}),
     )
     .await;
-    assert_eq!(runnable["result"]["models"], serde_json::json!([]));
+    let runnable = runnable["result"]["models"].as_array().unwrap();
+    assert_eq!(runnable.len(), 1);
+    assert_eq!(runnable[0]["id"], "bekko-embedding-a25m");
 }
 
 #[cfg(target_os = "macos")]
@@ -2036,12 +2053,12 @@ async fn catalog_unavailable_backend_is_listed_but_never_downloaded() {
         serde_json::from_str(include_str!("../../src/catalog/models.json")).unwrap();
     let mut h = CatalogHarness::start_catalog("ok", None, catalog, BTreeMap::new(), "", None).await;
     let listing = h.call("models.catalog", serde_json::json!({})).await;
-    assert_eq!(listing["models"].as_array().unwrap().len(), 6);
+    assert_eq!(listing["models"].as_array().unwrap().len(), 8);
     for entry in listing["models"].as_array().unwrap() {
         assert_eq!(entry["install_state"], "not_installed");
         for backend in entry["backends"].as_array().unwrap() {
             assert_eq!(backend["installed"], false);
-            assert_eq!(backend["runnable"], false);
+            assert_eq!(backend["runnable"], backend["backend"] == "cpu");
             // On macOS, Metal needs a GPU device, the ANE lane needs the
             // direct Neural Engine worker binary, and CUDA and Vulkan are not
             // offered. Elsewhere Metal and ANE are never offered, while CUDA
@@ -2057,6 +2074,7 @@ async fn catalog_unavailable_backend_is_listed_but_never_downloaded() {
                 (false, Some("cuda" | "vulkan")) => {
                     assert_ne!(backend["reason"], "not_supported_on_platform", "{lane}")
                 }
+                (_, Some("cpu")) => assert_eq!(backend["reason"], Value::Null, "{lane}"),
                 (_, other) => panic!("unexpected catalog backend {other:?}"),
             }
         }

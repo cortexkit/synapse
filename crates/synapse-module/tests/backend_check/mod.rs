@@ -75,9 +75,9 @@ async fn backend_check_matches_models_catalog_with_sibling_probe_workers() {
     let plain = check(&[]);
     assert!(plain.status.success(), "{plain:?}");
     let expected_lines = if cfg!(target_arch = "aarch64") {
-        vec!["vulkan", "experimental: not tested on this hardware"]
+        vec!["vulkan", "cpu", "experimental: not tested on this hardware"]
     } else {
-        vec!["vulkan"]
+        vec!["vulkan", "cpu"]
     };
     assert_eq!(
         String::from_utf8(plain.stdout)
@@ -134,6 +134,8 @@ async fn backend_check_matches_models_catalog_with_sibling_probe_workers() {
         })
         .collect::<Vec<_>>();
     let mut actual = standalone["backends"].as_array().unwrap().clone();
+    // The listed model has no lane for the processor.
+    actual.retain(|row| row["backend"] != "cpu");
     for rows in [&mut actual, &mut expected] {
         rows.sort_by(|left, right| left["backend"].as_str().cmp(&right["backend"].as_str()));
     }
@@ -142,15 +144,22 @@ async fn backend_check_matches_models_catalog_with_sibling_probe_workers() {
     module.child.kill().await.unwrap();
 
     fs::remove_file(&vulkan).unwrap();
-    let unavailable = check(&[]);
-    assert_eq!(unavailable.status.code(), Some(2), "{unavailable:?}");
-    let plain = String::from_utf8(unavailable.stdout).unwrap();
-    assert!(plain
-        .lines()
-        .any(|line| line == "backend_unavailable: cuda: device_below_floor"));
-    assert!(plain
-        .lines()
-        .any(|line| line == "backend_unavailable: vulkan: worker_missing"));
+    let without_card = check(&[]);
+    assert!(without_card.status.success(), "{without_card:?}");
+    assert_eq!(
+        String::from_utf8(without_card.stdout).unwrap().trim(),
+        "cpu"
+    );
+    let reasons: Value = serde_json::from_slice(&check(&["--json"]).stdout).unwrap();
+    for (backend, reason) in [
+        ("cuda", json!("device_below_floor")),
+        ("vulkan", json!("worker_missing")),
+        ("cpu", Value::Null),
+    ] {
+        let mut rows = reasons["backends"].as_array().unwrap().iter();
+        let row = rows.find(|row| row["backend"] == backend).unwrap();
+        assert_eq!(row["reason"], reason);
+    }
 
     fs::write(
         stub_config(&cuda),
@@ -158,9 +167,9 @@ async fn backend_check_matches_models_catalog_with_sibling_probe_workers() {
     )
     .unwrap();
     let uncertain = check(&["--json"]);
-    assert_eq!(uncertain.status.code(), Some(1), "{uncertain:?}");
+    assert!(uncertain.status.success(), "{uncertain:?}");
     let uncertain: Value = serde_json::from_slice(&uncertain.stdout).unwrap();
-    assert_eq!(uncertain["usable"], false);
+    assert_eq!(uncertain["usable"], true);
     assert!(uncertain["backends"]
         .as_array()
         .unwrap()
