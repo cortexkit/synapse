@@ -6,8 +6,8 @@ use subc_client_rs::SubcConsumer;
 use subc_protocol::BindIdentity;
 
 use crate::{
-    call, emit_output, ensure_no_error_envelope, human_bytes, print_line, print_note,
-    response_error, CommandOutput, EngineAway,
+    call, emit_output, ensure_no_error_envelope, human_bytes, print_line, response_error,
+    CommandOutput, EngineAway,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -30,7 +30,9 @@ pub(super) async fn run(
             POLL_INTERVAL,
             |line| {
                 if !raw_json && line != last_progress {
-                    print_note(format_args!("{catalog_id}: {line}"));
+                    // Not on standard error: PowerShell shows everything there in
+                    // red, like a fault.
+                    print_line(format_args!("{catalog_id}: {line}"));
                     last_progress = line;
                 }
             },

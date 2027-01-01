@@ -628,7 +628,7 @@ Prints one row per catalog model with columns `id`, `task`, `size` (for example 
 
 #### `ck synapse models download <catalog-id> [--backend <backend>]`
 
-Downloads a catalog model and waits until it is installed. Progress goes to standard error. When it finishes, it prints the model's lanes that can run on this computer. With `--json`, it prints no progress, only the final result. Ctrl-C stops watching; the download keeps going in the background, and running the command again picks it up. If the engine restarts meanwhile, the command waits for it and continues the download.
+Downloads a catalog model and waits until it is installed. It prints its progress and, when it finishes, the model's lanes that can run on this computer. With `--json`, it prints no progress, only the final result. Ctrl-C stops watching; the download keeps going in the background, and running the command again picks it up. If the engine restarts meanwhile, the command waits for it and continues the download.
 
 For a model that is already installed, the command checks its files and downloads again only what is damaged or missing. This check can take a while for a large model.
 Use `--backend` to install only the files for that backend. For Bekko, the processor and graphics card use different weight files.
