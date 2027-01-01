@@ -550,6 +550,9 @@ impl CatalogEntry {
         if let Some(template) = &self.query_template {
             row["query_template"] = serde_json::json!(template);
         }
+        if let Some(languages) = &self.languages {
+            row["languages"] = serde_json::json!(languages);
+        }
     }
 
     /// The lowercase hex SHA-256 of the canonical JSON serialization of

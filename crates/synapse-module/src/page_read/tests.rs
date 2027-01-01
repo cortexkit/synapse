@@ -140,6 +140,31 @@ async fn page_read_preview_filter_hides_even_installed_models() {
 }
 
 #[tokio::test]
+async fn page_read_without_its_program_is_not_runnable_and_says_why() {
+    use crate::tests::response_result;
+    let (root, state, backend) = installed_page("page-no-program");
+    state.runtime.backends.set_page_program_missing();
+    let params = json!({"include_preview": true});
+    let reply = models_catalog(state.clone(), params).await;
+    let catalog = response_result(reply, "models.catalog");
+    let model = |id: &str| {
+        let rows = catalog["models"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["id"] == id).unwrap();
+        let backends = row["backends"].as_array().unwrap();
+        let lane = backends.iter().find(|row| row["backend"] == backend);
+        (row.clone(), lane.unwrap().clone())
+    };
+    let (row, lane) = model("paddleocr-vl-1.8");
+    assert_eq!(lane["runnable"], false);
+    assert_eq!(lane["reason"], "worker_missing");
+    assert_eq!(row["causes"][0]["code"], "engine_part_missing");
+    let (_, lane) = model("gte-modernbert-base");
+    assert_ne!(lane["reason"], "worker_missing");
+    drop(state);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn page_read_catalog_speed_is_published_once_after_a_pass() {
     use crate::tests::response_result;
     let (root, state, backend) = installed_page("page-catalog-speed");

@@ -11,7 +11,7 @@ mod host;
 mod speed;
 #[cfg(test)]
 mod tests;
-pub(super) use host::{self_check_key, Host};
+pub(super) use host::{program, self_check_key, Host};
 pub(crate) use speed::{measure_if_missing, seconds_per_table};
 
 #[derive(Clone, Copy, Default, Deserialize)]

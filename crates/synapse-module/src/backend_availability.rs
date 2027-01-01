@@ -43,6 +43,9 @@ struct Known {
     /// chooses a GPU for each.
     answers: BTreeMap<String, Value>,
     looks: BTreeMap<&'static str, Look>,
+    /// The program that reads pages isn't installed. It isn't part of any
+    /// backend's check, because the other models run without it.
+    page_program_missing: bool,
 }
 
 struct Look {
@@ -72,8 +75,13 @@ impl BackendAvailability {
                 runnable,
                 refusals,
                 answers,
+                page_program_missing: page_read::program().is_none(),
             }),
         }
+    }
+
+    pub(crate) fn page_program_missing(&self) -> bool {
+        self.read().page_program_missing
     }
 
     pub(crate) fn is_runnable(&self, backend: &str) -> bool {
@@ -213,12 +221,20 @@ impl BackendAvailability {
 
     #[cfg(test)]
     pub(crate) fn set_runnable<'a>(&self, backends: impl IntoIterator<Item = &'a str>) {
-        self.write().runnable = backends.into_iter().map(str::to_owned).collect();
+        let mut known = self.write();
+        known.runnable = backends.into_iter().map(str::to_owned).collect();
+        // What a test computer has must not depend on what was built beside the test.
+        known.page_program_missing = false;
     }
 
     #[cfg(test)]
     pub(crate) fn add_runnable(&self, backend: &str) {
         self.write().runnable.insert(backend.into());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_page_program_missing(&self) {
+        self.write().page_program_missing = true;
     }
 
     #[cfg(test)]

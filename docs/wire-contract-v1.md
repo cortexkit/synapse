@@ -922,6 +922,10 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   the kind of search in place of `{task}` and the search text in place of `{text}`. The
   engine doesn't do this itself. If the member is absent, send the search text as it is.
   Texts to be found are always sent as they are.
+  `languages` (language codes) lists the languages a model knows, in both replies; if it is
+  absent, the model has no list, which doesn't mean that it knows all of them. A ranking
+  model makes the order worse when the search text and the candidates are in different
+  languages and it doesn't know both, so callers should keep their own order then.
   A backend row is `{backend, lane_id, fingerprint, runnable, reason, installed,
   self_check, variant?, experimental?}`; self-check is null without a current install.
   `experimental: true` marks a runnable lane whose engine has no entry in the
@@ -933,13 +937,13 @@ Operator examples: `ck synapse lanes pause --minutes 45 --reason measurement`,
   `<catalog_id>-<backend>` IDs. Reason is null when
   runnable, otherwise `not_supported_on_platform`, `device_missing`,
   `device_below_floor`, `driver_missing` (for CUDA also when `ck setup` left its worker out,
-  because the computer has no NVIDIA driver) or `worker_missing`. `download_bytes` sums the sizes of
+  because the computer has no NVIDIA driver) or `worker_missing` (the program that runs the
+  model isn't installed). `download_bytes` sums the sizes of
   distinct manifest files of the named model for runnable backends (zero with none).
   `download_job_id` is present only while a download of the entry runs; it is the
   id that `model.status` and `models.download.cancel` take.
   Catalog values and pinned upstream revisions come from the compiled document.
-  Models with a declared language list carry `languages` (language codes). Speech models can also carry a `note` for
-  display. Each speech backend reports the longest recording it takes as `max_duration_ms`
+  Speech models can also carry a `note` for display. Each speech backend reports the longest recording it takes as `max_duration_ms`
   and its speed as `seconds_per_minute`.
   Page-reading backends report `seconds_per_table`, the time to read a sample
   table after warm-up. Both speeds are measured on this computer under the

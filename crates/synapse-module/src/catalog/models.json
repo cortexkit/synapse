@@ -7,6 +7,7 @@
       "name": "GTE ModernBERT Base",
       "publisher": "Alibaba",
       "description": "General-purpose English text embedding model with an 8192-token context and 768-dimension vectors.",
+      "languages": ["en"],
       "default_for_task": false,
       "upstream": {
         "hf_repo": "Alibaba-NLP/gte-modernbert-base",
@@ -115,7 +116,8 @@
       "task": "rerank",
       "name": "GTE Reranker ModernBERT Base",
       "publisher": "Alibaba",
-      "description": "Cross-encoder reranker that scores query and passage pairs, built on ModernBERT with an 8192-token context.",
+      "description": "Cross-encoder reranker that scores query and passage pairs in English, built on ModernBERT with an 8192-token context.",
+      "languages": ["en"],
       "default_for_task": true,
       "upstream": {
         "hf_repo": "Alibaba-NLP/gte-reranker-modernbert-base",

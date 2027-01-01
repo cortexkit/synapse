@@ -229,6 +229,7 @@ async fn models_for_many_languages_require_a_name_even_when_installed() {
         let row = rows.iter().find(|row| row["model_id"] == id).unwrap();
         assert!(row.get("default_for_task").is_none());
         assert_eq!(row["suited_for"], json!(["text"]));
+        assert!(row["languages"].as_array().unwrap().contains(&json!("tr")));
     }
     let rows = dispatch_request(
         state.clone(),

@@ -502,6 +502,13 @@ pub(crate) fn catalog_lane_backend_reason(
             details: refusal.details,
         });
     }
+    if entry.task == "read_page" && runtime.backends.page_program_missing() {
+        return Some(CatalogLaneRefusal {
+            code: "worker_missing",
+            fact: Some(BackendFact::PartMissing),
+            details: "the program that reads pages isn't installed".into(),
+        });
+    }
     let reading = runtime.backends.model_reading(&backend.backend, &entry.id);
     if let Some(floor) = backend.min_physical_memory_bytes {
         let observed = reading
@@ -893,9 +900,6 @@ fn models_catalog_for(
                 } else if no_usable_gpu {
                     row["causes"] = json!([causes::no_usable_gpu()]);
                 }
-            }
-            if let Some(languages) = &entry.languages {
-                row["languages"] = json!(languages);
             }
             entry.project_use(&mut row);
             if let Some(note) = &entry.note {

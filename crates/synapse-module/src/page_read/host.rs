@@ -29,6 +29,13 @@ pub(crate) fn self_check_key(
     Ok((self_check_key_id(&key).map_err(catalog_store_error)?, key))
 }
 
+/// The worker program that reads pages, if it is installed.
+pub(crate) fn program() -> Option<PathBuf> {
+    env::var_os(worker_binary_env_var(LLAMA_ENGINE))
+        .map(PathBuf::from)
+        .or_else(|| resolve_worker_binary_sibling(LLAMA_ENGINE))
+}
+
 impl Host {
     pub(crate) fn load(
         state: &ModuleState,
@@ -122,10 +129,8 @@ impl Host {
         };
         let model = locate(model_file)?;
         let projector = locate(projector_file)?;
-        let binary = env::var_os(worker_binary_env_var(LLAMA_ENGINE))
-            .map(PathBuf::from)
-            .or_else(|| resolve_worker_binary_sibling(LLAMA_ENGINE))
-            .ok_or_else(|| catalog_backend_unavailable(state, entry, Some(backend)))?;
+        let binary =
+            program().ok_or_else(|| catalog_backend_unavailable(state, entry, Some(backend)))?;
         let runtime_dir = env::var_os(worker_runtime_dir_env_var(LLAMA_ENGINE))
             .map(PathBuf::from)
             .unwrap_or_else(synapse_core::default_worker_runtime_dir);
