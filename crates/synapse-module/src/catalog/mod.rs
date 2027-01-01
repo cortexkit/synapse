@@ -957,6 +957,9 @@ fn validate_entry(entry: &CatalogEntry) -> Result<(), CatalogError> {
             let files = entry.backend_files(&backend.backend);
             // Version the page fingerprint separately from existing text and
             // speech lanes. The projector is as much a model input as the GGUF.
+            // Callers keep answers, also unfinished ones, until this fingerprint
+            // changes. So raise `read_page_v1` when the worker reads differently:
+            // another rule for stopping, or another way to prepare a picture.
             let key = serde_json::json!([
                 "read_page_v1",
                 synapse_core::worker_engine_names::LLAMA_WORKER_VERSION,
