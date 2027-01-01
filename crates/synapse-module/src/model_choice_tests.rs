@@ -78,6 +78,41 @@ fn a_download_between_tokenizing_and_serving_does_not_switch_the_model() {
     let _ = fs::remove_dir_all(root);
 }
 
+/// A slow computer can need the whole deadline to read the tokenizer. If such a
+/// request didn't start the load, a caller with that deadline would never get one.
+#[tokio::test]
+async fn a_request_whose_time_runs_out_before_the_load_still_starts_it() {
+    let (root, state) = installed_catalog_boundary_state(GTE, "metal");
+    let lane = "gte-modernbert-base-metal";
+    take_loaded(&state, lane);
+    let (tokenized, resolve) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    *state.runtime.tokenized_gate.lock().unwrap() = Some((tokenized.clone(), resolve.clone()));
+    let request = tokio::spawn(embed_query(
+        state.clone(),
+        json!({"text": "a a", "deadline_ms": 1}),
+    ));
+    tokenized.notified().await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    resolve.notify_one();
+    let reply = response_result(request.await.unwrap(), "embed.query");
+    assert_eq!(reply["error"]["code"], "deadline_exceeded", "{reply}");
+
+    // The load fails, because this model has no files.
+    let started = async {
+        while matches!(
+            model_slot_snapshot(&state.runtime, lane).unwrap().state,
+            ModelRuntimeState::Unloaded
+        ) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), started)
+        .await
+        .expect("the request left the model unloaded");
+    drop(state);
+    let _ = fs::remove_dir_all(root);
+}
+
 #[tokio::test]
 async fn a_preload_refuses_the_requests_of_another_task_before_it_loads() {
     let (root, state) = preload_state("preload-task", "generate", false);

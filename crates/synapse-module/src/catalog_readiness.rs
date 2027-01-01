@@ -1393,7 +1393,7 @@ pub(crate) async fn resolve_serving_model_until(
     let (entry, backend) = select_catalog_lane(&state, requested, task, required, target)?;
     let lane = backend.lane_id(&entry.id);
     if tokio::time::Instant::now() >= deadline {
-        return Err(unready_lane_error(&state.runtime, &lane, deadline));
+        return Err(expired_before_loading(state, entry, backend, deadline));
     }
     let mut loading_capped = !catalog_lane_is_ready(&state.runtime, &lane)
         && !catalog_lane_check_running(&state.runtime, &lane);
@@ -1485,6 +1485,36 @@ pub(crate) async fn resolve_serving_model_until(
         )),
         Err(_) => Err(catalog_resolution_expired(&state.runtime, &lane, deadline)),
     }
+}
+
+/// Answers a request whose time was over before its lane was even looked at.
+///
+/// Counting the tokens of the first request reads the tokenizer, which takes a slow
+/// computer seconds for a large vocabulary. A caller that never waits so long must
+/// still get the model one day, so the load starts here and nobody waits for it.
+fn expired_before_loading(
+    state: Arc<ModuleState>,
+    entry: catalog::CatalogEntry,
+    backend: catalog::CatalogBackend,
+    deadline: tokio::time::Instant,
+) -> WireOperationError {
+    let lane = backend.lane_id(&entry.id);
+    let error = unready_lane_error(&state.runtime, &lane, deadline);
+    if catalog_lane_is_ready(&state.runtime, &lane) {
+        return error;
+    }
+    // Whoever holds the lock loads or unloads the lane right now.
+    let Ok(guard) = catalog_lane_lock(&state.runtime, &lane).try_lock_owned() else {
+        return error;
+    };
+    if let Some(failed) = catalog_failed_load(&state.runtime, &lane, true) {
+        return failed;
+    }
+    tracing::debug!(model_id = %lane, stage = "readiness_spawn", "catalog resolver");
+    tokio::spawn(ensure_catalog_lane_ready_owned(
+        state, entry, backend, guard,
+    ));
+    error
 }
 
 #[cfg(all(test, unix))]
