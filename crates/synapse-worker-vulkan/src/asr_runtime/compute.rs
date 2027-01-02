@@ -15,20 +15,20 @@ use super::{
 /// Enough for all layers and the vocabulary projection of one decoded token.
 const MAX_DISPATCHES: usize = 512;
 const BINDINGS: usize = 7;
-const NAMES: [&str; 11] = [
+const NAMES: [&str; 12] = [
     "asr_linear",
+    "asr_linear_cooperative",
     "asr_ops",
     "asr_norm",
     "asr_scores",
     "asr_mix",
     "asr_q8_vector",
     "asr_q8_matrix",
-    COOPERATIVE,
+    "asr_q8_cooperative",
     "asr_attention_split",
     "asr_attention_combine",
     "asr_top_two",
 ];
-const COOPERATIVE: &str = "asr_q8_cooperative";
 /// Logits that one workgroup of asr_top_two.comp reduces.
 pub(super) const TOP_TWO_GROUP: u32 = 1024;
 
@@ -36,13 +36,15 @@ pub(super) const TOP_TWO_GROUP: u32 = 1024;
 #[derive(Clone, Copy)]
 enum Shader {
     Linear,
+    /// This and `Q8Cooperative` only if the device has matrix units; otherwise
+    /// their pipelines are null.
+    LinearCooperative,
     Ops,
     Norm,
     Scores,
     Mix,
     Q8Vector,
     Q8Matrix,
-    /// Only if the device has matrix units; otherwise its pipeline is null.
     Q8Cooperative,
     AttentionSplit,
     AttentionCombine,
@@ -108,6 +110,11 @@ impl Params {
         }
         bytes
     }
+}
+
+/// One subgroup of the cooperative kernels calculates 32 rows and 64 columns.
+fn cooperative_groups(p: Params) -> [u32; 3] {
+    [p.rows.div_ceil(32) * p.cols.div_ceil(64), 1, 1]
 }
 
 struct Dispatch {
@@ -201,7 +208,7 @@ impl Compute {
             )
         }?;
         for (name, pipeline) in NAMES.into_iter().zip(&mut this.pipelines) {
-            *pipeline = if name != COOPERATIVE {
+            *pipeline = if !name.ends_with("_cooperative") {
                 compute_pipeline(raw, this.pipeline_layout, name)?
             } else if let Some(subgroups) = this.device.cooperative_subgroups() {
                 specialized_pipeline(raw, this.pipeline_layout, name, &[subgroups])?
@@ -272,11 +279,20 @@ impl Compute {
         gelu: bool,
     ) -> Result<()> {
         p.op |= u32::from(bias.is_some()) * 2 + u32::from(gelu) * 4;
+        let cooperative = self.device.cooperative.is_some()
+            && p.inner.is_multiple_of(32)
+            && p.cols.is_multiple_of(16);
+        let (shader, groups) = if cooperative {
+            (Shader::LinearCooperative, cooperative_groups(p))
+        } else {
+            let groups = [p.cols.div_ceil(16), p.rows.div_ceil(16), 1];
+            (Shader::Linear, groups)
+        };
         self.push(
-            Shader::Linear,
+            shader,
             product(p.rows * p.cols, p.inner),
             p,
-            [p.cols.div_ceil(16), p.rows.div_ceil(16), 1],
+            groups,
             &[input, weight, output, bias.unwrap_or(input)],
         )
     }
@@ -294,9 +310,7 @@ impl Compute {
             p.op |= u32::from(logits) * 2;
             (Shader::Q8Vector, [p.cols.div_ceil(16), 1, 1])
         } else if self.device.cooperative.is_some() && !logits {
-            // One subgroup calculates 32 rows and 64 columns.
-            let blocks = p.rows.div_ceil(32) * p.cols.div_ceil(64);
-            (Shader::Q8Cooperative, [blocks, 1, 1])
+            (Shader::Q8Cooperative, cooperative_groups(p))
         } else {
             ensure!(!logits, "ASR logits are computed for one row");
             // Workgroups next to each other in x share their weights, the

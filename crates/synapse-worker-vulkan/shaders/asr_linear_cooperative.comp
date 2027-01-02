@@ -1,0 +1,96 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#include "asr_common.glsl"
+
+// asr_linear.comp on the card's matrix units. They multiply only f16, which isn't
+// exact enough for the encoder. So each input goes in as two numbers, rounded and
+// what the rounding left over, and both products are added to the same f32 sum: that
+// is nearly as exact as an f32 product. The blocks are those of common.glsl.
+// p.inner is a multiple of 32 and p.cols of 16.
+layout(local_size_x=64) in;
+layout(std430, binding=0) readonly buffer Input { vec4 xs[]; };
+layout(std430, binding=1) readonly buffer Weights { float16_t ws[]; };
+layout(std430, binding=2) writeonly buffer Output { float ys[]; };
+layout(std430, binding=3) readonly buffer Bias { float16_t bs[]; };
+
+const uint BIAS = 2;
+const uint GELU = 4;
+const uint ROW_TILES = 2, COLUMN_TILES = 4, DEPTH_TILES = 2;
+const uint GROUP_ROWS = 4, GROUP_COLUMNS = 4;
+const uint DEPTH = DEPTH_TILES * 4; // in vec4s
+#define MATRIX(type, use) coopmat<type, gl_ScopeSubgroup, 16, 16, use>
+// Subgroups in a workgroup; compute.rs sets it.
+layout(constant_id = 0) const uint SUBGROUPS = 4;
+shared f16vec4 tile_high[SUBGROUPS * ROW_TILES * 16 * DEPTH];
+shared f16vec4 tile_low[SUBGROUPS * ROW_TILES * 16 * DEPTH];
+shared float tile_y[SUBGROUPS * 256];
+
+void main() {
+    uint block = gl_WorkGroupID.x * gl_NumSubgroups + gl_SubgroupID;
+    uint row_blocks = (p.rows + ROW_TILES * 16 - 1) / (ROW_TILES * 16);
+    uint column_blocks = (p.cols + COLUMN_TILES * 16 - 1) / (COLUMN_TILES * 16);
+    if (block >= row_blocks * column_blocks) return;
+    uint band = block / (GROUP_ROWS * column_blocks), place = block % (GROUP_ROWS * column_blocks);
+    uint band_rows = min(GROUP_ROWS, row_blocks - band * GROUP_ROWS);
+    uint group = place / (band_rows * GROUP_COLUMNS);
+    place %= band_rows * GROUP_COLUMNS;
+    uint group_columns = min(GROUP_COLUMNS, column_blocks - group * GROUP_COLUMNS);
+    uint row = (band * GROUP_ROWS + place / group_columns) * ROW_TILES * 16;
+    uint column = (group * GROUP_COLUMNS + place % group_columns) * COLUMN_TILES * 16;
+    uint row_tiles = min(ROW_TILES, (p.rows - row + 15) / 16);
+    uint column_tiles = min(COLUMN_TILES, (p.cols - column) / 16);
+    uint base_x = gl_SubgroupID * ROW_TILES * 16 * DEPTH, base_y = gl_SubgroupID * 256;
+    MATRIX(float, gl_MatrixUseAccumulator) c[ROW_TILES * COLUMN_TILES];
+    [[unroll]] for (uint t = 0; t < ROW_TILES * COLUMN_TILES; ++t)
+        c[t] = MATRIX(float, gl_MatrixUseAccumulator)(0.0);
+    for (uint k = 0; k < p.inner; k += DEPTH_TILES * 16) {
+        for (uint i = gl_SubgroupInvocationID; i < row_tiles * 16 * DEPTH; i += gl_SubgroupSize) {
+            uint r = row + i / DEPTH;
+            vec4 x = r < p.rows ? xs[(p.src + r * p.inner + k) / 4 + i % DEPTH] : vec4(0.0);
+            f16vec4 high = f16vec4(x);
+            tile_high[base_x + i] = high;
+            tile_low[base_x + i] = f16vec4(x - vec4(high));
+        }
+        subgroupMemoryBarrierShared();
+        subgroupBarrier();
+        MATRIX(float16_t, gl_MatrixUseA) a[ROW_TILES * DEPTH_TILES * 2];
+        [[unroll]] for (uint r = 0; r < ROW_TILES; ++r) if (r < row_tiles)
+            [[unroll]] for (uint e = 0; e < DEPTH_TILES; ++e) {
+                uint from = base_x + r * 16 * DEPTH + e * 4;
+                coopMatLoad(a[(r * DEPTH_TILES + e) * 2], tile_high, from, DEPTH,
+                            gl_CooperativeMatrixLayoutRowMajor);
+                coopMatLoad(a[(r * DEPTH_TILES + e) * 2 + 1], tile_low, from, DEPTH,
+                            gl_CooperativeMatrixLayoutRowMajor);
+            }
+        [[unroll]] for (uint q = 0; q < COLUMN_TILES; ++q) if (q < column_tiles)
+            [[unroll]] for (uint e = 0; e < DEPTH_TILES; ++e) {
+                MATRIX(float16_t, gl_MatrixUseB) b;
+                coopMatLoad(b, ws, (column + q * 16) * p.inner + k + e * 16, p.inner,
+                            gl_CooperativeMatrixLayoutColumnMajor);
+                [[unroll]] for (uint r = 0; r < ROW_TILES; ++r) if (r < row_tiles)
+                    [[unroll]] for (uint half_ = 0; half_ < 2; ++half_)
+                        c[r * COLUMN_TILES + q] = coopMatMulAdd(a[(r * DEPTH_TILES + e) * 2 + half_], b,
+                                                               c[r * COLUMN_TILES + q]);
+            }
+        subgroupBarrier();
+    }
+    [[unroll]] for (uint r = 0; r < ROW_TILES; ++r)
+        [[unroll]] for (uint q = 0; q < COLUMN_TILES; ++q) if (r < row_tiles && q < column_tiles) {
+            coopMatStore(c[r * COLUMN_TILES + q], tile_y, base_y, 16, gl_CooperativeMatrixLayoutRowMajor);
+            subgroupMemoryBarrierShared();
+            subgroupBarrier();
+            for (uint i = gl_SubgroupInvocationID; i < 256; i += gl_SubgroupSize) {
+                uint at = row + r * 16 + i / 16, col = column + q * 16 + i % 16;
+                if (at >= p.rows) continue;
+                float value = tile_y[base_y + i];
+                if ((p.op & BIAS) != 0) value += float(bs[col]);
+                if ((p.op & GELU) != 0) value = gelu(value);
+                ys[p.dst + at * p.cols + col] = value;
+            }
+            subgroupBarrier();
+        }
+}
