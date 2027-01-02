@@ -4,7 +4,7 @@ use super::{
     compute::Params,
     decoder::{candidates_bytes, partials_bytes, position, HEAD, HEADS, KV_HEADS, KV_WIDTH, WIDTH},
     encoder::shape,
-    memory::{buffer, f32_buffer, half_buffer},
+    memory::{buffer, f32_buffer, half_buffer, split_blocks},
     *,
 };
 
@@ -41,8 +41,7 @@ fn read_f32(mem: &Memory, name: &str, count: u32) -> Vec<f32> {
 #[test]
 #[ignore = "requires a Vulkan software adapter (e.g. lavapipe)"]
 fn asr_q8_projections_match_signed_blocks_across_tile_edges() {
-    // One row and one column more than a 32 by 32 tile, and an odd number of
-    // columns so that some Q8_0 blocks start in the middle of a 32-bit word.
+    // One row and three columns more than a 32 by 32 tile.
     let (rows, cols, inner) = (33, 35, 96);
     let device = Device::software_for_tests().unwrap();
     let mut gpu = Compute::new(device.clone()).unwrap();
@@ -74,7 +73,10 @@ fn asr_q8_projections_match_signed_blocks_across_tile_edges() {
         blocks.extend(f16::from_f32(*scale).to_bits().to_le_bytes());
         blocks.extend(block.iter().map(|&q| q as u8));
     }
-    mem.write("w", 0, &mut blocks).unwrap();
+    let mut weights = vec![0; blocks.len()];
+    let (values, separate_scales) = weights.split_at_mut(quants.len());
+    split_blocks(&blocks, values, separate_scales);
+    mem.write("w", 0, &mut weights).unwrap();
     let expected = |x: &[f32], row: u32, col: u32| -> f64 {
         (0..inner)
             .map(|k| {

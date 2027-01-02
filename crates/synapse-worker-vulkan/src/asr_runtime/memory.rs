@@ -174,7 +174,7 @@ fn uploads(package: &Package, large_table: &str) -> Result<Vec<Upload>> {
 
 /// The file has blocks of an f16 scale and 32 values. Apart, the kernels can load
 /// many values at once, which a card's memory delivers twice as fast.
-fn split_blocks(blocks: &[u8], values: &mut [u8], scales: &mut [u8]) {
+pub(super) fn split_blocks(blocks: &[u8], values: &mut [u8], scales: &mut [u8]) {
     for ((block, values), scale) in blocks
         .chunks_exact(Q8_BLOCK)
         .zip(values.chunks_exact_mut(Q8_BLOCK - 2))
