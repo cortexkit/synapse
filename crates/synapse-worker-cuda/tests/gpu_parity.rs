@@ -20,7 +20,7 @@ impl Drop for Worker {
     }
 }
 
-/// As many sequences as the module sends in one request.
+/// The most sequences that `synapse-module` puts into one request to a worker.
 const MAX_SEQUENCES: usize = 64;
 
 /// The worker's next answer, past the progress that it reports before.

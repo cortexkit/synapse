@@ -1039,13 +1039,13 @@ const NORM_OP: u32 = 2;
 /// The most steps that one submission of the embedding and reranking path holds.
 const STEP_CAPACITY: usize = 128;
 
-/// The most multiply-adds that share a submission. A short text takes hundreds of
-/// tiny steps, and waiting for the GPU after each of them took a third of the
-/// time. A submission must also end long before the two seconds
+/// The most multiply-adds that share a submission: a third of what one product of an
+/// 8,192-token text takes. Waiting for the GPU costs time, so a submission holds many
+/// steps, and for short texts hundreds. It must also end long before the two seconds
 /// after which Windows resets a GPU, on the slowest supported card and while
 /// others use its memory. A larger step runs alone. Grouping changes neither the
 /// steps nor their order, so results keep their bits.
-const SUBMISSION_WORK: u64 = 1 << 30;
+const SUBMISSION_WORK: u64 = 1 << 33;
 
 /// One dispatch, ready to be recorded.
 struct Step {
