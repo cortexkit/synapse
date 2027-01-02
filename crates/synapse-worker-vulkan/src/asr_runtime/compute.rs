@@ -5,7 +5,7 @@ use std::{
 
 use anyhow::{ensure, Result};
 
-use super::super::{compute_pipeline, upload::HostBuffer, vk, Device};
+use super::super::{compute_pipeline, specialized_pipeline, upload::HostBuffer, vk, Device};
 use super::{
     decoder::{HEAD, HEADS, KV_HEADS, SPLIT_KEYS},
     memory::Memory,
@@ -15,7 +15,7 @@ use super::{
 /// Enough for all layers and the vocabulary projection of one decoded token.
 const MAX_DISPATCHES: usize = 512;
 const BINDINGS: usize = 7;
-const NAMES: [&str; 10] = [
+const NAMES: [&str; 11] = [
     "asr_linear",
     "asr_ops",
     "asr_norm",
@@ -23,10 +23,12 @@ const NAMES: [&str; 10] = [
     "asr_mix",
     "asr_q8_vector",
     "asr_q8_matrix",
+    COOPERATIVE,
     "asr_attention_split",
     "asr_attention_combine",
     "asr_top_two",
 ];
+const COOPERATIVE: &str = "asr_q8_cooperative";
 /// Logits that one workgroup of asr_top_two.comp reduces.
 pub(super) const TOP_TWO_GROUP: u32 = 1024;
 
@@ -40,6 +42,8 @@ enum Shader {
     Mix,
     Q8Vector,
     Q8Matrix,
+    /// Only if the device has matrix units; otherwise its pipeline is null.
+    Q8Cooperative,
     AttentionSplit,
     AttentionCombine,
     TopTwo,
@@ -197,7 +201,13 @@ impl Compute {
             )
         }?;
         for (name, pipeline) in NAMES.into_iter().zip(&mut this.pipelines) {
-            *pipeline = compute_pipeline(raw, this.pipeline_layout, name)?;
+            *pipeline = if name != COOPERATIVE {
+                compute_pipeline(raw, this.pipeline_layout, name)?
+            } else if let Some(subgroups) = this.device.cooperative_subgroups() {
+                specialized_pipeline(raw, this.pipeline_layout, name, &[subgroups])?
+            } else {
+                continue;
+            };
         }
         Ok(this)
     }
@@ -283,6 +293,10 @@ impl Compute {
             // Keep this bit in sync with LOGITS in asr_q8.glsl.
             p.op |= u32::from(logits) * 2;
             (Shader::Q8Vector, [p.cols.div_ceil(16), 1, 1])
+        } else if self.device.cooperative.is_some() && !logits {
+            // One subgroup calculates 32 rows and 64 columns.
+            let blocks = p.rows.div_ceil(32) * p.cols.div_ceil(64);
+            (Shader::Q8Cooperative, [blocks, 1, 1])
         } else {
             ensure!(!logits, "ASR logits are computed for one row");
             // Workgroups next to each other in x share their weights, the

@@ -585,9 +585,7 @@ impl Device {
         device.speech = make_pipeline("transcribe")?;
         device.speech_gemm = make_pipeline("transcribe_gemm")?;
         device.cooperative = if coop_enabled {
-            // Shared memory for each subgroup of a workgroup of 64 threads, as many
-            // as there can be: the driver may choose any size it supports.
-            let subgroups = 64 / device.adapter.min_subgroup_size.min(64);
+            let subgroups = device.subgroups_of_64();
             Some(specialized_pipeline(
                 raw,
                 pipeline_layout,
@@ -598,6 +596,17 @@ impl Device {
             None
         };
         Ok(Arc::new(device))
+    }
+
+    /// The subgroups of a workgroup of 64 threads, as many as there can be: the
+    /// driver may choose any size it supports. Each needs shared memory of its own.
+    fn subgroups_of_64(&self) -> u32 {
+        64 / self.adapter.min_subgroup_size.min(64)
+    }
+
+    /// The same, if the device has matrix units that the kernels can use.
+    fn cooperative_subgroups(&self) -> Option<u32> {
+        self.cooperative.map(|_| self.subgroups_of_64())
     }
 
     fn submit(self: &Arc<Self>, record: impl FnOnce(vk::CommandBuffer)) -> Result<()> {
