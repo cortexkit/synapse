@@ -53,59 +53,56 @@ __global__ void rms_norm(const half *input, const float *weight, half *output, i
     }
 }
 
+// Norm, rotation and place of one head's vector of 128 values per warp.
+constexpr int HEAD_DIM = 128;
 __global__ void head_norm_rope_transpose(
     const half *input,
     const float *weight,
     half *output,
     const float *cosine,
     const float *sine,
+    const int32_t *row_of,
     int batch,
     int seq,
     int heads,
-    int head_dim,
     float epsilon
 ) {
-    int row_head = blockIdx.x;
-    int head = row_head % heads;
-    int row = row_head / heads;
-    int position = row % seq;
-    int batch_index = row / seq;
-    int source = row * heads * head_dim + head * head_dim;
-    float square = 0.0f;
-    for (int dimension = threadIdx.x; dimension < head_dim; dimension += blockDim.x) {
-        float value = __half2float(input[source + dimension]);
-        square += value * value;
-    }
-    square = warp_sum(square);
-    __shared__ float reductions[32];
+    constexpr int SLOTS = HEAD_DIM / 32;
+    int place_head = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
+    if (place_head >= batch * seq * heads) return;
     int lane = threadIdx.x & 31;
-    int warp = threadIdx.x >> 5;
-    if (lane == 0) reductions[warp] = square;
-    __syncthreads();
-    square = threadIdx.x < blockDim.x / 32 ? reductions[lane] : 0.0f;
-    if (warp == 0) square = warp_sum(square);
-    if (threadIdx.x == 0) reductions[0] = rsqrtf(square / head_dim + epsilon);
-    __syncthreads();
-    float inverse = reductions[0];
+    int head = place_head % heads;
+    int place = place_head / heads;
+    int position = place % seq;
+    int batch_index = place / seq;
     int groups = heads == 16 ? 2 : 1;
     int kv_heads = heads / groups;
     int group = head % groups;
     int kv_head = head / groups;
-    int target = ((group * batch * kv_heads + batch_index * kv_heads + kv_head) * seq + position) * head_dim;
-    int half_dim = head_dim / 2;
-    for (int dimension = threadIdx.x; dimension < head_dim; dimension += blockDim.x) {
-        int pair = dimension < half_dim ? dimension + half_dim : dimension - half_dim;
-        float value = __half2float(input[source + dimension]) * inverse * weight[dimension];
-        float pair_value = __half2float(input[source + pair]) * inverse * weight[pair];
-        float sign = dimension < half_dim ? -1.0f : 1.0f;
-        output[target + dimension] = __float2half(
-            value * cosine[position * head_dim + dimension] +
-            sign * pair_value * sine[position * head_dim + dimension]
-        );
+    int target = ((group * batch * kv_heads + batch_index * kv_heads + kv_head) * seq + position) * HEAD_DIM + lane;
+    int row = row_of[place];
+    if (row < 0) {
+        for (int slot = 0; slot < SLOTS; ++slot) output[target + slot * 32] = __float2half(0.0f);
+        return;
+    }
+    int source = (row * heads + head) * HEAD_DIM + lane;
+    float values[SLOTS], squares[SLOTS];
+    for (int slot = 0; slot < SLOTS; ++slot) {
+        values[slot] = __half2float(input[source + slot * 32]);
+        squares[slot] = warp_sum(values[slot] * values[slot]);
+    }
+    // In this order, so that the sum rounds as it did when stored vectors were made.
+    float square = (squares[0] + squares[2]) + (squares[1] + squares[3]);
+    float inverse = __shfl_sync(0xffffffff, rsqrtf(square / HEAD_DIM + epsilon), 0);
+    for (int slot = 0; slot < SLOTS; ++slot) values[slot] = values[slot] * inverse * weight[lane + slot * 32];
+    for (int slot = 0; slot < SLOTS; ++slot) {
+        int angle = position * HEAD_DIM + lane + slot * 32;
+        float sign = slot < SLOTS / 2 ? -1.0f : 1.0f;
+        output[target + slot * 32] = __float2half(values[slot] * cosine[angle] + sign * values[(slot + SLOTS / 2) % SLOTS] * sine[angle]);
     }
 }
 
-__global__ void transpose_value(const half *input, half *output, int batch, int seq, int heads, int head_dim) {
+__global__ void transpose_value(const half *input, half *output, const int32_t *row_of, int batch, int seq, int heads, int head_dim) {
     int index = blockIdx.x * blockDim.x + threadIdx.x;
     int total = batch * seq * heads * head_dim;
     if (index >= total) return;
@@ -116,62 +113,37 @@ __global__ void transpose_value(const half *input, half *output, int batch, int 
     int position = remainder % seq;
     int batch_index = remainder / seq;
     int target = ((batch_index * heads + head) * seq + position) * head_dim + dimension;
-    output[target] = input[index];
+    int row = row_of[batch_index * seq + position];
+    output[target] = row < 0 ? __float2half(0.0f) : input[(row * heads + head) * head_dim + dimension];
 }
 
-__global__ void causal_softmax(half *scores, const uint8_t *mask, int batch, int kv_heads, int seq, float scale) {
+template <int KEYS>
+__global__ void causal_softmax(half *scores, const int32_t *row_of, const int32_t *place_of, int batch, int kv_heads, int seq, float scale) {
     int row = blockIdx.x;
-    int matrix = row / seq;
-    int batch_index = (matrix / kv_heads) % batch;
+    int batch_index = (row / seq / kv_heads) % batch;
     int query = row % seq;
-    int base = row * seq;
-    float maximum = -FLT_MAX;
-    for (int key = threadIdx.x; key < seq; key += blockDim.x) {
-        float value = (key > query || !mask[batch_index * seq + key]) ? -10000.0f : __half2float(scores[base + key]) * scale;
-        maximum = fmaxf(maximum, value);
-    }
-    maximum = warp_max(maximum);
-    __shared__ float reductions[32];
-    int lane = threadIdx.x & 31;
-    int warp = threadIdx.x >> 5;
-    if (lane == 0) reductions[warp] = maximum;
-    __syncthreads();
-    maximum = threadIdx.x < blockDim.x / 32 ? reductions[lane] : -FLT_MAX;
-    if (warp == 0) maximum = warp_max(maximum);
-    if (threadIdx.x == 0) reductions[0] = maximum;
-    __syncthreads();
-    maximum = reductions[0];
-    float sum = 0.0f;
-    for (int key = threadIdx.x; key < seq; key += blockDim.x) {
-        float value = (key > query || !mask[batch_index * seq + key]) ? -10000.0f : __half2float(scores[base + key]) * scale;
-        float exponential = expf(value - maximum);
-        scores[base + key] = __float2half(exponential);
-        sum += exponential;
-    }
-    sum = warp_sum(sum);
-    // Every warp must have read the maximum from reductions[0] before warp 0
-    // overwrites that slot with its partial sum.
-    __syncthreads();
-    if (lane == 0) reductions[warp] = sum;
-    __syncthreads();
-    sum = threadIdx.x < blockDim.x / 32 ? reductions[lane] : 0.0f;
-    if (warp == 0) sum = warp_sum(sum);
-    if (threadIdx.x == 0) reductions[0] = sum;
-    __syncthreads();
-    float inverse = 1.0f / fmaxf(reductions[0], 1e-20f);
-    for (int key = threadIdx.x; key < seq; key += blockDim.x) scores[base + key] = __float2half(__half2float(scores[base + key]) * inverse);
+    const int32_t *rows = row_of + batch_index * seq;
+    if (!is_read(row_of, place_of, batch_index * seq + query)) return;
+    half *own = scores + row * seq;
+    softmax_row<KEYS>(own, seq, [=](int key) {
+        return (key > query || rows[key] < 0) ? -10000.0f : __half2float(own[key]) * scale;
+    });
 }
 
-__global__ void transpose_context(const half *source, half *target, int batch, int seq, int query_heads, int kv_heads, int head_dim) {
+__global__ void transpose_context(const half *source, half *target, const int32_t *place_of, int rows, int batch, int seq, int query_heads, int kv_heads, int head_dim) {
     int index = blockIdx.x * blockDim.x + threadIdx.x;
-    int total = batch * seq * query_heads * head_dim;
+    int total = rows * query_heads * head_dim;
     if (index >= total) return;
     int dimension = index % head_dim;
     int remainder = index / head_dim;
     int head = remainder % query_heads;
-    remainder /= query_heads;
-    int position = remainder % seq;
-    int batch_index = remainder / seq;
+    int place = place_of[remainder / query_heads];
+    if (place < 0) {
+        target[index] = __float2half(0.0f);
+        return;
+    }
+    int position = place % seq;
+    int batch_index = place / seq;
     int groups = query_heads / kv_heads;
     int group = head % groups;
     int kv_head = head / groups;
@@ -192,15 +164,14 @@ __global__ void swiglu(const half *gate, const half *up, half *output, int count
     output[index] = __float2half(value * __half2float(up[index]));
 }
 
+// Used by the speech engine, which shares these kernels.
 __global__ void to_float(const half *input, float *output, int count) {
     int index = blockIdx.x * blockDim.x + threadIdx.x;
     if (index < count) output[index] = __half2float(input[index]);
 }
 
-// Copies one embedding row per padded sequence position out of the device
-// table. Masked positions still read their token id (which the caller
-// zero-pads) but never contribute to attention because causal_softmax treats
-// them as -10000.
+// Copies the embedding of each row's token out of the device table. Rows that only
+// fill up hold token 0, and nothing reads them.
 __global__ void embed_gather(const uint32_t *token_ids, const half *table, half *output, int rows, int width) {
     int row = blockIdx.x;
     if (row >= rows) return;
@@ -214,34 +185,36 @@ __global__ void embed_gather(const uint32_t *token_ids, const half *table, half 
 struct QwenContext;
 
 struct PlanSizes {
-    size_t rows, hidden_values, q_values, kv_values, scores_count, intermediate_values;
+    // What ends in `_places` is padded for attention.
+    size_t hidden_values, q_values, kv_values, q_places, kv_places, scores_count, intermediate_values;
     size_t arena_bytes;
     // All device memory of a plan but the cuBLASLt workspace, whose size is
     // known only once the algorithms are chosen. It is at most 64 MiB.
     size_t device_bytes;
 
-    PlanSizes(size_t batch, size_t seq, size_t hidden, size_t query_heads, size_t kv_heads, size_t head_dim, size_t intermediate) {
-        rows = batch * seq;
+    PlanSizes(size_t rows, size_t batch, size_t seq, size_t hidden, size_t query_heads, size_t kv_heads, size_t head_dim, size_t intermediate) {
         hidden_values = rows * hidden;
         q_values = rows * query_heads * head_dim;
         kv_values = rows * kv_heads * head_dim;
+        q_places = batch * seq * query_heads * head_dim;
+        kv_places = batch * seq * kv_heads * head_dim;
         scores_count = batch * query_heads * seq * seq;
         intermediate_values = rows * intermediate;
-        size_t total = hidden_values * 7 + q_values * 3 + kv_values * 4 + scores_count + intermediate_values * 3;
+        size_t total = hidden_values * 4 + q_values * 2 + kv_values * 2 + q_places * 2 + kv_places * 2 + scores_count + intermediate_values * 3;
         arena_bytes = total * sizeof(half) + 20 * 256;
-        device_bytes = arena_bytes + rows * (sizeof(uint8_t) + sizeof(uint32_t)) + (hidden_values + 2 * seq * head_dim) * sizeof(float);
+        device_bytes = arena_bytes + rows * sizeof(uint32_t) + DeviceLayout::bytes(rows, batch, seq) + batch * hidden * sizeof(float);
     }
 };
 
 struct ShapePlan {
     QwenContext *context;
-    int batch, seq, hidden, query_heads, kv_heads, head_dim, intermediate, layer_count;
+    int rows, batch, seq, hidden, query_heads, kv_heads, head_dim, intermediate, layer_count;
     float epsilon;
     size_t arena_bytes = 0, device_bytes = 0;
     DeviceAllocation<unsigned char> arena, workspace;
-    DeviceAllocation<uint8_t> mask;
+    DeviceLayout layout;
     DeviceAllocation<uint32_t> token_ids;
-    DeviceAllocation<float> cosine, sine, output;
+    DeviceAllocation<float> output;
     half *x0 = nullptr, *x1 = nullptr, *normed = nullptr;
     half *q_raw = nullptr, *k_raw = nullptr, *v_raw = nullptr;
     half *q = nullptr, *k = nullptr, *v = nullptr, *scores = nullptr, *attention = nullptr;
@@ -253,14 +226,14 @@ struct ShapePlan {
     cudaGraphExec_t graph_exec = nullptr;
 
 
-    ShapePlan(QwenContext *owner, int b, int s, int h, int qh_count, int kvh, int hd, int inter, int layers, float eps, float theta);
+    ShapePlan(QwenContext *owner, int r, int b, int s, int h, int qh_count, int kvh, int hd, int inter, int layers, float eps);
     ~ShapePlan();
     void compute(StageProfile *profile = nullptr);
-    void upload(const uint32_t *host_ids, const uint8_t *host_mask);
-    void first_run(const uint32_t *host_ids, const uint8_t *host_mask, const uint32_t *positions, float *host_output);
-    void capture_and_verify(const uint32_t *host_ids, const uint8_t *host_mask, const uint32_t *positions, float *host_output);
-    void append_repeat_diagnosis(std::ostringstream &message, const uint32_t *host_ids, const uint8_t *host_mask, const std::vector<float> &uncaptured, const std::vector<float> &captured);
-    void run(const uint32_t *host_ids, const uint8_t *host_mask, const uint32_t *positions, float *host_output, StageProfile *profile = nullptr);
+    void upload(const uint32_t *host_ids, const SynapseCudaLayout &host);
+    void first_run(const uint32_t *host_ids, const SynapseCudaLayout &host, float *host_output);
+    void capture_and_verify(const uint32_t *host_ids, const SynapseCudaLayout &host, float *host_output);
+    void append_repeat_diagnosis(std::ostringstream &message, const uint32_t *host_ids, const SynapseCudaLayout &host, const std::vector<float> &uncaptured, const std::vector<float> &captured);
+    void run(const uint32_t *host_ids, const SynapseCudaLayout &host, float *host_output, StageProfile *profile = nullptr);
 };
 
 struct QwenContext {
@@ -271,6 +244,7 @@ struct QwenContext {
     int hidden = 0, query_heads = 0, kv_heads = 0, head_dim = 0, intermediate = 0, layer_count = 0;
     std::vector<DeviceLayer> layers;
     DeviceAllocation<float> final_norm;
+    RotaryTables rotary;
     DeviceAllocation<half> embeddings;
     bool embeddings_loaded = false;
     std::unordered_map<std::string, std::unique_ptr<ShapePlan>> plans;
@@ -349,17 +323,17 @@ struct QwenContext {
     }
 };
 
-ShapePlan::ShapePlan(QwenContext *owner, int b, int s, int h, int qh_count, int kvh, int hd, int inter, int layers_count, float eps, float theta)
-    : context(owner), batch(b), seq(s), hidden(h), query_heads(qh_count), kv_heads(kvh), head_dim(hd), intermediate(inter), layer_count(layers_count), epsilon(eps) {
-    const PlanSizes sizes(batch, seq, hidden, query_heads, kv_heads, head_dim, intermediate);
-    const size_t rows = sizes.rows, hidden_values = sizes.hidden_values, q_values = sizes.q_values, kv_values = sizes.kv_values;
+ShapePlan::ShapePlan(QwenContext *owner, int r, int b, int s, int h, int qh_count, int kvh, int hd, int inter, int layers_count, float eps)
+    : context(owner), rows(r), batch(b), seq(s), hidden(h), query_heads(qh_count), kv_heads(kvh), head_dim(hd), intermediate(inter), layer_count(layers_count), epsilon(eps) {
+    const PlanSizes sizes(rows, batch, seq, hidden, query_heads, kv_heads, head_dim, intermediate);
+    const size_t hidden_values = sizes.hidden_values, q_values = sizes.q_values, kv_values = sizes.kv_values;
     const size_t scores_count = sizes.scores_count, intermediate_values = sizes.intermediate_values;
     arena_bytes = sizes.arena_bytes;
     device_bytes = sizes.device_bytes;
     arena.allocate(arena_bytes);
-    mask.allocate(rows);
+    layout.allocate(rows, batch, seq);
     token_ids.allocate(rows);
-    output.allocate(hidden_values);
+    output.allocate(static_cast<size_t>(batch) * hidden);
     unsigned char *cursor = arena.pointer;
     auto take = [&](size_t count) {
         uintptr_t aligned = (reinterpret_cast<uintptr_t>(cursor) + 255) & ~uintptr_t(255);
@@ -370,20 +344,10 @@ ShapePlan::ShapePlan(QwenContext *owner, int b, int s, int h, int qh_count, int 
     };
     x0 = take(hidden_values); x1 = take(hidden_values); normed = take(hidden_values);
     q_raw = take(q_values); k_raw = take(kv_values); v_raw = take(kv_values);
-    q = take(q_values); k = take(kv_values); v = take(kv_values); scores = take(scores_count);
-    attention = take(q_values); context_rows = take(q_values); projected = take(hidden_values);
+    q = take(sizes.q_places); k = take(sizes.kv_places); v = take(sizes.kv_places); scores = take(scores_count);
+    attention = take(sizes.q_places); context_rows = take(q_values); projected = take(hidden_values);
     gate = take(intermediate_values); up = take(intermediate_values); activated = take(intermediate_values);
 
-    std::vector<float> host_cos(seq * head_dim), host_sin(seq * head_dim);
-    for (int position = 0; position < seq; ++position) for (int index = 0; index < head_dim / 2; ++index) {
-        float frequency = std::pow(theta, -2.0f * index / head_dim);
-        float angle = position * frequency;
-        float c = std::cos(angle), sn = std::sin(angle);
-        host_cos[position * head_dim + index] = host_cos[position * head_dim + head_dim / 2 + index] = c;
-        host_sin[position * head_dim + index] = host_sin[position * head_dim + head_dim / 2 + index] = sn;
-    }
-    copy_float_ordered(cosine, host_cos.data(), host_cos.size(), owner->stream);
-    copy_float_ordered(sine, host_sin.data(), host_sin.size(), owner->stream);
 
     hq = select_matmul(owner->lt, "hq", CUDA_R_16F, rows, query_heads * head_dim, hidden, true);
     hkv = select_matmul(owner->lt, "hkv", CUDA_R_16F, rows, kv_heads * head_dim, hidden, true);
@@ -403,13 +367,13 @@ ShapePlan::~ShapePlan() {
 }
 
 void ShapePlan::compute(StageProfile *profile) {
-    int rows = batch * seq;
+    int places = batch * seq;
     int threads = 256;
     int hidden_count = rows * hidden;
     int hidden_blocks = (hidden_count + threads - 1) / threads;
     int query_count = rows * query_heads * head_dim;
     int query_blocks = (query_count + threads - 1) / threads;
-    int kv_count = rows * kv_heads * head_dim;
+    int kv_count = places * kv_heads * head_dim;
     int kv_blocks = (kv_count + threads - 1) / threads;
     int intermediate_count = rows * intermediate;
     int intermediate_blocks = (intermediate_count + threads - 1) / threads;
@@ -432,9 +396,9 @@ void ShapePlan::compute(StageProfile *profile) {
         launch_matmul(context->lt, hkv, normed, layer.v_weight.pointer, v_raw, workspace.pointer, context->stream);
         end();
         begin("pointwise_layout");
-        head_norm_rope_transpose<<<rows * query_heads, threads, 0, context->stream>>>(q_raw, layer.q_norm.pointer, q, cosine.pointer, sine.pointer, batch, seq, query_heads, head_dim, epsilon);
-        head_norm_rope_transpose<<<rows * kv_heads, threads, 0, context->stream>>>(k_raw, layer.k_norm.pointer, k, cosine.pointer, sine.pointer, batch, seq, kv_heads, head_dim, epsilon);
-        transpose_value<<<kv_blocks, threads, 0, context->stream>>>(v_raw, v, batch, seq, kv_heads, head_dim);
+        head_norm_rope_transpose<<<(places * query_heads * 32 + threads - 1) / threads, threads, 0, context->stream>>>(q_raw, layer.q_norm.pointer, q, context->rotary.cosine.pointer, context->rotary.sine.pointer, layout.row_of.pointer, batch, seq, query_heads, epsilon);
+        head_norm_rope_transpose<<<(places * kv_heads * 32 + threads - 1) / threads, threads, 0, context->stream>>>(k_raw, layer.k_norm.pointer, k, context->rotary.cosine.pointer, context->rotary.sine.pointer, layout.row_of.pointer, batch, seq, kv_heads, epsilon);
+        transpose_value<<<kv_blocks, threads, 0, context->stream>>>(v_raw, v, layout.row_of.pointer, batch, seq, kv_heads, head_dim);
         end();
         begin("attention_gemm");
         for (int group = 0; group < groups; ++group) {
@@ -442,7 +406,9 @@ void ShapePlan::compute(StageProfile *profile) {
         }
         end();
         begin("score_softmax");
-        causal_softmax<<<batch * query_heads * seq, threads, 0, context->stream>>>(scores, mask.pointer, batch, kv_heads, seq, 1.0f / std::sqrt(static_cast<float>(head_dim)));
+        with_softmax_keys(seq, [&](auto keys) {
+            causal_softmax<decltype(keys)::value><<<batch * query_heads * seq, SOFTMAX_THREADS, 0, context->stream>>>(scores, layout.row_of.pointer, layout.place_of.pointer, batch, kv_heads, seq, 1.0f / std::sqrt(static_cast<float>(head_dim)));
+        });
         end();
         begin("attention_gemm");
         for (int group = 0; group < groups; ++group) {
@@ -450,7 +416,7 @@ void ShapePlan::compute(StageProfile *profile) {
         }
         end();
         begin("pointwise_layout");
-        transpose_context<<<query_blocks, threads, 0, context->stream>>>(attention, context_rows, batch, seq, query_heads, kv_heads, head_dim);
+        transpose_context<<<query_blocks, threads, 0, context->stream>>>(attention, context_rows, layout.place_of.pointer, rows, batch, seq, query_heads, kv_heads, head_dim);
         end();
         begin("projection_mlp_gemm");
         launch_matmul(context->lt, qh, context_rows, layer.o_weight.pointer, projected, workspace.pointer, context->stream);
@@ -475,7 +441,7 @@ void ShapePlan::compute(StageProfile *profile) {
     }
     begin("final_norm_output");
     rms_norm<<<rows, threads, 0, context->stream>>>(x0, context->final_norm.pointer, x1, hidden, epsilon);
-    to_float<<<hidden_blocks, threads, 0, context->stream>>>(x1, output.pointer, hidden_count);
+    pool_rows<<<(batch * hidden + threads - 1) / threads, threads, 0, context->stream>>>(x1, layout.spans.pointer, output.pointer, batch, hidden);
     end();
     FAMILY_CUDA_CHECK(cudaGetLastError());
 }
@@ -483,30 +449,30 @@ void ShapePlan::compute(StageProfile *profile) {
 // Serves the request that a new plan was built for, with `plan_log` also logs it. It
 // doesn't capture a graph: many lengths come only once, and a capture with its
 // check costs a second forward that only later requests of the shape repay.
-void ShapePlan::first_run(const uint32_t *host_ids, const uint8_t *host_mask, const uint32_t *positions, float *host_output) {
-    if (!plan_log()) return run(host_ids, host_mask, positions, host_output);
+void ShapePlan::first_run(const uint32_t *host_ids, const SynapseCudaLayout &host, float *host_output) {
+    if (!plan_log()) return run(host_ids, host, host_output);
     // Logged before the forward so the GEMM choices for a shape are on record
     // even when the forward fails.
     const MatmulPlan *matmuls[] = {&hq, &hkv, &qh, &hi, &ih, &qk, &pv};
     for (const MatmulPlan *plan : matmuls) std::fprintf(stderr, "CUDA Qwen3 algo %dx%d %s: id=%d split_k=%d reduction=%u workspace=%zu\n", batch, seq, plan->name.c_str(), plan->algorithm_id, plan->split_k, plan->reduction_scheme, plan->workspace_bytes);
     StageProfile profile;
-    run(host_ids, host_mask, positions, host_output, &profile);
+    run(host_ids, host, host_output, &profile);
     std::unordered_map<std::string, double> stage_ms = profile.collect();
-    std::fprintf(stderr, "CUDA Qwen3 shape %dx%d: arena=%zu workspace=%zu captured_exact=not_captured launches=%d gqa=two-group-strided kv_repeat_bytes=0 stage_projection_mlp_gemm=%.3fms stage_attention_gemm=%.3fms stage_score_softmax=%.3fms stage_pointwise_layout=%.3fms stage_final_norm_output=%.3fms\n", batch, seq, arena_bytes, workspace.count, layer_count * (15 + 2 * (query_heads / kv_heads)) + 2, stage_ms["projection_mlp_gemm"], stage_ms["attention_gemm"], stage_ms["score_softmax"], stage_ms["pointwise_layout"], stage_ms["final_norm_output"]);
+    std::fprintf(stderr, "CUDA Qwen3 shape %dx%d, %d rows: arena=%zu workspace=%zu captured_exact=not_captured launches=%d gqa=two-group-strided kv_repeat_bytes=0 stage_projection_mlp_gemm=%.3fms stage_attention_gemm=%.3fms stage_score_softmax=%.3fms stage_pointwise_layout=%.3fms stage_final_norm_output=%.3fms\n", batch, seq, rows, arena_bytes, workspace.count, layer_count * (15 + 2 * (query_heads / kv_heads)) + 2, stage_ms["projection_mlp_gemm"], stage_ms["attention_gemm"], stage_ms["score_softmax"], stage_ms["pointwise_layout"], stage_ms["final_norm_output"]);
 }
 
 // Serves one request with an uncaptured forward, then captures the graph and
 // requires one replay to match that forward's whole output bit for bit. If it
 // throws, the plan holds an unverified graph and has to be destroyed.
-void ShapePlan::capture_and_verify(const uint32_t *host_ids, const uint8_t *host_mask, const uint32_t *positions, float *host_output) {
-    run(host_ids, host_mask, positions, host_output);
+void ShapePlan::capture_and_verify(const uint32_t *host_ids, const SynapseCudaLayout &host, float *host_output) {
+    run(host_ids, host, host_output);
     std::vector<float> uncaptured(output.count);
     FAMILY_CUDA_CHECK(cudaMemcpy(uncaptured.data(), output.pointer, output.count * sizeof(float), cudaMemcpyDeviceToHost));
     FAMILY_CUDA_CHECK(cudaStreamBeginCapture(context->stream, cudaStreamCaptureModeThreadLocal));
     compute();
     FAMILY_CUDA_CHECK(cudaStreamEndCapture(context->stream, &graph));
     FAMILY_CUDA_CHECK(cudaGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
-    upload(host_ids, host_mask);
+    upload(host_ids, host);
     FAMILY_CUDA_CHECK(cudaGraphLaunch(graph_exec, context->stream));
     FAMILY_CUDA_CHECK(cudaStreamSynchronize(context->stream));
     std::vector<float> captured(output.count);
@@ -531,10 +497,10 @@ void ShapePlan::capture_and_verify(const uint32_t *host_ids, const uint8_t *host
         }
         std::ostringstream message;
         message << "Qwen3 captured output differs from uncaptured output; differing=" << differing << "/" << output.count
-                << " non_finite=" << non_finite << " first_index=" << first_index << " first_row=" << first_index / hidden
+                << " non_finite=" << non_finite << " first_index=" << first_index << " first_result=" << first_index / hidden
                 << " max_abs=" << maximum << " index=" << maximum_index
                 << " uncaptured=" << uncaptured[maximum_index] << " captured=" << captured[maximum_index];
-        append_repeat_diagnosis(message, host_ids, host_mask, uncaptured, captured);
+        append_repeat_diagnosis(message, host_ids, host, uncaptured, captured);
         throw std::runtime_error(message.str());
     }
     if (plan_log()) std::fprintf(stderr, "CUDA Qwen3 shape %dx%d: captured_exact=true\n", batch, seq);
@@ -548,15 +514,15 @@ void ShapePlan::capture_and_verify(const uint32_t *host_ids, const uint8_t *host
 // - each mode repeats itself but the two modes differ: stream execution and
 //   graph replay compute different things;
 // - a mode does not repeat itself: the forward is not deterministic.
-void ShapePlan::append_repeat_diagnosis(std::ostringstream &message, const uint32_t *host_ids, const uint8_t *host_mask, const std::vector<float> &uncaptured, const std::vector<float> &captured) {
+void ShapePlan::append_repeat_diagnosis(std::ostringstream &message, const uint32_t *host_ids, const SynapseCudaLayout &host, const std::vector<float> &uncaptured, const std::vector<float> &captured) {
     size_t output_bytes = output.count * sizeof(float);
     try {
         std::vector<float> uncaptured_again(output.count), captured_again(output.count);
-        upload(host_ids, host_mask);
+        upload(host_ids, host);
         compute();
         FAMILY_CUDA_CHECK(cudaStreamSynchronize(context->stream));
         FAMILY_CUDA_CHECK(cudaMemcpy(uncaptured_again.data(), output.pointer, output_bytes, cudaMemcpyDeviceToHost));
-        upload(host_ids, host_mask);
+        upload(host_ids, host);
         FAMILY_CUDA_CHECK(cudaGraphLaunch(graph_exec, context->stream));
         FAMILY_CUDA_CHECK(cudaStreamSynchronize(context->stream));
         FAMILY_CUDA_CHECK(cudaMemcpy(captured_again.data(), output.pointer, output_bytes, cudaMemcpyDeviceToHost));
@@ -572,19 +538,17 @@ void ShapePlan::append_repeat_diagnosis(std::ostringstream &message, const uint3
     }
 }
 
-void ShapePlan::upload(const uint32_t *host_ids, const uint8_t *host_mask) {
-    size_t ids_bytes = static_cast<size_t>(batch) * seq * sizeof(uint32_t);
-    size_t mask_bytes = static_cast<size_t>(batch) * seq;
-    FAMILY_CUDA_CHECK(cudaMemcpyAsync(token_ids.pointer, host_ids, ids_bytes, cudaMemcpyHostToDevice, context->stream));
-    FAMILY_CUDA_CHECK(cudaMemcpyAsync(mask.pointer, host_mask, mask_bytes, cudaMemcpyHostToDevice, context->stream));
+void ShapePlan::upload(const uint32_t *host_ids, const SynapseCudaLayout &host) {
+    FAMILY_CUDA_CHECK(cudaMemcpyAsync(token_ids.pointer, host_ids, rows * sizeof(uint32_t), cudaMemcpyHostToDevice, context->stream));
+    layout.upload(host, context->stream);
 }
 
 // Serves one request, by graph replay once the plan has a verified graph.
-void ShapePlan::run(const uint32_t *host_ids, const uint8_t *host_mask, const uint32_t *positions, float *host_output, StageProfile *profile) {
-    upload(host_ids, host_mask);
+void ShapePlan::run(const uint32_t *host_ids, const SynapseCudaLayout &host, float *host_output, StageProfile *profile) {
+    upload(host_ids, host);
     if (graph_exec) FAMILY_CUDA_CHECK(cudaGraphLaunch(graph_exec, context->stream));
     else compute(profile);
-    queue_output_copy(output.pointer, positions, batch, seq, hidden, host_output, context->stream);
+    FAMILY_CUDA_CHECK(cudaMemcpyAsync(host_output, output.pointer, output.count * sizeof(float), cudaMemcpyDeviceToHost, context->stream));
     FAMILY_CUDA_CHECK(cudaStreamSynchronize(context->stream));
 }
 
@@ -607,8 +571,7 @@ void synapse_cuda_qwen3_context_free(void *raw_context) {
 
 int32_t synapse_cuda_qwen3_forward(
     void *raw_context,
-    uint64_t batch,
-    uint64_t seq,
+    const SynapseCudaLayout *layout,
     uint64_t hidden,
     uint64_t query_heads,
     uint64_t kv_heads,
@@ -618,33 +581,34 @@ int32_t synapse_cuda_qwen3_forward(
     float epsilon,
     float rope_theta,
     const uint32_t *token_ids,
-    const uint8_t *attention_mask,
     const Qwen3LayerParams *layers,
     const float *final_norm,
     const uint16_t *embeddings,
     uint64_t vocab_size,
     int32_t upload_weights,
     int32_t upload_embeddings,
-    const uint32_t *positions,
     float *output
 ) {
     try {
-        if (!raw_context || !token_ids || !attention_mask || !output) throw std::runtime_error("Qwen3 CUDA received a null pointer");
+        if (!raw_context || !token_ids || !layout || !layout->row_of || !layout->place_of || !layout->spans || !output) throw std::runtime_error("Qwen3 CUDA received a null pointer");
         if (upload_weights && (!layers || !final_norm)) throw std::runtime_error("Qwen3 CUDA weight upload requires layer and final-norm pointers");
         if (upload_embeddings && !embeddings) throw std::runtime_error("Qwen3 CUDA embedding upload requires a host table pointer");
-        if (!batch || !seq || !hidden || !query_heads || !kv_heads || query_heads % kv_heads || !head_dim || !layer_count) throw std::runtime_error("Qwen3 CUDA received invalid dimensions");
+        const uint64_t rows = layout->rows, batch = layout->batch, seq = layout->seq;
+        if (!rows || !batch || !seq || !hidden || !query_heads || !kv_heads || query_heads % kv_heads || head_dim != HEAD_DIM || !layer_count) throw std::runtime_error("Qwen3 CUDA received invalid dimensions");
         QwenContext *context = static_cast<QwenContext *>(raw_context);
         if (upload_weights) context->load_weights(hidden, query_heads, kv_heads, head_dim, intermediate, layer_count, layers, final_norm);
         if (upload_embeddings) context->load_embeddings(embeddings, static_cast<int>(vocab_size), static_cast<int>(hidden));
         if (!context->weights_loaded || !context->embeddings_loaded) throw std::runtime_error("Qwen3 CUDA forward called before weights and embeddings were uploaded");
-        std::string key = shape_key(batch, seq);
+        if (seq > RotaryTables::POSITIONS) throw std::runtime_error("Qwen3 CUDA received a sequence that is too long");
+        context->rotary.make(rope_theta, head_dim, context->stream);
+        std::string key = shape_key(rows, batch, seq);
         auto found = context->plans.find(key);
         if (found == context->plans.end()) {
-            const PlanSizes sizes(batch, seq, hidden, query_heads, kv_heads, head_dim, intermediate);
+            const PlanSizes sizes(rows, batch, seq, hidden, query_heads, kv_heads, head_dim, intermediate);
             make_room_for_plan(sizes.device_bytes, context->plans, context->plan_lru, context->stream);
-            auto plan = std::make_unique<ShapePlan>(context, batch, seq, hidden, query_heads, kv_heads, head_dim, intermediate, layer_count, epsilon, rope_theta);
+            auto plan = std::make_unique<ShapePlan>(context, rows, batch, seq, hidden, query_heads, kv_heads, head_dim, intermediate, layer_count, epsilon);
             // The plan is cached only once its first forward has succeeded.
-            plan->first_run(token_ids, attention_mask, positions, output);
+            plan->first_run(token_ids, *layout, output);
             context->plans.emplace(key, std::move(plan));
             context->touch_plan(key);
             return 0;
@@ -655,10 +619,10 @@ int32_t synapse_cuda_qwen3_forward(
             std::unique_ptr<ShapePlan> plan = std::move(found->second);
             context->plans.erase(found);
             context->plan_lru.remove(key);
-            plan->capture_and_verify(token_ids, attention_mask, positions, output);
+            plan->capture_and_verify(token_ids, *layout, output);
             context->plans.emplace(key, std::move(plan));
         } else {
-            found->second->run(token_ids, attention_mask, positions, output);
+            found->second->run(token_ids, *layout, output);
         }
         context->touch_plan(key);
         return 0;

@@ -11,6 +11,7 @@ use safetensors::tensor::{Dtype as SafeDtype, SafeTensors};
 use serde::Deserialize;
 
 use crate::cuda::{ModernBertContext, Qwen3Context};
+use crate::layout::{shared_beginning, Layout, Pooling};
 use crate::{encode_f16_bits, Precision};
 
 #[derive(Clone, Debug)]
@@ -60,8 +61,9 @@ pub(crate) struct ModernBertModel {
     pub(crate) local_attention: usize,
     pub(crate) max_position_embeddings: usize,
     pub(crate) pad_token_id: u32,
-    pub(crate) embeddings: Tensor,
-    pub(crate) embedding_norm: Vec<f32>,
+    /// The embedding of every token after its norm, ready for the card.
+    embeddings: Vec<u8>,
+    precision: Precision,
     /// Empty once the card has them.
     pub(crate) layers: Vec<ModernBertLayer>,
     pub(crate) final_norm: Vec<f32>,
@@ -334,7 +336,11 @@ fn default_local_theta() -> f32 {
 }
 
 impl ModernBertModel {
-    pub(crate) fn load(path: &Path, profile: Option<&crate::manifest::Profile>) -> Result<Self> {
+    pub(crate) fn load(
+        path: &Path,
+        profile: Option<&crate::manifest::Profile>,
+        precision: Precision,
+    ) -> Result<Self> {
         let root = resolve_model_root(path)?;
         let config: ModernConfig = if let Some(profile) = profile {
             let mut params = profile.params();
@@ -360,7 +366,13 @@ impl ModernBertModel {
             }
         }
         let embeddings = get_tensor(&tensors, MODERNBERT_EMBEDDINGS)?.load()?;
-        let embedding_norm = take_vector(&tensors, MODERNBERT_EMBEDDING_NORM)?;
+        let embeddings = normalized_embeddings(
+            embeddings.data,
+            config.hidden_size,
+            &take_vector(&tensors, MODERNBERT_EMBEDDING_NORM)?,
+            config.norm_eps,
+            precision,
+        );
         let final_norm = take_vector(&tensors, MODERNBERT_FINAL_NORM)?;
         let layer_types = config.layer_types.clone().unwrap_or_else(|| {
             (0..config.num_hidden_layers)
@@ -417,7 +429,7 @@ impl ModernBertModel {
             max_position_embeddings: config.max_position_embeddings,
             pad_token_id: config.pad_token_id,
             embeddings,
-            embedding_norm,
+            precision,
             layers,
             final_norm,
             profile: profile.cloned(),
@@ -430,44 +442,32 @@ impl ModernBertModel {
         &mut self,
         context: &mut ModernBertContext,
         sequences: &[Vec<u32>],
-        precision: Precision,
     ) -> Result<Vec<Vec<f32>>> {
-        let real_batch = sequences.len();
-        ensure!(real_batch > 0 && sequences.iter().all(|ids| !ids.is_empty()));
-        let seq = sequences.iter().map(Vec::len).max().unwrap_or(1);
-        ensure!(seq <= self.max_position_embeddings);
+        ensure!(!sequences.is_empty() && sequences.iter().all(|ids| !ids.is_empty()));
+        ensure!(sequences
+            .iter()
+            .all(|ids| ids.len() <= self.max_position_embeddings));
         let pooling = self
             .profile
             .as_ref()
             .map_or("cls", |p| p.model["grammar"]["pooling"].as_str().unwrap());
-        let positions = readout_positions(pooling, sequences)?;
-        let states_per_row = if positions.is_some() { 1 } else { seq };
-        let mut hidden = vec![0.0; real_batch * seq * self.hidden];
-        let (_, mask, _) = pad_batch(sequences, self.pad_token_id)?;
-        for (row, ids) in sequences.iter().enumerate() {
-            for (position, &token) in ids.iter().enumerate() {
-                let token = token as usize;
-                ensure!(token < self.embeddings.shape[0]);
-                let destination = (row * seq + position) * self.hidden;
-                hidden[destination..destination + self.hidden].copy_from_slice(
-                    &self.embeddings.data[token * self.hidden..(token + 1) * self.hidden],
+        let layout = Layout::new(sequences, 0, Pooling::named(pooling)?);
+        let row_bytes = self.hidden * self.precision.bytes();
+        let mut input = vec![0; layout.rows() * row_bytes];
+        for (row, token) in input.chunks_exact_mut(row_bytes).zip(&layout.tokens) {
+            if let Some(token) = *token {
+                let first = token as usize * row_bytes;
+                row.copy_from_slice(
+                    self.embeddings
+                        .get(first..first + row_bytes)
+                        .context("invalid_tokens")?,
                 );
             }
         }
-        layer_norm(
-            &mut hidden,
-            real_batch * seq,
-            self.hidden,
-            &self.embedding_norm,
-            &vec![0.0; self.hidden],
-            self.epsilon,
-        );
+        let mut output = vec![0.0; layout.batch * self.hidden];
         context.forward(
-            &mut hidden,
-            &mask,
-            positions.as_deref(),
-            real_batch,
-            seq,
+            &input,
+            &layout,
             self.hidden,
             self.heads,
             self.intermediate,
@@ -477,21 +477,14 @@ impl ModernBertModel {
             self.local_attention / 2,
             &self.layers,
             &self.final_norm,
+            &mut output,
         )?;
         // The card has the layers now, and nothing here reads their 400 MB
         // again. After a failure they stay, for the upload at the next try.
         self.layers = Vec::new();
-        let mut vectors = Vec::with_capacity(real_batch);
-        for (row, states) in hidden
-            .chunks_exact(states_per_row * self.hidden)
-            .take(real_batch)
-            .enumerate()
-        {
-            let mut vector = if positions.is_some() {
-                states.to_vec()
-            } else {
-                masked_mean(states, &mask[row * seq..(row + 1) * seq], self.hidden)?
-            };
+        let mut vectors = Vec::with_capacity(sequences.len());
+        for state in output.chunks_exact(self.hidden) {
+            let mut vector = state.to_vec();
             if let Some(head) = &self.head {
                 vector = vec![head.score(&vector, self.epsilon)];
             } else if self
@@ -503,9 +496,43 @@ impl ModernBertModel {
             }
             vectors.push(vector);
         }
-        let _ = precision;
         Ok(vectors)
     }
+}
+
+/// The norm of each row of an embedding table, in the card's precision. Every text
+/// needs it for each of its tokens, so it is calculated once for all tokens.
+fn normalized_embeddings(
+    mut table: Vec<f32>,
+    hidden: usize,
+    weight: &[f32],
+    epsilon: f32,
+    precision: Precision,
+) -> Vec<u8> {
+    let bytes = precision.bytes();
+    let mut normalized = vec![0; table.len() * bytes];
+    let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(8));
+    let values = (table.len() / hidden).div_ceil(threads).max(1) * hidden;
+    std::thread::scope(|scope| {
+        for (rows, target) in table
+            .chunks_mut(values)
+            .zip(normalized.chunks_mut(values * bytes))
+        {
+            scope.spawn(move || {
+                synapse_core::thread_guard::protect_current_thread_or_abort();
+                layer_norm(rows, rows.len() / hidden, hidden, weight, epsilon);
+                for (value, place) in rows.iter().zip(target.chunks_exact_mut(bytes)) {
+                    match precision {
+                        Precision::F16 => {
+                            place.copy_from_slice(&half::f16::from_f32(*value).to_ne_bytes());
+                        }
+                        Precision::F32 => place.copy_from_slice(&value.to_ne_bytes()),
+                    }
+                }
+            });
+        }
+    });
+    normalized
 }
 
 #[derive(Deserialize)]
@@ -601,6 +628,22 @@ impl Qwen3Model {
         })
     }
 
+    fn pooling(&self) -> Result<Pooling> {
+        Pooling::named(self.profile.as_ref().map_or("last_non_pad", |p| {
+            p.model["grammar"]["pooling"].as_str().unwrap()
+        }))
+    }
+
+    /// How many tokens at the beginning of all `sequences` are calculated only once.
+    /// Without looking ahead, they come out the same in each. The result is the last
+    /// token, which is never one of them.
+    pub(crate) fn shared_beginning(&self, sequences: &[Vec<u32>]) -> usize {
+        match self.pooling() {
+            Ok(Pooling::Last) => shared_beginning(sequences),
+            _ => 0,
+        }
+    }
+
     /// Takes `&mut self` because the first successful forward transfers the
     /// layer weights and the embedding table to the CUDA context and then
     /// drops the host copies. Every later call reuses the VRAM residency.
@@ -608,22 +651,18 @@ impl Qwen3Model {
         &mut self,
         context: &mut Qwen3Context,
         sequences: &[Vec<u32>],
+        shared: usize,
     ) -> Result<Vec<Vec<f32>>> {
-        let real_batch = sequences.len();
-        ensure!(real_batch > 0 && sequences.iter().all(|ids| !ids.is_empty()));
-        let seq = sequences.iter().map(Vec::len).max().unwrap_or(1);
-        ensure!(seq <= crate::manifest::max_context_tokens());
-        let pad = self.profile.as_ref().map_or(0, |p| p.pad_id());
-        let (token_ids, mask, _) = pad_batch(sequences, pad)?;
+        ensure!(!sequences.is_empty() && sequences.iter().all(|ids| !ids.is_empty()));
+        ensure!(sequences
+            .iter()
+            .all(|ids| ids.len() <= crate::manifest::max_context_tokens()));
+        let layout = Layout::new(sequences, shared, self.pooling()?);
+        let token_ids: Vec<u32> = layout.tokens.iter().map(|t| t.unwrap_or(0)).collect();
         ensure!(token_ids
             .iter()
             .all(|&token| (token as usize) < self.vocab_size));
-        let pooling = self.profile.as_ref().map_or("last_non_pad", |p| {
-            p.model["grammar"]["pooling"].as_str().unwrap()
-        });
-        let positions = readout_positions(pooling, sequences)?;
-        let states_per_row = if positions.is_some() { 1 } else { seq };
-        let mut output = vec![0.0f32; real_batch * states_per_row * self.hidden];
+        let mut output = vec![0.0f32; layout.batch * self.hidden];
         let upload = !self.weights_uploaded;
         // The CUDA worker wants the table as f16; encode once here so the
         // upload path is a plain memcpy and the f32 table can be freed.
@@ -634,10 +673,7 @@ impl Qwen3Model {
         };
         context.forward(
             &token_ids,
-            &mask,
-            positions.as_deref(),
-            real_batch,
-            seq,
+            &layout,
             self.hidden,
             self.query_heads,
             self.kv_heads,
@@ -663,16 +699,9 @@ impl Qwen3Model {
             self.final_norm.shrink_to_fit();
             self.weights_uploaded = true;
         }
-        let mut vectors = Vec::with_capacity(real_batch);
-        for (row, states) in output
-            .chunks_exact(states_per_row * self.hidden)
-            .enumerate()
-        {
-            let mut vector = if positions.is_some() {
-                states.to_vec()
-            } else {
-                masked_mean(states, &mask[row * seq..(row + 1) * seq], self.hidden)?
-            };
+        let mut vectors = Vec::with_capacity(sequences.len());
+        for state in output.chunks_exact(self.hidden) {
+            let mut vector = state.to_vec();
             if let Some((yes, no)) = &self.readout {
                 vector = vec![yes_no_score(&vector, yes, no)];
             } else if self
@@ -704,14 +733,7 @@ pub(crate) fn normalize_l2(vector: &mut [f32]) {
     }
 }
 
-fn layer_norm(
-    data: &mut [f32],
-    rows: usize,
-    hidden: usize,
-    weight: &[f32],
-    bias: &[f32],
-    epsilon: f32,
-) {
+fn layer_norm(data: &mut [f32], rows: usize, hidden: usize, weight: &[f32], epsilon: f32) {
     for row in 0..rows {
         let values = &mut data[row * hidden..(row + 1) * hidden];
         let mean = values.iter().sum::<f32>() / hidden as f32;
@@ -722,7 +744,7 @@ fn layer_norm(
             / hidden as f32;
         let inverse = 1.0 / (variance + epsilon).sqrt();
         for index in 0..hidden {
-            values[index] = (values[index] - mean) * inverse * weight[index] + bias[index];
+            values[index] = (values[index] - mean) * inverse * weight[index];
         }
     }
 }
@@ -861,6 +883,7 @@ mod tests {
 }
 
 struct ModernHead {
+    /// By columns: all outputs' weights for the first input, then for the second.
     dense: Vec<f32>,
     norm: Vec<f32>,
     classifier: Vec<f32>,
@@ -868,27 +891,36 @@ struct ModernHead {
 }
 impl ModernHead {
     fn load(tensors: &StoredTensors) -> Result<Self> {
+        let norm = take_vector(tensors, "head.norm.weight")?;
+        let rows = take_matrix(tensors, "head.dense.weight")?;
+        ensure!(rows.len() == norm.len().pow(2));
         Ok(Self {
-            dense: take_matrix(tensors, "head.dense.weight")?,
-            norm: take_vector(tensors, "head.norm.weight")?,
+            dense: transposed(&rows, norm.len()),
+            norm,
             classifier: take_matrix(tensors, "classifier.weight")?,
             bias: take_vector(tensors, "classifier.bias")?[0],
         })
     }
     fn score(&self, pooled: &[f32], epsilon: f32) -> f32 {
         let n = pooled.len();
-        let mut hidden: Vec<f32> = self
-            .dense
-            .chunks_exact(n)
-            .map(|row| {
-                let x = dot(row, pooled);
-                // Use the checkpoint's erf-based GELU, not the tanh formulation.
-                0.5 * x * (1.0 + erf(x / std::f32::consts::SQRT_2))
-            })
-            .collect();
-        layer_norm(&mut hidden, 1, n, &self.norm, &vec![0.0; n], epsilon);
+        let mut hidden = vec![0.0; n];
+        // Input by input, the compiler can work on many outputs at once. Each output
+        // still adds up its products in the same order.
+        for (weights, x) in self.dense.chunks_exact(n).zip(pooled) {
+            for (sum, weight) in hidden.iter_mut().zip(weights) {
+                *sum += weight * x;
+            }
+        }
+        for x in &mut hidden {
+            // Use the checkpoint's erf-based GELU, not the tanh formulation.
+            *x = 0.5 * *x * (1.0 + erf(*x / std::f32::consts::SQRT_2));
+        }
+        layer_norm(&mut hidden, 1, n, &self.norm, epsilon);
         sigmoid(dot(&self.classifier, &hidden) + self.bias)
     }
+}
+fn transposed(square: &[f32], n: usize) -> Vec<f32> {
+    (0..n * n).map(|i| square[i % n * n + i / n]).collect()
 }
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
@@ -913,66 +945,10 @@ fn erf(x: f32) -> f32 {
             * t
             * (-x * x).exp())
 }
-/// The one position of each sequence whose hidden state the pooling reads, or
-/// `None` if the pooling needs the states of all positions. Sequences are padded
-/// on the right, so the last real position is the sequence's own last token.
-fn readout_positions(pooling: &str, sequences: &[Vec<u32>]) -> Result<Option<Vec<u32>>> {
-    match pooling {
-        "cls" => Ok(Some(vec![0; sequences.len()])),
-        "last_non_pad" => sequences
-            .iter()
-            .map(|ids| {
-                let last = ids.len().checked_sub(1).context("empty sequence")?;
-                Ok(u32::try_from(last)?)
-            })
-            .collect::<Result<Vec<_>>>()
-            .map(Some),
-        "masked_mean" => Ok(None),
-        _ => bail!("unsupported manifest pooling {pooling}"),
-    }
-}
-fn masked_mean(hidden: &[f32], mask: &[u8], width: usize) -> Result<Vec<f32>> {
-    ensure!(hidden.len() == mask.len() * width);
-    let valid: Vec<_> = mask
-        .iter()
-        .enumerate()
-        .filter_map(|(i, m)| (*m != 0).then_some(i))
-        .collect();
-    ensure!(!valid.is_empty(), "sequence contains only padding");
-    let mut out = vec![0.0; width];
-    for &i in &valid {
-        for (j, v) in out.iter_mut().enumerate() {
-            *v += hidden[i * width + j] / valid.len() as f32;
-        }
-    }
-    Ok(out)
-}
 
 #[cfg(test)]
 mod readout_tests {
     use super::*;
-    #[test]
-    fn masked_mean_ignores_padding_states() {
-        assert_eq!(
-            masked_mean(&[2., 4., 6., 8., 100., 200.], &[1, 1, 0], 2).unwrap(),
-            vec![4., 6.]
-        );
-    }
-    #[test]
-    fn single_state_poolings_name_one_real_position_per_sequence() {
-        // The first sequence ends with a real token that has the padding id.
-        let sequences = [vec![10, 151643], vec![20, 21, 22]];
-        assert_eq!(
-            readout_positions("last_non_pad", &sequences).unwrap(),
-            Some(vec![1, 2])
-        );
-        assert_eq!(
-            readout_positions("cls", &sequences).unwrap(),
-            Some(vec![0, 0])
-        );
-        assert_eq!(readout_positions("masked_mean", &sequences).unwrap(), None);
-        assert!(readout_positions("max", &sequences).is_err());
-    }
     #[test]
     fn qwen_readout_is_two_way_and_stable() {
         assert!((yes_no_score(&[1., 2.], &[2., 3.], &[1., 2.]) - 0.95257413).abs() < 1e-6);
@@ -987,35 +963,6 @@ mod readout_tests {
             bias: 2.,
         };
         assert!((head.score(&[1., 2.], 1e-5) - 0.8807971).abs() < 1e-6);
-    }
-}
-
-fn pad_batch(sequences: &[Vec<u32>], pad: u32) -> Result<(Vec<u32>, Vec<u8>, usize)> {
-    ensure!(!sequences.is_empty() && sequences.iter().all(|ids| !ids.is_empty()));
-    let seq = sequences.iter().map(Vec::len).max().unwrap();
-    let mut ids = vec![pad; seq * sequences.len()];
-    let mut mask = vec![0; ids.len()];
-    for (row, tokens) in sequences.iter().enumerate() {
-        ids[row * seq..row * seq + tokens.len()].copy_from_slice(tokens);
-        // A terminal token can have the same id as PAD. Only added padding is
-        // masked; real input positions remain visible to attention and pooling.
-        mask[row * seq..row * seq + tokens.len()].fill(1);
-    }
-    Ok((ids, mask, seq))
-}
-#[cfg(test)]
-mod padding_tests {
-    use super::*;
-    #[test]
-    fn cuda_right_padding_golden_includes_terminal_pad_id() {
-        let (ids, mask, seq) = pad_batch(&[vec![10, 151643], vec![20, 21, 22]], 151643).unwrap();
-        assert_eq!(seq, 3);
-        assert_eq!(ids, vec![10, 151643, 151643, 20, 21, 22]);
-        assert_eq!(mask, vec![1, 1, 0, 1, 1, 1]);
-        assert_eq!(
-            masked_mean(&[2., 4., 100.], &mask[..3], 1).unwrap(),
-            vec![3.]
-        );
     }
 }
 
@@ -1160,7 +1107,7 @@ mod converted_package_tests {
             p.verify_package(&path, &synapse_core::checked_files::CheckedFiles::default())
                 .unwrap();
             if modern {
-                let loaded = ModernBertModel::load(&root, Some(&p)).unwrap();
+                let loaded = ModernBertModel::load(&root, Some(&p), Precision::F16).unwrap();
                 assert_eq!(loaded.hidden, 2);
                 assert_eq!(loaded.head.is_some(), p.operation() == "rerank");
             } else {

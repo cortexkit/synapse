@@ -6,8 +6,37 @@ mod enabled {
     use anyhow::{bail, ensure, Result};
 
     use crate::failure::{driver_check_code, CudaFailure};
+    use crate::layout::Layout;
     use crate::model::{ModernBertLayer, Qwen3Layer};
     use crate::Precision;
+
+    /// A [`Layout`] as the kernels' side reads it.
+    #[repr(C)]
+    struct LayoutParams {
+        rows: u64,
+        batch: u64,
+        seq: u64,
+        row_of: *const i32,
+        place_of: *const i32,
+        spans: *const [u32; 2],
+    }
+
+    impl LayoutParams {
+        /// The layout has to live as long as the forward that gets this.
+        fn of(layout: &Layout) -> Result<Self> {
+            let (rows, batch, seq) = (layout.rows(), layout.batch, layout.seq);
+            ensure!(layout.row_of.len() == batch * seq && layout.place_of.len() == rows);
+            ensure!(layout.spans.len() == batch);
+            Ok(Self {
+                rows: rows as u64,
+                batch: batch as u64,
+                seq: seq as u64,
+                row_of: layout.row_of.as_ptr(),
+                place_of: layout.place_of.as_ptr(),
+                spans: layout.spans.as_ptr(),
+            })
+        }
+    }
 
     #[repr(C)]
     struct ModernBertLayerParams {
@@ -439,21 +468,16 @@ mod enabled {
             })
         }
 
-        /// Replaces the input with the answer, so that a batch needs no second
-        /// buffer of its size. `positions` names the one hidden state per
-        /// sequence to return; they follow each other at the start, and the rest
-        /// has no meaning. `None` returns the states of all padded positions.
+        /// `input` holds the normalized embedding of each row in this context's
+        /// precision. `output` gets one pooled state per sequence.
         ///
         /// After the first success the card has the weights, and `layers` may
         /// be empty.
         #[allow(clippy::too_many_arguments)]
         pub fn forward(
             &mut self,
-            hidden_states: &mut [f32],
-            attention_mask: &[u8],
-            positions: Option<&[u32]>,
-            batch: usize,
-            seq: usize,
+            input: &[u8],
+            layout: &Layout,
             hidden: usize,
             heads: usize,
             intermediate: usize,
@@ -463,12 +487,13 @@ mod enabled {
             local_half_window: usize,
             layers: &[ModernBertLayer],
             final_norm: &[f32],
+            output: &mut [f32],
         ) -> Result<()> {
             self.binding.bind()?;
-            ensure!(hidden_states.len() == batch * seq * hidden);
-            ensure!(attention_mask.len() == batch * seq);
+            ensure!(input.len() == layout.rows() * hidden * self.precision.bytes());
             ensure!(final_norm.len() == hidden);
-            ensure!(output_states(positions, batch, seq)? * hidden <= hidden_states.len());
+            ensure!(output.len() == layout.batch * hidden);
+            let layout = LayoutParams::of(layout)?;
             let params = layers
                 .iter()
                 .map(|layer| ModernBertLayerParams {
@@ -496,17 +521,10 @@ mod enabled {
             } else {
                 params.as_ptr()
             };
-            let input_f16 = matches!(self.precision, Precision::F16)
-                .then(|| crate::encode_f16_bits(hidden_states));
-            let output = hidden_states.as_mut_ptr();
-            let input = input_f16
-                .as_ref()
-                .map_or(output.cast_const().cast(), |v| v.as_ptr().cast());
             let status = unsafe {
                 synapse_cuda_modernbert_forward(
                     self.raw.as_ptr(),
-                    batch as u64,
-                    seq as u64,
+                    &layout,
                     hidden as u64,
                     heads as u64,
                     intermediate as u64,
@@ -515,12 +533,10 @@ mod enabled {
                     global_theta,
                     local_theta,
                     local_half_window as u64,
-                    input,
-                    attention_mask.as_ptr(),
+                    input.as_ptr().cast(),
                     layers_ptr,
                     final_norm.as_ptr(),
-                    positions.map_or(std::ptr::null(), <[u32]>::as_ptr),
-                    output,
+                    output.as_mut_ptr(),
                 )
             };
             check_status(status)
@@ -561,16 +577,13 @@ mod enabled {
         /// the caller drops its host copies. Every later call passes null
         /// pointers for the upload payloads and the flags as 0.
         ///
-        /// `positions` names the one hidden state per sequence to return;
-        /// `None` returns the states of all padded positions.
+        /// `token_ids` holds the token of each row. `output` gets one pooled
+        /// state per sequence.
         #[allow(clippy::too_many_arguments)]
         pub fn forward(
             &mut self,
             token_ids: &[u32],
-            attention_mask: &[u8],
-            positions: Option<&[u32]>,
-            batch: usize,
-            seq: usize,
+            layout: &Layout,
             hidden: usize,
             query_heads: usize,
             kv_heads: usize,
@@ -585,9 +598,9 @@ mod enabled {
             output: &mut [f32],
         ) -> Result<()> {
             self.binding.bind()?;
-            ensure!(token_ids.len() == batch * seq);
-            ensure!(attention_mask.len() == batch * seq);
-            ensure!(output.len() == output_states(positions, batch, seq)? * hidden);
+            ensure!(token_ids.len() == layout.rows());
+            ensure!(output.len() == layout.batch * hidden);
+            let layout = LayoutParams::of(layout)?;
             let params = match layers {
                 Some(layers) => {
                     ensure!(
@@ -630,8 +643,7 @@ mod enabled {
             let status = unsafe {
                 synapse_cuda_qwen3_forward(
                     self.raw.as_ptr(),
-                    batch as u64,
-                    seq as u64,
+                    &layout,
                     hidden as u64,
                     query_heads as u64,
                     kv_heads as u64,
@@ -641,14 +653,12 @@ mod enabled {
                     epsilon,
                     rope_theta,
                     token_ids.as_ptr(),
-                    attention_mask.as_ptr(),
                     layers_ptr,
                     final_norm_ptr,
                     embeddings_ptr,
                     vocab_size as u64,
                     i32::from(!params.is_empty()),
                     i32::from(embeddings.is_some()),
-                    positions.map_or(std::ptr::null(), <[u32]>::as_ptr),
                     output.as_mut_ptr(),
                 )
             };
@@ -668,18 +678,6 @@ mod enabled {
             Precision::F32 => 0,
             Precision::F16 => 1,
         }
-    }
-
-    /// The number of hidden states a forward returns: one per sequence at the
-    /// given positions, or without positions one for every padded position.
-    fn output_states(positions: Option<&[u32]>, batch: usize, seq: usize) -> Result<usize> {
-        let Some(positions) = positions else {
-            return Ok(batch * seq);
-        };
-        ensure!(positions.len() == batch);
-        // The native side reads device memory at these positions unchecked.
-        ensure!(positions.iter().all(|&position| (position as usize) < seq));
-        Ok(batch)
     }
 
     fn check_status(status: i32) -> Result<()> {
@@ -752,8 +750,7 @@ mod enabled {
         fn synapse_cuda_modernbert_context_free(context: *mut c_void);
         fn synapse_cuda_modernbert_forward(
             context: *mut c_void,
-            batch: u64,
-            seq: u64,
+            layout: *const LayoutParams,
             hidden: u64,
             heads: u64,
             intermediate: u64,
@@ -763,18 +760,15 @@ mod enabled {
             local_theta: f32,
             local_half_window: u64,
             input: *const c_void,
-            attention_mask: *const u8,
             layers: *const ModernBertLayerParams,
             final_norm: *const f32,
-            positions: *const u32,
             output: *mut f32,
         ) -> i32;
         fn synapse_cuda_qwen3_context_new(graphs_enabled: i32) -> *mut c_void;
         fn synapse_cuda_qwen3_context_free(context: *mut c_void);
         fn synapse_cuda_qwen3_forward(
             context: *mut c_void,
-            batch: u64,
-            seq: u64,
+            layout: *const LayoutParams,
             hidden: u64,
             query_heads: u64,
             kv_heads: u64,
@@ -784,14 +778,12 @@ mod enabled {
             epsilon: f32,
             rope_theta: f32,
             token_ids: *const u32,
-            attention_mask: *const u8,
             layers: *const Qwen3LayerParams,
             final_norm: *const f32,
             embeddings: *const u16,
             vocab_size: u64,
             upload_weights: i32,
             upload_embeddings: i32,
-            positions: *const u32,
             output: *mut f32,
         ) -> i32;
         fn synapse_cuda_last_error() -> *const c_char;
@@ -803,6 +795,7 @@ mod enabled {
 mod enabled {
     use anyhow::{bail, Result};
 
+    use crate::layout::Layout;
     use crate::model::{ModernBertLayer, Qwen3Layer};
     use crate::Precision;
 
@@ -830,11 +823,8 @@ mod enabled {
         #[allow(clippy::too_many_arguments)]
         pub fn forward(
             &mut self,
-            _hidden_states: &mut [f32],
-            _attention_mask: &[u8],
-            _positions: Option<&[u32]>,
-            _batch: usize,
-            _seq: usize,
+            _input: &[u8],
+            _layout: &Layout,
             _hidden: usize,
             _heads: usize,
             _intermediate: usize,
@@ -844,6 +834,7 @@ mod enabled {
             _local_half_window: usize,
             _layers: &[ModernBertLayer],
             _final_norm: &[f32],
+            _output: &mut [f32],
         ) -> Result<()> {
             bail!("owned CUDA is unavailable in this build")
         }
@@ -858,10 +849,7 @@ mod enabled {
         pub fn forward(
             &mut self,
             _token_ids: &[u32],
-            _attention_mask: &[u8],
-            _positions: Option<&[u32]>,
-            _batch: usize,
-            _seq: usize,
+            _layout: &Layout,
             _hidden: usize,
             _query_heads: usize,
             _kv_heads: usize,

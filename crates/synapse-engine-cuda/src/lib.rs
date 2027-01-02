@@ -16,6 +16,7 @@ use synapse_core::{
 
 mod cuda;
 mod failure;
+mod layout;
 pub mod manifest;
 mod model;
 pub mod qwen3_asr;
@@ -337,7 +338,7 @@ impl OwnedCudaEmbedEngine {
         self.graphs = Self::parse_graphs(cfg)?;
         let loaded = match self.family {
             ModelFamily::GteModernBert => LoadedFamily::GteModernBert {
-                model: model::ModernBertModel::load(path, profile.as_ref())
+                model: model::ModernBertModel::load(path, profile.as_ref(), precision(self.dtype))
                     .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?,
                 context: cuda::ModernBertContext::new(self.graphs, precision(self.dtype))
                     .map_err(|error| Self::cuda_error(EngineErrorStage::Load, &error))?,
@@ -450,11 +451,13 @@ impl EmbedEngine for OwnedCudaEmbedEngine {
                 "owned-cuda model mutex was poisoned",
             )
         })?;
-        embed_in_groups(batch.items, |rows| match &mut *entry {
-            LoadedFamily::GteModernBert { model, context } => {
-                model.embed(context, rows, precision(self.dtype))
-            }
-            LoadedFamily::Qwen3 { model, context } => model.embed(context, rows),
+        let shared = match &*entry {
+            LoadedFamily::GteModernBert { .. } => 0,
+            LoadedFamily::Qwen3 { model, .. } => model.shared_beginning(&batch.items),
+        };
+        embed_in_groups(batch.items, shared, |rows| match &mut *entry {
+            LoadedFamily::GteModernBert { model, context } => model.embed(context, rows),
+            LoadedFamily::Qwen3 { model, context } => model.embed(context, rows, shared),
         })
         .map_err(|error| Self::cuda_error(EngineErrorStage::Inference, &error))
     }
@@ -477,26 +480,49 @@ impl EmbedEngine for OwnedCudaEmbedEngine {
 /// of 512 just fit.
 const MAX_PADDED_CELLS: usize = 4096 * 4096;
 
-/// Cuts a batch into the groups of rows that run together, as positions in the
-/// caller's batch.
+/// The work that attention does for this many cells of scores (length squared) is
+/// that of all matrix products and norms for one row, as measured on an RTX 3060.
+const CELLS_PER_ROW: usize = 1800;
+/// What a forward costs however small it is, in rows.
+const FORWARD_ROWS: usize = 256;
+
+/// Cuts a batch into the groups of sequences that run together, as positions in the
+/// caller's batch. All sequences begin with the same `shared` tokens.
 ///
-/// Every row of a forward is padded to its longest one, and attention needs
-/// memory for the square of that length per row. One long text among short ones
-/// would make all of them cost as much as itself, so rows of similar length
-/// share a group. A single row always gets its forward, whatever its length.
-fn forward_groups(lengths: &[usize]) -> Vec<Vec<usize>> {
+/// Attention pads the sequences of a forward to its longest one and works on the
+/// square of that length, so one long text among short ones would make all of them
+/// cost as much as itself. Everything else sees real tokens only, but each forward
+/// has to calculate the shared beginning again. So the sequences are cut, in the order
+/// of their length, where the whole costs least. A single sequence always gets its
+/// forward, whatever its length.
+fn forward_groups(lengths: &[usize], shared: usize) -> Vec<Vec<usize>> {
     let mut positions: Vec<usize> = (0..lengths.len()).collect();
-    // Stable, so rows of equal length stay in the caller's order.
+    // Stable, so sequences of equal length stay in the caller's order.
     positions.sort_by_key(|&position| std::cmp::Reverse(lengths[position]));
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    for position in positions {
-        match groups.last_mut() {
-            // The group's first row is its longest.
-            Some(group) if (group.len() + 1) * lengths[group[0]].pow(2) <= MAX_PADDED_CELLS => {
-                group.push(position);
+    // For the sequences from each one on: the least cost, and where its group ends.
+    let mut best = vec![(0, 0); positions.len() + 1];
+    for first in (0..positions.len()).rev() {
+        let longest = lengths[positions[first]];
+        let mut rows = shared;
+        best[first].0 = usize::MAX;
+        for end in first + 1..=positions.len() {
+            let cells = (end - first) * longest.pow(2);
+            if end > first + 1 && cells > MAX_PADDED_CELLS {
+                break;
             }
-            _ => groups.push(vec![position]),
+            rows += lengths[positions[end - 1]] - shared;
+            let cost = FORWARD_ROWS + rows + cells / CELLS_PER_ROW + best[end].0;
+            if cost <= best[first].0 {
+                best[first] = (cost, end);
+            }
         }
+    }
+    let mut groups = Vec::new();
+    let mut first = 0;
+    while first < positions.len() {
+        let end = best[first].1;
+        groups.push(positions[first..end].to_vec());
+        first = end;
     }
     groups
 }
@@ -505,10 +531,11 @@ fn forward_groups(lengths: &[usize]) -> Vec<Vec<usize>> {
 /// caller's order. The first group that fails ends the call.
 fn embed_in_groups(
     mut items: Vec<TokenIds>,
+    shared: usize,
     mut forward: impl FnMut(&[TokenIds]) -> anyhow::Result<Vectors>,
 ) -> anyhow::Result<Vectors> {
     let lengths: Vec<usize> = items.iter().map(Vec::len).collect();
-    let groups = forward_groups(&lengths);
+    let groups = forward_groups(&lengths, shared);
     if groups.len() == 1 {
         // Not sorted by length: a matrix product may round a row differently at
         // another place in the batch, and stored vectors came from this order.
@@ -555,6 +582,14 @@ pub enum Precision {
 }
 
 impl Precision {
+    /// How many bytes one value takes.
+    pub(crate) const fn bytes(self) -> usize {
+        match self {
+            Self::F16 => 2,
+            Self::F32 => 4,
+        }
+    }
+
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -650,23 +685,36 @@ mod tests {
         let mut lengths = vec![40; 16];
         lengths[5] = 4096;
         let short = (0..16).filter(|&position| position != 5).collect();
-        assert_eq!(forward_groups(&lengths), [vec![5], short]);
+        assert_eq!(forward_groups(&lengths, 0), [vec![5], short]);
     }
 
     #[test]
     fn batches_up_to_the_padded_bound_stay_whole() {
         for (rows, length) in [(1, 4096), (16, 1024), (64, 512)] {
             let whole: Vec<usize> = (0..rows).collect();
-            assert_eq!(forward_groups(&vec![length; rows]), [whole]);
-            let split = forward_groups(&vec![length; rows + 1]);
+            assert_eq!(forward_groups(&vec![length; rows], 0), [whole]);
+            let split = forward_groups(&vec![length; rows + 1], 0);
             assert_eq!(split.iter().map(Vec::len).collect::<Vec<_>>(), [rows, 1]);
         }
     }
 
     #[test]
+    fn a_batch_is_cut_where_padding_costs_more_than_another_forward() {
+        // 2 x 700^2 cells are worth 544 rows, 20 x 700^2 more than 5,000.
+        let lengths = [[700; 2].as_slice(), &[100; 18]].concat();
+        let (long, short) = ((0..2).collect::<Vec<_>>(), (2..20).collect::<Vec<_>>());
+        assert_eq!(forward_groups(&lengths, 0), [long, short]);
+        let whole = [(0..20).collect::<Vec<_>>()];
+        assert_eq!(forward_groups(&[100; 20], 0), whole);
+        // Another forward would calculate the 90 shared tokens once more.
+        let lengths = [[130; 2].as_slice(), &[100; 18]].concat();
+        assert_eq!(forward_groups(&lengths, 90), whole);
+    }
+
+    #[test]
     fn a_row_above_the_padded_bound_still_runs() {
-        assert_eq!(forward_groups(&[8192]), [[0]]);
-        assert_eq!(forward_groups(&[7, 8192, 7]), [vec![1], vec![0, 2]]);
+        assert_eq!(forward_groups(&[8192], 0), [[0]]);
+        assert_eq!(forward_groups(&[7, 8192, 7], 0), [vec![1], vec![0, 2]]);
     }
 
     /// A stand-in for the model: each row's answer names its first token and
@@ -687,7 +735,7 @@ mod tests {
             .map(|(&length, first)| vec![first; length])
             .collect();
         assert_eq!(
-            embed_in_groups(items, traced).unwrap(),
+            embed_in_groups(items, 0, traced).unwrap(),
             [
                 [1., 40., 3.],
                 [2., 4096., 1.],
@@ -702,7 +750,7 @@ mod tests {
     fn a_batch_that_stays_whole_reaches_the_model_in_the_callers_row_order() {
         let items = vec![vec![1; 3], vec![2; 9], vec![3; 5]];
         let mut seen = Vec::new();
-        embed_in_groups(items.clone(), |rows| {
+        embed_in_groups(items.clone(), 0, |rows| {
             seen.push(rows.to_vec());
             traced(rows)
         })
@@ -713,7 +761,7 @@ mod tests {
     #[test]
     fn one_failed_group_fails_the_whole_batch() {
         let items = vec![vec![1; 40], vec![2; 4096]];
-        let result = embed_in_groups(items, |rows| {
+        let result = embed_in_groups(items, 0, |rows| {
             anyhow::ensure!(rows[0].len() == 4096, "short group failed");
             traced(rows)
         });

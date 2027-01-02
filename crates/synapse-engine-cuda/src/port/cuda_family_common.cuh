@@ -6,12 +6,14 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <list>
 #include <memory>
+#include <type_traits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -22,6 +24,12 @@
 #include "plan_room.h"
 
 extern "C" {
+typedef struct SynapseCudaLayout {
+    uint64_t rows, batch, seq;
+    const int32_t *row_of, *place_of;
+    const uint32_t *spans;
+} SynapseCudaLayout;
+
 typedef struct SynapseCudaWeight {
     const float *fp32;
     const uint8_t *q8_0;
@@ -405,6 +413,9 @@ template <> inline __device__ float load_value<float>(const float *values, int i
 template <typename T> inline __device__ void store_value(T *values, int index, float value);
 template <> inline __device__ void store_value<half>(half *values, int index, float value) { values[index] = __float2half(value); }
 template <> inline __device__ void store_value<float>(float *values, int index, float value) { values[index] = value; }
+template <typename T> inline __device__ float rounded(float value);
+template <> inline __device__ float rounded<half>(float value) { return __half2float(__float2half(value)); }
+template <> inline __device__ float rounded<float>(float value) { return value; }
 
 struct StageEvent {
     std::string name;
@@ -450,24 +461,129 @@ inline bool plan_log() {
     return wanted;
 }
 
-// Queues the copy of a finished batch x seq x hidden output to the host. With
-// `positions` only the row at positions[index] of each sequence is copied, one
-// after another, so the host receives batch x hidden values; null copies all
-// rows. The host has the values once the caller has waited for `stream`.
-inline void queue_output_copy(const float *output, const uint32_t *positions, int batch, int seq, int hidden, float *host_output, cudaStream_t stream) {
-    if (!positions) {
-        size_t bytes = static_cast<size_t>(batch) * seq * hidden * sizeof(float);
-        FAMILY_CUDA_CHECK(cudaMemcpyAsync(host_output, output, bytes, cudaMemcpyDeviceToHost, stream));
-        return;
+// Cosine and sine of the rotary encoding for every position that a text can have.
+// They depend on nothing else, so a model makes them once and all shapes read them.
+struct RotaryTables {
+    static constexpr int POSITIONS = 8192;
+    DeviceAllocation<float> cosine, sine;
+
+    void make(float theta, int head_dim, cudaStream_t stream) {
+        if (cosine.pointer) return;
+        int half_dim = head_dim / 2;
+        std::vector<float> host_cos(static_cast<size_t>(POSITIONS) * head_dim), host_sin(host_cos.size());
+        for (int index = 0; index < half_dim; ++index) {
+            float frequency = std::pow(theta, -2.0f * index / head_dim);
+            for (int position = 0; position < POSITIONS; ++position) {
+                float angle = position * frequency;
+                size_t place = static_cast<size_t>(position) * head_dim + index;
+                host_cos[place] = host_cos[place + half_dim] = std::cos(angle);
+                host_sin[place] = host_sin[place + half_dim] = std::sin(angle);
+            }
+        }
+        copy_float_ordered(sine, host_sin.data(), host_sin.size(), stream);
+        copy_float_ordered(cosine, host_cos.data(), host_cos.size(), stream);
     }
-    for (size_t index = 0; index < static_cast<size_t>(batch); ++index) {
-        const float *row = output + (index * seq + positions[index]) * hidden;
-        FAMILY_CUDA_CHECK(cudaMemcpyAsync(host_output + index * hidden, row, hidden * sizeof(float), cudaMemcpyDeviceToHost, stream));
+};
+
+// The softmax of one row of scores by a block of 256 threads, in place. Each thread
+// looks after every 256th key and keeps its at most KEYS values in registers, so the
+// scores are read once and written once. `score(key)` is a key's scaled and masked
+// score.
+constexpr int SOFTMAX_THREADS = 256;
+template <int KEYS, typename T, typename Score>
+inline __device__ void softmax_row(T *scores, int seq, Score score) {
+    float values[KEYS];
+    float maximum = -FLT_MAX;
+    for (int slot = 0, key = threadIdx.x; slot < KEYS && key < seq; ++slot, key += SOFTMAX_THREADS) {
+        values[slot] = score(key);
+        maximum = fmaxf(maximum, values[slot]);
+    }
+    maximum = warp_max(maximum);
+    __shared__ float reductions[32];
+    int lane = threadIdx.x & 31;
+    int warp = threadIdx.x >> 5;
+    if (lane == 0) reductions[warp] = maximum;
+    __syncthreads();
+    maximum = threadIdx.x < SOFTMAX_THREADS / 32 ? reductions[lane] : -FLT_MAX;
+    if (warp == 0) maximum = warp_max(maximum);
+    if (threadIdx.x == 0) reductions[0] = maximum;
+    __syncthreads();
+    maximum = reductions[0];
+    float sum = 0.0f;
+    for (int slot = 0, key = threadIdx.x; slot < KEYS && key < seq; ++slot, key += SOFTMAX_THREADS) {
+        float exponential = expf(values[slot] - maximum);
+        sum += exponential;
+        // Rounded to T before the division, because stored vectors were made that way.
+        values[slot] = rounded<T>(exponential);
+    }
+    sum = warp_sum(sum);
+    // Every warp must have read the maximum from reductions[0] before warp 0
+    // overwrites that slot with its partial sum.
+    __syncthreads();
+    if (lane == 0) reductions[warp] = sum;
+    __syncthreads();
+    sum = threadIdx.x < SOFTMAX_THREADS / 32 ? reductions[lane] : 0.0f;
+    if (warp == 0) sum = warp_sum(sum);
+    if (threadIdx.x == 0) reductions[0] = sum;
+    __syncthreads();
+    float inverse = 1.0f / fmaxf(reductions[0], 1e-20f);
+    for (int slot = 0, key = threadIdx.x; slot < KEYS && key < seq; ++slot, key += SOFTMAX_THREADS) {
+        store_value(scores, key, values[slot] * inverse);
     }
 }
 
-inline std::string shape_key(int batch, int seq) {
-    return std::to_string(batch) + "x" + std::to_string(seq);
+// Calls `launch` with the smallest count of keys per thread that is enough for `seq`.
+template <typename Launch>
+void with_softmax_keys(int seq, Launch launch) {
+    int keys = (seq + SOFTMAX_THREADS - 1) / SOFTMAX_THREADS;
+    if (keys <= 1) launch(std::integral_constant<int, 1>{});
+    else if (keys <= 2) launch(std::integral_constant<int, 2>{});
+    else if (keys <= 4) launch(std::integral_constant<int, 4>{});
+    else if (keys <= 32) launch(std::integral_constant<int, 32>{});
+    else throw std::runtime_error("sequence too long for the softmax");
+}
+
+// Whether anything reads the attention result at this padded place. It is no row's
+// place behind the end of a sequence, and in a shared beginning only the first
+// sequence's places are.
+inline __device__ bool is_read(const int32_t *row_of, const int32_t *place_of, int place) {
+    int row = row_of[place];
+    return row >= 0 && place_of[row] == place;
+}
+
+// Where the tokens of a batch stand, as the host lays them out (src/layout.rs).
+struct DeviceLayout {
+    DeviceAllocation<int32_t> row_of, place_of;
+    DeviceAllocation<uint32_t> spans;
+
+    void allocate(size_t rows, size_t batch, size_t seq) {
+        row_of.allocate(batch * seq);
+        place_of.allocate(rows);
+        spans.allocate(batch * 2);
+    }
+    void upload(const SynapseCudaLayout &host, cudaStream_t stream) {
+        FAMILY_CUDA_CHECK(cudaMemcpyAsync(row_of.pointer, host.row_of, row_of.count * sizeof(int32_t), cudaMemcpyHostToDevice, stream));
+        FAMILY_CUDA_CHECK(cudaMemcpyAsync(place_of.pointer, host.place_of, place_of.count * sizeof(int32_t), cudaMemcpyHostToDevice, stream));
+        FAMILY_CUDA_CHECK(cudaMemcpyAsync(spans.pointer, host.spans, spans.count * sizeof(uint32_t), cudaMemcpyHostToDevice, stream));
+    }
+    static size_t bytes(size_t rows, size_t batch, size_t seq) { return (batch * seq + rows + batch * 2) * 4; }
+};
+
+// The result of each sequence: the average of its rows from spans[2 * i] up to
+// spans[2 * i + 1]. It is added up row by row, so the order never depends on the card.
+template <typename T>
+__global__ void pool_rows(const T *states, const uint32_t *spans, float *output, int batch, int hidden) {
+    int index = blockIdx.x * blockDim.x + threadIdx.x;
+    if (index >= batch * hidden) return;
+    int sequence = index / hidden, column = index % hidden;
+    uint32_t first = spans[sequence * 2], end = spans[sequence * 2 + 1];
+    float count = static_cast<float>(end - first), sum = 0.0f;
+    for (uint32_t row = first; row < end; ++row) sum += load_value(states, row * hidden + column) / count;
+    output[index] = sum;
+}
+
+inline std::string shape_key(int rows, int batch, int seq) {
+    return std::to_string(batch) + "x" + std::to_string(seq) + "/" + std::to_string(rows);
 }
 
 // Frees the longest unused plans until a new one of `bytes` may be built.

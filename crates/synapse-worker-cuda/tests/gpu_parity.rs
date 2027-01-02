@@ -1,7 +1,7 @@
 #![cfg(all(unix, feature = "cuda"))]
 use std::{
     collections::BTreeMap,
-    os::unix::net::UnixListener,
+    os::unix::net::{UnixListener, UnixStream},
     path::PathBuf,
     process::{Child, Command},
     time::{Duration, Instant},
@@ -17,6 +17,19 @@ impl Drop for Worker {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+/// As many sequences as the module sends in one request.
+const MAX_SEQUENCES: usize = 64;
+
+/// The worker's next answer, past the progress that it reports before.
+fn answer(stream: &mut UnixStream) -> WorkerResponse {
+    loop {
+        match read_json_frame(stream, DEFAULT_MAX_FRAME_BYTES).unwrap() {
+            WorkerResponse::Progress { .. } => {}
+            response => return response,
+        }
     }
 }
 
@@ -87,6 +100,8 @@ fn converted_cuda_packages_match_padded_goldens_and_ignore_request_pooling() {
         "qwen3-embedding-0.6b",
         "gte-reranker-modernbert-base",
         "qwen3-reranker-0.6b",
+        "bekko-embedding-a25m",
+        "mmbert-reranker-base",
     ] {
         let p = Profile::select(&format!("{slug}.owned-cuda"), None).unwrap();
         let package = root.join(slug);
@@ -106,30 +121,34 @@ fn converted_cuda_packages_match_padded_goldens_and_ignore_request_pooling() {
             DEFAULT_MAX_FRAME_BYTES,
         )
         .unwrap();
-        let response: WorkerResponse =
-            read_json_frame(&mut stream, DEFAULT_MAX_FRAME_BYTES).unwrap();
         let WorkerResponse::Loaded {
             model_ref, dims, ..
-        } = response
+        } = answer(&mut stream)
         else {
-            panic!("{slug} load: {response:?}")
+            panic!("{slug} didn't load")
         };
         let fixture = repo.join(format!(
             "bench/parity/fixtures/{slug}/{slug}.ref-v1.transformers-5.16.1.seed-0.json"
         ));
         let fixture: serde_json::Value =
             serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
-        let cases = &fixture["cases"].as_array().unwrap()[..3];
-        let lengths: Vec<_> = cases
+        let length = |case: &serde_json::Value| case["input_ids"].as_array().unwrap().len();
+        // In one batch, short texts stand beside long ones.
+        let cases: Vec<_> = fixture["cases"]
+            .as_array()
+            .unwrap()
             .iter()
-            .map(|c| c["input_ids"].as_array().unwrap().len())
+            .rev()
+            .filter(|case| length(case) <= 2048)
+            .take(MAX_SEQUENCES)
             .collect();
+        let lengths: Vec<_> = cases.iter().map(|case| length(case)).collect();
         assert!(
             lengths.iter().any(|n| *n != lengths[0]),
             "fixture must exercise padding"
         );
         let mut raw = Vec::new();
-        for case in cases {
+        for case in &cases {
             for id in case["input_ids"].as_array().unwrap() {
                 raw.extend_from_slice(&(id.as_i64().unwrap() as i32).to_le_bytes());
             }
@@ -163,8 +182,7 @@ fn converted_cuda_packages_match_padded_goldens_and_ignore_request_pooling() {
             };
             write_json_frame(&mut stream, &request, DEFAULT_MAX_FRAME_BYTES).unwrap();
             write_frame(&mut stream, &raw, DEFAULT_MAX_FRAME_BYTES).unwrap();
-            let response: WorkerResponse =
-                read_json_frame(&mut stream, DEFAULT_MAX_FRAME_BYTES).unwrap();
+            let response = answer(&mut stream);
             assert!(
                 matches!(
                     response,
@@ -186,12 +204,12 @@ fn converted_cuda_packages_match_padded_goldens_and_ignore_request_pooling() {
             } else {
                 baseline = Some(values.clone());
             }
+            let mut furthest = 0.0f32;
             for (row, case) in cases.iter().enumerate() {
                 if p.operation() == "rerank" {
-                    assert!(
-                        (values[row] - case["output"].as_f64().unwrap() as f32).abs() <= 0.02,
-                        "{slug} padded score row {row}"
-                    );
+                    let off = (values[row] - case["output"].as_f64().unwrap() as f32).abs();
+                    furthest = furthest.max(off);
+                    assert!(off <= 0.02, "{slug} score of row {row} is {off} off");
                 } else {
                     let actual = &values[row * dims..(row + 1) * dims];
                     let expected = case["output"].as_array().unwrap();
@@ -203,9 +221,11 @@ fn converted_cuda_packages_match_padded_goldens_and_ignore_request_pooling() {
                         .zip(expected)
                         .map(|(a, b)| a * b.as_f64().unwrap() as f32)
                         .sum::<f32>();
+                    furthest = furthest.max(1.0 - dot);
                     assert!(dot >= 0.999, "{slug} padded cosine row {row}: {dot}");
                 }
             }
+            println!("{slug}: {} texts, furthest {furthest:.1e}", cases.len());
         }
         write_json_frame(
             &mut stream,
@@ -216,7 +236,7 @@ fn converted_cuda_packages_match_padded_goldens_and_ignore_request_pooling() {
             DEFAULT_MAX_FRAME_BYTES,
         )
         .unwrap();
-        let _: WorkerResponse = read_json_frame(&mut stream, DEFAULT_MAX_FRAME_BYTES).unwrap();
+        answer(&mut stream);
     }
     write_json_frame(
         &mut stream,

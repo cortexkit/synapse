@@ -80,11 +80,6 @@ impl Profile {
             .as_str()
             .expect("manifest operation")
     }
-    pub fn pad_id(&self) -> u32 {
-        self.model["grammar"]["pad"]["id"]
-            .as_u64()
-            .expect("manifest pad") as u32
-    }
     pub fn params(&self) -> Value {
         self.model["architecture"]["params"].clone()
     }
