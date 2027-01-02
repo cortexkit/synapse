@@ -1,26 +1,13 @@
 use super::*;
 
+/// Serialize this straight to text. A JSON value holds f64, and an f32 widened to f64
+/// has about twice as many digits, which would double every reply for nothing.
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct EmbedVector {
     pub(crate) id: String,
-    #[serde(serialize_with = "short_numbers")]
     pub(crate) vector: Vec<f32>,
     pub(crate) content_sha256: String,
     pub(crate) submitted_sha256: String,
-}
-
-/// Writes each number with only the digits that tell its f32 from all others.
-/// JSON values hold f64, and an f32 widened to f64 has about twice as many
-/// digits, which would double every reply and every stored page for nothing.
-fn short_numbers<S: serde::Serializer>(vector: &[f32], serializer: S) -> Result<S::Ok, S::Error> {
-    use std::fmt::Write;
-
-    let mut digits = String::new();
-    serializer.collect_seq(vector.iter().map(|&number| {
-        digits.clear();
-        write!(digits, "{number}").expect("writing to a string");
-        digits.parse::<f64>().unwrap_or(f64::from(number))
-    }))
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -28,6 +15,9 @@ pub(crate) struct EmbedResponsePayload {
     pub(crate) vectors: Vec<EmbedVector>,
     pub(crate) real_token_counts: Vec<u32>,
     pub(crate) truncation_disclosures: Vec<TruncationDisclosure>,
+    /// Only in certification runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) observation: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -548,6 +538,7 @@ async fn embed_tokenized(
         vectors: response_vectors,
         real_token_counts: tokenized.real_token_counts,
         truncation_disclosures: tokenized.disclosures,
+        observation,
     };
     let envelope = ResponseEnvelope {
         fingerprint: model.fingerprint.clone(),
@@ -568,13 +559,11 @@ async fn embed_tokenized(
         total_tokens,
         started,
     );
-    let mut response = serde_json::to_value(envelope).expect("embed envelope should serialize");
-    attach_certify_observation(&mut response, observation);
-    // Building the reply value (row hashes, envelope, JSON value tree) and
-    // encoding it to bytes are timed separately: the second is pure codec cost.
+    // Building the reply (row hashes, envelope) and encoding it to bytes are timed
+    // separately: the second is pure codec cost.
     ane_lane_timing("reply_build", &model.model_id, Some(&job_id), reply_started);
     let encode_started = Instant::now();
-    let outcome = result_outcome(response);
+    let outcome = result_outcome(envelope);
     ane_lane_timing(
         "reply_encode",
         &model.model_id,

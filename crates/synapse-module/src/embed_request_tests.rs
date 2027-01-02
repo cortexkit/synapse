@@ -241,17 +241,16 @@ fn a_vector_is_written_short_and_reads_back_as_the_same_f32() {
         content_sha256: String::new(),
         submitted_sha256: String::new(),
     };
-    let direct = serde_json::to_string(&row).unwrap();
-    assert!(direct.contains("[0.021165038,-0.003040838,1.0,-0.0,"));
-    // A reply is built as a JSON value, a stored page as text. Both have to
-    // carry the same numbers.
-    for text in [direct, json!(row).to_string()] {
-        let reply = serde_json::from_str::<Value>(&text).unwrap();
-        let numbers = reply["vector"].as_array().unwrap();
-        assert_eq!(numbers.len(), vector.len());
-        for (number, sent) in numbers.iter().zip(&vector) {
-            let read = number.as_f64().unwrap() as f32;
-            assert_eq!(read.to_bits(), sent.to_bits(), "{number} for {sent:e}");
-        }
+    let HandlerOutcome::Response(reply) = result_outcome(&row) else {
+        panic!("a row serializes");
+    };
+    let text = String::from_utf8(reply).unwrap();
+    assert!(text.contains("[0.021165038,-0.003040838,1.0,-0.0,"));
+    let reply = serde_json::from_str::<Value>(&text).unwrap();
+    let numbers = reply["result"]["vector"].as_array().unwrap();
+    assert_eq!(numbers.len(), vector.len());
+    for (number, sent) in numbers.iter().zip(&vector) {
+        let read = number.as_f64().unwrap() as f32;
+        assert_eq!(read.to_bits(), sent.to_bits(), "{number} for {sent:e}");
     }
 }

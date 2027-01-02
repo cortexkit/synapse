@@ -48,8 +48,12 @@ pub(crate) fn error_payload(state: &ModuleState, error: WireOperationError) -> V
     })
 }
 
-pub(crate) fn result_outcome(result: Value) -> HandlerOutcome {
-    match serde_json::to_vec(&json!({ "result": result })) {
+pub(crate) fn result_outcome(result: impl Serialize) -> HandlerOutcome {
+    #[derive(Serialize)]
+    struct Reply<T> {
+        result: T,
+    }
+    match serde_json::to_vec(&Reply { result }) {
         Ok(body) => HandlerOutcome::Response(body),
         Err(error) => channel_error("encode_failed", error.to_string()),
     }
