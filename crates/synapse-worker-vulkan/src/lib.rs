@@ -139,6 +139,9 @@ fn shared_beginning(sequences: &[Vec<i32>]) -> usize {
     let [first, others @ ..] = sequences else {
         return 0;
     };
+    if others.is_empty() {
+        return 0;
+    }
     others
         .iter()
         .fold(first.len().saturating_sub(1), |shared, other| {
@@ -205,6 +208,7 @@ mod tests {
         assert_eq!(shared(&[&[1, 2, 3], &[1, 2, 3]]), 2);
         assert_eq!(shared(&[&[1, 2, 3], &[1]]), 0);
         assert_eq!(shared(&[&[7, 2], &[1, 2]]), 0);
+        assert_eq!(shared(&[&[1, 2, 3]]), 0);
     }
 
     #[test]
