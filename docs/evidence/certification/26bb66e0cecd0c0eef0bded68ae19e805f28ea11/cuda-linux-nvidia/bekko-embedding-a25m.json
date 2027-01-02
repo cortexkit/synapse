@@ -1,0 +1,87 @@
+{
+  "schema": 3,
+  "row_id": "cuda-linux-nvidia",
+  "source_commit": "26bb66e0cecd0c0eef0bded68ae19e805f28ea11",
+  "machine": {
+    "driver": "620.73.04",
+    "driver_api": 13050,
+    "gpu": {
+      "device_id": 9476,
+      "name": "NVIDIA GeForce RTX 3060",
+      "uuid_sha256": "d4ecb935246e9be8890e708884961d0a199d6644250fdd56f073d743995b93ae",
+      "vendor_id": 4318
+    },
+    "os": "Linux 6.8.0-163-generic #163-Ubuntu SMP PREEMPT_DYNAMIC Mon Dec  7 15:11:42 UTC 2026",
+    "system_product_name": "MZ32-001-A1"
+  },
+  "executed_artifacts": [
+    {
+      "role": "ck-synapse",
+      "file": "linux-x64/ck-synapse",
+      "sha256": "69952d40abf35333d442b48eebc70d63352f5fe29af31e70abdeab14684b75c1"
+    },
+    {
+      "role": "ck-synapse-worker-cuda",
+      "file": "linux-x64/ck-synapse-worker-cuda",
+      "sha256": "1c2a78082f3d4c26875f3d3319728236baa82c96ea636f017821118ad8b403b5"
+    },
+    {
+      "role": "cuda-runtime:libcublasLt.so.13",
+      "file": "linux-x64/libcublasLt.so.13",
+      "sha256": "ac76bbb85d74313bba0d71029c71389616205f4018c8ff31d57c38f6e61100bd"
+    },
+    {
+      "role": "cuda-runtime:libcublas.so.13",
+      "file": "linux-x64/libcublas.so.13",
+      "sha256": "5589b43e2aae4790ccb2abd22733eae0b6d4fe9503dcc4dbfe219fd857ddac41"
+    }
+  ],
+  "model": "bekko-embedding-a25m",
+  "operation": "embed",
+  "profile_id": "bekko-embedding-a25m.owned-cuda",
+  "fingerprint": "56b878feebe43c882885225d21b61597511f5da275d36146ac4cc64e6de25bda",
+  "parity": {
+    "model": "bekko-embedding-a25m",
+    "operation": "embed",
+    "profile_id": "bekko-embedding-a25m.owned-cuda",
+    "fingerprint": "56b878feebe43c882885225d21b61597511f5da275d36146ac4cc64e6de25bda",
+    "fixture_set_id": "bekko-embedding-a25m.ref-v1.transformers-5.16.1.seed-0",
+    "completed_fixtures": 21,
+    "expected_fixtures": 21,
+    "tolerance_class": "fp16",
+    "metrics": {
+      "max_absolute_error": null,
+      "max_norm_error": 4.563016531289321e-8,
+      "min_cosine": 0.9999987234095278,
+      "pools": {}
+    },
+    "gates": {
+      "complete": true,
+      "cosine": true,
+      "coverage": true,
+      "coverage_8192": true,
+      "dimension": true,
+      "finite": true,
+      "ranking": true,
+      "score": true,
+      "semantics": true,
+      "unit_norm": true
+    },
+    "failures": []
+  },
+  "admission": {
+    "tokens_8192": {
+      "outcome": "processed",
+      "truncated": false,
+      "diverted": false,
+      "worker_requests": 1
+    },
+    "tokens_8193": {
+      "outcome": "sequence_too_long",
+      "truncated": false,
+      "diverted": false,
+      "worker_requests": 0
+    }
+  },
+  "status": "passed"
+}

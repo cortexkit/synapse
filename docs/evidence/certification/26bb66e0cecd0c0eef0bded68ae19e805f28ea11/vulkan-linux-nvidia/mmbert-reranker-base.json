@@ -1,0 +1,93 @@
+{
+  "schema": 3,
+  "row_id": "vulkan-linux-nvidia",
+  "source_commit": "26bb66e0cecd0c0eef0bded68ae19e805f28ea11",
+  "machine": {
+    "driver": "NVIDIA 620.73.04",
+    "gpu": {
+      "device_id": "0x2504",
+      "name": "NVIDIA GeForce RTX 3060",
+      "uuid_sha256": "c0a0434d1c70ae9fe2a4d2e2bbb3e0ac6b89979f89df22f6641444e9e7d4cba4",
+      "vendor_id": "0x10de"
+    },
+    "os": "Linux 6.8.0-163-generic #163-Ubuntu SMP PREEMPT_DYNAMIC Mon Dec  7 15:11:42 UTC 2026",
+    "system_product_name": "MZ32-001-A1"
+  },
+  "executed_artifacts": [
+    {
+      "role": "ck-synapse",
+      "file": "linux-x64/ck-synapse",
+      "sha256": "69952d40abf35333d442b48eebc70d63352f5fe29af31e70abdeab14684b75c1"
+    },
+    {
+      "role": "ck-synapse-worker-vulkan",
+      "file": "linux-x64/ck-synapse-worker-vulkan",
+      "sha256": "9bd1ed4191546edc6b267605c3315e901cdfc1f1cac0b0fcd885128aa5211f6c"
+    }
+  ],
+  "model": "mmbert-reranker-base",
+  "operation": "rerank",
+  "profile_id": "mmbert-reranker-base.owned-vulkan",
+  "fingerprint": "0921aa306aad52fca0c1703babc8b5488add7beed8ee3476a9c7908b71cf87e1",
+  "parity": {
+    "model": "mmbert-reranker-base",
+    "operation": "rerank",
+    "profile_id": "mmbert-reranker-base.owned-vulkan",
+    "fingerprint": "0921aa306aad52fca0c1703babc8b5488add7beed8ee3476a9c7908b71cf87e1",
+    "fixture_set_id": "mmbert-reranker-base.ref-v1.transformers-5.16.1.seed-0",
+    "completed_fixtures": 129,
+    "expected_fixtures": 129,
+    "tolerance_class": "fp16",
+    "metrics": {
+      "max_absolute_error": 0.0018416047096252441,
+      "max_norm_error": null,
+      "min_cosine": null,
+      "pools": {
+        "pool-10": {
+          "backend_ties": 0,
+          "concordant": 22,
+          "discordant": 0,
+          "passed": true,
+          "tau": 1.0,
+          "top10": true
+        },
+        "pool-100": {
+          "backend_ties": 0,
+          "concordant": 2124,
+          "discordant": 0,
+          "passed": true,
+          "tau": 1.0,
+          "top10": true
+        }
+      }
+    },
+    "gates": {
+      "complete": true,
+      "cosine": true,
+      "coverage": true,
+      "coverage_8192": true,
+      "dimension": true,
+      "finite": true,
+      "ranking": true,
+      "score": true,
+      "semantics": true,
+      "unit_norm": true
+    },
+    "failures": []
+  },
+  "admission": {
+    "tokens_8192": {
+      "outcome": "processed",
+      "truncated": false,
+      "diverted": false,
+      "worker_requests": 1
+    },
+    "tokens_8193": {
+      "outcome": "sequence_too_long",
+      "truncated": false,
+      "diverted": false,
+      "worker_requests": 0
+    }
+  },
+  "status": "passed"
+}
