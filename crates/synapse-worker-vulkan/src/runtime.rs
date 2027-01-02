@@ -13,7 +13,7 @@ use std::{
 use anyhow::{anyhow, ensure, Context, Result};
 use ash::{vk, Entry};
 use synapse_parity::{
-    manifest::{Family, Model, Pooling, Profile},
+    manifest::{Architecture, Family, Model, Pooling, Profile},
     vulkan::{arena_bytes, buffer_plan, Buffer as PlannedBuffer, FLOOR_SEQUENCES},
 };
 
@@ -22,7 +22,7 @@ use crate::{
     driver_failure::{first_with_room, QueueWaitFailed},
     speech_batch_policy::{SpeechBatchPolicy, SPEECH_BATCH_CAPACITY},
     staging::{fill_words, padded},
-    Padded, SHADERS,
+    Pass, SHADERS,
 };
 
 #[cfg(test)]
@@ -1404,6 +1404,16 @@ fn attention_lanes(dim: u32) -> u32 {
     dim.div_ceil(32).next_power_of_two().max(2)
 }
 
+fn head_dimension(arch: &Architecture) -> Result<u32> {
+    let dim = if arch.family == Family::Modernbert {
+        arch.int("hidden_size")? / arch.int("num_attention_heads")?
+    } else {
+        arch.int("head_dim")?
+    };
+    ensure!(dim <= 256, "unsupported head dimension");
+    Ok(dim as u32)
+}
+
 #[derive(Clone, Copy, Default)]
 struct Params {
     op: u32,
@@ -1654,13 +1664,24 @@ impl Engine {
             longest <= self.profile.vulkan_sub_batch_max_tokens.unwrap() as usize,
             "sequence_too_long"
         );
-        let pad_id = self.model.grammar()?.pad.id as i32;
+        ensure!(!sequences.iter().any(Vec::is_empty), "invalid_tokens");
+        let arch = &self.model.architecture;
+        // Without looking ahead, tokens that all sequences begin with come out the
+        // same in each. The result is the last token, which is never one of them.
+        let shared = if arch.family == Family::Qwen3
+            && matches!(self.model.grammar()?.pooling, Pooling::LastNonPad)
+        {
+            crate::shared_beginning(sequences)
+        } else {
+            0
+        };
+        let queries = 64 / attention_lanes(head_dimension(arch)?);
         let dimension = self.model.output()?.dimension as usize;
         let mut result = vec![0.0; sequences.len() * dimension];
-        for group in crate::inference_groups(sequences) {
-            let rows: Vec<_> = group.iter().map(|&i| sequences[i].clone()).collect();
-            let padded = crate::pad(&rows, pad_id).map_err(anyhow::Error::msg)?;
-            let values = self.forward(&padded, progress)?;
+        for group in crate::inference_groups(sequences, shared) {
+            let members: Vec<_> = group.iter().map(|&i| sequences[i].as_slice()).collect();
+            let pass = crate::lay_out(&members, shared, queries as usize);
+            let values = self.forward(&pass, members.len() as u32, progress)?;
             for (&index, row) in group.iter().zip(values.chunks_exact(dimension)) {
                 result[index * dimension..][..dimension].copy_from_slice(row);
             }
@@ -1671,7 +1692,8 @@ impl Engine {
 
     fn forward(
         &self,
-        padded: &Padded,
+        pass: &Pass,
+        batch: u32,
         progress: &mut impl FnMut() -> Result<()>,
     ) -> Result<Vec<f32>> {
         let arch = &self.model.architecture;
@@ -1684,28 +1706,21 @@ impl Engine {
         } else {
             arch.int("num_key_value_heads")? as u32
         };
-        let dim = if modern {
-            h / heads
-        } else {
-            arch.int("head_dim")? as u32
-        };
-        ensure!(dim <= 256, "unsupported head dimension");
+        let dim = head_dimension(arch)?;
         let q_width = heads * dim;
         let kv_width = kv_heads * dim;
-        let seq = padded.width as u32;
-        let batch = padded.lengths.len() as u32;
-        let rows = seq * batch;
+        let rows = pass.ids.len() as u32;
         let eps = crate::norm_epsilon(&self.model)?;
         let vocab = arch.int("vocab_size")? as i32;
         ensure!(
-            padded.ids.iter().all(|id| *id >= 0 && *id < vocab),
+            pass.ids.iter().all(|id| *id >= 0 && *id < vocab),
             "invalid_tokens"
         );
         // A text that failed midway may have left steps behind.
         self.queue.take();
         self.arena.transfer(
             "activation:token_ids",
-            &mut padded
+            &mut pass
                 .ids
                 .iter()
                 .flat_map(|i| i.to_le_bytes())
@@ -1714,8 +1729,8 @@ impl Engine {
         )?;
         self.arena.transfer(
             "activation:positions",
-            &mut padded
-                .mask
+            &mut pass
+                .places
                 .iter()
                 .flat_map(|i| i.to_le_bytes())
                 .collect::<Vec<_>>(),
@@ -1849,7 +1864,6 @@ impl Engine {
                     op: 5,
                     rows,
                     cols: q_width,
-                    seq,
                     dim,
                     stride,
                     theta,
@@ -1875,7 +1889,6 @@ impl Engine {
                     op: 5,
                     rows,
                     cols: kv_width,
-                    seq,
                     dim,
                     stride: if modern { 3 * h } else { kv_width },
                     offset: if modern { h } else { 0 },
@@ -1908,17 +1921,21 @@ impl Engine {
                 "attention reads four values at a time"
             );
             let lanes = attention_lanes(dim);
-            let workgroups = batch * heads * seq.div_ceil(64 / lanes);
+            let workgroups = heads * pass.tiles as u32;
+            // The kernel takes the number of tiles from its workgroups, and only the
+            // first dimension of a dispatch always has room for this many.
+            ensure!(workgroups <= 65_535, "too many attention tiles");
             self.run(
                 Params {
                     op: ATTENTION_OP,
                     rows,
+                    cols: pass.shared as u32,
                     inner: lanes,
-                    seq,
+                    seq: pass.longest as u32,
                     heads,
                     kv_heads,
                     dim,
-                    flags: u32::from(!modern),
+                    flags: u32::from(!modern) | (u32::from(pass.table != 0) << 1),
                     stride: if modern { 3 * h } else { kv_width },
                     offset: if modern { 2 * h } else { 0 },
                     window: if modern && !global {
@@ -2080,8 +2097,9 @@ impl Engine {
                 op: 7,
                 rows: batch,
                 cols: h,
-                seq,
+                seq: rows,
                 flags: pooling,
+                offset: pass.table as u32,
                 ..Default::default()
             },
             "activation:normed",

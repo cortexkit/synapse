@@ -62,66 +62,120 @@ pub fn enumerate() -> Result<Vec<admission::Adapter>, String> {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct Padded {
-    pub ids: Vec<i32>,
-    pub mask: Vec<i32>,
-    pub lengths: Vec<usize>,
-    pub width: usize,
+/// The tokens of one forward pass, as rows one behind the other without padding.
+#[cfg(any(feature = "vulkan", test))]
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Pass {
+    ids: Vec<i32>,
+    /// What the kernels must know about the rows, in one buffer: for each row its
+    /// position in the sequence and, from bit 13 on, the length of the sequence.
+    /// If several sequences share the pass, the first row of each attention tile
+    /// and then the first and the last row (exclusive) of each sequence follow.
+    places: Vec<i32>,
+    /// How many tokens at the beginning stand there once for all sequences.
+    shared: usize,
+    tiles: usize,
+    /// Where the rows of the sequences stand in `places`, 0 for a single sequence.
+    table: usize,
+    longest: usize,
 }
 
-fn padding_width(sequences: &[Vec<i32>]) -> Result<usize, String> {
-    let width = sequences.iter().map(Vec::len).max().unwrap_or(0);
-    if width > 8192 {
-        return Err("sequence_too_long".into());
+/// Lay out `sequences`, which all begin with the same `shared` tokens, with
+/// `queries` rows to an attention tile.
+///
+/// A causal model gives equal beginnings equal results, so these tokens are
+/// calculated only once.
+#[cfg(any(feature = "vulkan", test))]
+fn lay_out(sequences: &[&[i32]], shared: usize, queries: usize) -> Pass {
+    let longest = sequences.iter().map(|s| s.len()).max().unwrap_or(0);
+    let mut pass = Pass {
+        longest,
+        ..Pass::default()
+    };
+    if let &[alone] = sequences {
+        pass.ids.extend_from_slice(alone);
+        pass.places.extend((0..longest).map(|k| place(k, longest)));
+        pass.tiles = longest.div_ceil(queries);
+        return pass;
     }
-    if width == 0 || sequences.iter().any(Vec::is_empty) {
-        return Err("invalid_tokens".into());
+    pass.shared = shared;
+    let mut tiles = Vec::new();
+    let mut ends = Vec::new();
+    let beginning = (shared > 0).then(|| &sequences[0][..shared]);
+    for (from, sequence) in beginning
+        .map(|tokens| (0, tokens))
+        .into_iter()
+        .chain(sequences.iter().map(|&tokens| (shared, tokens)))
+    {
+        let first = pass.ids.len();
+        pass.ids.extend_from_slice(&sequence[from..]);
+        pass.places
+            .extend((from..sequence.len()).map(|k| place(k, sequence.len())));
+        tiles.extend(
+            (first..pass.ids.len())
+                .step_by(queries)
+                .map(|row| row as i32),
+        );
+        ends.extend([first as i32, pass.ids.len() as i32]);
     }
-    Ok(width)
+    if shared > 0 {
+        ends.drain(..2);
+    }
+    pass.tiles = tiles.len();
+    pass.table = pass.ids.len() + tiles.len();
+    pass.places.extend(tiles);
+    pass.places.extend(ends);
+    pass
 }
 
-pub fn pad(sequences: &[Vec<i32>], pad_id: i32) -> Result<Padded, String> {
-    let width = padding_width(sequences)?;
-    let mut ids = Vec::new();
-    let mut mask = Vec::new();
-    for sequence in sequences {
-        ids.extend_from_slice(sequence);
-        ids.resize(ids.len() + width - sequence.len(), pad_id);
-        mask.extend(std::iter::repeat_n(1, sequence.len()));
-        mask.resize(mask.len() + width - sequence.len(), 0);
-    }
-    Ok(Padded {
-        ids,
-        mask,
-        lengths: sequences.iter().map(Vec::len).collect(),
-        width,
-    })
+#[cfg(any(feature = "vulkan", test))]
+fn place(position: usize, length: usize) -> i32 {
+    (position | length << 13) as i32
 }
 
-/// The most tokens, padding included, that share the steps of one forward pass.
+/// How many tokens all sequences begin with, leaving each at least one of its own.
+#[cfg(any(feature = "vulkan", test))]
+fn shared_beginning(sequences: &[Vec<i32>]) -> usize {
+    let [first, others @ ..] = sequences else {
+        return 0;
+    };
+    others
+        .iter()
+        .fold(first.len().saturating_sub(1), |shared, other| {
+            let equal = first.iter().zip(other).take_while(|(a, b)| a == b).count();
+            shared.min(equal).min(other.len().saturating_sub(1))
+        })
+}
+
+/// The most tokens that share the steps of one forward pass.
 #[cfg(any(feature = "vulkan", test))]
 const GROUP_TOKENS: usize = 2048;
 
-/// Which sequences run together, as positions in `sequences`.
+/// Which sequences run together, as positions in `sequences`, which all begin with
+/// the same `shared` tokens.
 ///
 /// Every step takes a minimum time, however few rows it has, and a card is only
-/// busy with a few thousand. So short sequences share a pass, padded to the longest
-/// of them; longer ones run alone. Padding doesn't change the bits of a result.
+/// busy with a few thousand. So short sequences share a pass; longer ones run alone.
+/// Who else is in the pass doesn't change the bits of a result.
 #[cfg(any(feature = "vulkan", test))]
-fn inference_groups(sequences: &[Vec<i32>]) -> Vec<Vec<usize>> {
+fn inference_groups(sequences: &[Vec<i32>], shared: usize) -> Vec<Vec<usize>> {
     let mut order: Vec<_> = (0..sequences.len()).collect();
     order.sort_by_key(|&index| std::cmp::Reverse(sequences[index].len()));
-    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
     for index in order {
-        match groups.last_mut() {
-            Some(group) if (group.len() + 1) * sequences[group[0]].len() <= GROUP_TOKENS => {
+        let length = sequences[index].len();
+        match groups
+            .iter_mut()
+            .find(|(rows, _)| rows + length - shared <= GROUP_TOKENS)
+        {
+            Some((rows, group)) => {
+                *rows += length - shared;
                 group.push(index);
             }
-            _ => groups.push(vec![index]),
+            None => groups.push((length, vec![index])),
         }
     }
-    groups
+    groups.into_iter().map(|(_, group)| group).collect()
 }
 
 #[cfg(test)]
@@ -133,9 +187,44 @@ mod tests {
     fn short_sequences_share_a_pass_and_long_ones_run_alone() {
         let sequences = [7, 4_000, 800, 1_200, 900, 10, 400].map(|length| vec![1; length]);
         assert_eq!(
-            inference_groups(&sequences),
-            [vec![1], vec![3], vec![4, 2], vec![6, 5, 0]]
+            inference_groups(&sequences, 0),
+            [vec![1], vec![3, 2, 5, 0], vec![4, 6]]
         );
+        // Three times 800 tokens fit if 200 of them are the same.
+        let sequences = [800, 800, 800].map(|length| vec![1; length]);
+        assert_eq!(inference_groups(&sequences, 200), [vec![0, 1, 2]]);
+        assert_eq!(inference_groups(&sequences, 0), [vec![0, 1], vec![2]]);
+    }
+
+    #[test]
+    fn a_shared_beginning_leaves_each_sequence_a_token() {
+        let shared = |sequences: &[&[i32]]| {
+            shared_beginning(&sequences.iter().map(|s| s.to_vec()).collect::<Vec<_>>())
+        };
+        assert_eq!(shared(&[&[1, 2, 3, 4], &[1, 2, 5]]), 2);
+        assert_eq!(shared(&[&[1, 2, 3], &[1, 2, 3]]), 2);
+        assert_eq!(shared(&[&[1, 2, 3], &[1]]), 0);
+        assert_eq!(shared(&[&[7, 2], &[1, 2]]), 0);
+    }
+
+    #[test]
+    fn a_pass_holds_the_shared_beginning_once_and_no_padding() {
+        let pass = lay_out(&[&[5, 6, 1, 2, 3], &[5, 6, 4]], 2, 2);
+        assert_eq!(pass.ids, [5, 6, 1, 2, 3, 4]);
+        let places = [(0, 2), (1, 2), (2, 5), (3, 5), (4, 5), (2, 3)].map(|(k, n)| place(k, n));
+        assert_eq!(pass.places[..6], places);
+        // Tiles begin at each sequence, so that a tile never holds two of them.
+        assert_eq!(pass.places[6..10], [0, 2, 4, 5]);
+        assert_eq!((pass.tiles, pass.table), (4, 10));
+        assert_eq!(pass.places[10..], [2, 5, 5, 6]);
+
+        // The longest sequence fills the buffer, so it has no tables behind it.
+        let alone = lay_out(&[&vec![1; 8192]], 0, 16);
+        assert_eq!(
+            (alone.places.len(), alone.tiles, alone.table),
+            (8192, 512, 0)
+        );
+        assert_eq!(alone.places[8191], place(8191, 8192));
     }
 
     #[test]
@@ -189,33 +278,6 @@ mod tests {
             assert!(
                 norm_epsilon(&missing).is_err(),
                 "{slug} must not supply an engine default"
-            );
-        }
-    }
-
-    #[test]
-    fn batch_longest_padding_golden() {
-        #[derive(serde::Deserialize)]
-        struct Golden {
-            sequences: Vec<Vec<i32>>,
-            pad_id: i32,
-            ids: Vec<i32>,
-            mask: Vec<i32>,
-            lengths: Vec<usize>,
-            width: usize,
-        }
-        let fixtures: Vec<Golden> =
-            serde_json::from_str(include_str!("../tests/fixtures/padded-vulkan.json")).unwrap();
-        for golden in fixtures {
-            let padded = pad(&golden.sequences, golden.pad_id).unwrap();
-            assert_eq!(
-                padded,
-                Padded {
-                    ids: golden.ids,
-                    mask: golden.mask,
-                    lengths: golden.lengths,
-                    width: golden.width
-                }
             );
         }
     }

@@ -7,7 +7,11 @@ layout(set=0,binding=1,std430) readonly buffer Weight { float16_t w[]; };
 layout(set=0,binding=2,std430) writeonly buffer Output { float y[]; };
 layout(set=0,binding=3,std430) readonly buffer Other { float z[]; };
 layout(set=0,binding=4,std430) readonly buffer Ids { int ids[]; };
-layout(set=0,binding=5,std430) readonly buffer Mask { int mask[]; };
+// The rows of all sequences stand one behind the other. For each row: its position
+// in the sequence, and the length of the sequence above the first 13 bits. Behind
+// them, if there are several sequences, the first row of each attention tile and
+// then the first and the last row (exclusive) of each sequence.
+layout(set=0,binding=5,std430) readonly buffer Places { int places[]; };
 layout(set=0,binding=6,std430) readonly buffer Values { float v[]; };
 layout(push_constant) uniform Params {
     uint op; uint rows; uint cols; uint inner;
@@ -113,6 +117,8 @@ void main() {
 // The head is zero-padded to `p.inner`*32 channels; padding adds zeros only.
 // Queries, keys and values are read four at a time, so the width of a head and
 // the places where values begin have to be multiples of four.
+// The first p.cols positions are the same in every sequence and stand there once,
+// in the first rows. So a key below p.cols is read from there.
 layout(set=0,binding=0,std430) readonly buffer QueryVectors { vec4 x4[]; };
 layout(set=0,binding=3,std430) readonly buffer KeyVectors { vec4 z4[]; };
 layout(set=0,binding=6,std430) readonly buffer ValueVectors { vec4 v4[]; };
@@ -128,15 +134,16 @@ void main() {
     uint t=gl_LocalInvocationID.x;
     uint lanes=p.inner, width=lanes*8;     // threads per query; padded head width in vec4
     uint queries=64/lanes, keys=512/width; // query positions per workgroup; keys per tile
-    uint tiles=(p.seq+queries-1)/queries;
-    uint group=gl_WorkGroupID.y*gl_NumWorkGroups.x+gl_WorkGroupID.x;
-    if(group>=(p.rows/p.seq)*p.heads*tiles) return; // uniform across the workgroup
-    uint tile=group%tiles, head=(group/tiles)%p.heads, batch=group/tiles/p.heads;
+    uint tiles=gl_NumWorkGroups.x/p.heads;
+    uint tile=gl_WorkGroupID.x%tiles, head=gl_WorkGroupID.x/tiles;
     uint kh=head/(p.heads/p.kv_heads);
     uint lane=t%lanes, query=t/lanes;
-    uint first=tile*queries, pos=first+query, last=min(first+queries,p.seq)-1;
-    bool live=pos<p.seq;
-    uint qbase=(batch*p.seq+min(pos,p.seq-1))*p.heads*p.dim+head*p.dim;
+    uint row=((p.flags&2)!=0)?places[p.rows+tile]:tile*queries;
+    uint first=places[row]&8191, length=places[row]>>13;
+    uint base=row-first; // the row of key k is base+k, or k if all sequences share it
+    uint pos=first+query, last=min(first+queries,length)-1;
+    bool live=pos<length;
+    uint qbase=(base+min(pos,length-1))*p.heads*p.dim+head*p.dim;
     bool causal=(p.flags&1)!=0;
     vec4 q[8], acc[8];
     [[unroll]] for(uint j=0;j<8;j++) {
@@ -144,7 +151,7 @@ void main() {
         q[j]=(live && d<p.dim)?x4[(qbase+d)/4]:vec4(0.0); acc[j]=vec4(0.0);
     }
     // Key range any query of this tile can see; per-query limits are applied below.
-    uint lo=0, hi=p.seq;
+    uint lo=0, hi=length;
     if(causal) hi=last+1;
     if(p.window!=0) { lo=(first>p.window)?first-p.window:0; hi=min(hi,last+p.window+1); }
     float scale=inversesqrt(float(p.dim));
@@ -155,7 +162,7 @@ void main() {
             uint key=start+e/width, d=(e%width)*4;
             vec4 kv=vec4(0.0), vv=vec4(0.0);
             if(key<hi && d<p.dim) {
-                uint kr=batch*p.seq+key, place=kh*p.dim+d;
+                uint kr=(key<p.cols)?key:base+key, place=kh*p.dim+d;
                 kv=z4[(kr*p.kv_heads*p.dim+place)/4];
                 vv=v4[(kr*p.stride+p.offset+place)/4];
             }
@@ -182,7 +189,7 @@ void main() {
         float next=maximum;
         for(uint k=0;k<count;k++) {
             uint key=start+k;
-            if(!live || mask[batch*p.seq+key]==0 || (causal && key>pos)) continue;
+            if(!live || (causal && key>pos)) continue;
             if(p.window!=0 && abs(int(key)-int(pos))>int(p.window)) continue;
             next=max(next,key_score(k,query,lanes,scale));
         }
@@ -191,7 +198,7 @@ void main() {
         [[unroll]] for(uint j=0;j<8;j++) acc[j]*=correction;
         for(uint k=0;k<count;k++) {
             uint key=start+k;
-            if(!live || mask[batch*p.seq+key]==0 || (causal && key>pos)) continue;
+            if(!live || (causal && key>pos)) continue;
             if(p.window!=0 && abs(int(key)-int(pos))>int(p.window)) continue;
             float probability=exp(key_score(k,query,lanes,scale)-next);
             denominator+=probability;
@@ -254,21 +261,18 @@ void main() {
         if(i>=p.rows*p.cols) return;
         uint row=i/p.cols, channel=i%p.cols, d=channel%p.dim;
         uint mate=(d<p.dim/2)?channel+p.dim/2:channel-p.dim/2;
-        float angle=float(row%p.seq)*pow(p.theta,-float(d%(p.dim/2))*2.0/float(p.dim));
+        float angle=float(places[row]&8191)*pow(p.theta,-float(d%(p.dim/2))*2.0/float(p.dim));
         y[i]=x[row*p.stride+p.offset+channel]*cos(angle)
             +x[row*p.stride+p.offset+mate]*sin(angle)*((d<p.dim/2)?-1.0:1.0);
     } else if(p.op==7) { // manifest-defined pooling
         if(i>=p.rows*p.cols) return;
         uint batch=i/p.cols, channel=i%p.cols;
-        float a=0.0; uint count=0;
-        for(uint k=0;k<p.seq;k++) {
-            if(mask[batch*p.seq+k]==0) continue;
-            if(p.flags==0) { if(k==0) a=x[(batch*p.seq+k)*p.cols+channel]; }
-            else if(p.flags==1) a+=x[(batch*p.seq+k)*p.cols+channel];
-            else a=x[(batch*p.seq+k)*p.cols+channel];
-            count++;
-        }
-        y[i]=(p.flags==1)?a/float(count):a;
+        uint from=(p.offset==0)?0:places[p.offset+2*batch], to=(p.offset==0)?p.seq:places[p.offset+2*batch+1];
+        float a=0.0;
+        if(p.flags==0) a=x[from*p.cols+channel];
+        else if(p.flags==1) for(uint row=from;row<to;row++) a+=x[row*p.cols+channel];
+        else a=x[(to-1)*p.cols+channel];
+        y[i]=(p.flags==1)?a/float(to-from):a;
     } else if(p.op==8) { // dense-head activation
         if(i<p.rows*p.cols) y[i]=gelu(x[i]);
     } else if(p.op==9) { // sigmoid, or yes/no-only softmax
