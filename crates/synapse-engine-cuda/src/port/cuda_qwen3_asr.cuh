@@ -8,6 +8,7 @@ struct Model {
     Gpu gpu;
     AudioWeights audio;
     DecodeWeights text;
+    std::unique_ptr<KeptRows> kept;
 };
 
 struct Request {
@@ -27,8 +28,12 @@ thread_local std::string error;
 template <class F>
 int checked(F f) {
     try { f(); return 0; }
-    catch (const std::exception &e) { error = e.what(); return 1; }
-    catch (...) { error = "unknown CUDA ASR error"; return 1; }
+    catch (const std::exception &e) { error = e.what(); }
+    catch (...) { error = "unknown CUDA ASR error"; }
+    // CUDA would report the same error again at the next `finish`, and a request can
+    // go on without what failed here.
+    cudaGetLastError();
+    return 1;
 }
 } // namespace synapse_cuda_asr
 
@@ -118,6 +123,34 @@ int synapse_cuda_asr_encoder_finish(synapse_cuda_asr::Request *r, float *observe
         r->encoder.reset();
         CountAllocations account(r->model.meter);
         r->decoder.reset(new Decoder(r->prompt, r->capacity));
+    });
+}
+
+// Keeps the rows decoded so far for a later request, in place of those kept before.
+int synapse_cuda_asr_keep(synapse_cuda_asr::Request *r) {
+    using namespace synapse_cuda_asr;
+    return checked([&] {
+        Model &m = r->model;
+        m.gpu.bind();
+        m.kept.reset();
+        CountAllocations account(m.meter);
+        std::unique_ptr<KeptRows> kept(new KeptRows(r->decoder->position));
+        r->decoder->keep(m.gpu, *kept);
+        m.kept = std::move(kept);
+    });
+}
+
+int synapse_cuda_asr_begin_with_kept(synapse_cuda_asr::Request *r) {
+    return synapse_cuda_asr::checked([&] {
+        r->model.gpu.bind();
+        r->decoder->begin_with(r->model.gpu, *r->model.kept);
+    });
+}
+
+int synapse_cuda_asr_forget(synapse_cuda_asr::Model *m) {
+    return synapse_cuda_asr::checked([&] {
+        m->gpu.bind();
+        m->kept.reset();
     });
 }
 

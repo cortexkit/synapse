@@ -53,6 +53,15 @@ fn qwen3_asr_kv_capacity_crosses_legacy_text_buckets() {
 }
 
 #[test]
+fn qwen3_asr_keeps_a_list_of_names_but_no_bare_prompt() {
+    let mut r = request(&[], &[]);
+    for (start, kept) in [(9, 0), (31, 0), (32, 32), (379, 379)] {
+        r.span = start..start + 14;
+        assert_eq!(names(&r), kept);
+    }
+}
+
+#[test]
 fn qwen3_asr_forced_trace_follows_teacher_after_a_predicted_stop() {
     let mut r = request(&[], &[]);
     r.forced_ids = Some(&[17, 18]);

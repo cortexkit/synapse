@@ -113,6 +113,17 @@ impl AsrRequest<'_> {
     }
 }
 
+/// How many tokens before the sound are worth keeping for the next recording. A
+/// prompt without names has 9, and it must not take the place of a kept list.
+#[cfg(any(test, all(feature = "cuda", not(target_os = "macos"))))]
+fn names(request: &AsrRequest<'_>) -> usize {
+    const WORTH_KEEPING: usize = 32;
+    match request.span.start {
+        before if before < WORTH_KEEPING => 0,
+        before => before,
+    }
+}
+
 #[cfg(any(test, all(feature = "cuda", not(target_os = "macos"))))]
 fn generate(
     request: &AsrRequest<'_>,

@@ -164,6 +164,7 @@ fn qwen3_asr_hardware_matches_every_selected_teacher_and_encoder_frame() {
         selection.is_some(),
         profile.tau
     );
+    let mut kept = Vec::new();
     for (i, id) in ids.iter().enumerate() {
         let name = format!("{id}.json");
         let reference: Reference =
@@ -176,7 +177,7 @@ fn qwen3_asr_hardware_matches_every_selected_teacher_and_encoder_frame() {
         let mel = floats(&tensors, &reference.mel);
         let want_encoder = floats(&tensors, &reference.encoder);
         let forced_ids = &teacher.generated_ids[..teacher.generated_ids.len() - 1];
-        let request = AsrRequest {
+        let request = || AsrRequest {
             mel: &mel,
             mel_frames: reference.mel_frames,
             valid_mel_frames: reference.valid_mel_frames,
@@ -190,7 +191,7 @@ fn qwen3_asr_hardware_matches_every_selected_teacher_and_encoder_frame() {
         let mut ticks = 0;
         let mut last_tick = Instant::now();
         let output = engine
-            .transcribe_with_progress(request, &mut || {
+            .transcribe_with_progress(request(), &mut || {
                 let gap = last_tick.elapsed();
                 anyhow::ensure!(
                     gap < Duration::from_secs(120),
@@ -201,15 +202,38 @@ fn qwen3_asr_hardware_matches_every_selected_teacher_and_encoder_frame() {
                 Ok(())
             })
             .unwrap_or_else(|err| panic!("{id}: {err:#}"));
+        // A list of names goes through by itself, unless it is still there from the
+        // case before.
+        let names = Some(teacher.span.start).filter(|&n| n >= 32).unwrap_or(0);
+        let list = &teacher.prompt_ids[..names];
+        let blocks = if list == kept {
+            0
+        } else {
+            names.div_ceil(PREFILL_CHUNK)
+        };
         assert_eq!(
             ticks,
             reference.valid_mel_frames.div_ceil(800)
                 + 24
-                + teacher.prompt_ids.len().div_ceil(PREFILL_CHUNK)
+                + blocks
+                + (teacher.prompt_ids.len() - names).div_ceil(PREFILL_CHUNK)
                 + teacher.generated_ids.len() / 16,
             "{id}"
         );
         let obs = output.observation.unwrap();
+        if names > 0 {
+            kept = list.to_vec();
+            let again = engine
+                .transcribe_with_progress(request(), &mut || Ok(()))
+                .unwrap_or_else(|err| panic!("{id} with kept names: {err:#}"));
+            assert_eq!(again.generated_ids, output.generated_ids, "{id}");
+            let bits = |margins: &[f32]| margins.iter().map(|m| m.to_bits()).collect::<Vec<_>>();
+            assert_eq!(
+                bits(&again.observation.unwrap().top_two_margins),
+                bits(&obs.top_two_margins),
+                "{id}: kept names changed a result"
+            );
+        }
         assert_eq!(
             obs.encoder_output.len(),
             teacher.span.len * ENCODER_WIDTH,

@@ -56,6 +56,9 @@ unsafe extern "C" {
     fn synapse_cuda_asr_conv(job: *mut c_void, mel: *const f32, start: i32, count: i32) -> i32;
     fn synapse_cuda_asr_encoder_layer(job: *mut c_void, layer: i32) -> i32;
     fn synapse_cuda_asr_encoder_finish(job: *mut c_void, observe: *mut f32) -> i32;
+    fn synapse_cuda_asr_keep(job: *mut c_void) -> i32;
+    fn synapse_cuda_asr_begin_with_kept(job: *mut c_void) -> i32;
+    fn synapse_cuda_asr_forget(model: *mut c_void) -> i32;
     fn synapse_cuda_asr_step(
         job: *mut c_void,
         ids: *const u32,
@@ -78,13 +81,17 @@ fn checked(status: i32) -> Result<()> {
     ))
 }
 
-struct Model(NonNull<c_void>);
+struct Model {
+    native: NonNull<c_void>,
+    /// The tokens of the last list of names, while the card keeps their rows.
+    kept: Option<Vec<u32>>,
+}
 // Every run binds the model's device and the mutex serializes access to its
 // native cuBLAS handle and stream. The request owner stays on the calling thread.
 unsafe impl Send for Model {}
 impl Drop for Model {
     fn drop(&mut self) {
-        unsafe { synapse_cuda_asr_unload(self.0.as_ptr()) }
+        unsafe { synapse_cuda_asr_unload(self.native.as_ptr()) }
     }
 }
 
@@ -105,7 +112,7 @@ impl OwnedCudaQwen3AsrEngine {
             .model
             .lock()
             .map_err(|_| anyhow!("CUDA ASR lock poisoned"))?;
-        Ok(unsafe { synapse_cuda_asr_resident(model.0.as_ptr()) } as u64)
+        Ok(unsafe { synapse_cuda_asr_resident(model.native.as_ptr()) } as u64)
     }
 
     pub fn load(paths: AsrArtifacts<'_>) -> Result<Self> {
@@ -138,7 +145,10 @@ impl OwnedCudaQwen3AsrEngine {
                 checked(unsafe {
                     synapse_cuda_asr_load(q8.as_ptr(), q8.len(), f16.as_ptr(), f16.len(), &mut out)
                 })?;
-                let model = Model(NonNull::new(out).context("missing CUDA ASR model")?);
+                let model = Model {
+                    native: NonNull::new(out).context("missing CUDA ASR model")?,
+                    kept: None,
+                };
                 Ok(Self {
                     model: Mutex::new(model),
                 })
@@ -152,10 +162,11 @@ impl OwnedCudaQwen3AsrEngine {
         progress: &mut dyn FnMut() -> Result<()>,
     ) -> Result<AsrOutput> {
         let (tokens, capacity) = request.validate()?;
-        let model = self
+        let mut model = self
             .model
             .lock()
             .map_err(|_| anyhow!("CUDA ASR lock poisoned"))?;
+        let native = model.native.as_ptr();
         let mut job = null_mut();
         // Request validation bounds every native dimension and slice. All
         // functions return after work on the model's stream has completed.
@@ -166,26 +177,36 @@ impl OwnedCudaQwen3AsrEngine {
         );
         let mut needed = 0;
         checked(unsafe { synapse_cuda_asr_workspace(tokens, prompt, capacity, &mut needed) })?;
-        before_allocation(
-            needed as u64,
-            || {
-                let mut free = 0;
-                checked(unsafe { synapse_cuda_asr_free_bytes(model.0.as_ptr(), &mut free) })?;
-                Ok(free as u64)
-            },
-            || {
-                checked(unsafe {
-                    synapse_cuda_asr_begin(
-                        model.0.as_ptr(),
-                        request.valid_mel_frames as i32,
-                        tokens,
-                        prompt,
-                        capacity,
-                        &mut job,
-                    )
-                })
-            },
-        )?;
+        let mut begin = || {
+            before_allocation(
+                needed as u64,
+                || {
+                    let mut free = 0;
+                    checked(unsafe { synapse_cuda_asr_free_bytes(native, &mut free) })?;
+                    Ok(free as u64)
+                },
+                || {
+                    checked(unsafe {
+                        synapse_cuda_asr_begin(
+                            native,
+                            request.valid_mel_frames as i32,
+                            tokens,
+                            prompt,
+                            capacity,
+                            &mut job,
+                        )
+                    })
+                },
+            )
+        };
+        match begin() {
+            // The recording needs the memory more than the kept names do.
+            Err(_) if model.kept.take().is_some() => {
+                checked(unsafe { synapse_cuda_asr_forget(native) })?;
+                begin()?;
+            }
+            begun => begun?,
+        }
         let tokens = tokens as usize;
         let job = Job(NonNull::new(job).context("missing CUDA ASR request")?);
         let p = job.0.as_ptr();
@@ -220,11 +241,7 @@ impl OwnedCudaQwen3AsrEngine {
             );
         }
 
-        let mut top = Token::default();
-        let chunks = request.prompt_ids.chunks(PREFILL_CHUNK);
-        let count = chunks.len();
-        for (i, ids) in chunks.enumerate() {
-            let out = if i + 1 == count { &mut top } else { null_mut() };
+        let mut step = |ids: &[u32], out: *mut Token| {
             checked(unsafe {
                 synapse_cuda_asr_step(
                     p,
@@ -235,7 +252,31 @@ impl OwnedCudaQwen3AsrEngine {
                     out,
                 )
             })?;
-            progress()?;
+            progress()
+        };
+        // The list of names stands before the sound, and callers mostly send the same
+        // one with the next recording. It is calculated in blocks of its own, because
+        // rows come out slightly different beside others, and keeping them must not
+        // change a result.
+        let (names, rest) = request.prompt_ids.split_at(super::names(&request));
+        if model.kept.as_deref() == Some(names) {
+            checked(unsafe { synapse_cuda_asr_begin_with_kept(p) })?;
+        } else if !names.is_empty() {
+            for ids in names.chunks(PREFILL_CHUNK) {
+                step(ids, null_mut())?;
+            }
+            model.kept = None;
+            match checked(unsafe { synapse_cuda_asr_keep(p) }) {
+                Ok(()) => model.kept = Some(names.to_vec()),
+                // The next recording calculates its names again, as without this.
+                Err(error) => eprintln!("qwen3-asr-cuda names not kept: {error:#}"),
+            }
+        }
+        let mut top = Token::default();
+        let chunks = rest.chunks(PREFILL_CHUNK);
+        let count = chunks.len();
+        for (i, ids) in chunks.enumerate() {
+            step(ids, if i + 1 == count { &mut top } else { null_mut() })?;
         }
         let generated_ids = super::generate(
             &request,

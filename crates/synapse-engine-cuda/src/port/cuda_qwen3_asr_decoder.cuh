@@ -101,6 +101,15 @@ __global__ void reduce_logits(const float *logits, TopTwo *tiles, Token *out) {
     }
 }
 
+// The keys and values of a prompt's first rows, without the room after them.
+struct KeptRows {
+    DeviceAllocation<half> keys, values;
+    int rows;
+
+    explicit KeptRows(int n)
+        : keys(static_cast<size_t>(decoder_layers) * n * kv_width), values(keys.count), rows(n) {}
+};
+
 struct Decoder {
     DeviceAllocation<half> keys, values;
     DeviceAllocation<float> dense, input, sums, mixed, product, logits;
@@ -138,6 +147,27 @@ struct Decoder {
                      int n, int in, int out) {
         linear(g, w, x, sums.pointer, n, in, out);
         asr_to_half<<<grid(n * out), threads, 0, g.stream>>>(sums.pointer, y, n * out);
+    }
+
+    // Each layer has one plane of rows per key head, so the planes are copied as the
+    // lines of a picture, whose lines are longer in the cache than in `kept`.
+    void copy_rows(const Gpu &g, half *to, int to_rows, const half *from, int from_rows, int rows) {
+        const size_t row = dim * sizeof(half);
+        FAMILY_CUDA_CHECK(cudaMemcpy2DAsync(to, to_rows * row, from, from_rows * row, rows * row,
+                                           decoder_layers * kv_heads, cudaMemcpyDeviceToDevice, g.stream));
+    }
+
+    void keep(const Gpu &g, KeptRows &kept) {
+        copy_rows(g, kept.keys.pointer, kept.rows, keys.pointer, capacity, kept.rows);
+        copy_rows(g, kept.values.pointer, kept.rows, values.pointer, capacity, kept.rows);
+        g.finish();
+    }
+
+    void begin_with(const Gpu &g, const KeptRows &kept) {
+        if (position || kept.rows > capacity) throw std::runtime_error("kept ASR rows don't fit");
+        copy_rows(g, keys.pointer, capacity, kept.keys.pointer, kept.rows, kept.rows);
+        copy_rows(g, values.pointer, capacity, kept.values.pointer, kept.rows, kept.rows);
+        position = kept.rows;
     }
 
     void step(const Gpu &g, const DecodeWeights &weights, const uint32_t *host_ids, int n,
