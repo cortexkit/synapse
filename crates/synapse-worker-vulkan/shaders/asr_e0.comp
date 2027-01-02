@@ -7,9 +7,12 @@
 #include "asr_common.glsl"
 
 // asr_linear.comp on the card's matrix units. They multiply only f16, which isn't
-// exact enough for the encoder. So each input goes in as two numbers, rounded and
-// what the rounding left over, and both products are added to the same f32 sum: that
+// exact enough for the encoder. So each input goes in as two numbers, cut short and
+// what that left over, and both products are added to the same f32 sum: that
 // is nearly as exact as an f32 product. The blocks are those of common.glsl.
+// A device may take the smallest f16 numbers for zero, and the leftovers would be
+// among them. So the inputs are multiplied by SCALE and the sums divided by it. The
+// largest input in 184 test recordings is 64, and 255 would still fit.
 // p.inner is a multiple of 32 and p.cols of 16.
 layout(local_size_x=64) in;
 layout(std430, binding=0) readonly buffer Input { vec4 xs[]; };
@@ -20,6 +23,7 @@ layout(std430, binding=3) readonly buffer Bias { float16_t bs[]; };
 const uint BIAS = 2;
 const uint GELU = 4;
 const uint ROW_TILES = 2, COLUMN_TILES = 4, DEPTH_TILES = 2;
+const float SCALE = 256.0;
 const uint GROUP_ROWS = 4, GROUP_COLUMNS = 4;
 const uint DEPTH = DEPTH_TILES * 4; // in vec4s
 #define MATRIX(type, use) coopmat<type, gl_ScopeSubgroup, 16, 16, use>
@@ -50,10 +54,13 @@ void main() {
     for (uint k = 0; k < p.inner; k += DEPTH_TILES * 16) {
         for (uint i = gl_SubgroupInvocationID; i < row_tiles * 16 * DEPTH; i += gl_SubgroupSize) {
             uint r = row + i / DEPTH;
-            vec4 x = r < p.rows ? xs[(p.src + r * p.inner + k) / 4 + i % DEPTH] : vec4(0.0);
-            f16vec4 high = f16vec4(x);
-            tile_high[base_x + i] = high;
-            tile_low[base_x + i] = f16vec4(x - vec4(high));
+            vec4 x = r < p.rows ? xs[(p.src + r * p.inner + k) / 4 + i % DEPTH] * SCALE : vec4(0.0);
+            // The sign, the exponent and as much of the mantissa as f16 holds. Written as
+            // f16vec4(x), a driver takes the conversion back to f32 for x itself, and the
+            // leftover becomes zero.
+            vec4 high = uintBitsToFloat(floatBitsToUint(x) & 0xffffe000u);
+            tile_high[base_x + i] = f16vec4(high);
+            tile_low[base_x + i] = f16vec4(x - high);
         }
         subgroupMemoryBarrierShared();
         subgroupBarrier();
@@ -86,7 +93,7 @@ void main() {
             for (uint i = gl_SubgroupInvocationID; i < 256; i += gl_SubgroupSize) {
                 uint at = row + r * 16 + i / 16, col = column + q * 16 + i % 16;
                 if (at >= p.rows) continue;
-                float value = tile_y[base_y + i];
+                float value = tile_y[base_y + i] * (1.0 / SCALE);
                 if ((p.op & BIAS) != 0) value += float(bs[col]);
                 if ((p.op & GELU) != 0) value = gelu(value);
                 ys[p.dst + at * p.cols + col] = value;
