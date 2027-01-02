@@ -1,0 +1,36 @@
+name: vk-rank
+on:
+  push:
+    branches: [rehearsal/vk-runs-a14]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Vulkan SDK
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/install-release-windows-vulkan-sdk.ps1 -OsArch windows-x64
+      - name: Vulkan SDK
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL --retry 5 https://sdk.lunarg.com/sdk/download/1.4.357.0/linux/vulkansdk-linux-x86_64-1.4.357.0.tar.xz | tar xJ -C "$HOME"
+          echo "VULKAN_SDK=$HOME/1.4.357.0/x86_64" >> "$GITHUB_ENV"
+      - name: Build
+        shell: bash
+        run: cargo build --release --locked -p synapse-worker-vulkan --features vulkan --example runs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-${{ runner.os }}
+          path: |
+            target/release/examples/runs.exe
+            target/release/examples/runs
+          retention-days: 3
