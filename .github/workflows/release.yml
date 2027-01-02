@@ -1,8 +1,8 @@
-name: release
+name: rehearse the release (publishes nothing)
 
 on:
   push:
-    tags: ['v*']
+    branches: [rehearsal/release]
 
 permissions:
   contents: write
@@ -16,6 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: 59e33b8495d8c8747b1bf56423d02accfcd08074
           fetch-depth: 0
           persist-credentials: false
       - name: Find the commit whose packages this tag publishes
@@ -23,9 +24,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          S=$(python3 crates/synapse-release-checks/check.py source --tag "$GITHUB_REF_NAME")
+          S=$(python3 crates/synapse-release-checks/check.py source --tag "v0.1.0-alpha.15")
           echo "commit=$S" >> "$GITHUB_OUTPUT"
-          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          echo "version=0.1.0-alpha.15" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Download immutable candidate bytes
@@ -62,6 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: 59e33b8495d8c8747b1bf56423d02accfcd08074
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -106,6 +108,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: 59e33b8495d8c8747b1bf56423d02accfcd08074
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -125,7 +128,17 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: v0.1.0-alpha.15
         run: |
           set -euo pipefail
-          python3 crates/synapse-release-checks/promote.py "$TAG" verified release-text
+          cat release-text/title.txt release-text/text.md
+          PYTHONPATH=crates/synapse-release-checks python3 -B - "$TAG" <<'P'
+          import json,sys
+          from pathlib import Path
+          import promote
+          def show(*args):
+              print('would run: gh release', *args)
+              return json.dumps({'assets': []})
+          promote.gh = show
+          promote.main(sys.argv[1], Path('verified'), Path('release-text'))
+          P
