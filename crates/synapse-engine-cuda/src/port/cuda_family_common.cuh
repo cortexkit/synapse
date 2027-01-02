@@ -251,26 +251,11 @@ inline void launch_decode_matvec(
     }
 }
 
-inline std::vector<half> to_half(const float *values, size_t count) {
-    std::vector<half> converted(count);
-    for (size_t index = 0; index < count; ++index) converted[index] = __float2half(values[index]);
-    return converted;
-}
-
+// `source` holds `count` values of type T already.
 template <typename T>
-void copy_weight(DeviceAllocation<unsigned char> &target, const float *source, size_t count);
-
-template <>
-inline void copy_weight<float>(DeviceAllocation<unsigned char> &target, const float *source, size_t count) {
-    target.allocate(count * sizeof(float));
-    FAMILY_CUDA_CHECK(cudaMemcpy(target.pointer, source, count * sizeof(float), cudaMemcpyHostToDevice));
-}
-
-template <>
-inline void copy_weight<half>(DeviceAllocation<unsigned char> &target, const float *source, size_t count) {
-    target.allocate(count * sizeof(half));
-    std::vector<half> converted = to_half(source, count);
-    FAMILY_CUDA_CHECK(cudaMemcpy(target.pointer, converted.data(), count * sizeof(half), cudaMemcpyHostToDevice));
+void copy_weight(DeviceAllocation<unsigned char> &target, const void *source, size_t count) {
+    target.allocate(count * sizeof(T));
+    FAMILY_CUDA_CHECK(cudaMemcpy(target.pointer, source, count * sizeof(T), cudaMemcpyHostToDevice));
 }
 
 inline void copy_float(DeviceAllocation<float> &target, const float *source, size_t count) {

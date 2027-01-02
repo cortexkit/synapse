@@ -7,7 +7,7 @@ mod enabled {
 
     use crate::failure::{driver_check_code, CudaFailure};
     use crate::layout::Layout;
-    use crate::model::{ModernBertLayer, Qwen3Layer};
+    use crate::model::{Matrix, ModernBertWeights, Qwen3Weights};
     use crate::Precision;
 
     /// A [`Layout`] as the kernels' side reads it.
@@ -40,11 +40,11 @@ mod enabled {
 
     #[repr(C)]
     struct ModernBertLayerParams {
-        qkv_weight: *const f32,
-        attention_output_weight: *const f32,
+        qkv_weight: *const c_void,
+        attention_output_weight: *const c_void,
         attention_norm_weight: *const f32,
-        mlp_input_weight: *const f32,
-        mlp_output_weight: *const f32,
+        mlp_input_weight: *const c_void,
+        mlp_output_weight: *const c_void,
         mlp_norm_weight: *const f32,
         attention_type: i32,
     }
@@ -53,15 +53,29 @@ mod enabled {
     struct Qwen3LayerParams {
         input_norm: *const f32,
         post_attention_norm: *const f32,
-        q_weight: *const f32,
+        q_weight: *const c_void,
         q_norm: *const f32,
-        k_weight: *const f32,
+        k_weight: *const c_void,
         k_norm: *const f32,
-        v_weight: *const f32,
-        o_weight: *const f32,
-        gate_weight: *const f32,
-        up_weight: *const f32,
-        down_weight: *const f32,
+        v_weight: *const c_void,
+        o_weight: *const c_void,
+        gate_weight: *const c_void,
+        up_weight: *const c_void,
+        down_weight: *const c_void,
+    }
+
+    /// The bytes of a matrix for the card, which must be as many as its shape takes.
+    fn matrix(matrix: &Matrix, values: usize, precision: Precision) -> Result<*const c_void> {
+        ensure!(
+            matrix.bytes().len() == values * precision.bytes(),
+            "a weight matrix has the wrong size"
+        );
+        Ok(matrix.bytes().as_ptr().cast())
+    }
+
+    fn norm(values: &[f32], width: usize) -> Result<*const f32> {
+        ensure!(values.len() == width, "a norm has the wrong size");
+        Ok(values.as_ptr())
     }
 
     /// The library handle of the driver, kept for the life of the process.
@@ -450,8 +464,7 @@ mod enabled {
         binding: DeviceBinding,
         raw: NonNull<c_void>,
         precision: Precision,
-        /// From the last call that had the layers; later ones come without.
-        layer_count: usize,
+        hidden: usize,
     }
 
     impl ModernBertContext {
@@ -464,82 +477,73 @@ mod enabled {
                 binding,
                 raw: NonNull::new(raw).ok_or_else(last_error)?,
                 precision,
-                layer_count: 0,
+                hidden: 0,
             })
+        }
+
+        /// Copies the weights to the card, which reads nothing of them afterwards.
+        pub fn load(&mut self, weights: &ModernBertWeights) -> Result<()> {
+            self.binding.bind()?;
+            let (hidden, intermediate) = (weights.hidden, weights.intermediate);
+            let matrix = |m, values| matrix(m, values, self.precision);
+            let layers = weights
+                .layers
+                .iter()
+                .map(|layer| {
+                    Ok(ModernBertLayerParams {
+                        qkv_weight: matrix(&layer.qkv_weight, 3 * hidden * hidden)?,
+                        attention_output_weight: matrix(
+                            &layer.attention_output_weight,
+                            hidden * hidden,
+                        )?,
+                        attention_norm_weight: match &layer.attention_norm_weight {
+                            Some(weight) => norm(weight, hidden)?,
+                            None => std::ptr::null(),
+                        },
+                        mlp_input_weight: matrix(
+                            &layer.mlp_input_weight,
+                            2 * intermediate * hidden,
+                        )?,
+                        mlp_output_weight: matrix(&layer.mlp_output_weight, hidden * intermediate)?,
+                        mlp_norm_weight: norm(&layer.mlp_norm_weight, hidden)?,
+                        attention_type: i32::from(layer.sliding_attention),
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            check_status(unsafe {
+                synapse_cuda_modernbert_load(
+                    self.raw.as_ptr(),
+                    hidden as u64,
+                    weights.heads as u64,
+                    intermediate as u64,
+                    layers.len() as u64,
+                    weights.epsilon,
+                    weights.global_rope_theta,
+                    weights.local_rope_theta,
+                    weights.local_half_window as u64,
+                    layers.as_ptr(),
+                    norm(&weights.final_norm, hidden)?,
+                )
+            })?;
+            self.hidden = hidden;
+            Ok(())
         }
 
         /// `input` holds the normalized embedding of each row in this context's
         /// precision. `output` gets one pooled state per sequence.
-        ///
-        /// After the first success the card has the weights, and `layers` may
-        /// be empty.
-        #[allow(clippy::too_many_arguments)]
-        pub fn forward(
-            &mut self,
-            input: &[u8],
-            layout: &Layout,
-            hidden: usize,
-            heads: usize,
-            intermediate: usize,
-            epsilon: f32,
-            global_theta: f32,
-            local_theta: f32,
-            local_half_window: usize,
-            layers: &[ModernBertLayer],
-            final_norm: &[f32],
-            output: &mut [f32],
-        ) -> Result<()> {
+        pub fn forward(&mut self, input: &[u8], layout: &Layout, output: &mut [f32]) -> Result<()> {
             self.binding.bind()?;
-            ensure!(input.len() == layout.rows() * hidden * self.precision.bytes());
-            ensure!(final_norm.len() == hidden);
-            ensure!(output.len() == layout.batch * hidden);
+            ensure!(input.len() == layout.rows() * self.hidden * self.precision.bytes());
+            ensure!(output.len() == layout.batch * self.hidden);
             let layout = LayoutParams::of(layout)?;
-            let params = layers
-                .iter()
-                .map(|layer| ModernBertLayerParams {
-                    qkv_weight: layer.qkv_weight.as_ptr(),
-                    attention_output_weight: layer.attention_output_weight.as_ptr(),
-                    attention_norm_weight: layer
-                        .attention_norm_weight
-                        .as_ref()
-                        .map_or(std::ptr::null(), Vec::as_ptr),
-                    mlp_input_weight: layer.mlp_input_weight.as_ptr(),
-                    mlp_output_weight: layer.mlp_output_weight.as_ptr(),
-                    mlp_norm_weight: layer.mlp_norm_weight.as_ptr(),
-                    attention_type: i32::from(layer.sliding_attention),
-                })
-                .collect::<Vec<_>>();
-            if !params.is_empty() {
-                self.layer_count = params.len();
-            }
-            ensure!(
-                self.layer_count > 0,
-                "ModernBERT CUDA forward requires layer weights on the first call"
-            );
-            let layers_ptr = if params.is_empty() {
-                std::ptr::null()
-            } else {
-                params.as_ptr()
-            };
-            let status = unsafe {
+            check_status(unsafe {
                 synapse_cuda_modernbert_forward(
                     self.raw.as_ptr(),
                     &layout,
-                    hidden as u64,
-                    heads as u64,
-                    intermediate as u64,
-                    self.layer_count as u64,
-                    epsilon,
-                    global_theta,
-                    local_theta,
-                    local_half_window as u64,
                     input.as_ptr().cast(),
-                    layers_ptr,
-                    final_norm.as_ptr(),
                     output.as_mut_ptr(),
                 )
-            };
-            check_status(status)
+            })
         }
     }
 
@@ -553,9 +557,7 @@ mod enabled {
     pub struct Qwen3Context {
         binding: DeviceBinding,
         raw: NonNull<c_void>,
-        /// Layer count from the first (upload) forward; later forwards pass no
-        /// weight pointers, so the count must be remembered for the shape key.
-        layer_count: usize,
+        hidden: usize,
     }
 
     impl Qwen3Context {
@@ -569,100 +571,77 @@ mod enabled {
             Ok(Self {
                 binding,
                 raw: NonNull::new(raw).ok_or_else(last_error)?,
-                layer_count: 0,
+                hidden: 0,
             })
         }
 
-        /// First call uploads the layer weights and the embedding table, then
-        /// the caller drops its host copies. Every later call passes null
-        /// pointers for the upload payloads and the flags as 0.
-        ///
+        /// Copies the weights to the card, which reads nothing of them afterwards.
+        pub fn load(&mut self, weights: &Qwen3Weights) -> Result<()> {
+            self.binding.bind()?;
+            let (hidden, intermediate) = (weights.hidden, weights.intermediate);
+            let query_width = weights.query_heads * weights.head_dim;
+            let key_width = weights.kv_heads * weights.head_dim;
+            let matrix = |m, width| matrix(m, width * hidden, Precision::F16);
+            let layers = weights
+                .layers
+                .iter()
+                .map(|layer| {
+                    Ok(Qwen3LayerParams {
+                        input_norm: norm(&layer.input_norm, hidden)?,
+                        post_attention_norm: norm(&layer.post_attention_norm, hidden)?,
+                        q_weight: matrix(&layer.q_weight, query_width)?,
+                        q_norm: norm(&layer.q_norm, weights.head_dim)?,
+                        k_weight: matrix(&layer.k_weight, key_width)?,
+                        k_norm: norm(&layer.k_norm, weights.head_dim)?,
+                        v_weight: matrix(&layer.v_weight, key_width)?,
+                        o_weight: matrix(&layer.o_weight, query_width)?,
+                        gate_weight: matrix(&layer.gate_weight, intermediate)?,
+                        up_weight: matrix(&layer.up_weight, intermediate)?,
+                        down_weight: matrix(&layer.down_weight, intermediate)?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            check_status(unsafe {
+                synapse_cuda_qwen3_load(
+                    self.raw.as_ptr(),
+                    hidden as u64,
+                    weights.query_heads as u64,
+                    weights.kv_heads as u64,
+                    weights.head_dim as u64,
+                    intermediate as u64,
+                    layers.len() as u64,
+                    weights.epsilon,
+                    weights.rope_theta,
+                    layers.as_ptr(),
+                    norm(&weights.final_norm, hidden)?,
+                    matrix(&weights.embeddings, weights.vocab_size)?,
+                    weights.vocab_size as u64,
+                )
+            })?;
+            self.hidden = hidden;
+            Ok(())
+        }
+
         /// `token_ids` holds the token of each row. `output` gets one pooled
         /// state per sequence.
-        #[allow(clippy::too_many_arguments)]
         pub fn forward(
             &mut self,
             token_ids: &[u32],
             layout: &Layout,
-            hidden: usize,
-            query_heads: usize,
-            kv_heads: usize,
-            head_dim: usize,
-            intermediate: usize,
-            epsilon: f32,
-            rope_theta: f32,
-            layers: Option<&[Qwen3Layer]>,
-            final_norm: Option<&[f32]>,
-            embeddings: Option<&[u16]>,
-            vocab_size: usize,
             output: &mut [f32],
         ) -> Result<()> {
             self.binding.bind()?;
             ensure!(token_ids.len() == layout.rows());
-            ensure!(output.len() == layout.batch * hidden);
+            ensure!(output.len() == layout.batch * self.hidden);
             let layout = LayoutParams::of(layout)?;
-            let params = match layers {
-                Some(layers) => {
-                    ensure!(
-                        final_norm.is_some_and(|norm| norm.len() == hidden),
-                        "Qwen3 weight upload requires a final-norm vector of length {hidden}"
-                    );
-                    layers
-                        .iter()
-                        .map(|layer| Qwen3LayerParams {
-                            input_norm: layer.input_norm.as_ptr(),
-                            post_attention_norm: layer.post_attention_norm.as_ptr(),
-                            q_weight: layer.q_weight.as_ptr(),
-                            q_norm: layer.q_norm.as_ptr(),
-                            k_weight: layer.k_weight.as_ptr(),
-                            k_norm: layer.k_norm.as_ptr(),
-                            v_weight: layer.v_weight.as_ptr(),
-                            o_weight: layer.o_weight.as_ptr(),
-                            gate_weight: layer.gate_weight.as_ptr(),
-                            up_weight: layer.up_weight.as_ptr(),
-                            down_weight: layer.down_weight.as_ptr(),
-                        })
-                        .collect::<Vec<_>>()
-                }
-                None => Vec::new(),
-            };
-            if !params.is_empty() {
-                self.layer_count = params.len();
-            }
-            ensure!(
-                self.layer_count > 0,
-                "Qwen3 CUDA forward requires layer weights to be uploaded on the first call"
-            );
-            let layers_ptr = if params.is_empty() {
-                std::ptr::null()
-            } else {
-                params.as_ptr()
-            };
-            let final_norm_ptr = final_norm.map_or(std::ptr::null(), <[f32]>::as_ptr);
-            let embeddings_ptr = embeddings.map_or(std::ptr::null(), <[u16]>::as_ptr);
-            let status = unsafe {
+            check_status(unsafe {
                 synapse_cuda_qwen3_forward(
                     self.raw.as_ptr(),
                     &layout,
-                    hidden as u64,
-                    query_heads as u64,
-                    kv_heads as u64,
-                    head_dim as u64,
-                    intermediate as u64,
-                    self.layer_count as u64,
-                    epsilon,
-                    rope_theta,
                     token_ids.as_ptr(),
-                    layers_ptr,
-                    final_norm_ptr,
-                    embeddings_ptr,
-                    vocab_size as u64,
-                    i32::from(!params.is_empty()),
-                    i32::from(embeddings.is_some()),
                     output.as_mut_ptr(),
                 )
-            };
-            check_status(status)
+            })
         }
     }
 
@@ -748,9 +727,8 @@ mod enabled {
         fn cudaGetErrorString(status: i32) -> *const c_char;
         fn synapse_cuda_modernbert_context_new(graphs_enabled: i32, precision: i32) -> *mut c_void;
         fn synapse_cuda_modernbert_context_free(context: *mut c_void);
-        fn synapse_cuda_modernbert_forward(
+        fn synapse_cuda_modernbert_load(
             context: *mut c_void,
-            layout: *const LayoutParams,
             hidden: u64,
             heads: u64,
             intermediate: u64,
@@ -759,16 +737,19 @@ mod enabled {
             global_theta: f32,
             local_theta: f32,
             local_half_window: u64,
-            input: *const c_void,
             layers: *const ModernBertLayerParams,
             final_norm: *const f32,
+        ) -> i32;
+        fn synapse_cuda_modernbert_forward(
+            context: *mut c_void,
+            layout: *const LayoutParams,
+            input: *const c_void,
             output: *mut f32,
         ) -> i32;
         fn synapse_cuda_qwen3_context_new(graphs_enabled: i32) -> *mut c_void;
         fn synapse_cuda_qwen3_context_free(context: *mut c_void);
-        fn synapse_cuda_qwen3_forward(
+        fn synapse_cuda_qwen3_load(
             context: *mut c_void,
-            layout: *const LayoutParams,
             hidden: u64,
             query_heads: u64,
             kv_heads: u64,
@@ -777,13 +758,15 @@ mod enabled {
             layer_count: u64,
             epsilon: f32,
             rope_theta: f32,
-            token_ids: *const u32,
             layers: *const Qwen3LayerParams,
             final_norm: *const f32,
-            embeddings: *const u16,
+            embeddings: *const c_void,
             vocab_size: u64,
-            upload_weights: i32,
-            upload_embeddings: i32,
+        ) -> i32;
+        fn synapse_cuda_qwen3_forward(
+            context: *mut c_void,
+            layout: *const LayoutParams,
+            token_ids: *const u32,
             output: *mut f32,
         ) -> i32;
         fn synapse_cuda_last_error() -> *const c_char;
@@ -796,7 +779,7 @@ mod enabled {
     use anyhow::{bail, Result};
 
     use crate::layout::Layout;
-    use crate::model::{ModernBertLayer, Qwen3Layer};
+    use crate::model::{ModernBertWeights, Qwen3Weights};
     use crate::Precision;
 
     pub fn ensure_available() -> Result<()> {
@@ -820,20 +803,13 @@ mod enabled {
         pub fn new(_graphs: bool, _precision: Precision) -> Result<Self> {
             bail!("owned CUDA is unavailable in this build")
         }
-        #[allow(clippy::too_many_arguments)]
+        pub fn load(&mut self, _weights: &ModernBertWeights) -> Result<()> {
+            bail!("owned CUDA is unavailable in this build")
+        }
         pub fn forward(
             &mut self,
             _input: &[u8],
             _layout: &Layout,
-            _hidden: usize,
-            _heads: usize,
-            _intermediate: usize,
-            _epsilon: f32,
-            _global_theta: f32,
-            _local_theta: f32,
-            _local_half_window: usize,
-            _layers: &[ModernBertLayer],
-            _final_norm: &[f32],
             _output: &mut [f32],
         ) -> Result<()> {
             bail!("owned CUDA is unavailable in this build")
@@ -845,22 +821,13 @@ mod enabled {
         pub fn new(_graphs: bool, _precision: Precision) -> Result<Self> {
             bail!("owned CUDA is unavailable in this build")
         }
-        #[allow(clippy::too_many_arguments)]
+        pub fn load(&mut self, _weights: &Qwen3Weights) -> Result<()> {
+            bail!("owned CUDA is unavailable in this build")
+        }
         pub fn forward(
             &mut self,
             _token_ids: &[u32],
             _layout: &Layout,
-            _hidden: usize,
-            _query_heads: usize,
-            _kv_heads: usize,
-            _head_dim: usize,
-            _intermediate: usize,
-            _epsilon: f32,
-            _rope_theta: f32,
-            _layers: Option<&[Qwen3Layer]>,
-            _final_norm: Option<&[f32]>,
-            _embeddings: Option<&[u16]>,
-            _vocab_size: usize,
             _output: &mut [f32],
         ) -> Result<()> {
             bail!("owned CUDA is unavailable in this build")

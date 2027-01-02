@@ -7,11 +7,11 @@ using namespace synapse_cuda_family;
 
 extern "C" {
 typedef struct ModernBertLayerParams {
-    const float *qkv_weight;
-    const float *attention_output_weight;
+    const void *qkv_weight;
+    const void *attention_output_weight;
     const float *attention_norm_weight;
-    const float *mlp_input_weight;
-    const float *mlp_output_weight;
+    const void *mlp_input_weight;
+    const void *mlp_output_weight;
     const float *mlp_norm_weight;
     int32_t attention_type;
 } ModernBertLayerParams;
@@ -220,7 +220,7 @@ struct ShapePlan {
     cudaGraph_t graph = nullptr;
     cudaGraphExec_t graph_exec = nullptr;
 
-    ShapePlan(ModernContext *owner, int r, int b, int s, int h, int nh, int inter, int layers, float eps, int half_window);
+    ShapePlan(ModernContext *owner, int r, int b, int s);
     ~ShapePlan();
     template <typename T> void compute(StageProfile *profile = nullptr);
     void upload(const void *input, const SynapseCudaLayout &host);
@@ -234,8 +234,8 @@ struct ModernContext {
     cublasLtHandle_t lt = nullptr;
     bool graphs_enabled;
     bool f16;
-    bool weights_loaded = false;
-    int hidden = 0, intermediate = 0, layer_count = 0;
+    int hidden = 0, heads = 0, intermediate = 0, layer_count = 0, half_window = 0;
+    float epsilon = 0.0f;
     std::vector<DeviceLayer> layers;
     DeviceAllocation<float> final_norm;
     RotaryTables global_rotary, local_rotary;
@@ -267,15 +267,10 @@ struct ModernContext {
         if (stream) cudaStreamDestroy(stream);
     }
 
+    // The matrices come in this context's precision, the norms and `epsilon` in single.
     template <typename T>
-    void load_weights(int h, int inter, int count, const ModernBertLayerParams *params, const float *host_final_norm) {
-        if (weights_loaded) {
-            if (hidden != h || intermediate != inter || layer_count != count) throw std::runtime_error("ModernBERT CUDA model dimensions changed");
-            return;
-        }
-        hidden = h;
-        intermediate = inter;
-        layer_count = count;
+    void load(int h, int nh, int inter, int count, float eps, float global_theta, float local_theta, int window, const ModernBertLayerParams *params, const float *host_final_norm) {
+        hidden = h; heads = nh; intermediate = inter; layer_count = count; epsilon = eps; half_window = window;
         layers.resize(count);
         for (int index = 0; index < count; ++index) {
             DeviceLayer &target = layers[index];
@@ -292,15 +287,17 @@ struct ModernContext {
         // Load-bearing: the copies above are cudaMemcpy calls from pageable
         // memory on the legacy stream and may return before their DMA lands.
         // Forwards run on this context's non-blocking stream, which does not
-        // wait for that stream, so wait for the whole device here.
+        // wait for that stream, so wait for the whole device here. The caller
+        // may also let go of the host's copies as soon as this returns.
         FAMILY_CUDA_CHECK(cudaDeviceSynchronize());
-        weights_loaded = true;
+        local_rotary.make(local_theta, h / nh, stream);
+        global_rotary.make(global_theta, h / nh, stream);
         std::fprintf(stderr, "CUDA ModernBERT persistent weights: layers=%d dtype=%s norm_params=fp32\n", count, f16 ? "f16" : "f32");
     }
 };
 
-ShapePlan::ShapePlan(ModernContext *owner, int r, int b, int s, int h, int nh, int inter, int layers_count, float eps, int window)
-    : context(owner), rows(r), batch(b), seq(s), hidden(h), heads(nh), head_dim(h / nh), intermediate(inter), layer_count(layers_count), half_window(window), epsilon(eps) {
+ShapePlan::ShapePlan(ModernContext *owner, int r, int b, int s)
+    : context(owner), rows(r), batch(b), seq(s), hidden(owner->hidden), heads(owner->heads), head_dim(owner->hidden / owner->heads), intermediate(owner->intermediate), layer_count(owner->layer_count), half_window(owner->half_window), epsilon(owner->epsilon) {
     const size_t element_bytes = context->element_bytes();
     const PlanSizes sizes(rows, batch, seq, hidden, heads, intermediate, element_bytes);
     const size_t hidden_values = sizes.hidden_values, scores_count = sizes.scores_count;
@@ -486,9 +483,8 @@ void synapse_cuda_modernbert_context_free(void *raw_context) {
     delete static_cast<ModernContext *>(raw_context);
 }
 
-int32_t synapse_cuda_modernbert_forward(
+int32_t synapse_cuda_modernbert_load(
     void *raw_context,
-    const SynapseCudaLayout *layout,
     uint64_t hidden,
     uint64_t heads,
     uint64_t intermediate,
@@ -497,29 +493,41 @@ int32_t synapse_cuda_modernbert_forward(
     float global_theta,
     float local_theta,
     uint64_t local_half_window,
-    const void *input,
     const ModernBertLayerParams *layers,
-    const float *final_norm,
+    const float *final_norm
+) {
+    try {
+        if (!raw_context || !layers || !final_norm) throw std::runtime_error("ModernBERT CUDA received a null pointer");
+        if (!hidden || !heads || hidden % heads || !intermediate || !layer_count) throw std::runtime_error("ModernBERT CUDA received invalid dimensions");
+        ModernContext *context = static_cast<ModernContext *>(raw_context);
+        if (context->f16) context->load<half>(hidden, heads, intermediate, layer_count, epsilon, global_theta, local_theta, local_half_window, layers, final_norm);
+        else context->load<float>(hidden, heads, intermediate, layer_count, epsilon, global_theta, local_theta, local_half_window, layers, final_norm);
+        return 0;
+    } catch (const std::exception &error) {
+        synapse_cuda_set_last_error(error.what());
+        return -1;
+    }
+}
+
+int32_t synapse_cuda_modernbert_forward(
+    void *raw_context,
+    const SynapseCudaLayout *layout,
+    const void *input,
     float *output
 ) {
     try {
-        if (!raw_context || !input || !layout || !layout->row_of || !layout->place_of || !layout->spans || !final_norm || !output) throw std::runtime_error("ModernBERT CUDA received a null pointer");
+        if (!raw_context || !input || !layout || !layout->row_of || !layout->place_of || !layout->spans || !output) throw std::runtime_error("ModernBERT CUDA received a null pointer");
         const uint64_t rows = layout->rows, batch = layout->batch, seq = layout->seq;
-        if (!rows || !batch || !seq || !hidden || !heads || hidden % heads || !layer_count) throw std::runtime_error("ModernBERT CUDA received invalid dimensions");
-        ModernContext *context = static_cast<ModernContext *>(raw_context);
-        // The caller drops its layers after the first success and then passes null.
-        if (layers && context->f16) context->load_weights<half>(hidden, intermediate, layer_count, layers, final_norm);
-        else if (layers) context->load_weights<float>(hidden, intermediate, layer_count, layers, final_norm);
-        if (!context->weights_loaded) throw std::runtime_error("ModernBERT CUDA forward called before weights were uploaded");
+        if (!rows || !batch || !seq) throw std::runtime_error("ModernBERT CUDA received an empty batch");
         if (seq > RotaryTables::POSITIONS) throw std::runtime_error("ModernBERT CUDA received a sequence that is too long");
-        context->global_rotary.make(global_theta, hidden / heads, context->stream);
-        context->local_rotary.make(local_theta, hidden / heads, context->stream);
+        ModernContext *context = static_cast<ModernContext *>(raw_context);
+        if (!context->global_rotary.cosine.pointer) throw std::runtime_error("ModernBERT CUDA forward called before the weights were loaded");
         std::string key = shape_key(rows, batch, seq);
         auto found = context->plans.find(key);
         if (found == context->plans.end()) {
-            const PlanSizes sizes(rows, batch, seq, hidden, heads, intermediate, context->element_bytes());
+            const PlanSizes sizes(rows, batch, seq, context->hidden, context->heads, context->intermediate, context->element_bytes());
             make_room_for_plan(sizes.device_bytes, context->plans, context->plan_lru, context->stream);
-            auto plan = std::make_unique<ShapePlan>(context, rows, batch, seq, hidden, heads, intermediate, layer_count, epsilon, local_half_window);
+            auto plan = std::make_unique<ShapePlan>(context, rows, batch, seq);
             plan->first_run(input, *layout, output);
             context->plans.emplace(key, std::move(plan));
             context->touch_plan(key);

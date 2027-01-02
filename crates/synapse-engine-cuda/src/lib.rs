@@ -337,12 +337,16 @@ impl OwnedCudaEmbedEngine {
         }
         self.graphs = Self::parse_graphs(cfg)?;
         let loaded = match self.family {
-            ModelFamily::GteModernBert => LoadedFamily::GteModernBert {
-                model: model::ModernBertModel::load(path, profile.as_ref(), precision(self.dtype))
-                    .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?,
-                context: cuda::ModernBertContext::new(self.graphs, precision(self.dtype))
-                    .map_err(|error| Self::cuda_error(EngineErrorStage::Load, &error))?,
-            },
+            ModelFamily::GteModernBert => {
+                let precision = precision(self.dtype);
+                let (model, weights) =
+                    model::ModernBertModel::load(path, profile.as_ref(), precision)
+                        .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?;
+                let context = cuda::ModernBertContext::new(self.graphs, precision)
+                    .and_then(|mut context| context.load(&weights).map(|()| context))
+                    .map_err(|error| Self::cuda_error(EngineErrorStage::Load, &error))?;
+                LoadedFamily::GteModernBert { model, context }
+            }
             ModelFamily::Qwen3 => {
                 if self.dtype != StorageDType::F16 {
                     return Err(Self::error(
@@ -350,12 +354,12 @@ impl OwnedCudaEmbedEngine {
                         "Qwen3 owned CUDA requires f16 storage",
                     ));
                 }
-                LoadedFamily::Qwen3 {
-                    model: model::Qwen3Model::load(path, profile.as_ref())
-                        .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?,
-                    context: cuda::Qwen3Context::new(self.graphs, precision(self.dtype))
-                        .map_err(|error| Self::cuda_error(EngineErrorStage::Load, &error))?,
-                }
+                let (model, weights) = model::Qwen3Model::load(path, profile.as_ref())
+                    .map_err(|error| Self::error(EngineErrorStage::Load, error.to_string()))?;
+                let context = cuda::Qwen3Context::new(self.graphs, precision(self.dtype))
+                    .and_then(|mut context| context.load(&weights).map(|()| context))
+                    .map_err(|error| Self::cuda_error(EngineErrorStage::Load, &error))?;
+                LoadedFamily::Qwen3 { model, context }
             }
         };
         let model_id = format!("owned-cuda:{}:{}", self.family.as_str(), self.next_model);
@@ -559,13 +563,6 @@ fn embed_in_groups(
         }
     }
     Ok(answers)
-}
-
-pub(crate) fn encode_f16_bits(values: &[f32]) -> Vec<u16> {
-    values
-        .iter()
-        .map(|&value| half::f16::from_f32(value).to_bits())
-        .collect()
 }
 
 fn precision(dtype: StorageDType) -> Precision {

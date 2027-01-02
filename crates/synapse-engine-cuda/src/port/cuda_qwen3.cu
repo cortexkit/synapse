@@ -9,15 +9,15 @@ extern "C" {
 typedef struct Qwen3LayerParams {
     const float *input_norm;
     const float *post_attention_norm;
-    const float *q_weight;
+    const void *q_weight;
     const float *q_norm;
-    const float *k_weight;
+    const void *k_weight;
     const float *k_norm;
-    const float *v_weight;
-    const float *o_weight;
-    const float *gate_weight;
-    const float *up_weight;
-    const float *down_weight;
+    const void *v_weight;
+    const void *o_weight;
+    const void *gate_weight;
+    const void *up_weight;
+    const void *down_weight;
 } Qwen3LayerParams;
 }
 
@@ -226,7 +226,7 @@ struct ShapePlan {
     cudaGraphExec_t graph_exec = nullptr;
 
 
-    ShapePlan(QwenContext *owner, int r, int b, int s, int h, int qh_count, int kvh, int hd, int inter, int layers, float eps);
+    ShapePlan(QwenContext *owner, int r, int b, int s);
     ~ShapePlan();
     void compute(StageProfile *profile = nullptr);
     void upload(const uint32_t *host_ids, const SynapseCudaLayout &host);
@@ -240,13 +240,12 @@ struct QwenContext {
     cudaStream_t stream = nullptr;
     cublasLtHandle_t lt = nullptr;
     bool graphs_enabled;
-    bool weights_loaded = false;
     int hidden = 0, query_heads = 0, kv_heads = 0, head_dim = 0, intermediate = 0, layer_count = 0;
+    float epsilon = 0.0f;
     std::vector<DeviceLayer> layers;
     DeviceAllocation<float> final_norm;
     RotaryTables rotary;
     DeviceAllocation<half> embeddings;
-    bool embeddings_loaded = false;
     std::unordered_map<std::string, std::unique_ptr<ShapePlan>> plans;
     // Bounded shape-plan retention. Every forward returns only after
     // cudaStreamSynchronize on this context's single stream, so the stream is
@@ -272,13 +271,9 @@ struct QwenContext {
         if (stream) cudaStreamDestroy(stream);
     }
 
-    void load_weights(int h, int qh_count, int kvh, int hd, int inter, int count, const Qwen3LayerParams *params, const float *host_final_norm) {
-        if (weights_loaded) {
-            if (hidden != h || query_heads != qh_count || kv_heads != kvh || head_dim != hd || intermediate != inter || layer_count != count) throw std::runtime_error("Qwen3 CUDA model dimensions changed");
-            return;
-        }
-        if (!params || !host_final_norm) throw std::runtime_error("Qwen3 CUDA load_weights received null layer pointers");
-        hidden = h; query_heads = qh_count; kv_heads = kvh; head_dim = hd; intermediate = inter; layer_count = count;
+    // The matrices come in half precision, the norms and `epsilon` in single.
+    void load(int h, int qh_count, int kvh, int hd, int inter, int count, float eps, float theta, const Qwen3LayerParams *params, const float *host_final_norm, const void *host_embeddings, int vocab) {
+        hidden = h; query_heads = qh_count; kv_heads = kvh; head_dim = hd; intermediate = inter; layer_count = count; epsilon = eps;
         int q_width = qh_count * hd;
         int kv_width = kvh * hd;
         layers.resize(count);
@@ -298,33 +293,22 @@ struct QwenContext {
             copy_weight<half>(target.down_weight, source.down_weight, static_cast<size_t>(h) * inter);
         }
         copy_float(final_norm, host_final_norm, h);
+        size_t total = static_cast<size_t>(vocab) * h;
+        embeddings.allocate(total);
+        FAMILY_CUDA_CHECK(cudaMemcpy(embeddings.pointer, host_embeddings, total * sizeof(half), cudaMemcpyHostToDevice));
         // Load-bearing: the copies above are cudaMemcpy calls from pageable
         // memory on the legacy stream and may return before their DMA lands.
         // Forwards run on this context's non-blocking stream, which does not
-        // wait for that stream, so wait for the whole device here.
+        // wait for that stream, so wait for the whole device here. The caller
+        // may also let go of the host's copies as soon as this returns.
         FAMILY_CUDA_CHECK(cudaDeviceSynchronize());
-        weights_loaded = true;
-        std::fprintf(stderr, "CUDA Qwen3 persistent weights: layers=%d dtype=f16 accum=fp32 norm_params=fp32\n", count);
-    }
-
-    void load_embeddings(const uint16_t *host_embeddings, int vocab, int width) {
-        if (embeddings_loaded) {
-            if (vocab != static_cast<int>(embeddings.count / static_cast<size_t>(width)) || width != hidden) throw std::runtime_error("Qwen3 CUDA embedding table dimensions changed");
-            return;
-        }
-        size_t total = static_cast<size_t>(vocab) * width;
-        embeddings.allocate(total);
-        FAMILY_CUDA_CHECK(cudaMemcpy(embeddings.pointer, host_embeddings, total * sizeof(half), cudaMemcpyHostToDevice));
-        // The copy above may return before its DMA lands, and embed_gather runs
-        // on this context's non-blocking stream, which does not wait for it.
-        FAMILY_CUDA_CHECK(cudaDeviceSynchronize());
-        embeddings_loaded = true;
-        std::fprintf(stderr, "CUDA Qwen3 persistent embeddings: vocab=%d hidden=%d bytes=%zu\n", vocab, width, total * sizeof(half));
+        rotary.make(theta, hd, stream);
+        std::fprintf(stderr, "CUDA Qwen3 persistent weights: layers=%d dtype=f16 accum=fp32 norm_params=fp32 vocab=%d\n", count, vocab);
     }
 };
 
-ShapePlan::ShapePlan(QwenContext *owner, int r, int b, int s, int h, int qh_count, int kvh, int hd, int inter, int layers_count, float eps)
-    : context(owner), rows(r), batch(b), seq(s), hidden(h), query_heads(qh_count), kv_heads(kvh), head_dim(hd), intermediate(inter), layer_count(layers_count), epsilon(eps) {
+ShapePlan::ShapePlan(QwenContext *owner, int r, int b, int s)
+    : context(owner), rows(r), batch(b), seq(s), hidden(owner->hidden), query_heads(owner->query_heads), kv_heads(owner->kv_heads), head_dim(owner->head_dim), intermediate(owner->intermediate), layer_count(owner->layer_count), epsilon(owner->epsilon) {
     const PlanSizes sizes(rows, batch, seq, hidden, query_heads, kv_heads, head_dim, intermediate);
     const size_t hidden_values = sizes.hidden_values, q_values = sizes.q_values, kv_values = sizes.kv_values;
     const size_t scores_count = sizes.scores_count, intermediate_values = sizes.intermediate_values;
@@ -569,9 +553,8 @@ void synapse_cuda_qwen3_context_free(void *raw_context) {
     delete static_cast<QwenContext *>(raw_context);
 }
 
-int32_t synapse_cuda_qwen3_forward(
+int32_t synapse_cuda_qwen3_load(
     void *raw_context,
-    const SynapseCudaLayout *layout,
     uint64_t hidden,
     uint64_t query_heads,
     uint64_t kv_heads,
@@ -580,33 +563,41 @@ int32_t synapse_cuda_qwen3_forward(
     uint64_t layer_count,
     float epsilon,
     float rope_theta,
-    const uint32_t *token_ids,
     const Qwen3LayerParams *layers,
     const float *final_norm,
-    const uint16_t *embeddings,
-    uint64_t vocab_size,
-    int32_t upload_weights,
-    int32_t upload_embeddings,
+    const void *embeddings,
+    uint64_t vocab_size
+) {
+    try {
+        if (!raw_context || !layers || !final_norm || !embeddings) throw std::runtime_error("Qwen3 CUDA received a null pointer");
+        if (!hidden || !query_heads || !kv_heads || query_heads % kv_heads || head_dim != HEAD_DIM || !intermediate || !layer_count || !vocab_size) throw std::runtime_error("Qwen3 CUDA received invalid dimensions");
+        static_cast<QwenContext *>(raw_context)->load(hidden, query_heads, kv_heads, head_dim, intermediate, layer_count, epsilon, rope_theta, layers, final_norm, embeddings, vocab_size);
+        return 0;
+    } catch (const std::exception &error) {
+        synapse_cuda_set_last_error(error.what());
+        return -1;
+    }
+}
+
+int32_t synapse_cuda_qwen3_forward(
+    void *raw_context,
+    const SynapseCudaLayout *layout,
+    const uint32_t *token_ids,
     float *output
 ) {
     try {
         if (!raw_context || !token_ids || !layout || !layout->row_of || !layout->place_of || !layout->spans || !output) throw std::runtime_error("Qwen3 CUDA received a null pointer");
-        if (upload_weights && (!layers || !final_norm)) throw std::runtime_error("Qwen3 CUDA weight upload requires layer and final-norm pointers");
-        if (upload_embeddings && !embeddings) throw std::runtime_error("Qwen3 CUDA embedding upload requires a host table pointer");
         const uint64_t rows = layout->rows, batch = layout->batch, seq = layout->seq;
-        if (!rows || !batch || !seq || !hidden || !query_heads || !kv_heads || query_heads % kv_heads || head_dim != HEAD_DIM || !layer_count) throw std::runtime_error("Qwen3 CUDA received invalid dimensions");
-        QwenContext *context = static_cast<QwenContext *>(raw_context);
-        if (upload_weights) context->load_weights(hidden, query_heads, kv_heads, head_dim, intermediate, layer_count, layers, final_norm);
-        if (upload_embeddings) context->load_embeddings(embeddings, static_cast<int>(vocab_size), static_cast<int>(hidden));
-        if (!context->weights_loaded || !context->embeddings_loaded) throw std::runtime_error("Qwen3 CUDA forward called before weights and embeddings were uploaded");
+        if (!rows || !batch || !seq) throw std::runtime_error("Qwen3 CUDA received an empty batch");
         if (seq > RotaryTables::POSITIONS) throw std::runtime_error("Qwen3 CUDA received a sequence that is too long");
-        context->rotary.make(rope_theta, head_dim, context->stream);
+        QwenContext *context = static_cast<QwenContext *>(raw_context);
+        if (!context->rotary.cosine.pointer) throw std::runtime_error("Qwen3 CUDA forward called before the weights were loaded");
         std::string key = shape_key(rows, batch, seq);
         auto found = context->plans.find(key);
         if (found == context->plans.end()) {
-            const PlanSizes sizes(rows, batch, seq, hidden, query_heads, kv_heads, head_dim, intermediate);
+            const PlanSizes sizes(rows, batch, seq, context->hidden, context->query_heads, context->kv_heads, context->head_dim, context->intermediate);
             make_room_for_plan(sizes.device_bytes, context->plans, context->plan_lru, context->stream);
-            auto plan = std::make_unique<ShapePlan>(context, rows, batch, seq, hidden, query_heads, kv_heads, head_dim, intermediate, layer_count, epsilon);
+            auto plan = std::make_unique<ShapePlan>(context, rows, batch, seq);
             // The plan is cached only once its first forward has succeeded.
             plan->first_run(token_ids, *layout, output);
             context->plans.emplace(key, std::move(plan));

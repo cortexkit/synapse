@@ -12,7 +12,7 @@ use serde::Deserialize;
 
 use crate::cuda::{ModernBertContext, Qwen3Context};
 use crate::layout::{shared_beginning, Layout, Pooling};
-use crate::{encode_f16_bits, Precision};
+use crate::Precision;
 
 #[derive(Clone, Debug)]
 struct Tensor {
@@ -40,53 +40,75 @@ impl Tensor {
     }
 }
 
-#[derive(Clone)]
+/// A matrix of weights in the card's precision.
+pub(crate) enum Matrix {
+    /// The bytes of the weight file, which already has that precision.
+    Stored(Arc<FileBytes>, Range<usize>),
+    Converted(Vec<u8>),
+}
+
+impl Matrix {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Stored(file, range) => &file[range.clone()],
+            Self::Converted(bytes) => bytes,
+        }
+    }
+}
+
 pub(crate) struct ModernBertLayer {
-    pub(crate) qkv_weight: Vec<f32>,
-    pub(crate) attention_output_weight: Vec<f32>,
+    pub(crate) qkv_weight: Matrix,
+    pub(crate) attention_output_weight: Matrix,
     pub(crate) attention_norm_weight: Option<Vec<f32>>,
-    pub(crate) mlp_input_weight: Vec<f32>,
-    pub(crate) mlp_output_weight: Vec<f32>,
+    pub(crate) mlp_input_weight: Matrix,
+    pub(crate) mlp_output_weight: Matrix,
     pub(crate) mlp_norm_weight: Vec<f32>,
     pub(crate) sliding_attention: bool,
 }
 
 pub(crate) struct ModernBertModel {
     pub(crate) hidden: usize,
+    epsilon: f32,
+    max_position_embeddings: usize,
+    pub(crate) pad_token_id: u32,
+    /// The embedding of every token after its norm, ready for the card.
+    embeddings: Vec<u8>,
+    precision: Precision,
+    profile: Option<crate::manifest::Profile>,
+    head: Option<ModernHead>,
+}
+
+/// What the card needs of a ModernBERT model. The matrices may hold its file, so
+/// this may not outlive the load (see [`StoredTensor`]).
+pub(crate) struct ModernBertWeights {
+    pub(crate) hidden: usize,
     pub(crate) heads: usize,
     pub(crate) intermediate: usize,
     pub(crate) epsilon: f32,
     pub(crate) global_rope_theta: f32,
     pub(crate) local_rope_theta: f32,
-    pub(crate) local_attention: usize,
-    pub(crate) max_position_embeddings: usize,
-    pub(crate) pad_token_id: u32,
-    /// The embedding of every token after its norm, ready for the card.
-    embeddings: Vec<u8>,
-    precision: Precision,
-    /// Empty once the card has them.
+    pub(crate) local_half_window: usize,
     pub(crate) layers: Vec<ModernBertLayer>,
     pub(crate) final_norm: Vec<f32>,
-    profile: Option<crate::manifest::Profile>,
-    head: Option<ModernHead>,
 }
 
-#[derive(Clone)]
 pub(crate) struct Qwen3Layer {
     pub(crate) input_norm: Vec<f32>,
     pub(crate) post_attention_norm: Vec<f32>,
-    pub(crate) q_weight: Vec<f32>,
+    pub(crate) q_weight: Matrix,
     pub(crate) q_norm: Vec<f32>,
-    pub(crate) k_weight: Vec<f32>,
+    pub(crate) k_weight: Matrix,
     pub(crate) k_norm: Vec<f32>,
-    pub(crate) v_weight: Vec<f32>,
-    pub(crate) o_weight: Vec<f32>,
-    pub(crate) gate_weight: Vec<f32>,
-    pub(crate) up_weight: Vec<f32>,
-    pub(crate) down_weight: Vec<f32>,
+    pub(crate) v_weight: Matrix,
+    pub(crate) o_weight: Matrix,
+    pub(crate) gate_weight: Matrix,
+    pub(crate) up_weight: Matrix,
+    pub(crate) down_weight: Matrix,
 }
 
-pub(crate) struct Qwen3Model {
+/// What the card needs of a Qwen3 model. The matrices may hold its file, so this may
+/// not outlive the load (see [`StoredTensor`]).
+pub(crate) struct Qwen3Weights {
     pub(crate) hidden: usize,
     pub(crate) query_heads: usize,
     pub(crate) kv_heads: usize,
@@ -95,13 +117,15 @@ pub(crate) struct Qwen3Model {
     pub(crate) epsilon: f32,
     pub(crate) rope_theta: f32,
     pub(crate) vocab_size: usize,
-    pub(crate) eos_token_id: u32,
-    pub(crate) embeddings: Tensor,
+    pub(crate) embeddings: Matrix,
     pub(crate) layers: Vec<Qwen3Layer>,
     pub(crate) final_norm: Vec<f32>,
-    /// Set once the CUDA context has the layer weights; the host copies are
-    /// then dropped so only the VRAM residency survives.
-    weights_uploaded: bool,
+}
+
+pub(crate) struct Qwen3Model {
+    pub(crate) hidden: usize,
+    vocab_size: usize,
+    eos_token_id: u32,
     profile: Option<crate::manifest::Profile>,
     readout: Option<(Vec<f32>, Vec<f32>)>,
 }
@@ -133,11 +157,11 @@ type FileBytes = memmap2::Mmap;
 #[cfg(not(all(feature = "cuda", not(target_os = "macos"))))]
 type FileBytes = Vec<u8>;
 
-/// Where a tensor lies in its file. It is converted to f32 only when the model
-/// takes it, so a load never holds a second converted copy of the weights.
+/// Where a tensor lies in its file. It is converted only when the model takes it,
+/// so a load never holds a second converted copy of the weights.
 ///
-/// Only the `load` functions hold these, and that ends the mapping with the
-/// load: Windows can neither delete nor replace a file while it is mapped.
+/// Nothing may hold on to the file after the load, and that ends the mapping:
+/// Windows can neither delete nor replace a file while it is mapped.
 struct StoredTensor {
     file: Arc<FileBytes>,
     range: Range<usize>,
@@ -148,6 +172,18 @@ struct StoredTensor {
 impl StoredTensor {
     fn load(&self) -> Result<Tensor> {
         tensor_from_bytes(self.dtype, &self.shape, &self.file[self.range.clone()])
+    }
+
+    /// Some rows of a matrix.
+    fn rows(&self, rows: Range<usize>) -> Result<Vec<f32>> {
+        let &[count, width] = self.shape.as_slice() else {
+            bail!("not a matrix: {:?}", self.shape)
+        };
+        ensure!(rows.end <= count);
+        let row_bytes = self.range.len() / count;
+        let first = self.range.start + rows.start * row_bytes;
+        let bytes = &self.file[first..first + rows.len() * row_bytes];
+        Ok(tensor_from_bytes(self.dtype, &[rows.len(), width], bytes)?.data)
     }
 }
 
@@ -279,8 +315,38 @@ fn get_tensor<'a>(tensors: &'a StoredTensors, name: &str) -> Result<&'a StoredTe
         .ok_or_else(|| anyhow::anyhow!("missing tensor; tried {}", candidates.join(", ")))
 }
 
-fn take_matrix(tensors: &StoredTensors, name: &str) -> Result<Vec<f32>> {
-    get_tensor(tensors, name)?.load()?.matrix(name)
+fn take_matrix(
+    tensors: &StoredTensors,
+    name: &str,
+    shape: [usize; 2],
+    precision: Precision,
+) -> Result<Matrix> {
+    let stored = get_tensor(tensors, name)?;
+    ensure!(
+        stored.shape == shape,
+        "{name} has the shape {:?} instead of {shape:?}",
+        stored.shape
+    );
+    Ok(match (stored.dtype, precision) {
+        (SafeDtype::F16, Precision::F16) | (SafeDtype::F32, Precision::F32) => {
+            Matrix::Stored(Arc::clone(&stored.file), stored.range.clone())
+        }
+        _ => Matrix::Converted(to_bytes(&stored.load()?.data, precision)),
+    })
+}
+
+/// The values as the card reads them.
+fn to_bytes(values: &[f32], precision: Precision) -> Vec<u8> {
+    match precision {
+        Precision::F16 => values
+            .iter()
+            .flat_map(|&value| half::f16::from_f32(value).to_le_bytes())
+            .collect(),
+        Precision::F32 => values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect(),
+    }
 }
 
 fn take_vector(tensors: &StoredTensors, name: &str) -> Result<Vec<f32>> {
@@ -340,7 +406,7 @@ impl ModernBertModel {
         path: &Path,
         profile: Option<&crate::manifest::Profile>,
         precision: Precision,
-    ) -> Result<Self> {
+    ) -> Result<(Self, ModernBertWeights)> {
         let root = resolve_model_root(path)?;
         let config: ModernConfig = if let Some(profile) = profile {
             let mut params = profile.params();
@@ -365,14 +431,14 @@ impl ModernBertModel {
                     .collect();
             }
         }
-        let embeddings = get_tensor(&tensors, MODERNBERT_EMBEDDINGS)?.load()?;
+        let (hidden, intermediate) = (config.hidden_size, config.intermediate_size);
         let embeddings = normalized_embeddings(
-            embeddings.data,
-            config.hidden_size,
+            get_tensor(&tensors, MODERNBERT_EMBEDDINGS)?,
+            hidden,
             &take_vector(&tensors, MODERNBERT_EMBEDDING_NORM)?,
             config.norm_eps,
             precision,
-        );
+        )?;
         let final_norm = take_vector(&tensors, MODERNBERT_FINAL_NORM)?;
         let layer_types = config.layer_types.clone().unwrap_or_else(|| {
             (0..config.num_hidden_layers)
@@ -394,52 +460,51 @@ impl ModernBertModel {
                 "sliding_attention" => true,
                 other => bail!("unsupported ModernBERT attention type {other}"),
             };
+            let matrix = |name: &str, shape| {
+                take_matrix(
+                    &tensors,
+                    &family_layer_tensor_name(index, name),
+                    shape,
+                    precision,
+                )
+            };
+            let norm = |name: &str| take_vector(&tensors, &family_layer_tensor_name(index, name));
             layers.push(ModernBertLayer {
-                qkv_weight: take_matrix(&tensors, &family_layer_tensor_name(index, "attn.Wqkv"))?,
-                attention_output_weight: take_matrix(
-                    &tensors,
-                    &family_layer_tensor_name(index, "attn.Wo"),
-                )?,
-                attention_norm_weight: (index > 0)
-                    .then(|| take_vector(&tensors, &family_layer_tensor_name(index, "attn_norm")))
-                    .transpose()?,
-                mlp_input_weight: take_matrix(
-                    &tensors,
-                    &family_layer_tensor_name(index, "mlp.Wi"),
-                )?,
-                mlp_output_weight: take_matrix(
-                    &tensors,
-                    &family_layer_tensor_name(index, "mlp.Wo"),
-                )?,
-                mlp_norm_weight: take_vector(
-                    &tensors,
-                    &family_layer_tensor_name(index, "mlp_norm"),
-                )?,
+                qkv_weight: matrix("attn.Wqkv", [3 * hidden, hidden])?,
+                attention_output_weight: matrix("attn.Wo", [hidden, hidden])?,
+                attention_norm_weight: (index > 0).then(|| norm("attn_norm")).transpose()?,
+                mlp_input_weight: matrix("mlp.Wi", [2 * intermediate, hidden])?,
+                mlp_output_weight: matrix("mlp.Wo", [hidden, intermediate])?,
+                mlp_norm_weight: norm("mlp_norm")?,
                 sliding_attention: attention,
             });
         }
-        Ok(Self {
-            hidden: config.hidden_size,
-            heads: config.num_attention_heads,
-            intermediate: config.intermediate_size,
+        let model = Self {
+            hidden,
             epsilon: config.norm_eps,
-            global_rope_theta: config.global_rope_theta,
-            local_rope_theta: config.local_rope_theta,
-            local_attention: config.local_attention,
             max_position_embeddings: config.max_position_embeddings,
             pad_token_id: config.pad_token_id,
             embeddings,
             precision,
-            layers,
-            final_norm,
             profile: profile.cloned(),
             head,
-        })
+        };
+        let weights = ModernBertWeights {
+            hidden,
+            heads: config.num_attention_heads,
+            intermediate,
+            epsilon: config.norm_eps,
+            global_rope_theta: config.global_rope_theta,
+            local_rope_theta: config.local_rope_theta,
+            local_half_window: config.local_attention / 2,
+            layers,
+            final_norm,
+        };
+        Ok((model, weights))
     }
 
-    /// Takes `&mut self` because the first success drops the layers.
     pub(crate) fn embed(
-        &mut self,
+        &self,
         context: &mut ModernBertContext,
         sequences: &[Vec<u32>],
     ) -> Result<Vec<Vec<f32>>> {
@@ -465,23 +530,7 @@ impl ModernBertModel {
             }
         }
         let mut output = vec![0.0; layout.batch * self.hidden];
-        context.forward(
-            &input,
-            &layout,
-            self.hidden,
-            self.heads,
-            self.intermediate,
-            self.epsilon,
-            self.global_rope_theta,
-            self.local_rope_theta,
-            self.local_attention / 2,
-            &self.layers,
-            &self.final_norm,
-            &mut output,
-        )?;
-        // The card has the layers now, and nothing here reads their 400 MB
-        // again. After a failure they stay, for the upload at the next try.
-        self.layers = Vec::new();
+        context.forward(&input, &layout, &mut output)?;
         let mut vectors = Vec::with_capacity(sequences.len());
         for state in output.chunks_exact(self.hidden) {
             let mut vector = state.to_vec();
@@ -503,36 +552,39 @@ impl ModernBertModel {
 /// The norm of each row of an embedding table, in the card's precision. Every text
 /// needs it for each of its tokens, so it is calculated once for all tokens.
 fn normalized_embeddings(
-    mut table: Vec<f32>,
+    table: &StoredTensor,
     hidden: usize,
     weight: &[f32],
     epsilon: f32,
     precision: Precision,
-) -> Vec<u8> {
-    let bytes = precision.bytes();
-    let mut normalized = vec![0; table.len() * bytes];
+) -> Result<Vec<u8>> {
+    // So many rows at a time that only little of the table is there twice.
+    const ROWS: usize = 256;
+    ensure!(table.shape.len() == 2 && table.shape[1] == hidden && weight.len() == hidden);
+    let row_bytes = hidden * precision.bytes();
+    let mut normalized = vec![0; table.shape[0] * row_bytes];
     let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(8));
-    let values = (table.len() / hidden).div_ceil(threads).max(1) * hidden;
+    let share = table.shape[0].div_ceil(threads).next_multiple_of(ROWS);
     std::thread::scope(|scope| {
-        for (rows, target) in table
-            .chunks_mut(values)
-            .zip(normalized.chunks_mut(values * bytes))
-        {
-            scope.spawn(move || {
+        let mut workers = Vec::new();
+        for (index, target) in normalized.chunks_mut(share * row_bytes).enumerate() {
+            workers.push(scope.spawn(move || {
                 synapse_core::thread_guard::protect_current_thread_or_abort();
-                layer_norm(rows, rows.len() / hidden, hidden, weight, epsilon);
-                for (value, place) in rows.iter().zip(target.chunks_exact_mut(bytes)) {
-                    match precision {
-                        Precision::F16 => {
-                            place.copy_from_slice(&half::f16::from_f32(*value).to_ne_bytes());
-                        }
-                        Precision::F32 => place.copy_from_slice(&value.to_ne_bytes()),
-                    }
+                for (part, target) in target.chunks_mut(ROWS * row_bytes).enumerate() {
+                    let first = index * share + part * ROWS;
+                    let count = target.len() / row_bytes;
+                    let mut rows = table.rows(first..first + count)?;
+                    layer_norm(&mut rows, count, hidden, weight, epsilon);
+                    target.copy_from_slice(&to_bytes(&rows, precision));
                 }
-            });
+                anyhow::Ok(())
+            }));
         }
-    });
-    normalized
+        workers
+            .into_iter()
+            .try_for_each(|worker| worker.join().expect("embedding thread"))
+    })?;
+    Ok(normalized)
 }
 
 #[derive(Deserialize)]
@@ -550,7 +602,10 @@ struct QwenConfig {
 }
 
 impl Qwen3Model {
-    pub(crate) fn load(path: &Path, profile: Option<&crate::manifest::Profile>) -> Result<Self> {
+    pub(crate) fn load(
+        path: &Path,
+        profile: Option<&crate::manifest::Profile>,
+    ) -> Result<(Self, Qwen3Weights)> {
         let root = resolve_model_root(path)?;
         let config: QwenConfig = if let Some(profile) = profile {
             let mut params = profile.params();
@@ -570,8 +625,9 @@ impl Qwen3Model {
                     .collect();
             }
         }
-        let embeddings = get_tensor(&tensors, QWEN3_EMBEDDINGS)?.load()?;
-        ensure!(embeddings.shape == vec![config.vocab_size, config.hidden_size]);
+        let hidden = config.hidden_size;
+        let matrix = |name: &str, width| take_matrix(&tensors, name, width, Precision::F16);
+        let embeddings = matrix(QWEN3_EMBEDDINGS, [config.vocab_size, hidden])?;
         let readout = profile
             .filter(|p| p.operation() == "rerank")
             .map(|p| {
@@ -579,53 +635,56 @@ impl Qwen3Model {
                     let id = p.model["grammar"]["readout"][name]["id"]
                         .as_u64()
                         .context("head_tensor_missing")? as usize;
-                    ensure!(id < config.vocab_size);
-                    Ok(
-                        embeddings.data[id * config.hidden_size..(id + 1) * config.hidden_size]
-                            .to_vec(),
-                    )
+                    get_tensor(&tensors, QWEN3_EMBEDDINGS)?.rows(id..id + 1)
                 };
                 Ok::<_, anyhow::Error>((row("yes")?, row("no")?))
             })
             .transpose()?;
+        let query_width = config.num_attention_heads * config.head_dim;
+        let key_width = config.num_key_value_heads * config.head_dim;
+        let intermediate = config.intermediate_size;
         let mut layers = Vec::with_capacity(config.num_hidden_layers);
         for index in 0..config.num_hidden_layers {
             let norm = |name: &str| take_vector(&tensors, &family_layer_tensor_name(index, name));
-            let weight = |name: &str| take_matrix(&tensors, &family_layer_tensor_name(index, name));
+            let weight = |name: &str, shape| matrix(&family_layer_tensor_name(index, name), shape);
             layers.push(Qwen3Layer {
                 input_norm: norm("input_layernorm")?,
                 post_attention_norm: norm("post_attention_layernorm")?,
-                q_weight: weight("self_attn.q_proj")?,
+                q_weight: weight("self_attn.q_proj", [query_width, hidden])?,
                 q_norm: norm("self_attn.q_norm")?,
-                k_weight: weight("self_attn.k_proj")?,
+                k_weight: weight("self_attn.k_proj", [key_width, hidden])?,
                 k_norm: norm("self_attn.k_norm")?,
-                v_weight: weight("self_attn.v_proj")?,
-                o_weight: weight("self_attn.o_proj")?,
-                gate_weight: weight("mlp.gate_proj")?,
-                up_weight: weight("mlp.up_proj")?,
-                down_weight: weight("mlp.down_proj")?,
+                v_weight: weight("self_attn.v_proj", [key_width, hidden])?,
+                o_weight: weight("self_attn.o_proj", [hidden, query_width])?,
+                gate_weight: weight("mlp.gate_proj", [intermediate, hidden])?,
+                up_weight: weight("mlp.up_proj", [intermediate, hidden])?,
+                down_weight: weight("mlp.down_proj", [hidden, intermediate])?,
             });
         }
         let final_norm = take_vector(&tensors, QWEN3_FINAL_NORM)?;
-        Ok(Self {
-            hidden: config.hidden_size,
-            query_heads: config.num_attention_heads,
-            kv_heads: config.num_key_value_heads,
-            head_dim: config.head_dim,
-            intermediate: config.intermediate_size,
-            epsilon: config.rms_norm_eps,
-            rope_theta: config.rope_theta,
+        let model = Self {
+            hidden,
             vocab_size: config.vocab_size,
             eos_token_id: config
                 .eos_token_id
                 .context("Qwen3 config is missing eos_token_id")?,
-            weights_uploaded: false,
             profile: profile.cloned(),
             readout,
+        };
+        let weights = Qwen3Weights {
+            hidden,
+            query_heads: config.num_attention_heads,
+            kv_heads: config.num_key_value_heads,
+            head_dim: config.head_dim,
+            intermediate,
+            epsilon: config.rms_norm_eps,
+            rope_theta: config.rope_theta,
+            vocab_size: config.vocab_size,
             embeddings,
             layers,
             final_norm,
-        })
+        };
+        Ok((model, weights))
     }
 
     fn pooling(&self) -> Result<Pooling> {
@@ -644,11 +703,8 @@ impl Qwen3Model {
         }
     }
 
-    /// Takes `&mut self` because the first successful forward transfers the
-    /// layer weights and the embedding table to the CUDA context and then
-    /// drops the host copies. Every later call reuses the VRAM residency.
     pub(crate) fn embed(
-        &mut self,
+        &self,
         context: &mut Qwen3Context,
         sequences: &[Vec<u32>],
         shared: usize,
@@ -663,42 +719,7 @@ impl Qwen3Model {
             .iter()
             .all(|&token| (token as usize) < self.vocab_size));
         let mut output = vec![0.0f32; layout.batch * self.hidden];
-        let upload = !self.weights_uploaded;
-        // The CUDA worker wants the table as f16; encode once here so the
-        // upload path is a plain memcpy and the f32 table can be freed.
-        let embeddings_f16 = if upload {
-            Some(encode_f16_bits(&self.embeddings.data))
-        } else {
-            None
-        };
-        context.forward(
-            &token_ids,
-            &layout,
-            self.hidden,
-            self.query_heads,
-            self.kv_heads,
-            self.head_dim,
-            self.intermediate,
-            self.epsilon,
-            self.rope_theta,
-            upload.then_some(self.layers.as_slice()),
-            upload.then_some(self.final_norm.as_slice()),
-            embeddings_f16.as_deref(),
-            self.vocab_size,
-            &mut output,
-        )?;
-        if upload {
-            // CUDA now owns every weight; release the ~2.2 GB of host f32.
-            self.layers = Vec::new();
-            self.layers.shrink_to_fit();
-            self.embeddings = Tensor {
-                shape: Vec::new(),
-                data: Vec::new(),
-            };
-            self.final_norm = Vec::new();
-            self.final_norm.shrink_to_fit();
-            self.weights_uploaded = true;
-        }
+        context.forward(&token_ids, &layout, &mut output)?;
         let mut vectors = Vec::with_capacity(sequences.len());
         for state in output.chunks_exact(self.hidden) {
             let mut vector = state.to_vec();
@@ -892,12 +913,16 @@ struct ModernHead {
 impl ModernHead {
     fn load(tensors: &StoredTensors) -> Result<Self> {
         let norm = take_vector(tensors, "head.norm.weight")?;
-        let rows = take_matrix(tensors, "head.dense.weight")?;
+        let rows = get_tensor(tensors, "head.dense.weight")?
+            .load()?
+            .matrix("head.dense.weight")?;
         ensure!(rows.len() == norm.len().pow(2));
         Ok(Self {
             dense: transposed(&rows, norm.len()),
             norm,
-            classifier: take_matrix(tensors, "classifier.weight")?,
+            classifier: get_tensor(tensors, "classifier.weight")?
+                .load()?
+                .matrix("classifier.weight")?,
             bias: take_vector(tensors, "classifier.bias")?[0],
         })
     }
@@ -1107,11 +1132,11 @@ mod converted_package_tests {
             p.verify_package(&path, &synapse_core::checked_files::CheckedFiles::default())
                 .unwrap();
             if modern {
-                let loaded = ModernBertModel::load(&root, Some(&p), Precision::F16).unwrap();
+                let (loaded, _) = ModernBertModel::load(&root, Some(&p), Precision::F16).unwrap();
                 assert_eq!(loaded.hidden, 2);
                 assert_eq!(loaded.head.is_some(), p.operation() == "rerank");
             } else {
-                let loaded = Qwen3Model::load(&root, Some(&p)).unwrap();
+                let (loaded, _) = Qwen3Model::load(&root, Some(&p)).unwrap();
                 assert_eq!(loaded.hidden, 2);
                 assert_eq!(loaded.readout.is_some(), p.operation() == "rerank");
             }

@@ -598,7 +598,7 @@ fn forward_with_progress<T>(
     // >130x first-use or >360x cached-shape slowdown relative to those RTX 5090
     // timings needed to exhaust the host's 120-second inference idle window.
     // That margin is reasoning, not a measurement on a floor GPU.
-    // The unchanged native ABI combines upload/setup/compute, so switch to inference
+    // One native call sets up a new shape and calculates, so switch to inference
     // before calling it. Forward already waits for output; report its completion
     // afterward without adding GPU events, capture callbacks or synchronization.
     progress()?;
