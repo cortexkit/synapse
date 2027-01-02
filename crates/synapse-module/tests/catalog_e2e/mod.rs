@@ -165,17 +165,26 @@ struct CatalogHarness {
     fixture_root: PathBuf,
 }
 
+/// The files share a digest to exercise distinct-blob accounting without downloading release weights.
+/// The page reader keeps its real ones: its fingerprint is made from them, and the
+/// module refuses to start with a catalog in which the two don't fit.
+fn serve_one_body_for_every_file(catalog: &mut Value) {
+    for entry in catalog["models"].as_array_mut().unwrap() {
+        if entry["task"] == "read_page" {
+            continue;
+        }
+        for file in entry["files"].as_array_mut().unwrap() {
+            file["sha256"] = catalog_sha256(BODY).into();
+            file["size_bytes"] = BODY.len().into();
+        }
+    }
+}
+
 impl CatalogHarness {
     async fn start(mode: &'static str, barrier: Option<(&str, &Path)>) -> Self {
         let mut catalog: Value =
             serde_json::from_str(include_str!("../../src/catalog/models.json")).unwrap();
-        // The files share a digest to exercise distinct-blob accounting without downloading release weights.
-        for entry in catalog["models"].as_array_mut().unwrap() {
-            for file in entry["files"].as_array_mut().unwrap() {
-                file["sha256"] = catalog_sha256(BODY).into();
-                file["size_bytes"] = BODY.len().into();
-            }
-        }
+        serve_one_body_for_every_file(&mut catalog);
         // These servers never deliver the file. The download tries them ten
         // times, which takes minutes with the real pauses and timeouts.
         let hurried: &[(&str, &str)] = if ["http_error", "drop", "idle"].contains(&mode) {
@@ -1977,12 +1986,7 @@ async fn catalog_reused_acquisition_survives_other_publishers_cancellation() {
     let pre_commit = unique_temp_dir("catalog-shared-commit");
     let mut catalog: Value =
         serde_json::from_str(include_str!("../../src/catalog/models.json")).unwrap();
-    for entry in catalog["models"].as_array_mut().unwrap() {
-        for file in entry["files"].as_array_mut().unwrap() {
-            file["sha256"] = catalog_sha256(BODY).into();
-            file["size_bytes"] = BODY.len().into();
-        }
-    }
+    serve_one_body_for_every_file(&mut catalog);
     let mut h = CatalogHarness::start_catalog_env(
         "ok",
         Some(("SYNAPSE_TEST_DOWNLOAD_PRE_COMMIT_BARRIER", &pre_commit)),
