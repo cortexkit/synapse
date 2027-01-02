@@ -29,7 +29,9 @@ struct DeviceLayer {
     DeviceAllocation<unsigned char> gate_weight, up_weight, down_weight;
 };
 
-__global__ void rms_norm(const half *input, const float *weight, half *output, int width, float epsilon) {
+// The result is rounded to half precision, also where the next kernel wants it in single.
+template <typename Out>
+__global__ void rms_norm(const half *input, const float *weight, Out *output, int width, float epsilon) {
     int row = blockIdx.x;
     int base = row * width;
     float square = 0.0f;
@@ -49,7 +51,9 @@ __global__ void rms_norm(const half *input, const float *weight, half *output, i
     __syncthreads();
     float inverse = reductions[0];
     for (int column = threadIdx.x; column < width; column += blockDim.x) {
-        output[base + column] = __float2half(__half2float(input[base + column]) * inverse * weight[column]);
+        half value = __float2half(__half2float(input[base + column]) * inverse * weight[column]);
+        if constexpr (std::is_same_v<Out, half>) output[base + column] = value;
+        else output[base + column] = __half2float(value);
     }
 }
 

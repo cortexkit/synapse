@@ -177,6 +177,80 @@ struct Attention {
     }
 };
 
+// Values in 8 bits, and then one scale in half precision for every 32 of them.
+constexpr int q8_block = 32, q8_stored = 34;
+struct Q8Matrix {
+    DeviceAllocation<uint8_t> bytes;
+    size_t count = 0;
+
+    void allocate(size_t n) {
+        bytes.allocate(n / q8_block * q8_stored);
+        count = n;
+    }
+    int8_t *values() const { return reinterpret_cast<int8_t *>(bytes.pointer); }
+    half *scales() const { return reinterpret_cast<half *>(bytes.pointer + count); }
+};
+
+__global__ void split_q8(const uint8_t *stored, int8_t *values, half *scales, int blocks) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x, block = i / 8, part = i % 8;
+    if (block >= blocks) return;
+    const half *from = reinterpret_cast<const half *>(stored + static_cast<size_t>(block) * q8_stored);
+    if (!part) scales[block] = from[0];
+    half *to = reinterpret_cast<half *>(values + static_cast<size_t>(block) * q8_block) + part * 2;
+    to[0] = from[1 + part * 2];
+    to[1] = from[2 + part * 2];
+}
+
+__global__ void dequantize_q8(const int8_t *values, const half *scales, float *out, int count) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count / 4) return;
+    char4 q = reinterpret_cast<const char4 *>(values)[i];
+    float scale = __half2float(scales[i / (q8_block / 4)]);
+    reinterpret_cast<float4 *>(out)[i] = make_float4(scale * q.x, scale * q.y, scale * q.z, scale * q.w);
+}
+
+inline __device__ void store(float *y, int i, float x) { y[i] = x; }
+inline __device__ void store(half *y, int i, float x) { y[i] = __float2half(x); }
+
+// One vector times a matrix. Each warp calculates one result, and each thread loads
+// eight neighbouring values at once: on an RTX 3060, that reads the matrix nearly as
+// fast as the memory delivers it, and a few threads per row more or less cost a third
+// of it. `in` is a multiple of 256. Of each row's 256 sums, first 32 neighbours are
+// added up and then those eight, in the order of `warp_sum`.
+constexpr int q8_threads = 256, q8_rows = q8_threads / 32;
+template <class Out>
+__global__ void q8_times_vector(const int8_t *values, const half *scales, const float *x, Out *y,
+                                int in) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x, row = i / 32, t = i % 32;
+    float sums[8] = {};
+    for (int column = t * 8; column < in; column += 256) {
+        const size_t at = static_cast<size_t>(row) * in + column;
+        int2 eight = *reinterpret_cast<const int2 *>(values + at);
+        const char4 a = reinterpret_cast<const char4 &>(eight.x);
+        const char4 b = reinterpret_cast<const char4 &>(eight.y);
+        const float4 u = *reinterpret_cast<const float4 *>(x + column);
+        const float4 v = *reinterpret_cast<const float4 *>(x + column + 4);
+        const float scale = __half2float(scales[at / q8_block]);
+        sums[0] += scale * a.x * u.x;
+        sums[1] += scale * a.y * u.y;
+        sums[2] += scale * a.z * u.z;
+        sums[3] += scale * a.w * u.w;
+        sums[4] += scale * b.x * v.x;
+        sums[5] += scale * b.y * v.y;
+        sums[6] += scale * b.z * v.z;
+        sums[7] += scale * b.w * v.w;
+    }
+    #pragma unroll
+    for (int offset = 2; offset; offset /= 2) {
+        #pragma unroll
+        for (float &sum : sums) sum += __shfl_xor_sync(0xffffffff, sum, offset);
+    }
+    float sum = ((sums[0] + sums[4]) + (sums[2] + sums[6])) + ((sums[1] + sums[5]) + (sums[3] + sums[7]));
+    #pragma unroll
+    for (int offset = 16; offset >= 4; offset /= 2) sum += __shfl_xor_sync(0xffffffff, sum, offset);
+    if (!t) store(y, row, sum);
+}
+
 struct HostTensor { const uint8_t *data; size_t bytes; };
 
 struct Upload {
@@ -193,6 +267,22 @@ struct Upload {
         const uint8_t *src = take(count * sizeof(T));
         out.allocate(count);
         gpu.write(out.pointer, src, count);
+    }
+    // The package keeps the scale of every 32 values in front of them. Apart, a thread
+    // can load four values at once.
+    void matrix(Q8Matrix &out, size_t count) {
+        const uint8_t *src = take(count / q8_block * q8_stored);
+        out.allocate(count);
+        const size_t blocks = count / q8_block, part = 1 << 19;
+        DeviceAllocation<uint8_t> stored(std::min(blocks, part) * q8_stored);
+        for (size_t first = 0; first < blocks; first += part) {
+            const int n = std::min(blocks - first, part);
+            gpu.write(stored.pointer, src + first * q8_stored, n * q8_stored);
+            split_q8<<<grid(n * 8), threads, 0, gpu.stream>>>(stored.pointer,
+                out.values() + first * q8_block, out.scales() + first, n);
+        }
+        // The next matrix may get the memory of `stored`.
+        gpu.finish();
     }
     void norm(DeviceAllocation<float> &out, int width) {
         const uint8_t *src = take(width * sizeof(half));

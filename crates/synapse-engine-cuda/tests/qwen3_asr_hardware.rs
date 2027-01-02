@@ -287,10 +287,16 @@ fn qwen3_asr_hardware_matches_every_selected_teacher_and_encoder_frame() {
             profile.fixture_counts[*id].exempt,
             "{id}"
         );
+        // To compare two versions of the engine, which may have to agree bit for bit.
+        let mut bits = Sha256::new();
+        for value in obs.encoder_output.iter().chain(&obs.top_two_margins) {
+            bits.update(value.to_le_bytes());
+        }
         println!(
-            "{}/{} {id}: min cosine={min:.8}, graded={graded}, progress={ticks}",
+            "{}/{} {id}: min cosine={min:.8}, graded={graded}, progress={ticks}, bits={:.12}",
             i + 1,
-            ids.len()
+            ids.len(),
+            format!("{:x}", bits.finalize())
         );
     }
 
