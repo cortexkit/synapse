@@ -15,6 +15,13 @@ use super::{
 /// Enough for all layers and the vocabulary projection of one decoded token.
 const MAX_DISPATCHES: usize = 512;
 const BINDINGS: usize = 7;
+const LANES: [u32; 8] = [8, 16, 32, 32, 16, 64, 8, 64];
+fn knob(name: &str) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+}
 const NAMES: [&str; 12] = [
     "asr_linear",
     "asr_linear_cooperative",
@@ -208,11 +215,18 @@ impl Compute {
             )
         }?;
         for (name, pipeline) in NAMES.into_iter().zip(&mut this.pipelines) {
-            *pipeline = if !name.ends_with("_cooperative") {
-                compute_pipeline(raw, this.pipeline_layout, name)?
+            let name = match name {
+                "asr_q8_vector" => format!("asr_v{}", knob("SYNAPSE_X_V")),
+                "asr_q8_cooperative" => format!("asr_c{}", knob("SYNAPSE_X_C").min(3)),
+                "asr_linear_cooperative" => format!("asr_e{}", knob("SYNAPSE_X_E").min(1)),
+                name => name.to_owned(),
+            };
+            *pipeline = if !name.starts_with("asr_c") && !name.starts_with("asr_e") {
+                compute_pipeline(raw, this.pipeline_layout, &name)?
             } else if let Some(subgroups) = this.device.cooperative_subgroups() {
-                specialized_pipeline(raw, this.pipeline_layout, name, &[subgroups])?
+                specialized_pipeline(raw, this.pipeline_layout, &name, &[subgroups])?
             } else {
+                eprintln!("qwen3-asr-vulkan trial: no matrix units");
                 continue;
             };
         }
@@ -280,10 +294,14 @@ impl Compute {
     ) -> Result<()> {
         p.op |= u32::from(bias.is_some()) * 2 + u32::from(gelu) * 4;
         let cooperative = self.device.cooperative.is_some()
+            && knob("SYNAPSE_X_E") < 9
             && p.inner.is_multiple_of(32)
             && p.cols.is_multiple_of(16);
         let (shader, groups) = if cooperative {
-            (Shader::LinearCooperative, cooperative_groups(p))
+            (Shader::LinearCooperative, {
+                let (r, c) = [(32, 64), (64, 64)][knob("SYNAPSE_X_E")];
+                [p.rows.div_ceil(r) * p.cols.div_ceil(c), 1, 1]
+            })
         } else {
             let groups = [p.cols.div_ceil(16), p.rows.div_ceil(16), 1];
             (Shader::Linear, groups)
@@ -308,9 +326,15 @@ impl Compute {
         let (shader, groups) = if p.rows == 1 {
             // Keep this bit in sync with LOGITS in asr_q8.glsl.
             p.op |= u32::from(logits) * 2;
-            (Shader::Q8Vector, [p.cols.div_ceil(16), 1, 1])
-        } else if self.device.cooperative.is_some() && !logits {
-            (Shader::Q8Cooperative, cooperative_groups(p))
+            (
+                Shader::Q8Vector,
+                [p.cols.div_ceil(128 / LANES[knob("SYNAPSE_X_V")]), 1, 1],
+            )
+        } else if self.device.cooperative.is_some() && !logits && knob("SYNAPSE_X_C") < 9 {
+            (Shader::Q8Cooperative, {
+                let (r, c) = [(32, 64), (64, 64), (32, 64), (64, 32)][knob("SYNAPSE_X_C")];
+                [p.rows.div_ceil(r) * p.cols.div_ceil(c), 1, 1]
+            })
         } else {
             ensure!(!logits, "ASR logits are computed for one row");
             // Workgroups next to each other in x share their weights, the

@@ -1,0 +1,25 @@
+name: vk-asr
+on:
+  push:
+    branches: [rehearsal/vk-asr]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Vulkan SDK
+        shell: pwsh
+        run: ./scripts/install-release-windows-vulkan-sdk.ps1 -OsArch windows-x64
+      - name: Build
+        shell: bash
+        run: cargo build --release --locked -p synapse-worker-vulkan --features vulkan
+      - uses: actions/upload-artifact@v4
+        with:
+          name: worker-vulkan-windows
+          path: target/release/ck-synapse-worker-vulkan.exe
+          retention-days: 3

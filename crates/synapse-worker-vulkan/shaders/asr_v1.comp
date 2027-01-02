@@ -1,0 +1,36 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+#include "asr_common.glsl"
+#include "asr_q8.glsl"
+layout(local_size_x=128) in;
+layout(std430, binding=3) writeonly buffer Output { float16_t ys[]; };
+layout(std430, binding=4) writeonly buffer WideOutput { float wideOut[]; };
+const uint LANES = 16, WIDE = 2;
+shared vec4 total[128];
+void main() {
+    uint lane = gl_LocalInvocationIndex;
+    uint part = lane % LANES;
+    uint col = gl_WorkGroupID.x * (128 / LANES) + lane / LANES;
+    vec4 sums = vec4(0.0);
+    if (col < p.cols)
+        for (uint at = part * WIDE; at < p.inner / 4; at += LANES * WIDE) {
+            uint i = col * (p.inner / 4) + at;
+            float scale = scaleAt(i);
+            uvec4 words; words.xy = q8p[i / 2];
+            [[unroll]] for (uint n = 0; n < WIDE; ++n)
+                sums[n] += dot(inputAt(0, at + n), weights(words[n], scale));
+        }
+    total[lane] = sums;
+    barrier();
+    for (uint n = LANES / 2; n > 0; n >>= 1) {
+        if (part < n) total[lane] += total[lane + n];
+        barrier();
+    }
+    if (part == 0 && col < p.cols) {
+        vec4 s = total[lane];
+        float sum = (s.x + s.z) + (s.y + s.w);
+        if ((p.op & LOGITS) != 0) wideOut[p.dst + col] = sum;
+        else ys[p.dst + col] = float16_t(sum);
+    }
+}

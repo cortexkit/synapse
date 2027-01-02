@@ -4,6 +4,7 @@
 layout(std430, binding=0) readonly buffer Input { f16vec4 xs[]; };
 layout(std430, binding=1) readonly buffer WideInput { vec4 wide[]; };
 layout(std430, binding=2) readonly buffer Q8 { uint q8[]; };
+layout(std430, binding=2) readonly buffer Q8Pairs { uvec2 q8p[]; };
 layout(std430, binding=2) readonly buffer Q8Vectors { uvec4 q8v[]; };
 layout(std430, binding=2) readonly buffer Q8Scales { float16_t scales[]; };
 

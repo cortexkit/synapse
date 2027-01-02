@@ -13,7 +13,7 @@ const SHADERS: [(&str, &str); 8] = [
     ("transcribe_scores", "vulkan1.2"),
     ("transcribe_decode", "vulkan1.2"),
 ];
-const ASR_SHADERS: [(&str, &str); 12] = [
+const ASR_SHADERS: [(&str, &str); 26] = [
     ("asr_linear", "vulkan1.2"),
     ("asr_linear_cooperative", "vulkan1.3"),
     ("asr_ops", "vulkan1.2"),
@@ -26,6 +26,20 @@ const ASR_SHADERS: [(&str, &str); 12] = [
     ("asr_attention_split", "vulkan1.2"),
     ("asr_attention_combine", "vulkan1.2"),
     ("asr_top_two", "vulkan1.2"),
+    ("asr_v0", "vulkan1.2"),
+    ("asr_v1", "vulkan1.2"),
+    ("asr_v2", "vulkan1.2"),
+    ("asr_v3", "vulkan1.2"),
+    ("asr_v4", "vulkan1.2"),
+    ("asr_v5", "vulkan1.2"),
+    ("asr_v6", "vulkan1.2"),
+    ("asr_v7", "vulkan1.2"),
+    ("asr_c0", "vulkan1.3"),
+    ("asr_c1", "vulkan1.3"),
+    ("asr_c2", "vulkan1.3"),
+    ("asr_c3", "vulkan1.3"),
+    ("asr_e0", "vulkan1.3"),
+    ("asr_e1", "vulkan1.3"),
 ];
 
 fn verify_spirv(bytes: &[u8]) {

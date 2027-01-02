@@ -27,7 +27,7 @@ pub const KERNEL_REVISION: &str = synapse_core::worker_engine_names::VULKAN_KERN
 /// SHA-256 of the compiled embedding and reranking shaders.
 pub const SHADER_SET: &str = env!("VULKAN_SHADER_SET");
 /// Separate LOAD identity for Qwen3-ASR; not part of legacy HELLO.
-pub const ASR_REVISION: &str = env!("VULKAN_ASR_REVISION");
+pub const ASR_REVISION: &str = "061904b3ff88477e9bfd467072cd45e1353fd4c487531cd1fb2a2fb390e96b50";
 include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
 
 /// Canonical ASR LOAD manifest for the embedded worker pins.
