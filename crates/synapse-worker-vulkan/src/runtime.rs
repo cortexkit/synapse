@@ -1903,6 +1903,10 @@ impl Engine {
             } else {
                 "activation:attention_out"
             };
+            ensure!(
+                dim.is_multiple_of(4) && h.is_multiple_of(4),
+                "attention reads four values at a time"
+            );
             let lanes = attention_lanes(dim);
             let workgroups = batch * heads * seq.div_ceil(64 / lanes);
             self.run(

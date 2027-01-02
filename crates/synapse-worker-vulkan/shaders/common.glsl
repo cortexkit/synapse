@@ -111,6 +111,11 @@ void main() {
 // `p.inner` threads share one query: each owns eight vec4 slices of the head,
 // interleaved so that neighbouring threads touch neighbouring shared words.
 // The head is zero-padded to `p.inner`*32 channels; padding adds zeros only.
+// Queries, keys and values are read four at a time, so the width of a head and
+// the places where values begin have to be multiples of four.
+layout(set=0,binding=0,std430) readonly buffer QueryVectors { vec4 x4[]; };
+layout(set=0,binding=3,std430) readonly buffer KeyVectors { vec4 z4[]; };
+layout(set=0,binding=6,std430) readonly buffer ValueVectors { vec4 v4[]; };
 shared vec4 key_tile[512];
 shared vec4 value_tile[512];
 shared float partial_score[2048];
@@ -136,9 +141,7 @@ void main() {
     vec4 q[8], acc[8];
     [[unroll]] for(uint j=0;j<8;j++) {
         uint d=(lane+lanes*j)*4;
-        vec4 a=vec4(0.0);
-        [[unroll]] for(uint c=0;c<4;c++) if(live && d+c<p.dim) a[c]=x[qbase+d+c];
-        q[j]=a; acc[j]=vec4(0.0);
+        q[j]=(live && d<p.dim)?x4[(qbase+d)/4]:vec4(0.0); acc[j]=vec4(0.0);
     }
     // Key range any query of this tile can see; per-query limits are applied below.
     uint lo=0, hi=p.seq;
@@ -151,12 +154,10 @@ void main() {
         for(uint e=t;e<keys*width;e+=64) {
             uint key=start+e/width, d=(e%width)*4;
             vec4 kv=vec4(0.0), vv=vec4(0.0);
-            if(key<hi) {
-                uint kr=batch*p.seq+key;
-                [[unroll]] for(uint c=0;c<4;c++) if(d+c<p.dim) {
-                    kv[c]=z[kr*p.kv_heads*p.dim+kh*p.dim+d+c];
-                    vv[c]=v[kr*p.stride+p.offset+kh*p.dim+d+c];
-                }
+            if(key<hi && d<p.dim) {
+                uint kr=batch*p.seq+key, place=kh*p.dim+d;
+                kv=z4[(kr*p.kv_heads*p.dim+place)/4];
+                vv=v4[(kr*p.stride+p.offset+place)/4];
             }
             key_tile[e]=kv; value_tile[e]=vv;
         }
