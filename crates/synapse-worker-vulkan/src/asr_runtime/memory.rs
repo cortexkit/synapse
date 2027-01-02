@@ -11,6 +11,7 @@ use crate::asr::artifacts::Package;
 
 const ARENA_LIMIT: u64 = 96 * 1024 * 1024;
 const UPLOAD_WINDOW: usize = 4 * 1024 * 1024;
+const Q8_BLOCK: usize = 34;
 pub(super) const TABLE_ROWS: u32 = 8192;
 
 pub(super) struct Memory {
@@ -171,10 +172,26 @@ fn uploads(package: &Package, large_table: &str) -> Result<Vec<Upload>> {
     Ok(uploads)
 }
 
+/// The file has blocks of an f16 scale and 32 values. Apart, the kernels can load
+/// many values at once, which a card's memory delivers twice as fast.
+fn split_blocks(blocks: &[u8], values: &mut [u8], scales: &mut [u8]) {
+    for ((block, values), scale) in blocks
+        .chunks_exact(Q8_BLOCK)
+        .zip(values.chunks_exact_mut(Q8_BLOCK - 2))
+        .zip(scales.chunks_exact_mut(2))
+    {
+        scale.copy_from_slice(&block[..2]);
+        values.copy_from_slice(&block[2..]);
+    }
+}
+
+/// Uploads all tensors. With `q8` they consist of blocks with 8-bit weights, and
+/// each buffer gets all of its values and then all of its scales.
 pub(super) fn upload(
     device: &Arc<Device>,
     mut package: Package,
     large_table: &str,
+    q8: bool,
 ) -> Result<Memory> {
     let uploads = uploads(&package, large_table)?;
     let memory = PendingMemory::prepare(
@@ -183,16 +200,37 @@ pub(super) fn upload(
     )?
     .allocate()?;
     let mut window = vec![0; UPLOAD_WINDOW];
+    let (mut values, mut scales) = (Vec::new(), Vec::new());
+    if q8 {
+        // An even number of blocks, because writes begin at multiples of four bytes.
+        window.truncate(UPLOAD_WINDOW / (2 * Q8_BLOCK) * 2 * Q8_BLOCK);
+        let blocks = window.len() / Q8_BLOCK;
+        values.resize(blocks * (Q8_BLOCK - 2), 0);
+        scales.resize(blocks * 2, 0);
+    }
     let mut card = Uploads::default();
     for upload in uploads {
         let arena = memory.arena(&upload.name)?;
         package.file.seek(SeekFrom::Start(upload.offset))?;
         let mut offset = 0;
         while offset < upload.bytes {
-            let size = (upload.bytes - offset).min(UPLOAD_WINDOW as u64) as usize;
+            let size = (upload.bytes - offset).min(window.len() as u64) as usize;
             let bytes = &mut window[..size];
             package.file.read_exact(bytes)?;
-            card.write(arena, &upload.name, offset, bytes)?;
+            if q8 {
+                let blocks = size / Q8_BLOCK;
+                let (values, scales) = (
+                    &mut values[..blocks * (Q8_BLOCK - 2)],
+                    &mut scales[..blocks * 2],
+                );
+                split_blocks(bytes, values, scales);
+                let first = offset / Q8_BLOCK as u64;
+                let behind_values = upload.bytes / Q8_BLOCK as u64 * (Q8_BLOCK as u64 - 2);
+                card.write(arena, &upload.name, first * (Q8_BLOCK as u64 - 2), values)?;
+                card.write(arena, &upload.name, behind_values + first * 2, scales)?;
+            } else {
+                card.write(arena, &upload.name, offset, bytes)?;
+            }
             offset += size as u64;
         }
     }

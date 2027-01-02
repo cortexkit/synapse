@@ -282,7 +282,7 @@ impl Compute {
         let (shader, groups) = if p.rows == 1 {
             // Keep this bit in sync with LOGITS in asr_q8.glsl.
             p.op |= u32::from(logits) * 2;
-            (Shader::Q8Vector, [p.cols.div_ceil(4), 1, 1])
+            (Shader::Q8Vector, [p.cols.div_ceil(16), 1, 1])
         } else {
             ensure!(!logits, "ASR logits are computed for one row");
             // Workgroups next to each other in x share their weights, the

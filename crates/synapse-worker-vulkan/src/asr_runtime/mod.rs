@@ -94,8 +94,8 @@ impl Engine {
         let (gpu, half, q8) =
             device.with_speech_budget(resident_bound.unwrap_or(WEIGHT_BYTES), || {
                 let gpu = Compute::new(device.clone())?;
-                let half = upload(&device, artifacts.half, decoder::EMBED)?;
-                let q8 = upload(&device, artifacts.q8, decoder::LM_HEAD)?;
+                let half = upload(&device, artifacts.half, decoder::EMBED, false)?;
+                let q8 = upload(&device, artifacts.q8, decoder::LM_HEAD, true)?;
                 Ok((gpu, half, q8))
             })?;
         let resident = q8.device_bytes() + half.device_bytes();
